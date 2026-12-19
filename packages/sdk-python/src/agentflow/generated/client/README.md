@@ -302,6 +302,89 @@ def post_effective_config_api_v1_admin_scopes_effective_config_post(
 ) -> PostEffectiveConfigApiV1AdminScopesEffectiveConfigPostResponse: ...
 ```
 
+### `client.admin_scopes.get_scope_management_api_v1_admin_scopes_management_get`
+
+`GET /api/v1/admin/scopes/management`, operation reference `/paths/~1api~1v1~1admin~1scopes~1management/get`
+
+```python
+def get_scope_management_api_v1_admin_scopes_management_get(
+    *,
+    provider_id: str,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> GetScopeManagementApiV1AdminScopesManagementGetResponse: ...
+```
+
+### `client.admin_scopes.create_scope_api_v1_admin_scopes_management_create_post`
+
+`POST /api/v1/admin/scopes/management/create`, operation reference `/paths/~1api~1v1~1admin~1scopes~1management~1create/post`, request body as `body=` only (`application/json`)
+
+```python
+def create_scope_api_v1_admin_scopes_management_create_post(
+    *,
+    body: models.ScopeCreate,
+    media_type: Literal['application/json'] | None = None,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> CreateScopeApiV1AdminScopesManagementCreatePostResponse: ...
+```
+
+### `client.admin_scopes.grant_scope_access_api_v1_admin_scopes_management_grants_grant_post`
+
+`POST /api/v1/admin/scopes/management/grants/grant`, operation reference `/paths/~1api~1v1~1admin~1scopes~1management~1grants~1grant/post`, request body as `body=` only (`application/json`)
+
+```python
+def grant_scope_access_api_v1_admin_scopes_management_grants_grant_post(
+    *,
+    body: models.ScopeGrantTarget,
+    media_type: Literal['application/json'] | None = None,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponse: ...
+```
+
+### `client.admin_scopes.list_scope_grants_api_v1_admin_scopes_management_grants_list_post`
+
+`POST /api/v1/admin/scopes/management/grants/list`, operation reference `/paths/~1api~1v1~1admin~1scopes~1management~1grants~1list/post`, request body as `body=` only (`application/json`)
+
+```python
+def list_scope_grants_api_v1_admin_scopes_management_grants_list_post(
+    *,
+    body: models.ScopeGrantQuery,
+    media_type: Literal['application/json'] | None = None,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponse: ...
+```
+
+### `client.admin_scopes.revoke_scope_access_api_v1_admin_scopes_management_grants_revoke_post`
+
+`POST /api/v1/admin/scopes/management/grants/revoke`, operation reference `/paths/~1api~1v1~1admin~1scopes~1management~1grants~1revoke/post`, request body as `body=` only (`application/json`)
+
+```python
+def revoke_scope_access_api_v1_admin_scopes_management_grants_revoke_post(
+    *,
+    body: models.ScopeGrantTarget,
+    media_type: Literal['application/json'] | None = None,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponse: ...
+```
+
+### `client.admin_scopes.rename_scope_api_v1_admin_scopes_management_rename_post`
+
+`POST /api/v1/admin/scopes/management/rename`, operation reference `/paths/~1api~1v1~1admin~1scopes~1management~1rename/post`, request body as `body=` only (`application/json`)
+
+```python
+def rename_scope_api_v1_admin_scopes_management_rename_post(
+    *,
+    body: models.ScopeRename,
+    media_type: Literal['application/json'] | None = None,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> RenameScopeApiV1AdminScopesManagementRenamePostResponse: ...
+```
+
 ### `client.admin_scopes.list_scope_options_api_v1_admin_scopes_options_get`
 
 `GET /api/v1/admin/scopes/options`, operation reference `/paths/~1api~1v1~1admin~1scopes~1options/get`
@@ -8303,6 +8386,96 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
     "operation": "admin_scopes.post_effective_config_api_v1_admin_scopes_effective_config_post",
     "method": "POST",
     "path": "/api/v1/admin/scopes/effective-config",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "admin_scopes.get_scope_management_api_v1_admin_scopes_management_get",
+    "method": "GET",
+    "path": "/api/v1/admin/scopes/management",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "admin_scopes.create_scope_api_v1_admin_scopes_management_create_post",
+    "method": "POST",
+    "path": "/api/v1/admin/scopes/management/create",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "admin_scopes.grant_scope_access_api_v1_admin_scopes_management_grants_grant_post",
+    "method": "POST",
+    "path": "/api/v1/admin/scopes/management/grants/grant",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "admin_scopes.list_scope_grants_api_v1_admin_scopes_management_grants_list_post",
+    "method": "POST",
+    "path": "/api/v1/admin/scopes/management/grants/list",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "admin_scopes.revoke_scope_access_api_v1_admin_scopes_management_grants_revoke_post",
+    "method": "POST",
+    "path": "/api/v1/admin/scopes/management/grants/revoke",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "admin_scopes.rename_scope_api_v1_admin_scopes_management_rename_post",
+    "method": "POST",
+    "path": "/api/v1/admin/scopes/management/rename",
     "retry_safety": "method_default",
     "idempotency": null,
     "retry_after_ms_header": null,

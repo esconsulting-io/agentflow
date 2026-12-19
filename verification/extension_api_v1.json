@@ -429,6 +429,15 @@
     "client_id:keyword_only?"
    ]
   },
+  "framework.extensions.ManagedScope": {
+   "kind": "class",
+   "params": [
+    "tenant_name:keyword_only",
+    "path:keyword_only",
+    "name:keyword_only",
+    "revision:keyword_only"
+   ]
+  },
   "framework.extensions.NativeAgentBindingState": {
    "kind": "class",
    "params": [
@@ -586,6 +595,15 @@
     "sessionFamily:keyword_only"
    ]
   },
+  "framework.extensions.ScopeCreate": {
+   "kind": "class",
+   "params": [
+    "provider_id:keyword_only",
+    "level:keyword_only",
+    "parent_path:keyword_only",
+    "name:keyword_only"
+   ]
+  },
   "framework.extensions.ScopeDirectoryError": {
    "kind": "class"
   },
@@ -604,6 +622,42 @@
     "kwargs:var_keyword?"
    ]
   },
+  "framework.extensions.ScopeGrantChange": {
+   "kind": "class",
+   "params": [
+    "path:keyword_only",
+    "subject:keyword_only",
+    "tenant_name:keyword_only",
+    "direct:keyword_only",
+    "changed:keyword_only"
+   ]
+  },
+  "framework.extensions.ScopeGrantList": {
+   "kind": "class",
+   "params": [
+    "path:keyword_only",
+    "subject:keyword_only",
+    "tenant_name:keyword_only",
+    "direct:keyword_only",
+    "inherited_from:keyword_only",
+    "truncated:keyword_only"
+   ]
+  },
+  "framework.extensions.ScopeGrantQuery": {
+   "kind": "class",
+   "params": [
+    "path:keyword_only",
+    "subject:keyword_only",
+    "limit:keyword_only?"
+   ]
+  },
+  "framework.extensions.ScopeGrantTarget": {
+   "kind": "class",
+   "params": [
+    "path:keyword_only",
+    "subject:keyword_only"
+   ]
+  },
   "framework.extensions.ScopeLevel": {
    "kind": "class",
    "params": [
@@ -614,6 +668,22 @@
     "can_grant:positional_or_keyword?",
     "can_create:positional_or_keyword?"
    ]
+  },
+  "framework.extensions.ScopeManagement": {
+   "kind": "class",
+   "params": [
+    "create:keyword_only?",
+    "rename:keyword_only?",
+    "list_grants:keyword_only?",
+    "grant:keyword_only?",
+    "revoke:keyword_only?"
+   ]
+  },
+  "framework.extensions.ScopeManagementConflict": {
+   "kind": "class"
+  },
+  "framework.extensions.ScopeManagementDenied": {
+   "kind": "class"
   },
   "framework.extensions.ScopeOption": {
    "kind": "class",
@@ -638,6 +708,14 @@
     "provider:keyword_only",
     "scope_type:keyword_only",
     "scope_id:keyword_only"
+   ]
+  },
+  "framework.extensions.ScopeRename": {
+   "kind": "class",
+   "params": [
+    "path:keyword_only",
+    "name:keyword_only",
+    "revision:keyword_only"
    ]
   },
   "framework.extensions.ScopeResolver": {

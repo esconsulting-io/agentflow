@@ -225,3 +225,13 @@ def _validate_declarations(
             path.add(current)
             current = parents[current]
         checked.update(path)
+
+
+def management_levels(provider_id: str, provider: object) -> tuple[ScopeLevel, ...]:
+    """Require an unambiguous typed hierarchy for the optional management surface."""
+    raw = _raw_levels(provider)
+    if not isinstance(raw, list | tuple) or not all(isinstance(level, ScopeLevel) for level in raw):
+        return ()
+    levels = tuple(raw)
+    _validate_declarations(provider_id, levels, owner=type(provider).__name__)
+    return levels

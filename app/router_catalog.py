@@ -76,6 +76,7 @@ from app.endpoints.resource_drafts import router as resource_drafts_router
 from app.endpoints.runs import router as runs_router
 from app.endpoints.runtime_auth import router as runtime_auth_router
 from app.endpoints.scheduled_jobs import router as scheduled_jobs_internal_router
+from app.endpoints.scope_management import router as scope_management_router
 from app.endpoints.settings import router as settings_router
 from app.endpoints.skill_draft_preview import router as skill_draft_preview_router
 from app.endpoints.skills import router as skills_router
@@ -102,6 +103,7 @@ V1_ROUTERS = (
     icons_router,
     admin_router,
     admin_scopes_router,
+    scope_management_router,
     scopes_runtime_router,
     guardrails_router,
     agent_lab_router,

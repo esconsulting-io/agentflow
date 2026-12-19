@@ -18103,6 +18103,28 @@ export type LockableArgument = {
 };
 
 /**
+ * ManagedScope
+ */
+export type ManagedScope = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Path
+     */
+    path: Array<ScopeRef>;
+    /**
+     * Revision
+     */
+    revision: number;
+    /**
+     * Tenant Name
+     */
+    tenant_name: string;
+};
+
+/**
  * ManifestApproval
  */
 export type ManifestApproval = {
@@ -24445,6 +24467,118 @@ export type SavedAgentEvaluationResult = {
 };
 
 /**
+ * ScopeCreate
+ */
+export type ScopeCreate = {
+    /**
+     * Level
+     */
+    level: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Parent Path
+     */
+    parent_path: Array<ScopeRef>;
+    /**
+     * Provider Id
+     */
+    provider_id: string;
+};
+
+/**
+ * ScopeGrantChange
+ */
+export type ScopeGrantChange = {
+    /**
+     * Changed
+     */
+    changed: boolean;
+    /**
+     * Direct
+     */
+    direct: boolean;
+    /**
+     * Path
+     */
+    path: Array<ScopeRef>;
+    /**
+     * Subject
+     */
+    subject: string;
+    /**
+     * Tenant Name
+     */
+    tenant_name: string;
+};
+
+/**
+ * ScopeGrantList
+ *
+ * Direct assignment and extension-confirmed sources of inherited access at this exact path.
+ */
+export type ScopeGrantList = {
+    /**
+     * Direct
+     */
+    direct: boolean;
+    /**
+     * Inherited From
+     */
+    inherited_from: Array<ScopeRef>;
+    /**
+     * Path
+     */
+    path: Array<ScopeRef>;
+    /**
+     * Subject
+     */
+    subject: string;
+    /**
+     * Tenant Name
+     */
+    tenant_name: string;
+    /**
+     * Truncated
+     */
+    truncated: boolean;
+};
+
+/**
+ * ScopeGrantQuery
+ */
+export type ScopeGrantQuery = {
+    /**
+     * Limit
+     */
+    limit?: number;
+    /**
+     * Path
+     */
+    path: Array<ScopeRef>;
+    /**
+     * Subject
+     */
+    subject: string;
+};
+
+/**
+ * ScopeGrantTarget
+ */
+export type ScopeGrantTarget = {
+    /**
+     * Path
+     */
+    path: Array<ScopeRef>;
+    /**
+     * Subject
+     */
+    subject: string;
+};
+
+/**
  * ScopeLevelResponse
  */
 export type ScopeLevelResponse = {
@@ -24498,6 +24632,26 @@ export type ScopeLevelResponse = {
      * Search Placeholder
      */
     search_placeholder?: string | null;
+};
+
+/**
+ * ScopeManagementSupport
+ */
+export type ScopeManagementSupport = {
+    /**
+     * By Level
+     */
+    by_level: {
+        [key: string]: Array<'create' | 'rename' | 'list_grants' | 'grant' | 'revoke'>;
+    };
+    /**
+     * Operations
+     */
+    operations: Array<'create' | 'rename' | 'list_grants' | 'grant' | 'revoke'>;
+    /**
+     * Provider Id
+     */
+    provider_id: string;
 };
 
 /**
@@ -24691,6 +24845,24 @@ export type ScopeRefResponse = {
      * Scope Type
      */
     scope_type: string;
+};
+
+/**
+ * ScopeRename
+ */
+export type ScopeRename = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Path
+     */
+    path: Array<ScopeRef>;
+    /**
+     * Revision
+     */
+    revision: number;
 };
 
 /**
@@ -33170,6 +33342,161 @@ export type PostEffectiveConfigApiV1AdminScopesEffectiveConfigPostResponses = {
 };
 
 export type PostEffectiveConfigApiV1AdminScopesEffectiveConfigPostResponse = PostEffectiveConfigApiV1AdminScopesEffectiveConfigPostResponses[keyof PostEffectiveConfigApiV1AdminScopesEffectiveConfigPostResponses];
+
+export type GetScopeManagementApiV1AdminScopesManagementGetData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Provider Id
+         */
+        provider_id: string;
+    };
+    url: '/api/v1/admin/scopes/management';
+};
+
+export type GetScopeManagementApiV1AdminScopesManagementGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type GetScopeManagementApiV1AdminScopesManagementGetError = GetScopeManagementApiV1AdminScopesManagementGetErrors[keyof GetScopeManagementApiV1AdminScopesManagementGetErrors];
+
+export type GetScopeManagementApiV1AdminScopesManagementGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScopeManagementSupport;
+};
+
+export type GetScopeManagementApiV1AdminScopesManagementGetResponse = GetScopeManagementApiV1AdminScopesManagementGetResponses[keyof GetScopeManagementApiV1AdminScopesManagementGetResponses];
+
+export type CreateScopeApiV1AdminScopesManagementCreatePostData = {
+    body: ScopeCreate;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/scopes/management/create';
+};
+
+export type CreateScopeApiV1AdminScopesManagementCreatePostErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type CreateScopeApiV1AdminScopesManagementCreatePostError = CreateScopeApiV1AdminScopesManagementCreatePostErrors[keyof CreateScopeApiV1AdminScopesManagementCreatePostErrors];
+
+export type CreateScopeApiV1AdminScopesManagementCreatePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ManagedScope;
+};
+
+export type CreateScopeApiV1AdminScopesManagementCreatePostResponse = CreateScopeApiV1AdminScopesManagementCreatePostResponses[keyof CreateScopeApiV1AdminScopesManagementCreatePostResponses];
+
+export type GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostData = {
+    body: ScopeGrantTarget;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/scopes/management/grants/grant';
+};
+
+export type GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostError = GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostErrors[keyof GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostErrors];
+
+export type GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScopeGrantChange;
+};
+
+export type GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponse = GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponses[keyof GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponses];
+
+export type ListScopeGrantsApiV1AdminScopesManagementGrantsListPostData = {
+    body: ScopeGrantQuery;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/scopes/management/grants/list';
+};
+
+export type ListScopeGrantsApiV1AdminScopesManagementGrantsListPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type ListScopeGrantsApiV1AdminScopesManagementGrantsListPostError = ListScopeGrantsApiV1AdminScopesManagementGrantsListPostErrors[keyof ListScopeGrantsApiV1AdminScopesManagementGrantsListPostErrors];
+
+export type ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScopeGrantList;
+};
+
+export type ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponse = ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponses[keyof ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponses];
+
+export type RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostData = {
+    body: ScopeGrantTarget;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/scopes/management/grants/revoke';
+};
+
+export type RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostError = RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostErrors[keyof RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostErrors];
+
+export type RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScopeGrantChange;
+};
+
+export type RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponse = RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponses[keyof RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponses];
+
+export type RenameScopeApiV1AdminScopesManagementRenamePostData = {
+    body: ScopeRename;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/scopes/management/rename';
+};
+
+export type RenameScopeApiV1AdminScopesManagementRenamePostErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type RenameScopeApiV1AdminScopesManagementRenamePostError = RenameScopeApiV1AdminScopesManagementRenamePostErrors[keyof RenameScopeApiV1AdminScopesManagementRenamePostErrors];
+
+export type RenameScopeApiV1AdminScopesManagementRenamePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ManagedScope;
+};
+
+export type RenameScopeApiV1AdminScopesManagementRenamePostResponse = RenameScopeApiV1AdminScopesManagementRenamePostResponses[keyof RenameScopeApiV1AdminScopesManagementRenamePostResponses];
 
 export type ListScopeOptionsApiV1AdminScopesOptionsGetData = {
     body?: never;

@@ -12,14 +12,14 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_222,
-    OPERATION_223,
-    OPERATION_224,
-    OPERATION_225,
-    OPERATION_226,
-    OPERATION_227,
     OPERATION_228,
     OPERATION_229,
+    OPERATION_230,
+    OPERATION_231,
+    OPERATION_232,
+    OPERATION_233,
+    OPERATION_234,
+    OPERATION_235,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
@@ -69,7 +69,7 @@ class CancellationResource:
         Call GET /api/v1/cancel/active-calls.
         """
         return self._core.execute(
-            OPERATION_222,
+            OPERATION_228,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -85,7 +85,7 @@ class CancellationResource:
         Call POST /api/v1/cancel/all.
         """
         return self._core.execute(
-            OPERATION_223,
+            OPERATION_229,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -102,7 +102,7 @@ class CancellationResource:
         Call POST /api/v1/cancel/background-task/{task_id}.
         """
         return self._core.execute(
-            OPERATION_224,
+            OPERATION_230,
             (task_id,),
             options=options,
             response_media_type=response_media_type,
@@ -120,7 +120,7 @@ class CancellationResource:
         Call POST /api/v1/cancel/client-request.
         """
         return self._core.execute(
-            OPERATION_225,
+            OPERATION_231,
             (),
             body=body,
             media_type=media_type,
@@ -140,7 +140,7 @@ class CancellationResource:
         Call POST /api/v1/cancel/client-request/prepare.
         """
         return self._core.execute(
-            OPERATION_226,
+            OPERATION_232,
             (),
             body=body,
             media_type=media_type,
@@ -160,7 +160,7 @@ class CancellationResource:
         Call POST /api/v1/cancel/conversation-message.
         """
         return self._core.execute(
-            OPERATION_227,
+            OPERATION_233,
             (),
             body=body,
             media_type=media_type,
@@ -179,7 +179,7 @@ class CancellationResource:
         Call POST /api/v1/cancel/run/{run_id}.
         """
         return self._core.execute(
-            OPERATION_228,
+            OPERATION_234,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -196,7 +196,7 @@ class CancellationResource:
         Call POST /api/v1/cancel/{call_id}.
         """
         return self._core.execute(
-            OPERATION_229,
+            OPERATION_235,
             (call_id,),
             options=options,
             response_media_type=response_media_type,
@@ -221,7 +221,7 @@ class CancellationWithResponse:
         Call GET /api/v1/cancel/active-calls.
         """
         return self._core.execute(
-            OPERATION_222,
+            OPERATION_228,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -237,7 +237,7 @@ class CancellationWithResponse:
         Call POST /api/v1/cancel/all.
         """
         return self._core.execute(
-            OPERATION_223,
+            OPERATION_229,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -254,7 +254,7 @@ class CancellationWithResponse:
         Call POST /api/v1/cancel/background-task/{task_id}.
         """
         return self._core.execute(
-            OPERATION_224,
+            OPERATION_230,
             (task_id,),
             options=options,
             response_media_type=response_media_type,
@@ -272,7 +272,7 @@ class CancellationWithResponse:
         Call POST /api/v1/cancel/client-request.
         """
         return self._core.execute(
-            OPERATION_225,
+            OPERATION_231,
             (),
             body=body,
             media_type=media_type,
@@ -294,7 +294,7 @@ class CancellationWithResponse:
         Call POST /api/v1/cancel/client-request/prepare.
         """
         return self._core.execute(
-            OPERATION_226,
+            OPERATION_232,
             (),
             body=body,
             media_type=media_type,
@@ -314,7 +314,7 @@ class CancellationWithResponse:
         Call POST /api/v1/cancel/conversation-message.
         """
         return self._core.execute(
-            OPERATION_227,
+            OPERATION_233,
             (),
             body=body,
             media_type=media_type,
@@ -333,7 +333,7 @@ class CancellationWithResponse:
         Call POST /api/v1/cancel/run/{run_id}.
         """
         return self._core.execute(
-            OPERATION_228,
+            OPERATION_234,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -350,7 +350,7 @@ class CancellationWithResponse:
         Call POST /api/v1/cancel/{call_id}.
         """
         return self._core.execute(
-            OPERATION_229,
+            OPERATION_235,
             (call_id,),
             options=options,
             response_media_type=response_media_type,
@@ -375,7 +375,7 @@ class CancellationWithRawResponse:
         Call GET /api/v1/cancel/active-calls.
         """
         return self._core.execute_raw(
-            OPERATION_222,
+            OPERATION_228,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -391,7 +391,7 @@ class CancellationWithRawResponse:
         Call POST /api/v1/cancel/all.
         """
         return self._core.execute_raw(
-            OPERATION_223,
+            OPERATION_229,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -408,7 +408,7 @@ class CancellationWithRawResponse:
         Call POST /api/v1/cancel/background-task/{task_id}.
         """
         return self._core.execute_raw(
-            OPERATION_224,
+            OPERATION_230,
             (task_id,),
             options=options,
             response_media_type=response_media_type,
@@ -426,7 +426,7 @@ class CancellationWithRawResponse:
         Call POST /api/v1/cancel/client-request.
         """
         return self._core.execute_raw(
-            OPERATION_225,
+            OPERATION_231,
             (),
             body=body,
             media_type=media_type,
@@ -446,7 +446,7 @@ class CancellationWithRawResponse:
         Call POST /api/v1/cancel/client-request/prepare.
         """
         return self._core.execute_raw(
-            OPERATION_226,
+            OPERATION_232,
             (),
             body=body,
             media_type=media_type,
@@ -466,7 +466,7 @@ class CancellationWithRawResponse:
         Call POST /api/v1/cancel/conversation-message.
         """
         return self._core.execute_raw(
-            OPERATION_227,
+            OPERATION_233,
             (),
             body=body,
             media_type=media_type,
@@ -485,7 +485,7 @@ class CancellationWithRawResponse:
         Call POST /api/v1/cancel/run/{run_id}.
         """
         return self._core.execute_raw(
-            OPERATION_228,
+            OPERATION_234,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -502,7 +502,7 @@ class CancellationWithRawResponse:
         Call POST /api/v1/cancel/{call_id}.
         """
         return self._core.execute_raw(
-            OPERATION_229,
+            OPERATION_235,
             (call_id,),
             options=options,
             response_media_type=response_media_type,
@@ -527,7 +527,7 @@ class CancellationWithStreamingResponse:
         Call GET /api/v1/cancel/active-calls.
         """
         return self._core.stream(
-            OPERATION_222,
+            OPERATION_228,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -543,7 +543,7 @@ class CancellationWithStreamingResponse:
         Call POST /api/v1/cancel/all.
         """
         return self._core.stream(
-            OPERATION_223,
+            OPERATION_229,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -560,7 +560,7 @@ class CancellationWithStreamingResponse:
         Call POST /api/v1/cancel/background-task/{task_id}.
         """
         return self._core.stream(
-            OPERATION_224,
+            OPERATION_230,
             (task_id,),
             options=options,
             response_media_type=response_media_type,
@@ -578,7 +578,7 @@ class CancellationWithStreamingResponse:
         Call POST /api/v1/cancel/client-request.
         """
         return self._core.stream(
-            OPERATION_225,
+            OPERATION_231,
             (),
             body=body,
             media_type=media_type,
@@ -598,7 +598,7 @@ class CancellationWithStreamingResponse:
         Call POST /api/v1/cancel/client-request/prepare.
         """
         return self._core.stream(
-            OPERATION_226,
+            OPERATION_232,
             (),
             body=body,
             media_type=media_type,
@@ -618,7 +618,7 @@ class CancellationWithStreamingResponse:
         Call POST /api/v1/cancel/conversation-message.
         """
         return self._core.stream(
-            OPERATION_227,
+            OPERATION_233,
             (),
             body=body,
             media_type=media_type,
@@ -637,7 +637,7 @@ class CancellationWithStreamingResponse:
         Call POST /api/v1/cancel/run/{run_id}.
         """
         return self._core.stream(
-            OPERATION_228,
+            OPERATION_234,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -654,7 +654,7 @@ class CancellationWithStreamingResponse:
         Call POST /api/v1/cancel/{call_id}.
         """
         return self._core.stream(
-            OPERATION_229,
+            OPERATION_235,
             (call_id,),
             options=options,
             response_media_type=response_media_type,

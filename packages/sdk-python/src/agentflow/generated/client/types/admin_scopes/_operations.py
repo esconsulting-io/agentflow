@@ -19,6 +19,32 @@ PostEffectiveConfigApiV1AdminScopesEffectiveConfigPostResponse: TypeAlias = (
 )
 
 
+GetScopeManagementApiV1AdminScopesManagementGetResponse: TypeAlias = (
+    models.ScopeManagementSupport
+)
+
+
+CreateScopeApiV1AdminScopesManagementCreatePostResponse: TypeAlias = models.ManagedScope
+
+
+GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponse: TypeAlias = (
+    models.ScopeGrantChange
+)
+
+
+ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponse: TypeAlias = (
+    models.ScopeGrantList
+)
+
+
+RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponse: TypeAlias = (
+    models.ScopeGrantChange
+)
+
+
+RenameScopeApiV1AdminScopesManagementRenamePostResponse: TypeAlias = models.ManagedScope
+
+
 ListScopeOptionsApiV1AdminScopesOptionsGetResponse: TypeAlias = (
     models.ScopeOptionListResponse
 )

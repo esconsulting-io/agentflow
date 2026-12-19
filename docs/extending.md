@@ -1175,6 +1175,70 @@ for the specific person and scope. If access is unclear, deny it. Omitted rules 
 `null` in JSON). Explicit `False` means the level does not support the action. In the example, regions cannot
 be entered and the provider says nothing about granting access to a region.
 
+### Optional scope management
+
+Use the existing directory registration. On the directory instance set a plain attribute, for example
+`self.scope_management = ScopeManagement(grant=self.grant, revoke=self.revoke, list_grants=self.lookup)`.
+Import the types below from `framework.extensions`. Only callbacks in this declaration enable operations.
+Use a fully typed `scope_levels` hierarchy. For a configured directory, call
+`GET /api/v1/admin/scopes/management?provider_id=...`. The response lists declared `operations` and effective
+operations `by_level`. Combine this with the levels in `GET /api/v1/admin/scopes/providers`. Hide controls
+absent from the effective list. Without a declaration both collections are empty.
+
+POST JSON under `/api/v1/admin/scopes/management`. Each callback takes two positional arguments, the verified
+`AuthPrincipal` and the indicated request. Return the indicated model with the exact tenant and complete path.
+
+| Path | Callback | Request | Result | Required level rule |
+| --- | --- | --- | --- | --- |
+| /create | create | ScopeCreate | ManagedScope | can_create |
+| /rename | rename | ScopeRename | ManagedScope | can_create |
+| /grants/list | list_grants | ScopeGrantQuery | ScopeGrantList | can_grant |
+| /grants/grant | grant | ScopeGrantTarget | ScopeGrantChange | can_grant |
+| /grants/revoke | revoke | ScopeGrantTarget | ScopeGrantChange | can_grant |
+
+Core checks tenant administration and the active tenant. For existing targets supply the full root-to-target
+`path` of `ScopeRef` objects. Core checks the level chain, resolves the exact path as the caller and checks the
+root mapping. For create, pass `provider_id`, `level`, `parent_path` and `name`. Only a root takes an empty parent
+path. Create that root and its tenant association together under the authenticated tenant. Recheck authorization,
+including any narrower policy, and ancestry in the extension transaction to prevent races.
+
+Runtime sessions also need a complete, nonempty canonical session path. For all five operations the target
+path (the parent path for create) must start with the entire session path. Core rejects ancestors, siblings,
+root creation and malformed session paths with 403 `scope_session_hierarchy_forbidden` before calling
+the resolver. Direct sign-ins and machine credentials retain their existing tenant-admin checks.
+If any resolved segment is disabled, only grant lookup and revocation are allowed. Return the full path
+with the disabled flag so an authorized administrator can inspect and remove assignments.
+
+* Reject a duplicate sibling name atomically with `ScopeManagementConflict` (409). Publish the current integer
+  `revision` in directory option metadata. Rename compares the required revision and increments it atomically.
+  Raise the same conflict if stale. Return the new name, revision and path for either change.
+* Resolve `subject` as a human sign-in ID in the tenant's trusted identity namespace. Refuse unknown or ambiguous
+  identities. Grant and revoke set direct access to true and false respectively. Repeats return `changed=false`.
+  Lookup returns `direct` and only the ancestor references that actually confer access in `inherited_from`.
+  Respect `limit` (1–100, default 100) and set `truncated` if more remain. Never infer inheritance in the client.
+* Recheck current access in the resolver's `resolve_validated_scope_path` on every scoped runtime admission,
+  including after revocation. Raise ValueError for lost access. Refresh discovery from the same authority.
+  Existing work can finish. Runtime tokens default to 3600 seconds (configured TTL clamped to 60–3600).
+* Raise `ScopeManagementDenied` (403) or the conflict above only for definite refusals before commit.
+
+#### Scope write audit and recovery
+
+After authorization and path checks, Core commits `scope.<op>.intent` with the actor, requested target
+and a fresh `operation_id` before calling create, rename, grant or revoke. HTTP 503
+`scope_write_not_started` means Core could not save intent and never called the extension.
+Grant lookup does not write audit events.
+
+Core holds no audit transaction or connection during the extension call. A second commit records
+`scope.<op>.outcome` with the same ID. A `completed` outcome includes the validated result and `changed`
+(false for repeated grants or revocations). A `refused` or `conflict` outcome records `changed=false`.
+An unexpected exception or invalid response records `unconfirmed`. Errors include only the exception type.
+
+HTTP 502 `scope_write_unconfirmed` includes `details.operation_id`. Use it to correlate the two events.
+Stage `provider` means the answer was lost or invalid. Stage `audit` means Core could not confirm outcome
+persistence. Cancellation or an audit failure can leave only intent. The extension may already have committed.
+Check the current directory and extension history before retrying. A missing outcome proves neither success
+nor failure.
+
 ### Member discovery before runtime exchange
 
 An installation can add the optional `TenantDirectoryProvider` capability to its configured admin auth

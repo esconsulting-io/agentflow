@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_80, OPERATION_81, OPERATION_82, OPERATION_318
+from ..._operations import OPERATION_86, OPERATION_87, OPERATION_88, OPERATION_324
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -60,7 +60,7 @@ class AsyncAgentLabEvaluationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_80,
+                OPERATION_86,
                 (session_id, agent_id, source_change_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -84,7 +84,7 @@ class AsyncAgentLabEvaluationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_81,
+                OPERATION_87,
                 (session_id, agent_id, source_change_id, Idempotency_Key),
                 body=body,
                 media_type=media_type,
@@ -108,7 +108,7 @@ class AsyncAgentLabEvaluationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_82,
+                OPERATION_88,
                 (session_id, Idempotency_Key),
                 body=body,
                 media_type=media_type,
@@ -130,7 +130,7 @@ class AsyncAgentLabEvaluationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_318,
+                OPERATION_324,
                 (run_id, attempt_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -161,7 +161,7 @@ class AsyncAgentLabEvaluationsWithResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/created-agents/{agent_id}/evaluation.
         """
         return await self._core.execute(
-            OPERATION_80,
+            OPERATION_86,
             (session_id, agent_id, source_change_id),
             options=options,
             response_media_type=response_media_type,
@@ -185,7 +185,7 @@ class AsyncAgentLabEvaluationsWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/created-agents/{agent_id}/evaluation.
         """
         return await self._core.execute(
-            OPERATION_81,
+            OPERATION_87,
             (session_id, agent_id, source_change_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -209,7 +209,7 @@ class AsyncAgentLabEvaluationsWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/evaluations.
         """
         return await self._core.execute(
-            OPERATION_82,
+            OPERATION_88,
             (session_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -231,7 +231,7 @@ class AsyncAgentLabEvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/attempts/{attempt_id}/lab.
         """
         return await self._core.execute(
-            OPERATION_318,
+            OPERATION_324,
             (run_id, attempt_id),
             options=options,
             response_media_type=response_media_type,
@@ -259,7 +259,7 @@ class AsyncAgentLabEvaluationsWithRawResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/created-agents/{agent_id}/evaluation.
         """
         return await self._core.execute_raw(
-            OPERATION_80,
+            OPERATION_86,
             (session_id, agent_id, source_change_id),
             options=options,
             response_media_type=response_media_type,
@@ -281,7 +281,7 @@ class AsyncAgentLabEvaluationsWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/created-agents/{agent_id}/evaluation.
         """
         return await self._core.execute_raw(
-            OPERATION_81,
+            OPERATION_87,
             (session_id, agent_id, source_change_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -303,7 +303,7 @@ class AsyncAgentLabEvaluationsWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/evaluations.
         """
         return await self._core.execute_raw(
-            OPERATION_82,
+            OPERATION_88,
             (session_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -323,7 +323,7 @@ class AsyncAgentLabEvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/attempts/{attempt_id}/lab.
         """
         return await self._core.execute_raw(
-            OPERATION_318,
+            OPERATION_324,
             (run_id, attempt_id),
             options=options,
             response_media_type=response_media_type,
@@ -351,7 +351,7 @@ class AsyncAgentLabEvaluationsWithStreamingResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/created-agents/{agent_id}/evaluation.
         """
         return self._core.stream(
-            OPERATION_80,
+            OPERATION_86,
             (session_id, agent_id, source_change_id),
             options=options,
             response_media_type=response_media_type,
@@ -373,7 +373,7 @@ class AsyncAgentLabEvaluationsWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/created-agents/{agent_id}/evaluation.
         """
         return self._core.stream(
-            OPERATION_81,
+            OPERATION_87,
             (session_id, agent_id, source_change_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -395,7 +395,7 @@ class AsyncAgentLabEvaluationsWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/evaluations.
         """
         return self._core.stream(
-            OPERATION_82,
+            OPERATION_88,
             (session_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -415,7 +415,7 @@ class AsyncAgentLabEvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/attempts/{attempt_id}/lab.
         """
         return self._core.stream(
-            OPERATION_318,
+            OPERATION_324,
             (run_id, attempt_id),
             options=options,
             response_media_type=response_media_type,

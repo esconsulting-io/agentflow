@@ -4,13 +4,17 @@
 """The types of the admin_scopes operations."""
 
 from ._operations import (
+    CreateScopeApiV1AdminScopesManagementCreatePostResponse,
     DeleteScopedConfigOverrideApiV1AdminScopesOverridesDeleteResponse,
     DeleteScopedResourceBindingApiV1AdminScopesResourceBindingsDeleteResponse,
     DeleteTenantMappingApiV1AdminScopesTenantMappingsDeleteResponse,
     GetEffectiveConfigApiV1AdminScopesEffectiveConfigGetResponse,
     GetScopedConfigOverrideApiV1AdminScopesOverridesGetResponse,
+    GetScopeManagementApiV1AdminScopesManagementGetResponse,
     GetScopePathApiV1AdminScopesPathGetResponse,
+    GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponse,
     ListScopedResourceBindingsApiV1AdminScopesResourceBindingsGetResponse,
+    ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponse,
     ListScopeOptionsApiV1AdminScopesOptionsGetResponse,
     ListScopeProvidersApiV1AdminScopesProvidersGetResponse,
     ListTenantMappingsApiV1AdminScopesTenantMappingsGetResponse,
@@ -20,16 +24,22 @@ from ._operations import (
     PutScopedConfigOverrideApiV1AdminScopesOverridesPutResponse,
     PutScopedResourceBindingApiV1AdminScopesResourceBindingsPutResponse,
     PutTenantMappingApiV1AdminScopesTenantMappingsPutResponse,
+    RenameScopeApiV1AdminScopesManagementRenamePostResponse,
     ResolveTenantMappingApiV1AdminScopesTenantMappingsResolvePostResponse,
+    RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponse,
 )
 
 __all__ = [
+    'CreateScopeApiV1AdminScopesManagementCreatePostResponse',
     'DeleteScopedConfigOverrideApiV1AdminScopesOverridesDeleteResponse',
     'DeleteScopedResourceBindingApiV1AdminScopesResourceBindingsDeleteResponse',
     'DeleteTenantMappingApiV1AdminScopesTenantMappingsDeleteResponse',
     'GetEffectiveConfigApiV1AdminScopesEffectiveConfigGetResponse',
+    'GetScopeManagementApiV1AdminScopesManagementGetResponse',
     'GetScopePathApiV1AdminScopesPathGetResponse',
     'GetScopedConfigOverrideApiV1AdminScopesOverridesGetResponse',
+    'GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponse',
+    'ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponse',
     'ListScopeOptionsApiV1AdminScopesOptionsGetResponse',
     'ListScopeProvidersApiV1AdminScopesProvidersGetResponse',
     'ListScopedResourceBindingsApiV1AdminScopesResourceBindingsGetResponse',
@@ -40,5 +50,7 @@ __all__ = [
     'PutScopedConfigOverrideApiV1AdminScopesOverridesPutResponse',
     'PutScopedResourceBindingApiV1AdminScopesResourceBindingsPutResponse',
     'PutTenantMappingApiV1AdminScopesTenantMappingsPutResponse',
+    'RenameScopeApiV1AdminScopesManagementRenamePostResponse',
     'ResolveTenantMappingApiV1AdminScopesTenantMappingsResolvePostResponse',
+    'RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponse',
 ]

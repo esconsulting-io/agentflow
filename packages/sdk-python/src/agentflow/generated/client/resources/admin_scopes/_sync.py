@@ -29,18 +29,28 @@ from ..._operations import (
     OPERATION_28,
     OPERATION_29,
     OPERATION_30,
+    OPERATION_31,
+    OPERATION_32,
+    OPERATION_33,
+    OPERATION_34,
+    OPERATION_35,
+    OPERATION_36,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import RawResponse, Response
 from ...types.admin_scopes import (
+    CreateScopeApiV1AdminScopesManagementCreatePostResponse,
     DeleteScopedConfigOverrideApiV1AdminScopesOverridesDeleteResponse,
     DeleteScopedResourceBindingApiV1AdminScopesResourceBindingsDeleteResponse,
     DeleteTenantMappingApiV1AdminScopesTenantMappingsDeleteResponse,
     GetEffectiveConfigApiV1AdminScopesEffectiveConfigGetResponse,
     GetScopedConfigOverrideApiV1AdminScopesOverridesGetResponse,
+    GetScopeManagementApiV1AdminScopesManagementGetResponse,
     GetScopePathApiV1AdminScopesPathGetResponse,
+    GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponse,
     ListScopedResourceBindingsApiV1AdminScopesResourceBindingsGetResponse,
+    ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponse,
     ListScopeOptionsApiV1AdminScopesOptionsGetResponse,
     ListScopeProvidersApiV1AdminScopesProvidersGetResponse,
     ListTenantMappingsApiV1AdminScopesTenantMappingsGetResponse,
@@ -50,7 +60,9 @@ from ...types.admin_scopes import (
     PutScopedConfigOverrideApiV1AdminScopesOverridesPutResponse,
     PutScopedResourceBindingApiV1AdminScopesResourceBindingsPutResponse,
     PutTenantMappingApiV1AdminScopesTenantMappingsPutResponse,
+    RenameScopeApiV1AdminScopesManagementRenamePostResponse,
     ResolveTenantMappingApiV1AdminScopesTenantMappingsResolvePostResponse,
+    RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponse,
 )
 
 
@@ -116,6 +128,123 @@ class AdminScopesResource:
             response_media_type=response_media_type,
         ).data
 
+    def get_scope_management_api_v1_admin_scopes_management_get(
+        self,
+        *,
+        provider_id: str,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> GetScopeManagementApiV1AdminScopesManagementGetResponse:
+        """
+        Call GET /api/v1/admin/scopes/management.
+        """
+        return self._core.execute(
+            OPERATION_16,
+            (provider_id,),
+            options=options,
+            response_media_type=response_media_type,
+        ).data
+
+    def create_scope_api_v1_admin_scopes_management_create_post(
+        self,
+        *,
+        body: models.ScopeCreate,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> CreateScopeApiV1AdminScopesManagementCreatePostResponse:
+        """
+        Call POST /api/v1/admin/scopes/management/create.
+        """
+        return self._core.execute(
+            OPERATION_17,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        ).data
+
+    def grant_scope_access_api_v1_admin_scopes_management_grants_grant_post(
+        self,
+        *,
+        body: models.ScopeGrantTarget,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponse:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/grant.
+        """
+        return self._core.execute(
+            OPERATION_18,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        ).data
+
+    def list_scope_grants_api_v1_admin_scopes_management_grants_list_post(
+        self,
+        *,
+        body: models.ScopeGrantQuery,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponse:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/list.
+        """
+        return self._core.execute(
+            OPERATION_19,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        ).data
+
+    def revoke_scope_access_api_v1_admin_scopes_management_grants_revoke_post(
+        self,
+        *,
+        body: models.ScopeGrantTarget,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponse:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/revoke.
+        """
+        return self._core.execute(
+            OPERATION_20,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        ).data
+
+    def rename_scope_api_v1_admin_scopes_management_rename_post(
+        self,
+        *,
+        body: models.ScopeRename,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> RenameScopeApiV1AdminScopesManagementRenamePostResponse:
+        """
+        Call POST /api/v1/admin/scopes/management/rename.
+        """
+        return self._core.execute(
+            OPERATION_21,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        ).data
+
     def list_scope_options_api_v1_admin_scopes_options_get(
         self,
         *,
@@ -132,7 +261,7 @@ class AdminScopesResource:
         Call GET /api/v1/admin/scopes/options.
         """
         return self._core.execute(
-            OPERATION_16,
+            OPERATION_22,
             (provider_id, level_id, parent_level_id, parent_value, q, query),
             options=options,
             response_media_type=response_media_type,
@@ -153,7 +282,7 @@ class AdminScopesResource:
         Call DELETE /api/v1/admin/scopes/overrides.
         """
         return self._core.execute(
-            OPERATION_17,
+            OPERATION_23,
             (provider_id, scope_type, scope_id, path, reason),
             options=options,
             response_media_type=response_media_type,
@@ -172,7 +301,7 @@ class AdminScopesResource:
         Call GET /api/v1/admin/scopes/overrides.
         """
         return self._core.execute(
-            OPERATION_18,
+            OPERATION_24,
             (provider_id, scope_type, scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -190,7 +319,7 @@ class AdminScopesResource:
         Call PUT /api/v1/admin/scopes/overrides.
         """
         return self._core.execute(
-            OPERATION_19,
+            OPERATION_25,
             (),
             body=body,
             media_type=media_type,
@@ -210,7 +339,7 @@ class AdminScopesResource:
         Call PATCH /api/v1/admin/scopes/overrides/budget.
         """
         return self._core.execute(
-            OPERATION_20,
+            OPERATION_26,
             (),
             body=body,
             media_type=media_type,
@@ -231,7 +360,7 @@ class AdminScopesResource:
         Call GET /api/v1/admin/scopes/path.
         """
         return self._core.execute(
-            OPERATION_21,
+            OPERATION_27,
             (provider_id, scope_type, scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -247,7 +376,7 @@ class AdminScopesResource:
         Call GET /api/v1/admin/scopes/providers.
         """
         return self._core.execute(
-            OPERATION_22,
+            OPERATION_28,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -269,7 +398,7 @@ class AdminScopesResource:
         Call DELETE /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.execute(
-            OPERATION_23,
+            OPERATION_29,
             (provider_id, scope_type, scope_id, resource_type, resource_id, path),
             options=options,
             response_media_type=response_media_type,
@@ -291,7 +420,7 @@ class AdminScopesResource:
         Call GET /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.execute(
-            OPERATION_24,
+            OPERATION_30,
             (provider_id, scope_type, scope_id, resource_type, resource_id, path),
             options=options,
             response_media_type=response_media_type,
@@ -309,7 +438,7 @@ class AdminScopesResource:
         Call PUT /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.execute(
-            OPERATION_25,
+            OPERATION_31,
             (),
             body=body,
             media_type=media_type,
@@ -330,7 +459,7 @@ class AdminScopesResource:
         Call DELETE /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.execute(
-            OPERATION_26,
+            OPERATION_32,
             (provider_id, external_scope_type, external_scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -349,7 +478,7 @@ class AdminScopesResource:
         Call GET /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.execute(
-            OPERATION_27,
+            OPERATION_33,
             (provider_id, external_scope_type, agentflow_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -367,7 +496,7 @@ class AdminScopesResource:
         Call PUT /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.execute(
-            OPERATION_28,
+            OPERATION_34,
             (),
             body=body,
             media_type=media_type,
@@ -387,7 +516,7 @@ class AdminScopesResource:
         Call POST /api/v1/admin/scopes/tenant-mappings/provision.
         """
         return self._core.execute(
-            OPERATION_29,
+            OPERATION_35,
             (),
             body=body,
             media_type=media_type,
@@ -407,7 +536,7 @@ class AdminScopesResource:
         Call POST /api/v1/admin/scopes/tenant-mappings/resolve.
         """
         return self._core.execute(
-            OPERATION_30,
+            OPERATION_36,
             (),
             body=body,
             media_type=media_type,
@@ -463,6 +592,123 @@ class AdminScopesWithResponse:
             response_media_type=response_media_type,
         )
 
+    def get_scope_management_api_v1_admin_scopes_management_get(
+        self,
+        *,
+        provider_id: str,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[GetScopeManagementApiV1AdminScopesManagementGetResponse]:
+        """
+        Call GET /api/v1/admin/scopes/management.
+        """
+        return self._core.execute(
+            OPERATION_16,
+            (provider_id,),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def create_scope_api_v1_admin_scopes_management_create_post(
+        self,
+        *,
+        body: models.ScopeCreate,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[CreateScopeApiV1AdminScopesManagementCreatePostResponse]:
+        """
+        Call POST /api/v1/admin/scopes/management/create.
+        """
+        return self._core.execute(
+            OPERATION_17,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def grant_scope_access_api_v1_admin_scopes_management_grants_grant_post(
+        self,
+        *,
+        body: models.ScopeGrantTarget,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[GrantScopeAccessApiV1AdminScopesManagementGrantsGrantPostResponse]:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/grant.
+        """
+        return self._core.execute(
+            OPERATION_18,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def list_scope_grants_api_v1_admin_scopes_management_grants_list_post(
+        self,
+        *,
+        body: models.ScopeGrantQuery,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[ListScopeGrantsApiV1AdminScopesManagementGrantsListPostResponse]:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/list.
+        """
+        return self._core.execute(
+            OPERATION_19,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def revoke_scope_access_api_v1_admin_scopes_management_grants_revoke_post(
+        self,
+        *,
+        body: models.ScopeGrantTarget,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[RevokeScopeAccessApiV1AdminScopesManagementGrantsRevokePostResponse]:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/revoke.
+        """
+        return self._core.execute(
+            OPERATION_20,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def rename_scope_api_v1_admin_scopes_management_rename_post(
+        self,
+        *,
+        body: models.ScopeRename,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[RenameScopeApiV1AdminScopesManagementRenamePostResponse]:
+        """
+        Call POST /api/v1/admin/scopes/management/rename.
+        """
+        return self._core.execute(
+            OPERATION_21,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     def list_scope_options_api_v1_admin_scopes_options_get(
         self,
         *,
@@ -479,7 +725,7 @@ class AdminScopesWithResponse:
         Call GET /api/v1/admin/scopes/options.
         """
         return self._core.execute(
-            OPERATION_16,
+            OPERATION_22,
             (provider_id, level_id, parent_level_id, parent_value, q, query),
             options=options,
             response_media_type=response_media_type,
@@ -500,7 +746,7 @@ class AdminScopesWithResponse:
         Call DELETE /api/v1/admin/scopes/overrides.
         """
         return self._core.execute(
-            OPERATION_17,
+            OPERATION_23,
             (provider_id, scope_type, scope_id, path, reason),
             options=options,
             response_media_type=response_media_type,
@@ -519,7 +765,7 @@ class AdminScopesWithResponse:
         Call GET /api/v1/admin/scopes/overrides.
         """
         return self._core.execute(
-            OPERATION_18,
+            OPERATION_24,
             (provider_id, scope_type, scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -537,7 +783,7 @@ class AdminScopesWithResponse:
         Call PUT /api/v1/admin/scopes/overrides.
         """
         return self._core.execute(
-            OPERATION_19,
+            OPERATION_25,
             (),
             body=body,
             media_type=media_type,
@@ -559,7 +805,7 @@ class AdminScopesWithResponse:
         Call PATCH /api/v1/admin/scopes/overrides/budget.
         """
         return self._core.execute(
-            OPERATION_20,
+            OPERATION_26,
             (),
             body=body,
             media_type=media_type,
@@ -580,7 +826,7 @@ class AdminScopesWithResponse:
         Call GET /api/v1/admin/scopes/path.
         """
         return self._core.execute(
-            OPERATION_21,
+            OPERATION_27,
             (provider_id, scope_type, scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -596,7 +842,7 @@ class AdminScopesWithResponse:
         Call GET /api/v1/admin/scopes/providers.
         """
         return self._core.execute(
-            OPERATION_22,
+            OPERATION_28,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -620,7 +866,7 @@ class AdminScopesWithResponse:
         Call DELETE /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.execute(
-            OPERATION_23,
+            OPERATION_29,
             (provider_id, scope_type, scope_id, resource_type, resource_id, path),
             options=options,
             response_media_type=response_media_type,
@@ -644,7 +890,7 @@ class AdminScopesWithResponse:
         Call GET /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.execute(
-            OPERATION_24,
+            OPERATION_30,
             (provider_id, scope_type, scope_id, resource_type, resource_id, path),
             options=options,
             response_media_type=response_media_type,
@@ -662,7 +908,7 @@ class AdminScopesWithResponse:
         Call PUT /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.execute(
-            OPERATION_25,
+            OPERATION_31,
             (),
             body=body,
             media_type=media_type,
@@ -683,7 +929,7 @@ class AdminScopesWithResponse:
         Call DELETE /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.execute(
-            OPERATION_26,
+            OPERATION_32,
             (provider_id, external_scope_type, external_scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -702,7 +948,7 @@ class AdminScopesWithResponse:
         Call GET /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.execute(
-            OPERATION_27,
+            OPERATION_33,
             (provider_id, external_scope_type, agentflow_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -720,7 +966,7 @@ class AdminScopesWithResponse:
         Call PUT /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.execute(
-            OPERATION_28,
+            OPERATION_34,
             (),
             body=body,
             media_type=media_type,
@@ -742,7 +988,7 @@ class AdminScopesWithResponse:
         Call POST /api/v1/admin/scopes/tenant-mappings/provision.
         """
         return self._core.execute(
-            OPERATION_29,
+            OPERATION_35,
             (),
             body=body,
             media_type=media_type,
@@ -764,7 +1010,7 @@ class AdminScopesWithResponse:
         Call POST /api/v1/admin/scopes/tenant-mappings/resolve.
         """
         return self._core.execute(
-            OPERATION_30,
+            OPERATION_36,
             (),
             body=body,
             media_type=media_type,
@@ -820,6 +1066,123 @@ class AdminScopesWithRawResponse:
             response_media_type=response_media_type,
         )
 
+    def get_scope_management_api_v1_admin_scopes_management_get(
+        self,
+        *,
+        provider_id: str,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> RawResponse:
+        """
+        Call GET /api/v1/admin/scopes/management.
+        """
+        return self._core.execute_raw(
+            OPERATION_16,
+            (provider_id,),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def create_scope_api_v1_admin_scopes_management_create_post(
+        self,
+        *,
+        body: models.ScopeCreate,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> RawResponse:
+        """
+        Call POST /api/v1/admin/scopes/management/create.
+        """
+        return self._core.execute_raw(
+            OPERATION_17,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def grant_scope_access_api_v1_admin_scopes_management_grants_grant_post(
+        self,
+        *,
+        body: models.ScopeGrantTarget,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> RawResponse:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/grant.
+        """
+        return self._core.execute_raw(
+            OPERATION_18,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def list_scope_grants_api_v1_admin_scopes_management_grants_list_post(
+        self,
+        *,
+        body: models.ScopeGrantQuery,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> RawResponse:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/list.
+        """
+        return self._core.execute_raw(
+            OPERATION_19,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def revoke_scope_access_api_v1_admin_scopes_management_grants_revoke_post(
+        self,
+        *,
+        body: models.ScopeGrantTarget,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> RawResponse:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/revoke.
+        """
+        return self._core.execute_raw(
+            OPERATION_20,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def rename_scope_api_v1_admin_scopes_management_rename_post(
+        self,
+        *,
+        body: models.ScopeRename,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> RawResponse:
+        """
+        Call POST /api/v1/admin/scopes/management/rename.
+        """
+        return self._core.execute_raw(
+            OPERATION_21,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     def list_scope_options_api_v1_admin_scopes_options_get(
         self,
         *,
@@ -836,7 +1199,7 @@ class AdminScopesWithRawResponse:
         Call GET /api/v1/admin/scopes/options.
         """
         return self._core.execute_raw(
-            OPERATION_16,
+            OPERATION_22,
             (provider_id, level_id, parent_level_id, parent_value, q, query),
             options=options,
             response_media_type=response_media_type,
@@ -857,7 +1220,7 @@ class AdminScopesWithRawResponse:
         Call DELETE /api/v1/admin/scopes/overrides.
         """
         return self._core.execute_raw(
-            OPERATION_17,
+            OPERATION_23,
             (provider_id, scope_type, scope_id, path, reason),
             options=options,
             response_media_type=response_media_type,
@@ -876,7 +1239,7 @@ class AdminScopesWithRawResponse:
         Call GET /api/v1/admin/scopes/overrides.
         """
         return self._core.execute_raw(
-            OPERATION_18,
+            OPERATION_24,
             (provider_id, scope_type, scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -894,7 +1257,7 @@ class AdminScopesWithRawResponse:
         Call PUT /api/v1/admin/scopes/overrides.
         """
         return self._core.execute_raw(
-            OPERATION_19,
+            OPERATION_25,
             (),
             body=body,
             media_type=media_type,
@@ -914,7 +1277,7 @@ class AdminScopesWithRawResponse:
         Call PATCH /api/v1/admin/scopes/overrides/budget.
         """
         return self._core.execute_raw(
-            OPERATION_20,
+            OPERATION_26,
             (),
             body=body,
             media_type=media_type,
@@ -935,7 +1298,7 @@ class AdminScopesWithRawResponse:
         Call GET /api/v1/admin/scopes/path.
         """
         return self._core.execute_raw(
-            OPERATION_21,
+            OPERATION_27,
             (provider_id, scope_type, scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -951,7 +1314,7 @@ class AdminScopesWithRawResponse:
         Call GET /api/v1/admin/scopes/providers.
         """
         return self._core.execute_raw(
-            OPERATION_22,
+            OPERATION_28,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -973,7 +1336,7 @@ class AdminScopesWithRawResponse:
         Call DELETE /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.execute_raw(
-            OPERATION_23,
+            OPERATION_29,
             (provider_id, scope_type, scope_id, resource_type, resource_id, path),
             options=options,
             response_media_type=response_media_type,
@@ -995,7 +1358,7 @@ class AdminScopesWithRawResponse:
         Call GET /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.execute_raw(
-            OPERATION_24,
+            OPERATION_30,
             (provider_id, scope_type, scope_id, resource_type, resource_id, path),
             options=options,
             response_media_type=response_media_type,
@@ -1013,7 +1376,7 @@ class AdminScopesWithRawResponse:
         Call PUT /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.execute_raw(
-            OPERATION_25,
+            OPERATION_31,
             (),
             body=body,
             media_type=media_type,
@@ -1034,7 +1397,7 @@ class AdminScopesWithRawResponse:
         Call DELETE /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.execute_raw(
-            OPERATION_26,
+            OPERATION_32,
             (provider_id, external_scope_type, external_scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -1053,7 +1416,7 @@ class AdminScopesWithRawResponse:
         Call GET /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.execute_raw(
-            OPERATION_27,
+            OPERATION_33,
             (provider_id, external_scope_type, agentflow_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -1071,7 +1434,7 @@ class AdminScopesWithRawResponse:
         Call PUT /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.execute_raw(
-            OPERATION_28,
+            OPERATION_34,
             (),
             body=body,
             media_type=media_type,
@@ -1091,7 +1454,7 @@ class AdminScopesWithRawResponse:
         Call POST /api/v1/admin/scopes/tenant-mappings/provision.
         """
         return self._core.execute_raw(
-            OPERATION_29,
+            OPERATION_35,
             (),
             body=body,
             media_type=media_type,
@@ -1111,7 +1474,7 @@ class AdminScopesWithRawResponse:
         Call POST /api/v1/admin/scopes/tenant-mappings/resolve.
         """
         return self._core.execute_raw(
-            OPERATION_30,
+            OPERATION_36,
             (),
             body=body,
             media_type=media_type,
@@ -1167,6 +1530,123 @@ class AdminScopesWithStreamingResponse:
             response_media_type=response_media_type,
         )
 
+    def get_scope_management_api_v1_admin_scopes_management_get(
+        self,
+        *,
+        provider_id: str,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractContextManager[RawResponse]:
+        """
+        Call GET /api/v1/admin/scopes/management.
+        """
+        return self._core.stream(
+            OPERATION_16,
+            (provider_id,),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def create_scope_api_v1_admin_scopes_management_create_post(
+        self,
+        *,
+        body: models.ScopeCreate,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractContextManager[RawResponse]:
+        """
+        Call POST /api/v1/admin/scopes/management/create.
+        """
+        return self._core.stream(
+            OPERATION_17,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def grant_scope_access_api_v1_admin_scopes_management_grants_grant_post(
+        self,
+        *,
+        body: models.ScopeGrantTarget,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractContextManager[RawResponse]:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/grant.
+        """
+        return self._core.stream(
+            OPERATION_18,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def list_scope_grants_api_v1_admin_scopes_management_grants_list_post(
+        self,
+        *,
+        body: models.ScopeGrantQuery,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractContextManager[RawResponse]:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/list.
+        """
+        return self._core.stream(
+            OPERATION_19,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def revoke_scope_access_api_v1_admin_scopes_management_grants_revoke_post(
+        self,
+        *,
+        body: models.ScopeGrantTarget,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractContextManager[RawResponse]:
+        """
+        Call POST /api/v1/admin/scopes/management/grants/revoke.
+        """
+        return self._core.stream(
+            OPERATION_20,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def rename_scope_api_v1_admin_scopes_management_rename_post(
+        self,
+        *,
+        body: models.ScopeRename,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractContextManager[RawResponse]:
+        """
+        Call POST /api/v1/admin/scopes/management/rename.
+        """
+        return self._core.stream(
+            OPERATION_21,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     def list_scope_options_api_v1_admin_scopes_options_get(
         self,
         *,
@@ -1183,7 +1663,7 @@ class AdminScopesWithStreamingResponse:
         Call GET /api/v1/admin/scopes/options.
         """
         return self._core.stream(
-            OPERATION_16,
+            OPERATION_22,
             (provider_id, level_id, parent_level_id, parent_value, q, query),
             options=options,
             response_media_type=response_media_type,
@@ -1204,7 +1684,7 @@ class AdminScopesWithStreamingResponse:
         Call DELETE /api/v1/admin/scopes/overrides.
         """
         return self._core.stream(
-            OPERATION_17,
+            OPERATION_23,
             (provider_id, scope_type, scope_id, path, reason),
             options=options,
             response_media_type=response_media_type,
@@ -1223,7 +1703,7 @@ class AdminScopesWithStreamingResponse:
         Call GET /api/v1/admin/scopes/overrides.
         """
         return self._core.stream(
-            OPERATION_18,
+            OPERATION_24,
             (provider_id, scope_type, scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -1241,7 +1721,7 @@ class AdminScopesWithStreamingResponse:
         Call PUT /api/v1/admin/scopes/overrides.
         """
         return self._core.stream(
-            OPERATION_19,
+            OPERATION_25,
             (),
             body=body,
             media_type=media_type,
@@ -1261,7 +1741,7 @@ class AdminScopesWithStreamingResponse:
         Call PATCH /api/v1/admin/scopes/overrides/budget.
         """
         return self._core.stream(
-            OPERATION_20,
+            OPERATION_26,
             (),
             body=body,
             media_type=media_type,
@@ -1282,7 +1762,7 @@ class AdminScopesWithStreamingResponse:
         Call GET /api/v1/admin/scopes/path.
         """
         return self._core.stream(
-            OPERATION_21,
+            OPERATION_27,
             (provider_id, scope_type, scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -1298,7 +1778,7 @@ class AdminScopesWithStreamingResponse:
         Call GET /api/v1/admin/scopes/providers.
         """
         return self._core.stream(
-            OPERATION_22,
+            OPERATION_28,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1320,7 +1800,7 @@ class AdminScopesWithStreamingResponse:
         Call DELETE /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.stream(
-            OPERATION_23,
+            OPERATION_29,
             (provider_id, scope_type, scope_id, resource_type, resource_id, path),
             options=options,
             response_media_type=response_media_type,
@@ -1342,7 +1822,7 @@ class AdminScopesWithStreamingResponse:
         Call GET /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.stream(
-            OPERATION_24,
+            OPERATION_30,
             (provider_id, scope_type, scope_id, resource_type, resource_id, path),
             options=options,
             response_media_type=response_media_type,
@@ -1360,7 +1840,7 @@ class AdminScopesWithStreamingResponse:
         Call PUT /api/v1/admin/scopes/resource-bindings.
         """
         return self._core.stream(
-            OPERATION_25,
+            OPERATION_31,
             (),
             body=body,
             media_type=media_type,
@@ -1381,7 +1861,7 @@ class AdminScopesWithStreamingResponse:
         Call DELETE /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.stream(
-            OPERATION_26,
+            OPERATION_32,
             (provider_id, external_scope_type, external_scope_id),
             options=options,
             response_media_type=response_media_type,
@@ -1400,7 +1880,7 @@ class AdminScopesWithStreamingResponse:
         Call GET /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.stream(
-            OPERATION_27,
+            OPERATION_33,
             (provider_id, external_scope_type, agentflow_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -1418,7 +1898,7 @@ class AdminScopesWithStreamingResponse:
         Call PUT /api/v1/admin/scopes/tenant-mappings.
         """
         return self._core.stream(
-            OPERATION_28,
+            OPERATION_34,
             (),
             body=body,
             media_type=media_type,
@@ -1438,7 +1918,7 @@ class AdminScopesWithStreamingResponse:
         Call POST /api/v1/admin/scopes/tenant-mappings/provision.
         """
         return self._core.stream(
-            OPERATION_29,
+            OPERATION_35,
             (),
             body=body,
             media_type=media_type,
@@ -1458,7 +1938,7 @@ class AdminScopesWithStreamingResponse:
         Call POST /api/v1/admin/scopes/tenant-mappings/resolve.
         """
         return self._core.stream(
-            OPERATION_30,
+            OPERATION_36,
             (),
             body=body,
             media_type=media_type,

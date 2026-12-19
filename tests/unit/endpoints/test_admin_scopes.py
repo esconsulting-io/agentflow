@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -8,11 +9,22 @@ from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from app.api_errors import ApiError
 from app.asgi import app
-from app.endpoints import admin_scopes, budget
+from app.endpoints import admin_scopes, budget, scope_management
 from app.middleware.auth import get_current_principal
+from app.middleware.auth.runtime_session import _validate_runtime_snapshot_scope
 from config import settings as config_settings
-from framework.extensions import ScopeLevel, register_scope_directory_provider
+from framework.extensions import (
+    ManagedScope,
+    ScopeGrantChange,
+    ScopeGrantList,
+    ScopeLevel,
+    ScopeManagement,
+    ScopeManagementConflict,
+    ScopeManagementDenied,
+    register_scope_directory_provider,
+)
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -1497,3 +1509,358 @@ async def test_binding_ownership_barrier_returns_exact_error(scope_api_client, m
     assert response.json()["detail"] == {"code": error.code, "message": str(error)}
     assert response.json()["code"] == error.code
     assert response.headers["X-AgentFlow-Error-Code"] == error.code
+
+
+_MANAGE = "/api/v1/admin/scopes/management"
+_ROOT = {"provider": "teams", "scope_type": "team", "scope_id": "engineering"}
+_LEAF = {"provider": "teams", "scope_type": "user", "scope_id": "avery"}
+_TARGET = {"path": [_ROOT, _LEAF], "subject": "id|member"}
+
+
+@pytest.fixture
+def management(scope_api_client, monkeypatch):
+    directory = scope_api_client.directory_provider
+    directory.scope_levels = (
+        ScopeLevel("team", "Group", can_create=True, can_grant=False),
+        ScopeLevel("user", "Unit", parent="team", can_create=True, can_grant=True),
+    )
+    audit = AsyncMock()
+    monkeypatch.setattr(scope_management, "record_audit_event", audit)
+    monkeypatch.setattr(scope_management, "get_current_tenant", lambda: "tenant_a")
+    return SimpleNamespace(directory=directory, client=scope_api_client.client, audit=audit)
+
+
+@pytest.mark.asyncio
+async def test_management_requires_explicit_callbacks_and_level_permission(management, app_dependency_overrides):
+    provider = management.directory
+    provider.grant_access = AsyncMock()
+    url = _MANAGE + "?provider_id=teams"
+    assert (await management.client.get(url)).json() == {"provider_id": "teams", "operations": [], "by_level": {}}
+    response = await management.client.post(_MANAGE + "/grants/grant", json=_TARGET)
+    assert (response.status_code, response.json()["code"]) == (403, "scope_operation_unsupported")
+    provider.scope_management = ScopeManagement(grant=provider.grant_access)
+    assert (await management.client.get(url)).json() == {
+        "provider_id": "teams",
+        "operations": ["grant"],
+        "by_level": {"team": [], "user": ["grant"]},
+    }
+    for path, status, code in [
+        ([_ROOT], 403, "scope_operation_unsupported"),
+        ([_LEAF], 400, "scope_path_invalid"),
+        ([dict(_ROOT, provider="foreign"), _LEAF], 400, "scope_path_invalid"),
+        ([dict(_ROOT, scope_id="wrong"), _LEAF], 400, "scope_path_invalid"),
+    ]:
+        response = await management.client.post(_MANAGE + "/grants/grant", json=dict(_TARGET, path=path))
+        assert (response.status_code, response.json()["code"]) == (status, code)
+    app_dependency_overrides[get_current_principal] = lambda: _admin_user().model_copy(update={"token_scopes": ()})
+    response = await management.client.post(_MANAGE + "/grants/grant", json=_TARGET)
+    assert (response.status_code, response.json()["code"]) == (403, "permission_denied")
+    provider.grant_access.assert_not_awaited()
+    management.audit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_management_create_compare_and_swap_and_audit(management):
+    class RootResolver(_FakeScopeResolver):
+        async def resolve_scope_path(self, *, principal, scope):
+            return ScopePath(segments=(ScopeOption(ref=ScopeRef(**_ROOT), display_name="Engineering"),))
+
+    _replace_provider("scope_resolver", "teams", RootResolver())
+    revision = 0
+
+    async def create(actor, request):
+        nonlocal revision
+        if revision:
+            raise ScopeManagementConflict
+        revision = 1
+        return ManagedScope(
+            tenant_name=actor.tenant_name, path=(ScopeRef(**_ROOT),), name=request.name, revision=revision
+        )
+
+    async def rename(actor, request):
+        nonlocal revision
+        if request.revision != revision:
+            raise ScopeManagementConflict
+        revision += 1
+        return ManagedScope(tenant_name=actor.tenant_name, path=request.path, name=request.name, revision=revision)
+
+    management.directory.scope_management = ScopeManagement(create=create, rename=rename)
+    payload = {"provider_id": "teams", "level": "team", "parent_path": [], "name": "Engineering"}
+    for route, body, version in [
+        ("create", payload, 1),
+        ("rename", {"path": [_ROOT], "name": "A", "revision": 1}, 2),
+    ]:
+        url = f"{_MANAGE}/{route}"
+        response = await management.client.post(url, json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["revision"] == version
+        intent, outcome = [call.kwargs for call in management.audit.await_args_list[-2:]]
+        assert (intent["action"], intent["after"]["target"]) == (f"scope.{route}.intent", body)
+        assert outcome["actor_user_id"] == _admin_user().user_id
+        assert outcome["action"] == f"scope.{route}.outcome"
+        assert outcome["after"] == {
+            "operation_id": intent["after"]["operation_id"],
+            "status": "completed",
+            "changed": True,
+            "result": response.json(),
+        }
+        response = await management.client.post(url, json=body)
+        assert (response.status_code, response.json()["code"]) == (409, "scope_management_conflict")
+        intent, outcome = [call.kwargs for call in management.audit.await_args_list[-2:]]
+        assert outcome["after"] == {
+            "operation_id": intent["after"]["operation_id"],
+            "status": "conflict",
+            "changed": False,
+            "error_type": "ScopeManagementConflict",
+        }
+    assert management.audit.await_count == 8
+
+
+@pytest.mark.asyncio
+async def test_direct_grants_are_idempotent_and_runtime_rechecks_the_same_subject(management):
+    direct = False
+
+    async def change(actor, request, *, enabled):
+        nonlocal direct
+        changed = enabled != direct
+        direct = enabled
+        return ScopeGrantChange(
+            tenant_name=actor.tenant_name, path=request.path, subject=request.subject, direct=direct, changed=changed
+        )
+
+    async def lookup(actor, request):
+        return ScopeGrantList(
+            tenant_name=actor.tenant_name,
+            path=request.path,
+            subject=request.subject,
+            direct=direct,
+            inherited_from=request.path[:-1] if direct else (),
+            truncated=False,
+        )
+
+    class Resolver(_FakeScopeResolver):
+        async def resolve_validated_scope_path(self, *, principal, path):
+            if principal.subject == _TARGET["subject"] and not direct:
+                raise ValueError("revoked")
+            return await super().resolve_validated_scope_path(principal=principal, path=path)
+
+    _replace_provider("scope_resolver", "teams", Resolver())
+    management.directory.scope_management = ScopeManagement(
+        grant=partial(change, enabled=True), revoke=partial(change, enabled=False), list_grants=lookup
+    )
+    snapshot = {
+        "runtime_provider": "teams",
+        "runtime_principal": {
+            "provider": "login",
+            "issuer": "issuer",
+            "subject": _TARGET["subject"],
+            "tenantName": "tenant_a",
+            "principalType": "user",
+            "scopes": [],
+        },
+        "scope_path": [
+            {"provider": "teams", "scopeType": r["scope_type"], "scopeId": r["scope_id"]} for r in (_ROOT, _LEAF)
+        ],
+    }
+    for op in ("grant", "revoke"):
+        for changed in (True, False):
+            response = await management.client.post(f"{_MANAGE}/grants/{op}", json=_TARGET)
+            assert response.status_code == 200, response.text
+            assert response.json() == dict(_TARGET, tenant_name="tenant_a", changed=changed, direct=op == "grant")
+        response = await management.client.post(_MANAGE + "/grants/list", json=dict(_TARGET, limit=1))
+        assert response.json() == dict(
+            _TARGET,
+            tenant_name="tenant_a",
+            direct=op == "grant",
+            inherited_from=[_ROOT] if op == "grant" else [],
+            truncated=False,
+        )
+        if op == "grant":
+            await _validate_runtime_snapshot_scope(**snapshot)
+        else:
+            with pytest.raises(ApiError) as stale:
+                await _validate_runtime_snapshot_scope(**snapshot)
+            assert (stale.value.status_code, stale.value.code) == (401, "runtime_scope_invalid")
+    assert management.audit.await_count == 8
+    for index, op in enumerate(("grant", "grant", "revoke", "revoke")):
+        intent, outcome = [call.kwargs for call in management.audit.await_args_list[2 * index : 2 * index + 2]]
+        assert intent["action"] == f"scope.{op}.intent"
+        assert intent["after"]["target"] == _TARGET
+        assert outcome["action"] == f"scope.{op}.outcome"
+        assert outcome["after"]["status"] == "completed"
+        assert outcome["after"]["changed"] is (index % 2 == 0)
+        assert outcome["after"]["operation_id"] == intent["after"]["operation_id"]
+
+
+@pytest.mark.asyncio
+async def test_mismatched_and_lost_write_answers_never_look_like_refusals(management):
+    grant = AsyncMock()
+    management.directory.scope_management = ScopeManagement(grant=grant)
+    result = ScopeGrantChange.model_validate(dict(_TARGET, tenant_name="tenant_a", direct=True, changed=True))
+    grant.side_effect = [
+        result.model_copy(update={"subject": "other"}),
+        result.model_copy(update={"tenant_name": "other"}),
+        result.model_copy(update={"path": (ScopeRef(**_LEAF),)}),
+        RuntimeError("secret"),
+        ScopeManagementDenied("secret"),
+    ]
+    for error_type in ("ValueError", "ValueError", "ValueError", "RuntimeError"):
+        response = await management.client.post(_MANAGE + "/grants/grant", json=_TARGET)
+        intent, outcome = [call.kwargs for call in management.audit.await_args_list[-2:]]
+        operation_id = intent["after"]["operation_id"]
+        assert (response.status_code, response.json()["code"], response.json()["details"]) == (
+            502,
+            "scope_write_unconfirmed",
+            {"stage": "provider", "operation_id": operation_id},
+        )
+        assert outcome["after"] == {"operation_id": operation_id, "status": "unconfirmed", "error_type": error_type}
+        assert "secret" not in response.text
+    response = await management.client.post(_MANAGE + "/grants/grant", json=_TARGET)
+    assert (response.status_code, response.json()["code"]) == (403, "scope_management_denied")
+    intent, outcome = [call.kwargs for call in management.audit.await_args_list[-2:]]
+    assert outcome["after"] == {
+        "operation_id": intent["after"]["operation_id"],
+        "status": "refused",
+        "changed": False,
+        "error_type": "ScopeManagementDenied",
+    }
+    assert grant.await_count == 5
+    assert management.audit.await_count == 10
+
+
+@pytest.mark.asyncio
+async def test_management_rejects_mismapped_roots_before_dispatch(management):
+    grant = AsyncMock()
+    management.directory.scope_management = ScopeManagement(grant=grant)
+    mapper = AsyncMock()
+    _replace_provider("tenant_mapping", "teams", mapper)
+    for tenant, scope in [("other", _ROOT), ("tenant_a", _LEAF)]:
+        mapper.resolve_tenant_mapping.return_value = PluginTenantMapping(
+            provider="teams", scope=ScopeRef(**scope), tenant_name=tenant
+        )
+        response = await management.client.post(_MANAGE + "/grants/grant", json=_TARGET)
+        assert (response.status_code, response.json()["code"]) == (403, "scope_tenant_mismatch")
+    grant.assert_not_awaited()
+    management.audit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_management_bounds_and_validates_inherited_sources(management):
+    lookup = AsyncMock()
+    management.directory.scope_management = ScopeManagement(list_grants=lookup)
+    url = _MANAGE + "/grants/list"
+    for limit in (0, 101, "1"):
+        assert (await management.client.post(url, json=dict(_TARGET, limit=limit))).status_code == 422
+    lookup.assert_not_awaited()
+    lookup.return_value = ScopeGrantList.model_validate(
+        dict(_TARGET, tenant_name="tenant_a", direct=False, inherited_from=[_LEAF], truncated=False)
+    )
+    response = await management.client.post(url, json=_TARGET)
+    assert (response.status_code, response.json()["code"]) == (502, "scope_provider_unavailable")
+    lookup.assert_awaited_once()
+    management.audit.assert_not_awaited()
+
+
+def _accepting_resolver(*, disabled=False):
+    async def resolve(*, principal, path):
+        return ScopePath(
+            segments=tuple(
+                ScopeOption(
+                    ref=ref,
+                    display_name=ref.scope_id,
+                    parent_ref=path[index - 1] if index else None,
+                    disabled=disabled and index == 0,
+                )
+                for index, ref in enumerate(path)
+            )
+        )
+
+    resolver = SimpleNamespace(resolve_validated_scope_path=AsyncMock(side_effect=resolve))
+    _replace_provider("scope_resolver", "teams", resolver)
+    return resolver.resolve_validated_scope_path
+
+
+@pytest.mark.asyncio
+async def test_management_runtime_requires_complete_session_prefix(management, app_dependency_overrides):
+    resolve = _accepting_resolver()
+
+    async def lookup(actor, request):
+        return ScopeGrantList(
+            tenant_name=actor.tenant_name,
+            path=request.path,
+            subject=request.subject,
+            direct=False,
+            inherited_from=(),
+            truncated=False,
+        )
+
+    read = AsyncMock(side_effect=lookup)
+    write = AsyncMock()
+    management.directory.scope_management = ScopeManagement(
+        create=write, rename=write, grant=write, revoke=write, list_grants=read
+    )
+    root = {"provider": "teams", "scopeType": "team", "scopeId": "engineering"}
+    leaf = {"provider": "teams", "scopeType": "user", "scopeId": "avery"}
+
+    def session(*segments):
+        principal = _admin_user().model_copy(update={"token_use": "runtime_session", "runtime_scope_path": segments})
+        app_dependency_overrides[get_current_principal] = lambda: principal
+
+    for segments in ((root, leaf), (root,)):
+        session(*segments)
+        response = await management.client.post(_MANAGE + "/grants/list", json=_TARGET)
+        assert response.status_code == 200, response.text
+        assert response.json()["path"] == _TARGET["path"]
+    session(root, leaf)
+    sibling = [_ROOT, dict(_LEAF, scope_id="other")]
+    for route, body in [
+        ("grants/list", dict(_TARGET, path=sibling)),
+        ("grants/grant", dict(_TARGET, path=sibling)),
+        ("grants/revoke", dict(_TARGET, path=[dict(_ROOT, scope_id="other"), _LEAF])),
+        ("rename", {"path": [_ROOT], "name": "Changed", "revision": 1}),
+        ("create", {"provider_id": "teams", "level": "team", "parent_path": [], "name": "New"}),
+        ("create", {"provider_id": "teams", "level": "user", "parent_path": [_ROOT], "name": "New"}),
+    ]:
+        response = await management.client.post(f"{_MANAGE}/{route}", json=body)
+        assert (response.status_code, response.json()["code"]) == (403, "scope_session_hierarchy_forbidden")
+    for segments in ((), (root, {}), (root, dict(leaf, scopeId=" avery"))):
+        session(*segments)
+        response = await management.client.post(_MANAGE + "/grants/list", json=_TARGET)
+        assert (response.status_code, response.json()["code"]) == (403, "scope_session_hierarchy_forbidden")
+    assert resolve.await_count == read.await_count == 2
+    write.assert_not_awaited()
+    management.audit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_disabled_ancestor_allows_only_inspection_and_removal(management):
+    _accepting_resolver(disabled=True)
+    blocked = AsyncMock()
+    management.directory.scope_management = ScopeManagement(
+        create=blocked,
+        rename=blocked,
+        grant=blocked,
+        list_grants=AsyncMock(
+            return_value=ScopeGrantList.model_validate(
+                dict(_TARGET, tenant_name="tenant_a", direct=True, inherited_from=[], truncated=False)
+            )
+        ),
+        revoke=AsyncMock(
+            return_value=ScopeGrantChange.model_validate(
+                dict(_TARGET, tenant_name="tenant_a", direct=False, changed=True)
+            )
+        ),
+    )
+    for route, body in [
+        ("create", {"provider_id": "teams", "level": "user", "parent_path": [_ROOT], "name": "New"}),
+        ("rename", {"path": _TARGET["path"], "revision": 1, "name": "New"}),
+        ("grants/grant", _TARGET),
+    ]:
+        response = await management.client.post(f"{_MANAGE}/{route}", json=body)
+        assert (response.status_code, response.json()["code"]) == (400, "scope_path_invalid")
+    blocked.assert_not_awaited()
+    management.audit.assert_not_awaited()
+    for route, direct in [("list", True), ("revoke", False)]:
+        response = await management.client.post(f"{_MANAGE}/grants/{route}", json=_TARGET)
+        assert response.status_code == 200, response.text
+        assert response.json()["direct"] is direct

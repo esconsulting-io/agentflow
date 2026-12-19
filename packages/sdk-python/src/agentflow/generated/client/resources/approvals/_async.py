@@ -12,14 +12,14 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_164,
-    OPERATION_165,
-    OPERATION_166,
-    OPERATION_167,
-    OPERATION_168,
-    OPERATION_169,
     OPERATION_170,
     OPERATION_171,
+    OPERATION_172,
+    OPERATION_173,
+    OPERATION_174,
+    OPERATION_175,
+    OPERATION_176,
+    OPERATION_177,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -72,7 +72,7 @@ class AsyncApprovalsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_164,
+                OPERATION_170,
                 (),
                 body=body,
                 media_type=media_type,
@@ -92,7 +92,7 @@ class AsyncApprovalsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_165,
+                OPERATION_171,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -115,7 +115,7 @@ class AsyncApprovalsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_166,
+                OPERATION_172,
                 (page, page_size, tool_name, include_expired, cursor),
                 options=options,
                 response_media_type=response_media_type,
@@ -135,7 +135,7 @@ class AsyncApprovalsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_167,
+                OPERATION_173,
                 (),
                 body=body,
                 media_type=media_type,
@@ -156,7 +156,7 @@ class AsyncApprovalsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_168,
+                OPERATION_174,
                 (tool_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -176,7 +176,7 @@ class AsyncApprovalsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_169,
+                OPERATION_175,
                 (approval_id, reason),
                 options=options,
                 response_media_type=response_media_type,
@@ -195,7 +195,7 @@ class AsyncApprovalsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_170,
+                OPERATION_176,
                 (approval_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -216,7 +216,7 @@ class AsyncApprovalsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_171,
+                OPERATION_177,
                 (approval_id,),
                 body=body,
                 media_type=media_type,
@@ -246,7 +246,7 @@ class AsyncApprovalsWithResponse:
         Call POST /api/v1/approvals/bulk-respond.
         """
         return await self._core.execute(
-            OPERATION_164,
+            OPERATION_170,
             (),
             body=body,
             media_type=media_type,
@@ -264,7 +264,7 @@ class AsyncApprovalsWithResponse:
         Call GET /api/v1/approvals/dashboard/summary.
         """
         return await self._core.execute(
-            OPERATION_165,
+            OPERATION_171,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -285,7 +285,7 @@ class AsyncApprovalsWithResponse:
         Call GET /api/v1/approvals/pending.
         """
         return await self._core.execute(
-            OPERATION_166,
+            OPERATION_172,
             (page, page_size, tool_name, include_expired, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -303,7 +303,7 @@ class AsyncApprovalsWithResponse:
         Call POST /api/v1/approvals/tool-contracts.
         """
         return await self._core.execute(
-            OPERATION_167,
+            OPERATION_173,
             (),
             body=body,
             media_type=media_type,
@@ -322,7 +322,7 @@ class AsyncApprovalsWithResponse:
         Call GET /api/v1/approvals/tools/{tool_id}/stats.
         """
         return await self._core.execute(
-            OPERATION_168,
+            OPERATION_174,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -340,7 +340,7 @@ class AsyncApprovalsWithResponse:
         Call DELETE /api/v1/approvals/{approval_id}.
         """
         return await self._core.execute(
-            OPERATION_169,
+            OPERATION_175,
             (approval_id, reason),
             options=options,
             response_media_type=response_media_type,
@@ -357,7 +357,7 @@ class AsyncApprovalsWithResponse:
         Call GET /api/v1/approvals/{approval_id}.
         """
         return await self._core.execute(
-            OPERATION_170,
+            OPERATION_176,
             (approval_id,),
             options=options,
             response_media_type=response_media_type,
@@ -376,7 +376,7 @@ class AsyncApprovalsWithResponse:
         Call POST /api/v1/approvals/{approval_id}/respond.
         """
         return await self._core.execute(
-            OPERATION_171,
+            OPERATION_177,
             (approval_id,),
             body=body,
             media_type=media_type,
@@ -405,7 +405,7 @@ class AsyncApprovalsWithRawResponse:
         Call POST /api/v1/approvals/bulk-respond.
         """
         return await self._core.execute_raw(
-            OPERATION_164,
+            OPERATION_170,
             (),
             body=body,
             media_type=media_type,
@@ -423,7 +423,7 @@ class AsyncApprovalsWithRawResponse:
         Call GET /api/v1/approvals/dashboard/summary.
         """
         return await self._core.execute_raw(
-            OPERATION_165,
+            OPERATION_171,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -444,7 +444,7 @@ class AsyncApprovalsWithRawResponse:
         Call GET /api/v1/approvals/pending.
         """
         return await self._core.execute_raw(
-            OPERATION_166,
+            OPERATION_172,
             (page, page_size, tool_name, include_expired, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -462,7 +462,7 @@ class AsyncApprovalsWithRawResponse:
         Call POST /api/v1/approvals/tool-contracts.
         """
         return await self._core.execute_raw(
-            OPERATION_167,
+            OPERATION_173,
             (),
             body=body,
             media_type=media_type,
@@ -481,7 +481,7 @@ class AsyncApprovalsWithRawResponse:
         Call GET /api/v1/approvals/tools/{tool_id}/stats.
         """
         return await self._core.execute_raw(
-            OPERATION_168,
+            OPERATION_174,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -499,7 +499,7 @@ class AsyncApprovalsWithRawResponse:
         Call DELETE /api/v1/approvals/{approval_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_169,
+            OPERATION_175,
             (approval_id, reason),
             options=options,
             response_media_type=response_media_type,
@@ -516,7 +516,7 @@ class AsyncApprovalsWithRawResponse:
         Call GET /api/v1/approvals/{approval_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_170,
+            OPERATION_176,
             (approval_id,),
             options=options,
             response_media_type=response_media_type,
@@ -535,7 +535,7 @@ class AsyncApprovalsWithRawResponse:
         Call POST /api/v1/approvals/{approval_id}/respond.
         """
         return await self._core.execute_raw(
-            OPERATION_171,
+            OPERATION_177,
             (approval_id,),
             body=body,
             media_type=media_type,
@@ -564,7 +564,7 @@ class AsyncApprovalsWithStreamingResponse:
         Call POST /api/v1/approvals/bulk-respond.
         """
         return self._core.stream(
-            OPERATION_164,
+            OPERATION_170,
             (),
             body=body,
             media_type=media_type,
@@ -582,7 +582,7 @@ class AsyncApprovalsWithStreamingResponse:
         Call GET /api/v1/approvals/dashboard/summary.
         """
         return self._core.stream(
-            OPERATION_165,
+            OPERATION_171,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -603,7 +603,7 @@ class AsyncApprovalsWithStreamingResponse:
         Call GET /api/v1/approvals/pending.
         """
         return self._core.stream(
-            OPERATION_166,
+            OPERATION_172,
             (page, page_size, tool_name, include_expired, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -621,7 +621,7 @@ class AsyncApprovalsWithStreamingResponse:
         Call POST /api/v1/approvals/tool-contracts.
         """
         return self._core.stream(
-            OPERATION_167,
+            OPERATION_173,
             (),
             body=body,
             media_type=media_type,
@@ -640,7 +640,7 @@ class AsyncApprovalsWithStreamingResponse:
         Call GET /api/v1/approvals/tools/{tool_id}/stats.
         """
         return self._core.stream(
-            OPERATION_168,
+            OPERATION_174,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -658,7 +658,7 @@ class AsyncApprovalsWithStreamingResponse:
         Call DELETE /api/v1/approvals/{approval_id}.
         """
         return self._core.stream(
-            OPERATION_169,
+            OPERATION_175,
             (approval_id, reason),
             options=options,
             response_media_type=response_media_type,
@@ -675,7 +675,7 @@ class AsyncApprovalsWithStreamingResponse:
         Call GET /api/v1/approvals/{approval_id}.
         """
         return self._core.stream(
-            OPERATION_170,
+            OPERATION_176,
             (approval_id,),
             options=options,
             response_media_type=response_media_type,
@@ -694,7 +694,7 @@ class AsyncApprovalsWithStreamingResponse:
         Call POST /api/v1/approvals/{approval_id}/respond.
         """
         return self._core.stream(
-            OPERATION_171,
+            OPERATION_177,
             (approval_id,),
             body=body,
             media_type=media_type,

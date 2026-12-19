@@ -747,13 +747,7 @@ OPERATION_119: Final = SecurityBinding(
 
 OPERATION_120: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -789,7 +783,13 @@ OPERATION_125: Final = SecurityBinding(
 
 OPERATION_126: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
@@ -849,13 +849,7 @@ OPERATION_135: Final = SecurityBinding(
 
 OPERATION_136: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -891,7 +885,13 @@ OPERATION_141: Final = SecurityBinding(
 
 OPERATION_142: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
@@ -909,13 +909,7 @@ OPERATION_144: Final = SecurityBinding(
 
 OPERATION_145: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -951,7 +945,13 @@ OPERATION_150: Final = SecurityBinding(
 
 OPERATION_151: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
@@ -975,13 +975,7 @@ OPERATION_154: Final = SecurityBinding(
 
 OPERATION_155: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -1005,13 +999,7 @@ OPERATION_158: Final = SecurityBinding(
 
 OPERATION_159: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -1023,7 +1011,13 @@ OPERATION_160: Final = SecurityBinding(
 
 OPERATION_161: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
@@ -1047,7 +1041,13 @@ OPERATION_164: Final = SecurityBinding(
 
 OPERATION_165: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
@@ -1059,13 +1059,7 @@ OPERATION_166: Final = SecurityBinding(
 
 OPERATION_167: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -1101,7 +1095,13 @@ OPERATION_172: Final = SecurityBinding(
 
 OPERATION_173: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
@@ -1281,13 +1281,7 @@ OPERATION_202: Final = SecurityBinding(
 
 OPERATION_203: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -1299,13 +1293,13 @@ OPERATION_204: Final = SecurityBinding(
 
 OPERATION_205: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_206: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -1323,7 +1317,13 @@ OPERATION_208: Final = SecurityBinding(
 
 OPERATION_209: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
+            ),
+        ),
+    ),
 )
 
 
@@ -1335,13 +1335,13 @@ OPERATION_210: Final = SecurityBinding(
 
 OPERATION_211: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
-OPERATION_212: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
+            ),
+        ),
+    ),
 )
 
 
@@ -1401,73 +1401,37 @@ OPERATION_221: Final = SecurityBinding(
 
 OPERATION_222: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_223: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_224: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_225: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_226: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_227: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -1497,35 +1461,77 @@ OPERATION_229: Final = SecurityBinding(
 
 OPERATION_230: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_231: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_232: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_233: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_234: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_235: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
+            ),
+        ),
+    ),
+)
+
+
+OPERATION_236: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
@@ -1561,12 +1567,6 @@ OPERATION_241: Final = SecurityBinding(
 )
 
 
-OPERATION_242: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
 OPERATION_243: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
@@ -1581,73 +1581,37 @@ OPERATION_244: Final = SecurityBinding(
 
 OPERATION_245: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_246: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_247: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_248: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_249: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_250: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -1725,7 +1689,13 @@ OPERATION_256: Final = SecurityBinding(
 
 OPERATION_257: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
+            ),
+        ),
+    ),
 )
 
 
@@ -1791,13 +1761,7 @@ OPERATION_262: Final = SecurityBinding(
 
 OPERATION_263: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -1947,7 +1911,13 @@ OPERATION_275: Final = SecurityBinding(
 
 OPERATION_276: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
+            ),
+        ),
+    ),
 )
 
 
@@ -2013,6 +1983,12 @@ OPERATION_281: Final = SecurityBinding(
 
 OPERATION_282: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_283: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
     alternatives=(
         (
             SecurityRequirement(
@@ -2020,12 +1996,6 @@ OPERATION_282: Final = SecurityBinding(
             ),
         ),
     ),
-)
-
-
-OPERATION_283: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -2091,6 +2061,12 @@ OPERATION_288: Final = SecurityBinding(
 
 OPERATION_289: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_290: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
     alternatives=(
         (
             SecurityRequirement(
@@ -2101,18 +2077,12 @@ OPERATION_289: Final = SecurityBinding(
 )
 
 
-OPERATION_290: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
 OPERATION_291: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=(
         (
             SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
             ),
         ),
     ),
@@ -2124,7 +2094,7 @@ OPERATION_292: Final = SecurityBinding(
     alternatives=(
         (
             SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
             ),
         ),
     ),
@@ -2136,7 +2106,7 @@ OPERATION_293: Final = SecurityBinding(
     alternatives=(
         (
             SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
             ),
         ),
     ),
@@ -2148,7 +2118,7 @@ OPERATION_294: Final = SecurityBinding(
     alternatives=(
         (
             SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
             ),
         ),
     ),
@@ -2160,7 +2130,7 @@ OPERATION_295: Final = SecurityBinding(
     alternatives=(
         (
             SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
             ),
         ),
     ),
@@ -2168,6 +2138,12 @@ OPERATION_295: Final = SecurityBinding(
 
 
 OPERATION_296: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_297: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=(
         (
@@ -2179,39 +2155,63 @@ OPERATION_296: Final = SecurityBinding(
 )
 
 
-OPERATION_297: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
 OPERATION_298: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_299: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_300: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_301: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_302: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
@@ -2727,13 +2727,7 @@ OPERATION_387: Final = SecurityBinding(
 
 OPERATION_388: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -2769,7 +2763,13 @@ OPERATION_393: Final = SecurityBinding(
 
 OPERATION_394: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
@@ -2823,66 +2823,42 @@ OPERATION_402: Final = SecurityBinding(
 
 OPERATION_403: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_404: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_405: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_406: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_407: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_408: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_409: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
     alternatives=(
         (
             SecurityRequirement(
@@ -2893,39 +2869,63 @@ OPERATION_408: Final = SecurityBinding(
 )
 
 
-OPERATION_409: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
 OPERATION_410: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_411: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_412: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_413: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_414: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
@@ -3037,6 +3037,18 @@ OPERATION_432: Final = SecurityBinding(
 )
 
 
+OPERATION_433: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_434: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
 OPERATION_435: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
@@ -3056,18 +3068,6 @@ OPERATION_437: Final = SecurityBinding(
 
 
 OPERATION_438: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
-OPERATION_439: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
-OPERATION_440: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
@@ -3237,61 +3237,31 @@ OPERATION_467: Final = SecurityBinding(
 
 OPERATION_468: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_469: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_470: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_471: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
 OPERATION_472: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=(
-        (
-            SecurityRequirement(
-                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
-            ),
-        ),
-    ),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
 
 
@@ -3303,25 +3273,61 @@ OPERATION_473: Final = SecurityBinding(
 
 OPERATION_474: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_475: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:agent:chat',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_476: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
+            ),
+        ),
+    ),
+)
+
+
+OPERATION_477: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:cancellations',)
+            ),
+        ),
+    ),
 )
 
 
 OPERATION_478: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+    alternatives=(
+        (
+            SecurityRequirement(
+                scheme=_SCHEME_0, required_scopes=('agentflow:conversations',)
+            ),
+        ),
+    ),
 )
 
 
@@ -3344,12 +3350,6 @@ OPERATION_481: Final = SecurityBinding(
 
 
 OPERATION_482: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
-OPERATION_483: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
@@ -3427,37 +3427,37 @@ OPERATION_495: Final = SecurityBinding(
 )
 
 
+OPERATION_496: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_497: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_498: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_499: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_500: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
 OPERATION_501: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
-OPERATION_502: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
-OPERATION_503: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
-OPERATION_504: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
-OPERATION_505: Final = SecurityBinding(
-    schemes=(_SCHEME_0,),
-    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
-)
-
-
-OPERATION_506: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
@@ -3704,6 +3704,42 @@ OPERATION_546: Final = SecurityBinding(
 
 
 OPERATION_547: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_548: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_549: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_550: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_551: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_552: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_553: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )

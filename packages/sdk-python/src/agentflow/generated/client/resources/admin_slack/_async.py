@@ -13,12 +13,6 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_31,
-    OPERATION_32,
-    OPERATION_33,
-    OPERATION_34,
-    OPERATION_35,
-    OPERATION_36,
     OPERATION_37,
     OPERATION_38,
     OPERATION_39,
@@ -39,6 +33,12 @@ from ..._operations import (
     OPERATION_54,
     OPERATION_55,
     OPERATION_56,
+    OPERATION_57,
+    OPERATION_58,
+    OPERATION_59,
+    OPERATION_60,
+    OPERATION_61,
+    OPERATION_62,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...bodies import AsyncMultipartBody
@@ -110,7 +110,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_31,
+                OPERATION_37,
                 (limit,),
                 options=options,
                 response_media_type=response_media_type,
@@ -130,7 +130,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_32,
+                OPERATION_38,
                 (),
                 body=body,
                 media_type=media_type,
@@ -153,7 +153,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_33,
+                OPERATION_39,
                 (bot_id,),
                 body=body,
                 media_type=media_type,
@@ -174,7 +174,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_34,
+                OPERATION_40,
                 (bot_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -195,7 +195,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_35,
+                OPERATION_41,
                 (bot_id,),
                 body=body,
                 media_type=media_type,
@@ -218,7 +218,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_36,
+                OPERATION_42,
                 (bot_id,),
                 body=body,
                 media_type=media_type,
@@ -241,7 +241,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_37,
+                OPERATION_43,
                 (bot_id,),
                 body=body,
                 media_type=media_type,
@@ -262,7 +262,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_38,
+                OPERATION_44,
                 (bot_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -282,7 +282,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_39,
+                OPERATION_45,
                 (include_disabled, bot_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -301,7 +301,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_40,
+                OPERATION_46,
                 (slack_team_id, bot_id),
                 options=options,
             )
@@ -321,7 +321,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_41,
+                OPERATION_47,
                 (slack_team_id, include_disabled, bot_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -343,7 +343,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_42,
+                OPERATION_48,
                 (slack_team_id, bot_id),
                 body=body,
                 media_type=media_type,
@@ -367,7 +367,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_43,
+                OPERATION_49,
                 (slack_team_id, bot_id),
                 body=body,
                 media_type=media_type,
@@ -389,7 +389,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_44,
+                OPERATION_50,
                 (slack_team_id, bot_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -410,7 +410,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_45,
+                OPERATION_51,
                 (bot_id,),
                 body=body,
                 media_type=media_type,
@@ -432,7 +432,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_46,
+                OPERATION_52,
                 (redirect_uri, bot_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -450,7 +450,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_47,
+                OPERATION_53,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -470,7 +470,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_48,
+                OPERATION_54,
                 (),
                 body=body,
                 media_type=media_type,
@@ -491,7 +491,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_49,
+                OPERATION_55,
                 (bot_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -512,7 +512,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_50,
+                OPERATION_56,
                 (bot_id,),
                 body=body,
                 media_type=media_type,
@@ -534,7 +534,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_51,
+                OPERATION_57,
                 (slack_team_id, bot_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -555,7 +555,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_52,
+                OPERATION_58,
                 (bot_id,),
                 body=body,
                 media_type=media_type,
@@ -577,7 +577,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_53,
+                OPERATION_59,
                 (),
                 body=body,
                 media_type=media_type,
@@ -598,7 +598,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_54,
+                OPERATION_60,
                 (link_id, bot_id),
                 options=options,
             )
@@ -617,7 +617,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_55,
+                OPERATION_61,
                 (slack_team_id, bot_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -639,7 +639,7 @@ class AsyncAdminSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_56,
+                OPERATION_62,
                 (slack_team_id, bot_id),
                 body=body,
                 media_type=media_type,
@@ -668,7 +668,7 @@ class AsyncAdminSlackWithResponse:
         Call GET /api/v1/admin/slack/bots.
         """
         return await self._core.execute(
-            OPERATION_31,
+            OPERATION_37,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -686,7 +686,7 @@ class AsyncAdminSlackWithResponse:
         Call POST /api/v1/admin/slack/bots.
         """
         return await self._core.execute(
-            OPERATION_32,
+            OPERATION_38,
             (),
             body=body,
             media_type=media_type,
@@ -707,7 +707,7 @@ class AsyncAdminSlackWithResponse:
         Call PUT /api/v1/admin/slack/bots/{bot_id}.
         """
         return await self._core.execute(
-            OPERATION_33,
+            OPERATION_39,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -726,7 +726,7 @@ class AsyncAdminSlackWithResponse:
         Call GET /api/v1/admin/slack/bots/{bot_id}/appearance.
         """
         return await self._core.execute(
-            OPERATION_34,
+            OPERATION_40,
             (bot_id,),
             options=options,
             response_media_type=response_media_type,
@@ -745,7 +745,7 @@ class AsyncAdminSlackWithResponse:
         Call PUT /api/v1/admin/slack/bots/{bot_id}/appearance.
         """
         return await self._core.execute(
-            OPERATION_35,
+            OPERATION_41,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -766,7 +766,7 @@ class AsyncAdminSlackWithResponse:
         Call PUT /api/v1/admin/slack/bots/{bot_id}/icon.
         """
         return await self._core.execute(
-            OPERATION_36,
+            OPERATION_42,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -787,7 +787,7 @@ class AsyncAdminSlackWithResponse:
         Call POST /api/v1/admin/slack/bots/{bot_id}/provision.
         """
         return await self._core.execute(
-            OPERATION_37,
+            OPERATION_43,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -806,7 +806,7 @@ class AsyncAdminSlackWithResponse:
         Call GET /api/v1/admin/slack/health.
         """
         return await self._core.execute(
-            OPERATION_38,
+            OPERATION_44,
             (bot_id,),
             options=options,
             response_media_type=response_media_type,
@@ -824,7 +824,7 @@ class AsyncAdminSlackWithResponse:
         Call GET /api/v1/admin/slack/installations.
         """
         return await self._core.execute(
-            OPERATION_39,
+            OPERATION_45,
             (include_disabled, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -843,7 +843,7 @@ class AsyncAdminSlackWithResponse:
         Call DELETE /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return await self._core.execute(
-            OPERATION_40,
+            OPERATION_46,
             (slack_team_id, bot_id),
             options=options,
         )
@@ -863,7 +863,7 @@ class AsyncAdminSlackWithResponse:
         Call GET /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return await self._core.execute(
-            OPERATION_41,
+            OPERATION_47,
             (slack_team_id, include_disabled, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -885,7 +885,7 @@ class AsyncAdminSlackWithResponse:
         Call PATCH /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return await self._core.execute(
-            OPERATION_42,
+            OPERATION_48,
             (slack_team_id, bot_id),
             body=body,
             media_type=media_type,
@@ -909,7 +909,7 @@ class AsyncAdminSlackWithResponse:
         Call PUT /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return await self._core.execute(
-            OPERATION_43,
+            OPERATION_49,
             (slack_team_id, bot_id),
             body=body,
             media_type=media_type,
@@ -931,7 +931,7 @@ class AsyncAdminSlackWithResponse:
         Call POST /api/v1/admin/slack/installations/{slack_team_id}/test.
         """
         return await self._core.execute(
-            OPERATION_44,
+            OPERATION_50,
             (slack_team_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -950,7 +950,7 @@ class AsyncAdminSlackWithResponse:
         Call POST /api/v1/admin/slack/oauth/exchange.
         """
         return await self._core.execute(
-            OPERATION_45,
+            OPERATION_51,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -970,7 +970,7 @@ class AsyncAdminSlackWithResponse:
         Call GET /api/v1/admin/slack/oauth/install-url.
         """
         return await self._core.execute(
-            OPERATION_46,
+            OPERATION_52,
             (redirect_uri, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -986,7 +986,7 @@ class AsyncAdminSlackWithResponse:
         Call GET /api/v1/admin/slack/provisioning.
         """
         return await self._core.execute(
-            OPERATION_47,
+            OPERATION_53,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1004,7 +1004,7 @@ class AsyncAdminSlackWithResponse:
         Call PUT /api/v1/admin/slack/provisioning.
         """
         return await self._core.execute(
-            OPERATION_48,
+            OPERATION_54,
             (),
             body=body,
             media_type=media_type,
@@ -1023,7 +1023,7 @@ class AsyncAdminSlackWithResponse:
         Call GET /api/v1/admin/slack/settings.
         """
         return await self._core.execute(
-            OPERATION_49,
+            OPERATION_55,
             (bot_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1042,7 +1042,7 @@ class AsyncAdminSlackWithResponse:
         Call PUT /api/v1/admin/slack/settings.
         """
         return await self._core.execute(
-            OPERATION_50,
+            OPERATION_56,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1062,7 +1062,7 @@ class AsyncAdminSlackWithResponse:
         Call GET /api/v1/admin/slack/user-links.
         """
         return await self._core.execute(
-            OPERATION_51,
+            OPERATION_57,
             (slack_team_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1081,7 +1081,7 @@ class AsyncAdminSlackWithResponse:
         Call POST /api/v1/admin/slack/user-links.
         """
         return await self._core.execute(
-            OPERATION_52,
+            OPERATION_58,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1101,7 +1101,7 @@ class AsyncAdminSlackWithResponse:
         Call POST /api/v1/admin/slack/user-links/me.
         """
         return await self._core.execute(
-            OPERATION_53,
+            OPERATION_59,
             (),
             body=body,
             media_type=media_type,
@@ -1120,7 +1120,7 @@ class AsyncAdminSlackWithResponse:
         Call DELETE /api/v1/admin/slack/user-links/{link_id}.
         """
         return await self._core.execute(
-            OPERATION_54,
+            OPERATION_60,
             (link_id, bot_id),
             options=options,
         )
@@ -1139,7 +1139,7 @@ class AsyncAdminSlackWithResponse:
         Call GET /api/v1/admin/slack/workspaces/{slack_team_id}/access.
         """
         return await self._core.execute(
-            OPERATION_55,
+            OPERATION_61,
             (slack_team_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1161,7 +1161,7 @@ class AsyncAdminSlackWithResponse:
         Call PUT /api/v1/admin/slack/workspaces/{slack_team_id}/access.
         """
         return await self._core.execute(
-            OPERATION_56,
+            OPERATION_62,
             (slack_team_id, bot_id),
             body=body,
             media_type=media_type,
@@ -1189,7 +1189,7 @@ class AsyncAdminSlackWithRawResponse:
         Call GET /api/v1/admin/slack/bots.
         """
         return await self._core.execute_raw(
-            OPERATION_31,
+            OPERATION_37,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -1207,7 +1207,7 @@ class AsyncAdminSlackWithRawResponse:
         Call POST /api/v1/admin/slack/bots.
         """
         return await self._core.execute_raw(
-            OPERATION_32,
+            OPERATION_38,
             (),
             body=body,
             media_type=media_type,
@@ -1228,7 +1228,7 @@ class AsyncAdminSlackWithRawResponse:
         Call PUT /api/v1/admin/slack/bots/{bot_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_33,
+            OPERATION_39,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1247,7 +1247,7 @@ class AsyncAdminSlackWithRawResponse:
         Call GET /api/v1/admin/slack/bots/{bot_id}/appearance.
         """
         return await self._core.execute_raw(
-            OPERATION_34,
+            OPERATION_40,
             (bot_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1266,7 +1266,7 @@ class AsyncAdminSlackWithRawResponse:
         Call PUT /api/v1/admin/slack/bots/{bot_id}/appearance.
         """
         return await self._core.execute_raw(
-            OPERATION_35,
+            OPERATION_41,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1287,7 +1287,7 @@ class AsyncAdminSlackWithRawResponse:
         Call PUT /api/v1/admin/slack/bots/{bot_id}/icon.
         """
         return await self._core.execute_raw(
-            OPERATION_36,
+            OPERATION_42,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1308,7 +1308,7 @@ class AsyncAdminSlackWithRawResponse:
         Call POST /api/v1/admin/slack/bots/{bot_id}/provision.
         """
         return await self._core.execute_raw(
-            OPERATION_37,
+            OPERATION_43,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1327,7 +1327,7 @@ class AsyncAdminSlackWithRawResponse:
         Call GET /api/v1/admin/slack/health.
         """
         return await self._core.execute_raw(
-            OPERATION_38,
+            OPERATION_44,
             (bot_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1345,7 +1345,7 @@ class AsyncAdminSlackWithRawResponse:
         Call GET /api/v1/admin/slack/installations.
         """
         return await self._core.execute_raw(
-            OPERATION_39,
+            OPERATION_45,
             (include_disabled, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1362,7 +1362,7 @@ class AsyncAdminSlackWithRawResponse:
         Call DELETE /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_40,
+            OPERATION_46,
             (slack_team_id, bot_id),
             options=options,
         )
@@ -1380,7 +1380,7 @@ class AsyncAdminSlackWithRawResponse:
         Call GET /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_41,
+            OPERATION_47,
             (slack_team_id, include_disabled, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1400,7 +1400,7 @@ class AsyncAdminSlackWithRawResponse:
         Call PATCH /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_42,
+            OPERATION_48,
             (slack_team_id, bot_id),
             body=body,
             media_type=media_type,
@@ -1422,7 +1422,7 @@ class AsyncAdminSlackWithRawResponse:
         Call PUT /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_43,
+            OPERATION_49,
             (slack_team_id, bot_id),
             body=body,
             media_type=media_type,
@@ -1442,7 +1442,7 @@ class AsyncAdminSlackWithRawResponse:
         Call POST /api/v1/admin/slack/installations/{slack_team_id}/test.
         """
         return await self._core.execute_raw(
-            OPERATION_44,
+            OPERATION_50,
             (slack_team_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1461,7 +1461,7 @@ class AsyncAdminSlackWithRawResponse:
         Call POST /api/v1/admin/slack/oauth/exchange.
         """
         return await self._core.execute_raw(
-            OPERATION_45,
+            OPERATION_51,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1481,7 +1481,7 @@ class AsyncAdminSlackWithRawResponse:
         Call GET /api/v1/admin/slack/oauth/install-url.
         """
         return await self._core.execute_raw(
-            OPERATION_46,
+            OPERATION_52,
             (redirect_uri, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1497,7 +1497,7 @@ class AsyncAdminSlackWithRawResponse:
         Call GET /api/v1/admin/slack/provisioning.
         """
         return await self._core.execute_raw(
-            OPERATION_47,
+            OPERATION_53,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1515,7 +1515,7 @@ class AsyncAdminSlackWithRawResponse:
         Call PUT /api/v1/admin/slack/provisioning.
         """
         return await self._core.execute_raw(
-            OPERATION_48,
+            OPERATION_54,
             (),
             body=body,
             media_type=media_type,
@@ -1534,7 +1534,7 @@ class AsyncAdminSlackWithRawResponse:
         Call GET /api/v1/admin/slack/settings.
         """
         return await self._core.execute_raw(
-            OPERATION_49,
+            OPERATION_55,
             (bot_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1553,7 +1553,7 @@ class AsyncAdminSlackWithRawResponse:
         Call PUT /api/v1/admin/slack/settings.
         """
         return await self._core.execute_raw(
-            OPERATION_50,
+            OPERATION_56,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1573,7 +1573,7 @@ class AsyncAdminSlackWithRawResponse:
         Call GET /api/v1/admin/slack/user-links.
         """
         return await self._core.execute_raw(
-            OPERATION_51,
+            OPERATION_57,
             (slack_team_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1592,7 +1592,7 @@ class AsyncAdminSlackWithRawResponse:
         Call POST /api/v1/admin/slack/user-links.
         """
         return await self._core.execute_raw(
-            OPERATION_52,
+            OPERATION_58,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1612,7 +1612,7 @@ class AsyncAdminSlackWithRawResponse:
         Call POST /api/v1/admin/slack/user-links/me.
         """
         return await self._core.execute_raw(
-            OPERATION_53,
+            OPERATION_59,
             (),
             body=body,
             media_type=media_type,
@@ -1631,7 +1631,7 @@ class AsyncAdminSlackWithRawResponse:
         Call DELETE /api/v1/admin/slack/user-links/{link_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_54,
+            OPERATION_60,
             (link_id, bot_id),
             options=options,
         )
@@ -1648,7 +1648,7 @@ class AsyncAdminSlackWithRawResponse:
         Call GET /api/v1/admin/slack/workspaces/{slack_team_id}/access.
         """
         return await self._core.execute_raw(
-            OPERATION_55,
+            OPERATION_61,
             (slack_team_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1668,7 +1668,7 @@ class AsyncAdminSlackWithRawResponse:
         Call PUT /api/v1/admin/slack/workspaces/{slack_team_id}/access.
         """
         return await self._core.execute_raw(
-            OPERATION_56,
+            OPERATION_62,
             (slack_team_id, bot_id),
             body=body,
             media_type=media_type,
@@ -1696,7 +1696,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call GET /api/v1/admin/slack/bots.
         """
         return self._core.stream(
-            OPERATION_31,
+            OPERATION_37,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -1714,7 +1714,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call POST /api/v1/admin/slack/bots.
         """
         return self._core.stream(
-            OPERATION_32,
+            OPERATION_38,
             (),
             body=body,
             media_type=media_type,
@@ -1735,7 +1735,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call PUT /api/v1/admin/slack/bots/{bot_id}.
         """
         return self._core.stream(
-            OPERATION_33,
+            OPERATION_39,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1754,7 +1754,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call GET /api/v1/admin/slack/bots/{bot_id}/appearance.
         """
         return self._core.stream(
-            OPERATION_34,
+            OPERATION_40,
             (bot_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1773,7 +1773,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call PUT /api/v1/admin/slack/bots/{bot_id}/appearance.
         """
         return self._core.stream(
-            OPERATION_35,
+            OPERATION_41,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1794,7 +1794,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call PUT /api/v1/admin/slack/bots/{bot_id}/icon.
         """
         return self._core.stream(
-            OPERATION_36,
+            OPERATION_42,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1815,7 +1815,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call POST /api/v1/admin/slack/bots/{bot_id}/provision.
         """
         return self._core.stream(
-            OPERATION_37,
+            OPERATION_43,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1834,7 +1834,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call GET /api/v1/admin/slack/health.
         """
         return self._core.stream(
-            OPERATION_38,
+            OPERATION_44,
             (bot_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1852,7 +1852,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call GET /api/v1/admin/slack/installations.
         """
         return self._core.stream(
-            OPERATION_39,
+            OPERATION_45,
             (include_disabled, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1869,7 +1869,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call DELETE /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return self._core.stream(
-            OPERATION_40,
+            OPERATION_46,
             (slack_team_id, bot_id),
             options=options,
         )
@@ -1887,7 +1887,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call GET /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return self._core.stream(
-            OPERATION_41,
+            OPERATION_47,
             (slack_team_id, include_disabled, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1907,7 +1907,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call PATCH /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return self._core.stream(
-            OPERATION_42,
+            OPERATION_48,
             (slack_team_id, bot_id),
             body=body,
             media_type=media_type,
@@ -1929,7 +1929,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call PUT /api/v1/admin/slack/installations/{slack_team_id}.
         """
         return self._core.stream(
-            OPERATION_43,
+            OPERATION_49,
             (slack_team_id, bot_id),
             body=body,
             media_type=media_type,
@@ -1949,7 +1949,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call POST /api/v1/admin/slack/installations/{slack_team_id}/test.
         """
         return self._core.stream(
-            OPERATION_44,
+            OPERATION_50,
             (slack_team_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -1968,7 +1968,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call POST /api/v1/admin/slack/oauth/exchange.
         """
         return self._core.stream(
-            OPERATION_45,
+            OPERATION_51,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -1988,7 +1988,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call GET /api/v1/admin/slack/oauth/install-url.
         """
         return self._core.stream(
-            OPERATION_46,
+            OPERATION_52,
             (redirect_uri, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -2004,7 +2004,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call GET /api/v1/admin/slack/provisioning.
         """
         return self._core.stream(
-            OPERATION_47,
+            OPERATION_53,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -2022,7 +2022,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call PUT /api/v1/admin/slack/provisioning.
         """
         return self._core.stream(
-            OPERATION_48,
+            OPERATION_54,
             (),
             body=body,
             media_type=media_type,
@@ -2041,7 +2041,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call GET /api/v1/admin/slack/settings.
         """
         return self._core.stream(
-            OPERATION_49,
+            OPERATION_55,
             (bot_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2060,7 +2060,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call PUT /api/v1/admin/slack/settings.
         """
         return self._core.stream(
-            OPERATION_50,
+            OPERATION_56,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -2080,7 +2080,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call GET /api/v1/admin/slack/user-links.
         """
         return self._core.stream(
-            OPERATION_51,
+            OPERATION_57,
             (slack_team_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -2099,7 +2099,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call POST /api/v1/admin/slack/user-links.
         """
         return self._core.stream(
-            OPERATION_52,
+            OPERATION_58,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -2119,7 +2119,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call POST /api/v1/admin/slack/user-links/me.
         """
         return self._core.stream(
-            OPERATION_53,
+            OPERATION_59,
             (),
             body=body,
             media_type=media_type,
@@ -2138,7 +2138,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call DELETE /api/v1/admin/slack/user-links/{link_id}.
         """
         return self._core.stream(
-            OPERATION_54,
+            OPERATION_60,
             (link_id, bot_id),
             options=options,
         )
@@ -2155,7 +2155,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call GET /api/v1/admin/slack/workspaces/{slack_team_id}/access.
         """
         return self._core.stream(
-            OPERATION_55,
+            OPERATION_61,
             (slack_team_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -2175,7 +2175,7 @@ class AsyncAdminSlackWithStreamingResponse:
         Call PUT /api/v1/admin/slack/workspaces/{slack_team_id}/access.
         """
         return self._core.stream(
-            OPERATION_56,
+            OPERATION_62,
             (slack_team_id, bot_id),
             body=body,
             media_type=media_type,

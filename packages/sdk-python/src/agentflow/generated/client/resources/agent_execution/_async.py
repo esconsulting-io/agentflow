@@ -12,14 +12,14 @@ from typing import Literal, overload
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_120,
-    OPERATION_122,
-    OPERATION_145,
-    OPERATION_155,
-    OPERATION_159,
-    OPERATION_291,
-    OPERATION_292,
-    OPERATION_293,
+    OPERATION_126,
+    OPERATION_128,
+    OPERATION_151,
+    OPERATION_161,
+    OPERATION_165,
+    OPERATION_297,
+    OPERATION_298,
+    OPERATION_299,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -105,7 +105,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_120,
+                OPERATION_126,
                 (agent_id,),
                 body=body,
                 media_type=media_type,
@@ -127,7 +127,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_122,
+                OPERATION_128,
                 (agent_id, conversation_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -146,7 +146,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_145,
+                OPERATION_151,
                 (agent_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -203,7 +203,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_155,
+                OPERATION_161,
                 (agent_id, sub_agent_id),
                 body=body,
                 media_type=media_type,
@@ -266,7 +266,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_159,
+                OPERATION_165,
                 (agent_id, tool_id, Idempotency_Key),
                 body=body,
                 media_type=media_type,
@@ -321,7 +321,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_291,
+                OPERATION_297,
                 (conversation_id,),
                 body=body,
                 media_type=media_type,
@@ -382,7 +382,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_292,
+                OPERATION_298,
                 (conversation_id, message_id),
                 body=body,
                 media_type=media_type,
@@ -441,7 +441,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_293,
+                OPERATION_299,
                 (conversation_id, message_id),
                 body=body,
                 media_type=media_type,
@@ -504,7 +504,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/agents/{agent_id}/chat.
         """
         return await self._core.execute(
-            OPERATION_120,
+            OPERATION_126,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -526,7 +526,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/agents/{agent_id}/conversations/{conversation_id}/compress.
         """
         return await self._core.execute(
-            OPERATION_122,
+            OPERATION_128,
             (agent_id, conversation_id),
             options=options,
             response_media_type=response_media_type,
@@ -543,7 +543,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/agents/{agent_id}/prewarm.
         """
         return await self._core.execute(
-            OPERATION_145,
+            OPERATION_151,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -598,7 +598,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run.
         """
         return await self._core.execute(
-            OPERATION_155,
+            OPERATION_161,
             (agent_id, sub_agent_id),
             body=body,
             media_type=media_type,
@@ -659,7 +659,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/agents/{agent_id}/tools/{tool_id}/run.
         """
         return await self._core.execute(
-            OPERATION_159,
+            OPERATION_165,
             (agent_id, tool_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -716,7 +716,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns.
         """
         return await self._core.execute(
-            OPERATION_291,
+            OPERATION_297,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -779,7 +779,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate.
         """
         return await self._core.execute(
-            OPERATION_292,
+            OPERATION_298,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -842,7 +842,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry.
         """
         return await self._core.execute(
-            OPERATION_293,
+            OPERATION_299,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -874,7 +874,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/chat.
         """
         return await self._core.execute_raw(
-            OPERATION_120,
+            OPERATION_126,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -894,7 +894,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/conversations/{conversation_id}/compress.
         """
         return await self._core.execute_raw(
-            OPERATION_122,
+            OPERATION_128,
             (agent_id, conversation_id),
             options=options,
             response_media_type=response_media_type,
@@ -911,7 +911,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/prewarm.
         """
         return await self._core.execute_raw(
-            OPERATION_145,
+            OPERATION_151,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -933,7 +933,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run.
         """
         return await self._core.execute_raw(
-            OPERATION_155,
+            OPERATION_161,
             (agent_id, sub_agent_id),
             body=body,
             media_type=media_type,
@@ -958,7 +958,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/tools/{tool_id}/run.
         """
         return await self._core.execute_raw(
-            OPERATION_159,
+            OPERATION_165,
             (agent_id, tool_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -981,7 +981,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns.
         """
         return await self._core.execute_raw(
-            OPERATION_291,
+            OPERATION_297,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1005,7 +1005,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate.
         """
         return await self._core.execute_raw(
-            OPERATION_292,
+            OPERATION_298,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -1029,7 +1029,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry.
         """
         return await self._core.execute_raw(
-            OPERATION_293,
+            OPERATION_299,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -1061,7 +1061,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/chat.
         """
         return self._core.stream(
-            OPERATION_120,
+            OPERATION_126,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -1081,7 +1081,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/conversations/{conversation_id}/compress.
         """
         return self._core.stream(
-            OPERATION_122,
+            OPERATION_128,
             (agent_id, conversation_id),
             options=options,
             response_media_type=response_media_type,
@@ -1098,7 +1098,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/prewarm.
         """
         return self._core.stream(
-            OPERATION_145,
+            OPERATION_151,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1120,7 +1120,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run.
         """
         return self._core.stream(
-            OPERATION_155,
+            OPERATION_161,
             (agent_id, sub_agent_id),
             body=body,
             media_type=media_type,
@@ -1145,7 +1145,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/tools/{tool_id}/run.
         """
         return self._core.stream(
-            OPERATION_159,
+            OPERATION_165,
             (agent_id, tool_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1168,7 +1168,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns.
         """
         return self._core.stream(
-            OPERATION_291,
+            OPERATION_297,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1192,7 +1192,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate.
         """
         return self._core.stream(
-            OPERATION_292,
+            OPERATION_298,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -1216,7 +1216,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry.
         """
         return self._core.stream(
-            OPERATION_293,
+            OPERATION_299,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,

@@ -13,21 +13,21 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_156,
-    OPERATION_157,
-    OPERATION_158,
-    OPERATION_516,
+    OPERATION_162,
+    OPERATION_163,
+    OPERATION_164,
     OPERATION_522,
-    OPERATION_523,
-    OPERATION_524,
-    OPERATION_525,
-    OPERATION_526,
-    OPERATION_527,
     OPERATION_528,
     OPERATION_529,
     OPERATION_530,
     OPERATION_531,
     OPERATION_532,
+    OPERATION_533,
+    OPERATION_534,
+    OPERATION_535,
+    OPERATION_536,
+    OPERATION_537,
+    OPERATION_538,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -87,7 +87,7 @@ class ToolsResource:
         Call GET /api/v1/agents/{agent_id}/tools.
         """
         return self._core.execute(
-            OPERATION_156,
+            OPERATION_162,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -104,7 +104,7 @@ class ToolsResource:
         Call DELETE /api/v1/agents/{agent_id}/tools/{tool_id}.
         """
         return self._core.execute(
-            OPERATION_157,
+            OPERATION_163,
             (agent_id, tool_id),
             options=options,
         ).data
@@ -123,7 +123,7 @@ class ToolsResource:
         Call PUT /api/v1/agents/{agent_id}/tools/{tool_id}.
         """
         return self._core.execute(
-            OPERATION_158,
+            OPERATION_164,
             (agent_id, tool_id),
             body=body,
             media_type=media_type,
@@ -142,7 +142,7 @@ class ToolsResource:
         Call GET /api/v1/tool-system-values.
         """
         return self._core.execute(
-            OPERATION_516,
+            OPERATION_522,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -161,7 +161,7 @@ class ToolsResource:
         Call GET /api/v1/tools.
         """
         return self._core.execute(
-            OPERATION_522,
+            OPERATION_528,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -179,7 +179,7 @@ class ToolsResource:
         Call POST /api/v1/tools.
         """
         return self._core.execute(
-            OPERATION_523,
+            OPERATION_529,
             (),
             body=body,
             media_type=media_type,
@@ -198,7 +198,7 @@ class ToolsResource:
         Call GET /api/v1/tools/drafts/{draft_id}/preview.
         """
         return self._core.execute(
-            OPERATION_524,
+            OPERATION_530,
             (draft_id,),
             options=options,
             response_media_type=response_media_type,
@@ -217,7 +217,7 @@ class ToolsResource:
         Call POST /api/v1/tools/drafts/{draft_id}/preview.
         """
         return self._core.execute(
-            OPERATION_525,
+            OPERATION_531,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -237,7 +237,7 @@ class ToolsResource:
         Call POST /api/v1/tools/from-draft.
         """
         return self._core.execute(
-            OPERATION_526,
+            OPERATION_532,
             (),
             body=body,
             media_type=media_type,
@@ -257,7 +257,7 @@ class ToolsResource:
         Call POST /api/v1/tools/validate.
         """
         return self._core.execute(
-            OPERATION_527,
+            OPERATION_533,
             (),
             body=body,
             media_type=media_type,
@@ -275,7 +275,7 @@ class ToolsResource:
         Call DELETE /api/v1/tools/{tool_id}.
         """
         return self._core.execute(
-            OPERATION_528,
+            OPERATION_534,
             (tool_id,),
             options=options,
         ).data
@@ -291,7 +291,7 @@ class ToolsResource:
         Call GET /api/v1/tools/{tool_id}.
         """
         return self._core.execute(
-            OPERATION_529,
+            OPERATION_535,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -310,7 +310,7 @@ class ToolsResource:
         Call PATCH /api/v1/tools/{tool_id}.
         """
         return self._core.execute(
-            OPERATION_530,
+            OPERATION_536,
             (tool_id,),
             body=body,
             media_type=media_type,
@@ -329,7 +329,7 @@ class ToolsResource:
         Call GET /api/v1/tools/{tool_id}/export.
         """
         return self._core.execute(
-            OPERATION_531,
+            OPERATION_537,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -346,7 +346,7 @@ class ToolsResource:
         Call GET /api/v1/tools/{tool_id}/stats.
         """
         return self._core.execute(
-            OPERATION_532,
+            OPERATION_538,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -374,7 +374,7 @@ class ToolsWithResponse:
         Call GET /api/v1/agents/{agent_id}/tools.
         """
         return self._core.execute(
-            OPERATION_156,
+            OPERATION_162,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -391,7 +391,7 @@ class ToolsWithResponse:
         Call DELETE /api/v1/agents/{agent_id}/tools/{tool_id}.
         """
         return self._core.execute(
-            OPERATION_157,
+            OPERATION_163,
             (agent_id, tool_id),
             options=options,
         )
@@ -410,7 +410,7 @@ class ToolsWithResponse:
         Call PUT /api/v1/agents/{agent_id}/tools/{tool_id}.
         """
         return self._core.execute(
-            OPERATION_158,
+            OPERATION_164,
             (agent_id, tool_id),
             body=body,
             media_type=media_type,
@@ -429,7 +429,7 @@ class ToolsWithResponse:
         Call GET /api/v1/tool-system-values.
         """
         return self._core.execute(
-            OPERATION_516,
+            OPERATION_522,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -448,7 +448,7 @@ class ToolsWithResponse:
         Call GET /api/v1/tools.
         """
         return self._core.execute(
-            OPERATION_522,
+            OPERATION_528,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -466,7 +466,7 @@ class ToolsWithResponse:
         Call POST /api/v1/tools.
         """
         return self._core.execute(
-            OPERATION_523,
+            OPERATION_529,
             (),
             body=body,
             media_type=media_type,
@@ -485,7 +485,7 @@ class ToolsWithResponse:
         Call GET /api/v1/tools/drafts/{draft_id}/preview.
         """
         return self._core.execute(
-            OPERATION_524,
+            OPERATION_530,
             (draft_id,),
             options=options,
             response_media_type=response_media_type,
@@ -504,7 +504,7 @@ class ToolsWithResponse:
         Call POST /api/v1/tools/drafts/{draft_id}/preview.
         """
         return self._core.execute(
-            OPERATION_525,
+            OPERATION_531,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -524,7 +524,7 @@ class ToolsWithResponse:
         Call POST /api/v1/tools/from-draft.
         """
         return self._core.execute(
-            OPERATION_526,
+            OPERATION_532,
             (),
             body=body,
             media_type=media_type,
@@ -544,7 +544,7 @@ class ToolsWithResponse:
         Call POST /api/v1/tools/validate.
         """
         return self._core.execute(
-            OPERATION_527,
+            OPERATION_533,
             (),
             body=body,
             media_type=media_type,
@@ -562,7 +562,7 @@ class ToolsWithResponse:
         Call DELETE /api/v1/tools/{tool_id}.
         """
         return self._core.execute(
-            OPERATION_528,
+            OPERATION_534,
             (tool_id,),
             options=options,
         )
@@ -578,7 +578,7 @@ class ToolsWithResponse:
         Call GET /api/v1/tools/{tool_id}.
         """
         return self._core.execute(
-            OPERATION_529,
+            OPERATION_535,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -597,7 +597,7 @@ class ToolsWithResponse:
         Call PATCH /api/v1/tools/{tool_id}.
         """
         return self._core.execute(
-            OPERATION_530,
+            OPERATION_536,
             (tool_id,),
             body=body,
             media_type=media_type,
@@ -616,7 +616,7 @@ class ToolsWithResponse:
         Call GET /api/v1/tools/{tool_id}/export.
         """
         return self._core.execute(
-            OPERATION_531,
+            OPERATION_537,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -633,7 +633,7 @@ class ToolsWithResponse:
         Call GET /api/v1/tools/{tool_id}/stats.
         """
         return self._core.execute(
-            OPERATION_532,
+            OPERATION_538,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -661,7 +661,7 @@ class ToolsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/tools.
         """
         return self._core.execute_raw(
-            OPERATION_156,
+            OPERATION_162,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -678,7 +678,7 @@ class ToolsWithRawResponse:
         Call DELETE /api/v1/agents/{agent_id}/tools/{tool_id}.
         """
         return self._core.execute_raw(
-            OPERATION_157,
+            OPERATION_163,
             (agent_id, tool_id),
             options=options,
         )
@@ -697,7 +697,7 @@ class ToolsWithRawResponse:
         Call PUT /api/v1/agents/{agent_id}/tools/{tool_id}.
         """
         return self._core.execute_raw(
-            OPERATION_158,
+            OPERATION_164,
             (agent_id, tool_id),
             body=body,
             media_type=media_type,
@@ -716,7 +716,7 @@ class ToolsWithRawResponse:
         Call GET /api/v1/tool-system-values.
         """
         return self._core.execute_raw(
-            OPERATION_516,
+            OPERATION_522,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -735,7 +735,7 @@ class ToolsWithRawResponse:
         Call GET /api/v1/tools.
         """
         return self._core.execute_raw(
-            OPERATION_522,
+            OPERATION_528,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -753,7 +753,7 @@ class ToolsWithRawResponse:
         Call POST /api/v1/tools.
         """
         return self._core.execute_raw(
-            OPERATION_523,
+            OPERATION_529,
             (),
             body=body,
             media_type=media_type,
@@ -772,7 +772,7 @@ class ToolsWithRawResponse:
         Call GET /api/v1/tools/drafts/{draft_id}/preview.
         """
         return self._core.execute_raw(
-            OPERATION_524,
+            OPERATION_530,
             (draft_id,),
             options=options,
             response_media_type=response_media_type,
@@ -791,7 +791,7 @@ class ToolsWithRawResponse:
         Call POST /api/v1/tools/drafts/{draft_id}/preview.
         """
         return self._core.execute_raw(
-            OPERATION_525,
+            OPERATION_531,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -811,7 +811,7 @@ class ToolsWithRawResponse:
         Call POST /api/v1/tools/from-draft.
         """
         return self._core.execute_raw(
-            OPERATION_526,
+            OPERATION_532,
             (),
             body=body,
             media_type=media_type,
@@ -831,7 +831,7 @@ class ToolsWithRawResponse:
         Call POST /api/v1/tools/validate.
         """
         return self._core.execute_raw(
-            OPERATION_527,
+            OPERATION_533,
             (),
             body=body,
             media_type=media_type,
@@ -849,7 +849,7 @@ class ToolsWithRawResponse:
         Call DELETE /api/v1/tools/{tool_id}.
         """
         return self._core.execute_raw(
-            OPERATION_528,
+            OPERATION_534,
             (tool_id,),
             options=options,
         )
@@ -865,7 +865,7 @@ class ToolsWithRawResponse:
         Call GET /api/v1/tools/{tool_id}.
         """
         return self._core.execute_raw(
-            OPERATION_529,
+            OPERATION_535,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -884,7 +884,7 @@ class ToolsWithRawResponse:
         Call PATCH /api/v1/tools/{tool_id}.
         """
         return self._core.execute_raw(
-            OPERATION_530,
+            OPERATION_536,
             (tool_id,),
             body=body,
             media_type=media_type,
@@ -903,7 +903,7 @@ class ToolsWithRawResponse:
         Call GET /api/v1/tools/{tool_id}/export.
         """
         return self._core.execute_raw(
-            OPERATION_531,
+            OPERATION_537,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -920,7 +920,7 @@ class ToolsWithRawResponse:
         Call GET /api/v1/tools/{tool_id}/stats.
         """
         return self._core.execute_raw(
-            OPERATION_532,
+            OPERATION_538,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -948,7 +948,7 @@ class ToolsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/tools.
         """
         return self._core.stream(
-            OPERATION_156,
+            OPERATION_162,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -965,7 +965,7 @@ class ToolsWithStreamingResponse:
         Call DELETE /api/v1/agents/{agent_id}/tools/{tool_id}.
         """
         return self._core.stream(
-            OPERATION_157,
+            OPERATION_163,
             (agent_id, tool_id),
             options=options,
         )
@@ -984,7 +984,7 @@ class ToolsWithStreamingResponse:
         Call PUT /api/v1/agents/{agent_id}/tools/{tool_id}.
         """
         return self._core.stream(
-            OPERATION_158,
+            OPERATION_164,
             (agent_id, tool_id),
             body=body,
             media_type=media_type,
@@ -1003,7 +1003,7 @@ class ToolsWithStreamingResponse:
         Call GET /api/v1/tool-system-values.
         """
         return self._core.stream(
-            OPERATION_516,
+            OPERATION_522,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -1022,7 +1022,7 @@ class ToolsWithStreamingResponse:
         Call GET /api/v1/tools.
         """
         return self._core.stream(
-            OPERATION_522,
+            OPERATION_528,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1040,7 +1040,7 @@ class ToolsWithStreamingResponse:
         Call POST /api/v1/tools.
         """
         return self._core.stream(
-            OPERATION_523,
+            OPERATION_529,
             (),
             body=body,
             media_type=media_type,
@@ -1059,7 +1059,7 @@ class ToolsWithStreamingResponse:
         Call GET /api/v1/tools/drafts/{draft_id}/preview.
         """
         return self._core.stream(
-            OPERATION_524,
+            OPERATION_530,
             (draft_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1078,7 +1078,7 @@ class ToolsWithStreamingResponse:
         Call POST /api/v1/tools/drafts/{draft_id}/preview.
         """
         return self._core.stream(
-            OPERATION_525,
+            OPERATION_531,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -1098,7 +1098,7 @@ class ToolsWithStreamingResponse:
         Call POST /api/v1/tools/from-draft.
         """
         return self._core.stream(
-            OPERATION_526,
+            OPERATION_532,
             (),
             body=body,
             media_type=media_type,
@@ -1118,7 +1118,7 @@ class ToolsWithStreamingResponse:
         Call POST /api/v1/tools/validate.
         """
         return self._core.stream(
-            OPERATION_527,
+            OPERATION_533,
             (),
             body=body,
             media_type=media_type,
@@ -1136,7 +1136,7 @@ class ToolsWithStreamingResponse:
         Call DELETE /api/v1/tools/{tool_id}.
         """
         return self._core.stream(
-            OPERATION_528,
+            OPERATION_534,
             (tool_id,),
             options=options,
         )
@@ -1152,7 +1152,7 @@ class ToolsWithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}.
         """
         return self._core.stream(
-            OPERATION_529,
+            OPERATION_535,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1171,7 +1171,7 @@ class ToolsWithStreamingResponse:
         Call PATCH /api/v1/tools/{tool_id}.
         """
         return self._core.stream(
-            OPERATION_530,
+            OPERATION_536,
             (tool_id,),
             body=body,
             media_type=media_type,
@@ -1190,7 +1190,7 @@ class ToolsWithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}/export.
         """
         return self._core.stream(
-            OPERATION_531,
+            OPERATION_537,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1207,7 +1207,7 @@ class ToolsWithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}/stats.
         """
         return self._core.stream(
-            OPERATION_532,
+            OPERATION_538,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,

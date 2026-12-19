@@ -13,12 +13,12 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_239,
-    OPERATION_240,
-    OPERATION_241,
-    OPERATION_242,
-    OPERATION_243,
-    OPERATION_244,
+    OPERATION_245,
+    OPERATION_246,
+    OPERATION_247,
+    OPERATION_248,
+    OPERATION_249,
+    OPERATION_250,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
@@ -66,7 +66,7 @@ class ConversationTopicsResource:
         Call GET /api/v1/conversation-topics.
         """
         return self._core.execute(
-            OPERATION_239,
+            OPERATION_245,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -84,7 +84,7 @@ class ConversationTopicsResource:
         Call GET /api/v1/conversation-topics/analytics.
         """
         return self._core.execute(
-            OPERATION_240,
+            OPERATION_246,
             (start, end),
             options=options,
             response_media_type=response_media_type,
@@ -102,7 +102,7 @@ class ConversationTopicsResource:
         Call POST /api/v1/conversation-topics/assignments.
         """
         return self._core.execute(
-            OPERATION_241,
+            OPERATION_247,
             (),
             body=body,
             media_type=media_type,
@@ -121,7 +121,7 @@ class ConversationTopicsResource:
         Call POST /api/v1/conversation-topics/catalog.
         """
         return self._core.execute(
-            OPERATION_242,
+            OPERATION_248,
             (),
             body=body,
             media_type=media_type,
@@ -140,7 +140,7 @@ class ConversationTopicsResource:
         Call PUT /api/v1/conversation-topics/catalog/{topic_id}.
         """
         return self._core.execute(
-            OPERATION_243,
+            OPERATION_249,
             (topic_id,),
             body=body,
             media_type=media_type,
@@ -158,7 +158,7 @@ class ConversationTopicsResource:
         Call PUT /api/v1/conversation-topics/settings.
         """
         return self._core.execute(
-            OPERATION_244,
+            OPERATION_250,
             (),
             body=body,
             media_type=media_type,
@@ -184,7 +184,7 @@ class ConversationTopicsWithResponse:
         Call GET /api/v1/conversation-topics.
         """
         return self._core.execute(
-            OPERATION_239,
+            OPERATION_245,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -202,7 +202,7 @@ class ConversationTopicsWithResponse:
         Call GET /api/v1/conversation-topics/analytics.
         """
         return self._core.execute(
-            OPERATION_240,
+            OPERATION_246,
             (start, end),
             options=options,
             response_media_type=response_media_type,
@@ -220,7 +220,7 @@ class ConversationTopicsWithResponse:
         Call POST /api/v1/conversation-topics/assignments.
         """
         return self._core.execute(
-            OPERATION_241,
+            OPERATION_247,
             (),
             body=body,
             media_type=media_type,
@@ -239,7 +239,7 @@ class ConversationTopicsWithResponse:
         Call POST /api/v1/conversation-topics/catalog.
         """
         return self._core.execute(
-            OPERATION_242,
+            OPERATION_248,
             (),
             body=body,
             media_type=media_type,
@@ -258,7 +258,7 @@ class ConversationTopicsWithResponse:
         Call PUT /api/v1/conversation-topics/catalog/{topic_id}.
         """
         return self._core.execute(
-            OPERATION_243,
+            OPERATION_249,
             (topic_id,),
             body=body,
             media_type=media_type,
@@ -276,7 +276,7 @@ class ConversationTopicsWithResponse:
         Call PUT /api/v1/conversation-topics/settings.
         """
         return self._core.execute(
-            OPERATION_244,
+            OPERATION_250,
             (),
             body=body,
             media_type=media_type,
@@ -302,7 +302,7 @@ class ConversationTopicsWithRawResponse:
         Call GET /api/v1/conversation-topics.
         """
         return self._core.execute_raw(
-            OPERATION_239,
+            OPERATION_245,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -320,7 +320,7 @@ class ConversationTopicsWithRawResponse:
         Call GET /api/v1/conversation-topics/analytics.
         """
         return self._core.execute_raw(
-            OPERATION_240,
+            OPERATION_246,
             (start, end),
             options=options,
             response_media_type=response_media_type,
@@ -338,7 +338,7 @@ class ConversationTopicsWithRawResponse:
         Call POST /api/v1/conversation-topics/assignments.
         """
         return self._core.execute_raw(
-            OPERATION_241,
+            OPERATION_247,
             (),
             body=body,
             media_type=media_type,
@@ -357,7 +357,7 @@ class ConversationTopicsWithRawResponse:
         Call POST /api/v1/conversation-topics/catalog.
         """
         return self._core.execute_raw(
-            OPERATION_242,
+            OPERATION_248,
             (),
             body=body,
             media_type=media_type,
@@ -376,7 +376,7 @@ class ConversationTopicsWithRawResponse:
         Call PUT /api/v1/conversation-topics/catalog/{topic_id}.
         """
         return self._core.execute_raw(
-            OPERATION_243,
+            OPERATION_249,
             (topic_id,),
             body=body,
             media_type=media_type,
@@ -394,7 +394,7 @@ class ConversationTopicsWithRawResponse:
         Call PUT /api/v1/conversation-topics/settings.
         """
         return self._core.execute_raw(
-            OPERATION_244,
+            OPERATION_250,
             (),
             body=body,
             media_type=media_type,
@@ -420,7 +420,7 @@ class ConversationTopicsWithStreamingResponse:
         Call GET /api/v1/conversation-topics.
         """
         return self._core.stream(
-            OPERATION_239,
+            OPERATION_245,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -438,7 +438,7 @@ class ConversationTopicsWithStreamingResponse:
         Call GET /api/v1/conversation-topics/analytics.
         """
         return self._core.stream(
-            OPERATION_240,
+            OPERATION_246,
             (start, end),
             options=options,
             response_media_type=response_media_type,
@@ -456,7 +456,7 @@ class ConversationTopicsWithStreamingResponse:
         Call POST /api/v1/conversation-topics/assignments.
         """
         return self._core.stream(
-            OPERATION_241,
+            OPERATION_247,
             (),
             body=body,
             media_type=media_type,
@@ -475,7 +475,7 @@ class ConversationTopicsWithStreamingResponse:
         Call POST /api/v1/conversation-topics/catalog.
         """
         return self._core.stream(
-            OPERATION_242,
+            OPERATION_248,
             (),
             body=body,
             media_type=media_type,
@@ -494,7 +494,7 @@ class ConversationTopicsWithStreamingResponse:
         Call PUT /api/v1/conversation-topics/catalog/{topic_id}.
         """
         return self._core.stream(
-            OPERATION_243,
+            OPERATION_249,
             (topic_id,),
             body=body,
             media_type=media_type,
@@ -512,7 +512,7 @@ class ConversationTopicsWithStreamingResponse:
         Call PUT /api/v1/conversation-topics/settings.
         """
         return self._core.stream(
-            OPERATION_244,
+            OPERATION_250,
             (),
             body=body,
             media_type=media_type,

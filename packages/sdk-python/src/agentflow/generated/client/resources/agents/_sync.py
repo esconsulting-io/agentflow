@@ -12,16 +12,16 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_101,
-    OPERATION_102,
-    OPERATION_105,
+    OPERATION_107,
     OPERATION_108,
-    OPERATION_109,
-    OPERATION_110,
-    OPERATION_121,
-    OPERATION_152,
-    OPERATION_153,
-    OPERATION_154,
+    OPERATION_111,
+    OPERATION_114,
+    OPERATION_115,
+    OPERATION_116,
+    OPERATION_127,
+    OPERATION_158,
+    OPERATION_159,
+    OPERATION_160,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -76,7 +76,7 @@ class AgentsResource:
         Call GET /api/v1/agents.
         """
         return self._core.execute(
-            OPERATION_101,
+            OPERATION_107,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -94,7 +94,7 @@ class AgentsResource:
         Call POST /api/v1/agents.
         """
         return self._core.execute(
-            OPERATION_102,
+            OPERATION_108,
             (),
             body=body,
             media_type=media_type,
@@ -112,7 +112,7 @@ class AgentsResource:
         Call GET /api/v1/agents/new-agent-template.
         """
         return self._core.execute(
-            OPERATION_105,
+            OPERATION_111,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -128,7 +128,7 @@ class AgentsResource:
         Call DELETE /api/v1/agents/{agent_id}.
         """
         return self._core.execute(
-            OPERATION_108,
+            OPERATION_114,
             (agent_id,),
             options=options,
         ).data
@@ -144,7 +144,7 @@ class AgentsResource:
         Call GET /api/v1/agents/{agent_id}.
         """
         return self._core.execute(
-            OPERATION_109,
+            OPERATION_115,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -163,7 +163,7 @@ class AgentsResource:
         Call PATCH /api/v1/agents/{agent_id}.
         """
         return self._core.execute(
-            OPERATION_110,
+            OPERATION_116,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -182,7 +182,7 @@ class AgentsResource:
         Call GET /api/v1/agents/{agent_id}/context.
         """
         return self._core.execute(
-            OPERATION_121,
+            OPERATION_127,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -201,7 +201,7 @@ class AgentsResource:
         Call GET /api/v1/agents/{agent_id}/sub-agents.
         """
         return self._core.execute(
-            OPERATION_152,
+            OPERATION_158,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -218,7 +218,7 @@ class AgentsResource:
         Call DELETE /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return self._core.execute(
-            OPERATION_153,
+            OPERATION_159,
             (agent_id, sub_agent_id),
             options=options,
         ).data
@@ -235,7 +235,7 @@ class AgentsResource:
         Call PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return self._core.execute(
-            OPERATION_154,
+            OPERATION_160,
             (agent_id, sub_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -263,7 +263,7 @@ class AgentsWithResponse:
         Call GET /api/v1/agents.
         """
         return self._core.execute(
-            OPERATION_101,
+            OPERATION_107,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -281,7 +281,7 @@ class AgentsWithResponse:
         Call POST /api/v1/agents.
         """
         return self._core.execute(
-            OPERATION_102,
+            OPERATION_108,
             (),
             body=body,
             media_type=media_type,
@@ -299,7 +299,7 @@ class AgentsWithResponse:
         Call GET /api/v1/agents/new-agent-template.
         """
         return self._core.execute(
-            OPERATION_105,
+            OPERATION_111,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -315,7 +315,7 @@ class AgentsWithResponse:
         Call DELETE /api/v1/agents/{agent_id}.
         """
         return self._core.execute(
-            OPERATION_108,
+            OPERATION_114,
             (agent_id,),
             options=options,
         )
@@ -331,7 +331,7 @@ class AgentsWithResponse:
         Call GET /api/v1/agents/{agent_id}.
         """
         return self._core.execute(
-            OPERATION_109,
+            OPERATION_115,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -350,7 +350,7 @@ class AgentsWithResponse:
         Call PATCH /api/v1/agents/{agent_id}.
         """
         return self._core.execute(
-            OPERATION_110,
+            OPERATION_116,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -369,7 +369,7 @@ class AgentsWithResponse:
         Call GET /api/v1/agents/{agent_id}/context.
         """
         return self._core.execute(
-            OPERATION_121,
+            OPERATION_127,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -388,7 +388,7 @@ class AgentsWithResponse:
         Call GET /api/v1/agents/{agent_id}/sub-agents.
         """
         return self._core.execute(
-            OPERATION_152,
+            OPERATION_158,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -407,7 +407,7 @@ class AgentsWithResponse:
         Call DELETE /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return self._core.execute(
-            OPERATION_153,
+            OPERATION_159,
             (agent_id, sub_agent_id),
             options=options,
         )
@@ -424,7 +424,7 @@ class AgentsWithResponse:
         Call PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return self._core.execute(
-            OPERATION_154,
+            OPERATION_160,
             (agent_id, sub_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -452,7 +452,7 @@ class AgentsWithRawResponse:
         Call GET /api/v1/agents.
         """
         return self._core.execute_raw(
-            OPERATION_101,
+            OPERATION_107,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -470,7 +470,7 @@ class AgentsWithRawResponse:
         Call POST /api/v1/agents.
         """
         return self._core.execute_raw(
-            OPERATION_102,
+            OPERATION_108,
             (),
             body=body,
             media_type=media_type,
@@ -488,7 +488,7 @@ class AgentsWithRawResponse:
         Call GET /api/v1/agents/new-agent-template.
         """
         return self._core.execute_raw(
-            OPERATION_105,
+            OPERATION_111,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -504,7 +504,7 @@ class AgentsWithRawResponse:
         Call DELETE /api/v1/agents/{agent_id}.
         """
         return self._core.execute_raw(
-            OPERATION_108,
+            OPERATION_114,
             (agent_id,),
             options=options,
         )
@@ -520,7 +520,7 @@ class AgentsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}.
         """
         return self._core.execute_raw(
-            OPERATION_109,
+            OPERATION_115,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -539,7 +539,7 @@ class AgentsWithRawResponse:
         Call PATCH /api/v1/agents/{agent_id}.
         """
         return self._core.execute_raw(
-            OPERATION_110,
+            OPERATION_116,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -558,7 +558,7 @@ class AgentsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/context.
         """
         return self._core.execute_raw(
-            OPERATION_121,
+            OPERATION_127,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -577,7 +577,7 @@ class AgentsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/sub-agents.
         """
         return self._core.execute_raw(
-            OPERATION_152,
+            OPERATION_158,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -594,7 +594,7 @@ class AgentsWithRawResponse:
         Call DELETE /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return self._core.execute_raw(
-            OPERATION_153,
+            OPERATION_159,
             (agent_id, sub_agent_id),
             options=options,
         )
@@ -611,7 +611,7 @@ class AgentsWithRawResponse:
         Call PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return self._core.execute_raw(
-            OPERATION_154,
+            OPERATION_160,
             (agent_id, sub_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -639,7 +639,7 @@ class AgentsWithStreamingResponse:
         Call GET /api/v1/agents.
         """
         return self._core.stream(
-            OPERATION_101,
+            OPERATION_107,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -657,7 +657,7 @@ class AgentsWithStreamingResponse:
         Call POST /api/v1/agents.
         """
         return self._core.stream(
-            OPERATION_102,
+            OPERATION_108,
             (),
             body=body,
             media_type=media_type,
@@ -675,7 +675,7 @@ class AgentsWithStreamingResponse:
         Call GET /api/v1/agents/new-agent-template.
         """
         return self._core.stream(
-            OPERATION_105,
+            OPERATION_111,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -691,7 +691,7 @@ class AgentsWithStreamingResponse:
         Call DELETE /api/v1/agents/{agent_id}.
         """
         return self._core.stream(
-            OPERATION_108,
+            OPERATION_114,
             (agent_id,),
             options=options,
         )
@@ -707,7 +707,7 @@ class AgentsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}.
         """
         return self._core.stream(
-            OPERATION_109,
+            OPERATION_115,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -726,7 +726,7 @@ class AgentsWithStreamingResponse:
         Call PATCH /api/v1/agents/{agent_id}.
         """
         return self._core.stream(
-            OPERATION_110,
+            OPERATION_116,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -745,7 +745,7 @@ class AgentsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/context.
         """
         return self._core.stream(
-            OPERATION_121,
+            OPERATION_127,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -764,7 +764,7 @@ class AgentsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/sub-agents.
         """
         return self._core.stream(
-            OPERATION_152,
+            OPERATION_158,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -781,7 +781,7 @@ class AgentsWithStreamingResponse:
         Call DELETE /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return self._core.stream(
-            OPERATION_153,
+            OPERATION_159,
             (agent_id, sub_agent_id),
             options=options,
         )
@@ -798,7 +798,7 @@ class AgentsWithStreamingResponse:
         Call PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return self._core.stream(
-            OPERATION_154,
+            OPERATION_160,
             (agent_id, sub_agent_id),
             options=options,
             response_media_type=response_media_type,

@@ -13,12 +13,6 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_183,
-    OPERATION_184,
-    OPERATION_185,
-    OPERATION_186,
-    OPERATION_187,
-    OPERATION_188,
     OPERATION_189,
     OPERATION_190,
     OPERATION_191,
@@ -27,6 +21,12 @@ from ..._operations import (
     OPERATION_194,
     OPERATION_195,
     OPERATION_196,
+    OPERATION_197,
+    OPERATION_198,
+    OPERATION_199,
+    OPERATION_200,
+    OPERATION_201,
+    OPERATION_202,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -84,7 +84,7 @@ class ArtifactsResource:
         Call PATCH /api/v1/artifact-views.
         """
         return self._core.execute(
-            OPERATION_183,
+            OPERATION_189,
             (),
             body=body,
             media_type=media_type,
@@ -104,7 +104,7 @@ class ArtifactsResource:
         Call POST /api/v1/artifact-views.
         """
         return self._core.execute(
-            OPERATION_184,
+            OPERATION_190,
             (),
             body=body,
             media_type=media_type,
@@ -125,7 +125,7 @@ class ArtifactsResource:
         Call POST /api/v1/artifact-views/{command_id}/respond.
         """
         return self._core.execute(
-            OPERATION_185,
+            OPERATION_191,
             (command_id,),
             body=body,
             media_type=media_type,
@@ -148,7 +148,7 @@ class ArtifactsResource:
         Call GET /api/v1/artifacts.
         """
         return self._core.execute(
-            OPERATION_186,
+            OPERATION_192,
             (artifact_type, state, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -164,7 +164,7 @@ class ArtifactsResource:
         Call GET /api/v1/artifacts/podcast-episode/voices.
         """
         return self._core.execute(
-            OPERATION_187,
+            OPERATION_193,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -180,7 +180,7 @@ class ArtifactsResource:
         Call GET /api/v1/artifacts/podcast-episode/voices/{voice_id}/preview.
         """
         return self._core.execute(
-            OPERATION_188,
+            OPERATION_194,
             (voice_id,),
             options=options,
         ).data
@@ -195,7 +195,7 @@ class ArtifactsResource:
         Call DELETE /api/v1/artifacts/{artifact_id}.
         """
         return self._core.execute(
-            OPERATION_189,
+            OPERATION_195,
             (artifact_id,),
             options=options,
         ).data
@@ -211,7 +211,7 @@ class ArtifactsResource:
         Call GET /api/v1/artifacts/{artifact_id}.
         """
         return self._core.execute(
-            OPERATION_190,
+            OPERATION_196,
             (artifact_id,),
             options=options,
             response_media_type=response_media_type,
@@ -230,7 +230,7 @@ class ArtifactsResource:
         Call POST /api/v1/artifacts/{artifact_id}/action.
         """
         return self._core.execute(
-            OPERATION_191,
+            OPERATION_197,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -251,7 +251,7 @@ class ArtifactsResource:
         Call POST /api/v1/artifacts/{artifact_id}/call-agent.
         """
         return self._core.execute(
-            OPERATION_192,
+            OPERATION_198,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -272,7 +272,7 @@ class ArtifactsResource:
         Call PATCH /api/v1/artifacts/{artifact_id}/content.
         """
         return self._core.execute(
-            OPERATION_193,
+            OPERATION_199,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -303,7 +303,7 @@ class ArtifactsResource:
         Call GET /api/v1/artifacts/{artifact_id}/download.
         """
         return self._core.execute(
-            OPERATION_194,
+            OPERATION_200,
             (artifact_id, format, sheet_name),
             options=options,
             response_media_type=response_media_type,
@@ -322,7 +322,7 @@ class ArtifactsResource:
         Call POST /api/v1/artifacts/{artifact_id}/podcast-episode/regenerate.
         """
         return self._core.execute(
-            OPERATION_195,
+            OPERATION_201,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -343,7 +343,7 @@ class ArtifactsResource:
         Call PATCH /api/v1/artifacts/{artifact_id}/state.
         """
         return self._core.execute(
-            OPERATION_196,
+            OPERATION_202,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -372,7 +372,7 @@ class ArtifactsWithResponse:
         Call PATCH /api/v1/artifact-views.
         """
         return self._core.execute(
-            OPERATION_183,
+            OPERATION_189,
             (),
             body=body,
             media_type=media_type,
@@ -392,7 +392,7 @@ class ArtifactsWithResponse:
         Call POST /api/v1/artifact-views.
         """
         return self._core.execute(
-            OPERATION_184,
+            OPERATION_190,
             (),
             body=body,
             media_type=media_type,
@@ -413,7 +413,7 @@ class ArtifactsWithResponse:
         Call POST /api/v1/artifact-views/{command_id}/respond.
         """
         return self._core.execute(
-            OPERATION_185,
+            OPERATION_191,
             (command_id,),
             body=body,
             media_type=media_type,
@@ -436,7 +436,7 @@ class ArtifactsWithResponse:
         Call GET /api/v1/artifacts.
         """
         return self._core.execute(
-            OPERATION_186,
+            OPERATION_192,
             (artifact_type, state, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -452,7 +452,7 @@ class ArtifactsWithResponse:
         Call GET /api/v1/artifacts/podcast-episode/voices.
         """
         return self._core.execute(
-            OPERATION_187,
+            OPERATION_193,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -470,7 +470,7 @@ class ArtifactsWithResponse:
         Call GET /api/v1/artifacts/podcast-episode/voices/{voice_id}/preview.
         """
         return self._core.execute(
-            OPERATION_188,
+            OPERATION_194,
             (voice_id,),
             options=options,
         )
@@ -485,7 +485,7 @@ class ArtifactsWithResponse:
         Call DELETE /api/v1/artifacts/{artifact_id}.
         """
         return self._core.execute(
-            OPERATION_189,
+            OPERATION_195,
             (artifact_id,),
             options=options,
         )
@@ -501,7 +501,7 @@ class ArtifactsWithResponse:
         Call GET /api/v1/artifacts/{artifact_id}.
         """
         return self._core.execute(
-            OPERATION_190,
+            OPERATION_196,
             (artifact_id,),
             options=options,
             response_media_type=response_media_type,
@@ -520,7 +520,7 @@ class ArtifactsWithResponse:
         Call POST /api/v1/artifacts/{artifact_id}/action.
         """
         return self._core.execute(
-            OPERATION_191,
+            OPERATION_197,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -541,7 +541,7 @@ class ArtifactsWithResponse:
         Call POST /api/v1/artifacts/{artifact_id}/call-agent.
         """
         return self._core.execute(
-            OPERATION_192,
+            OPERATION_198,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -562,7 +562,7 @@ class ArtifactsWithResponse:
         Call PATCH /api/v1/artifacts/{artifact_id}/content.
         """
         return self._core.execute(
-            OPERATION_193,
+            OPERATION_199,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -593,7 +593,7 @@ class ArtifactsWithResponse:
         Call GET /api/v1/artifacts/{artifact_id}/download.
         """
         return self._core.execute(
-            OPERATION_194,
+            OPERATION_200,
             (artifact_id, format, sheet_name),
             options=options,
             response_media_type=response_media_type,
@@ -614,7 +614,7 @@ class ArtifactsWithResponse:
         Call POST /api/v1/artifacts/{artifact_id}/podcast-episode/regenerate.
         """
         return self._core.execute(
-            OPERATION_195,
+            OPERATION_201,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -635,7 +635,7 @@ class ArtifactsWithResponse:
         Call PATCH /api/v1/artifacts/{artifact_id}/state.
         """
         return self._core.execute(
-            OPERATION_196,
+            OPERATION_202,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -664,7 +664,7 @@ class ArtifactsWithRawResponse:
         Call PATCH /api/v1/artifact-views.
         """
         return self._core.execute_raw(
-            OPERATION_183,
+            OPERATION_189,
             (),
             body=body,
             media_type=media_type,
@@ -684,7 +684,7 @@ class ArtifactsWithRawResponse:
         Call POST /api/v1/artifact-views.
         """
         return self._core.execute_raw(
-            OPERATION_184,
+            OPERATION_190,
             (),
             body=body,
             media_type=media_type,
@@ -705,7 +705,7 @@ class ArtifactsWithRawResponse:
         Call POST /api/v1/artifact-views/{command_id}/respond.
         """
         return self._core.execute_raw(
-            OPERATION_185,
+            OPERATION_191,
             (command_id,),
             body=body,
             media_type=media_type,
@@ -728,7 +728,7 @@ class ArtifactsWithRawResponse:
         Call GET /api/v1/artifacts.
         """
         return self._core.execute_raw(
-            OPERATION_186,
+            OPERATION_192,
             (artifact_type, state, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -744,7 +744,7 @@ class ArtifactsWithRawResponse:
         Call GET /api/v1/artifacts/podcast-episode/voices.
         """
         return self._core.execute_raw(
-            OPERATION_187,
+            OPERATION_193,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -760,7 +760,7 @@ class ArtifactsWithRawResponse:
         Call GET /api/v1/artifacts/podcast-episode/voices/{voice_id}/preview.
         """
         return self._core.execute_raw(
-            OPERATION_188,
+            OPERATION_194,
             (voice_id,),
             options=options,
         )
@@ -775,7 +775,7 @@ class ArtifactsWithRawResponse:
         Call DELETE /api/v1/artifacts/{artifact_id}.
         """
         return self._core.execute_raw(
-            OPERATION_189,
+            OPERATION_195,
             (artifact_id,),
             options=options,
         )
@@ -791,7 +791,7 @@ class ArtifactsWithRawResponse:
         Call GET /api/v1/artifacts/{artifact_id}.
         """
         return self._core.execute_raw(
-            OPERATION_190,
+            OPERATION_196,
             (artifact_id,),
             options=options,
             response_media_type=response_media_type,
@@ -810,7 +810,7 @@ class ArtifactsWithRawResponse:
         Call POST /api/v1/artifacts/{artifact_id}/action.
         """
         return self._core.execute_raw(
-            OPERATION_191,
+            OPERATION_197,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -831,7 +831,7 @@ class ArtifactsWithRawResponse:
         Call POST /api/v1/artifacts/{artifact_id}/call-agent.
         """
         return self._core.execute_raw(
-            OPERATION_192,
+            OPERATION_198,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -852,7 +852,7 @@ class ArtifactsWithRawResponse:
         Call PATCH /api/v1/artifacts/{artifact_id}/content.
         """
         return self._core.execute_raw(
-            OPERATION_193,
+            OPERATION_199,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -883,7 +883,7 @@ class ArtifactsWithRawResponse:
         Call GET /api/v1/artifacts/{artifact_id}/download.
         """
         return self._core.execute_raw(
-            OPERATION_194,
+            OPERATION_200,
             (artifact_id, format, sheet_name),
             options=options,
             response_media_type=response_media_type,
@@ -902,7 +902,7 @@ class ArtifactsWithRawResponse:
         Call POST /api/v1/artifacts/{artifact_id}/podcast-episode/regenerate.
         """
         return self._core.execute_raw(
-            OPERATION_195,
+            OPERATION_201,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -923,7 +923,7 @@ class ArtifactsWithRawResponse:
         Call PATCH /api/v1/artifacts/{artifact_id}/state.
         """
         return self._core.execute_raw(
-            OPERATION_196,
+            OPERATION_202,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -952,7 +952,7 @@ class ArtifactsWithStreamingResponse:
         Call PATCH /api/v1/artifact-views.
         """
         return self._core.stream(
-            OPERATION_183,
+            OPERATION_189,
             (),
             body=body,
             media_type=media_type,
@@ -972,7 +972,7 @@ class ArtifactsWithStreamingResponse:
         Call POST /api/v1/artifact-views.
         """
         return self._core.stream(
-            OPERATION_184,
+            OPERATION_190,
             (),
             body=body,
             media_type=media_type,
@@ -993,7 +993,7 @@ class ArtifactsWithStreamingResponse:
         Call POST /api/v1/artifact-views/{command_id}/respond.
         """
         return self._core.stream(
-            OPERATION_185,
+            OPERATION_191,
             (command_id,),
             body=body,
             media_type=media_type,
@@ -1016,7 +1016,7 @@ class ArtifactsWithStreamingResponse:
         Call GET /api/v1/artifacts.
         """
         return self._core.stream(
-            OPERATION_186,
+            OPERATION_192,
             (artifact_type, state, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1032,7 +1032,7 @@ class ArtifactsWithStreamingResponse:
         Call GET /api/v1/artifacts/podcast-episode/voices.
         """
         return self._core.stream(
-            OPERATION_187,
+            OPERATION_193,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1048,7 +1048,7 @@ class ArtifactsWithStreamingResponse:
         Call GET /api/v1/artifacts/podcast-episode/voices/{voice_id}/preview.
         """
         return self._core.stream(
-            OPERATION_188,
+            OPERATION_194,
             (voice_id,),
             options=options,
         )
@@ -1063,7 +1063,7 @@ class ArtifactsWithStreamingResponse:
         Call DELETE /api/v1/artifacts/{artifact_id}.
         """
         return self._core.stream(
-            OPERATION_189,
+            OPERATION_195,
             (artifact_id,),
             options=options,
         )
@@ -1079,7 +1079,7 @@ class ArtifactsWithStreamingResponse:
         Call GET /api/v1/artifacts/{artifact_id}.
         """
         return self._core.stream(
-            OPERATION_190,
+            OPERATION_196,
             (artifact_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1098,7 +1098,7 @@ class ArtifactsWithStreamingResponse:
         Call POST /api/v1/artifacts/{artifact_id}/action.
         """
         return self._core.stream(
-            OPERATION_191,
+            OPERATION_197,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -1119,7 +1119,7 @@ class ArtifactsWithStreamingResponse:
         Call POST /api/v1/artifacts/{artifact_id}/call-agent.
         """
         return self._core.stream(
-            OPERATION_192,
+            OPERATION_198,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -1140,7 +1140,7 @@ class ArtifactsWithStreamingResponse:
         Call PATCH /api/v1/artifacts/{artifact_id}/content.
         """
         return self._core.stream(
-            OPERATION_193,
+            OPERATION_199,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -1171,7 +1171,7 @@ class ArtifactsWithStreamingResponse:
         Call GET /api/v1/artifacts/{artifact_id}/download.
         """
         return self._core.stream(
-            OPERATION_194,
+            OPERATION_200,
             (artifact_id, format, sheet_name),
             options=options,
             response_media_type=response_media_type,
@@ -1190,7 +1190,7 @@ class ArtifactsWithStreamingResponse:
         Call POST /api/v1/artifacts/{artifact_id}/podcast-episode/regenerate.
         """
         return self._core.stream(
-            OPERATION_195,
+            OPERATION_201,
             (artifact_id,),
             body=body,
             media_type=media_type,
@@ -1211,7 +1211,7 @@ class ArtifactsWithStreamingResponse:
         Call PATCH /api/v1/artifacts/{artifact_id}/state.
         """
         return self._core.stream(
-            OPERATION_196,
+            OPERATION_202,
             (artifact_id,),
             body=body,
             media_type=media_type,

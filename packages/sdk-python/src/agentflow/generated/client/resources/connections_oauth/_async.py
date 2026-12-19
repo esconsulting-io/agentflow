@@ -9,7 +9,7 @@ from contextlib import AbstractAsyncContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_236
+from ..._operations import OPERATION_242
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -55,7 +55,7 @@ class AsyncConnectionsOauthResource:
         """
         return (
             await self._core.execute(
-                OPERATION_236,
+                OPERATION_242,
                 (state, code, error),
                 options=options,
                 response_media_type=response_media_type,
@@ -84,7 +84,7 @@ class AsyncConnectionsOauthWithResponse:
         Call GET /api/v1/connections/oauth/callback.
         """
         return await self._core.execute(
-            OPERATION_236,
+            OPERATION_242,
             (state, code, error),
             options=options,
             response_media_type=response_media_type,
@@ -112,7 +112,7 @@ class AsyncConnectionsOauthWithRawResponse:
         Call GET /api/v1/connections/oauth/callback.
         """
         return await self._core.execute_raw(
-            OPERATION_236,
+            OPERATION_242,
             (state, code, error),
             options=options,
             response_media_type=response_media_type,
@@ -140,7 +140,7 @@ class AsyncConnectionsOauthWithStreamingResponse:
         Call GET /api/v1/connections/oauth/callback.
         """
         return self._core.stream(
-            OPERATION_236,
+            OPERATION_242,
             (state, code, error),
             options=options,
             response_media_type=response_media_type,

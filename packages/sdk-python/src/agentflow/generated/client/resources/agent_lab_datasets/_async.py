@@ -9,7 +9,7 @@ from contextlib import AbstractAsyncContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_86
+from ..._operations import OPERATION_92
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -54,7 +54,7 @@ class AsyncAgentLabDatasetsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_86,
+                OPERATION_92,
                 (session_id, message_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -84,7 +84,7 @@ class AsyncAgentLabDatasetsWithResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/dataset-question.
         """
         return await self._core.execute(
-            OPERATION_86,
+            OPERATION_92,
             (session_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -111,7 +111,7 @@ class AsyncAgentLabDatasetsWithRawResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/dataset-question.
         """
         return await self._core.execute_raw(
-            OPERATION_86,
+            OPERATION_92,
             (session_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -138,7 +138,7 @@ class AsyncAgentLabDatasetsWithStreamingResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/dataset-question.
         """
         return self._core.stream(
-            OPERATION_86,
+            OPERATION_92,
             (session_id, message_id),
             options=options,
             response_media_type=response_media_type,

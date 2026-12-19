@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_206, OPERATION_207
+from ..._operations import OPERATION_212, OPERATION_213
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -57,7 +57,7 @@ class AsyncAuthResource:
         """
         return (
             await self._core.execute(
-                OPERATION_206,
+                OPERATION_212,
                 (),
                 body=body,
                 media_type=media_type,
@@ -77,7 +77,7 @@ class AsyncAuthResource:
         """
         return (
             await self._core.execute(
-                OPERATION_207,
+                OPERATION_213,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -105,7 +105,7 @@ class AsyncAuthWithResponse:
         Call POST /api/v1/auth/runtime/exchange.
         """
         return await self._core.execute(
-            OPERATION_206,
+            OPERATION_212,
             (),
             body=body,
             media_type=media_type,
@@ -123,7 +123,7 @@ class AsyncAuthWithResponse:
         Call POST /api/v1/auth/runtime/refresh.
         """
         return await self._core.execute(
-            OPERATION_207,
+            OPERATION_213,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -150,7 +150,7 @@ class AsyncAuthWithRawResponse:
         Call POST /api/v1/auth/runtime/exchange.
         """
         return await self._core.execute_raw(
-            OPERATION_206,
+            OPERATION_212,
             (),
             body=body,
             media_type=media_type,
@@ -168,7 +168,7 @@ class AsyncAuthWithRawResponse:
         Call POST /api/v1/auth/runtime/refresh.
         """
         return await self._core.execute_raw(
-            OPERATION_207,
+            OPERATION_213,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -195,7 +195,7 @@ class AsyncAuthWithStreamingResponse:
         Call POST /api/v1/auth/runtime/exchange.
         """
         return self._core.stream(
-            OPERATION_206,
+            OPERATION_212,
             (),
             body=body,
             media_type=media_type,
@@ -213,7 +213,7 @@ class AsyncAuthWithStreamingResponse:
         Call POST /api/v1/auth/runtime/refresh.
         """
         return self._core.stream(
-            OPERATION_207,
+            OPERATION_213,
             (),
             options=options,
             response_media_type=response_media_type,

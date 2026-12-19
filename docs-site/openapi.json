@@ -34487,6 +34487,43 @@
         "title": "LockableArgument",
         "type": "object"
       },
+      "ManagedScope": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 255,
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeRef"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Path",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "tenant_name": {
+            "maxLength": 255,
+            "title": "Tenant Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_name",
+          "path",
+          "name",
+          "revision"
+        ],
+        "title": "ManagedScope",
+        "type": "object"
+      },
       "ManifestApproval": {
         "properties": {
           "asks_when": {
@@ -46482,6 +46519,191 @@
         "title": "SavedAgentEvaluationResult",
         "type": "object"
       },
+      "ScopeCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "maxLength": 255,
+            "title": "Level",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 255,
+            "title": "Name",
+            "type": "string"
+          },
+          "parent_path": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeRef"
+            },
+            "maxItems": 99,
+            "title": "Parent Path",
+            "type": "array"
+          },
+          "provider_id": {
+            "maxLength": 255,
+            "title": "Provider Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "level",
+          "parent_path",
+          "name"
+        ],
+        "title": "ScopeCreate",
+        "type": "object"
+      },
+      "ScopeGrantChange": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "direct": {
+            "title": "Direct",
+            "type": "boolean"
+          },
+          "path": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeRef"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Path",
+            "type": "array"
+          },
+          "subject": {
+            "maxLength": 255,
+            "title": "Subject",
+            "type": "string"
+          },
+          "tenant_name": {
+            "maxLength": 255,
+            "title": "Tenant Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "subject",
+          "tenant_name",
+          "direct",
+          "changed"
+        ],
+        "title": "ScopeGrantChange",
+        "type": "object"
+      },
+      "ScopeGrantList": {
+        "additionalProperties": false,
+        "description": "Direct assignment and extension-confirmed sources of inherited access at this exact path.",
+        "properties": {
+          "direct": {
+            "title": "Direct",
+            "type": "boolean"
+          },
+          "inherited_from": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeRef"
+            },
+            "maxItems": 100,
+            "title": "Inherited From",
+            "type": "array"
+          },
+          "path": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeRef"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Path",
+            "type": "array"
+          },
+          "subject": {
+            "maxLength": 255,
+            "title": "Subject",
+            "type": "string"
+          },
+          "tenant_name": {
+            "maxLength": 255,
+            "title": "Tenant Name",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "subject",
+          "tenant_name",
+          "direct",
+          "inherited_from",
+          "truncated"
+        ],
+        "title": "ScopeGrantList",
+        "type": "object"
+      },
+      "ScopeGrantQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 100,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "path": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeRef"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Path",
+            "type": "array"
+          },
+          "subject": {
+            "maxLength": 255,
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "subject"
+        ],
+        "title": "ScopeGrantQuery",
+        "type": "object"
+      },
+      "ScopeGrantTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeRef"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Path",
+            "type": "array"
+          },
+          "subject": {
+            "maxLength": 255,
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "subject"
+        ],
+        "title": "ScopeGrantTarget",
+        "type": "object"
+      },
       "ScopeLevelResponse": {
         "additionalProperties": false,
         "properties": {
@@ -46597,6 +46819,53 @@
           "label"
         ],
         "title": "ScopeLevelResponse",
+        "type": "object"
+      },
+      "ScopeManagementSupport": {
+        "additionalProperties": false,
+        "properties": {
+          "by_level": {
+            "additionalProperties": {
+              "items": {
+                "enum": [
+                  "create",
+                  "rename",
+                  "list_grants",
+                  "grant",
+                  "revoke"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "By Level",
+            "type": "object"
+          },
+          "operations": {
+            "items": {
+              "enum": [
+                "create",
+                "rename",
+                "list_grants",
+                "grant",
+                "revoke"
+              ],
+              "type": "string"
+            },
+            "title": "Operations",
+            "type": "array"
+          },
+          "provider_id": {
+            "title": "Provider Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "operations",
+          "by_level"
+        ],
+        "title": "ScopeManagementSupport",
         "type": "object"
       },
       "ScopeOptionListResponse": {
@@ -46912,6 +47181,37 @@
           "scope_id"
         ],
         "title": "ScopeRefResponse",
+        "type": "object"
+      },
+      "ScopeRename": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 255,
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeRef"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Path",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "revision"
+        ],
+        "title": "ScopeRename",
         "type": "object"
       },
       "ScopedBudgetPatchRequest": {
@@ -61581,6 +61881,289 @@
           }
         ],
         "summary": "Post Effective Config",
+        "tags": [
+          "admin-scopes"
+        ]
+      }
+    },
+    "/api/v1/admin/scopes/management": {
+      "get": {
+        "description": "List declared directory operations and those enabled by the rules at each level.",
+        "operationId": "get_scope_management_api_v1_admin_scopes_management_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "title": "Provider Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeManagementSupport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Scope Management",
+        "tags": [
+          "admin-scopes"
+        ]
+      }
+    },
+    "/api/v1/admin/scopes/management/create": {
+      "post": {
+        "description": "Create a scope under the complete parent path. Use an empty path for a new root.",
+        "operationId": "create_scope_api_v1_admin_scopes_management_create_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedScope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Scope",
+        "tags": [
+          "admin-scopes"
+        ]
+      }
+    },
+    "/api/v1/admin/scopes/management/grants/grant": {
+      "post": {
+        "description": "Grant direct access to a subject. An existing assignment returns changed=false.",
+        "operationId": "grant_scope_access_api_v1_admin_scopes_management_grants_grant_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeGrantTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeGrantChange"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Grant Scope Access",
+        "tags": [
+          "admin-scopes"
+        ]
+      }
+    },
+    "/api/v1/admin/scopes/management/grants/list": {
+      "post": {
+        "description": "Read direct access and provider-confirmed inherited sources for one subject and scope.",
+        "operationId": "list_scope_grants_api_v1_admin_scopes_management_grants_list_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeGrantQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeGrantList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Scope Grants",
+        "tags": [
+          "admin-scopes"
+        ]
+      }
+    },
+    "/api/v1/admin/scopes/management/grants/revoke": {
+      "post": {
+        "description": "Remove a direct assignment if present. Inherited access may remain.",
+        "operationId": "revoke_scope_access_api_v1_admin_scopes_management_grants_revoke_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeGrantTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeGrantChange"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Scope Access",
+        "tags": [
+          "admin-scopes"
+        ]
+      }
+    },
+    "/api/v1/admin/scopes/management/rename": {
+      "post": {
+        "description": "Rename a scope at the supplied revision. A stale revision returns 409.",
+        "operationId": "rename_scope_api_v1_admin_scopes_management_rename_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeRename"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedScope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rename Scope",
         "tags": [
           "admin-scopes"
         ]
@@ -104623,6 +105206,24 @@
       "transitional": false
     },
     {
+      "code": "scope_management_conflict",
+      "description": "A scope already exists or its revision has changed.",
+      "owner": "scopes",
+      "transitional": false
+    },
+    {
+      "code": "scope_management_denied",
+      "description": "Scope management was refused.",
+      "owner": "scopes",
+      "transitional": false
+    },
+    {
+      "code": "scope_operation_unsupported",
+      "description": "This operation is unavailable at this scope level.",
+      "owner": "scopes",
+      "transitional": false
+    },
+    {
       "code": "scope_override_invalid",
       "description": "The scoped override request is invalid.",
       "owner": "scopes",
@@ -104722,6 +105323,18 @@
       "code": "scope_tenant_mismatch",
       "description": "The scope is not mapped to the authenticated tenant.",
       "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "scope_write_not_started",
+      "description": "The scope write was not started because audit is unavailable.",
+      "owner": "scopes",
+      "transitional": false
+    },
+    {
+      "code": "scope_write_unconfirmed",
+      "description": "The scope write could not be confirmed. Check before retrying.",
+      "owner": "scopes",
       "transitional": false
     },
     {

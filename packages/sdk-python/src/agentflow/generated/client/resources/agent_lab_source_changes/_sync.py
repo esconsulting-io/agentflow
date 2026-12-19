@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_134, OPERATION_135
+from ..._operations import OPERATION_140, OPERATION_141
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
 from ...responses import RawResponse, Response
@@ -56,7 +56,7 @@ class AgentLabSourceChangesResource:
         Call GET /api/v1/agents/{agent_id}/lab-source-changes/{change_id}.
         """
         return self._core.execute(
-            OPERATION_134,
+            OPERATION_140,
             (agent_id, change_id),
             options=options,
             response_media_type=response_media_type,
@@ -76,7 +76,7 @@ class AgentLabSourceChangesResource:
         Call POST /api/v1/agents/{agent_id}/lab-source-changes/{change_id}/rollback.
         """
         return self._core.execute(
-            OPERATION_135,
+            OPERATION_141,
             (agent_id, change_id),
             body=body,
             media_type=media_type,
@@ -107,7 +107,7 @@ class AgentLabSourceChangesWithResponse:
         Call GET /api/v1/agents/{agent_id}/lab-source-changes/{change_id}.
         """
         return self._core.execute(
-            OPERATION_134,
+            OPERATION_140,
             (agent_id, change_id),
             options=options,
             response_media_type=response_media_type,
@@ -129,7 +129,7 @@ class AgentLabSourceChangesWithResponse:
         Call POST /api/v1/agents/{agent_id}/lab-source-changes/{change_id}/rollback.
         """
         return self._core.execute(
-            OPERATION_135,
+            OPERATION_141,
             (agent_id, change_id),
             body=body,
             media_type=media_type,
@@ -158,7 +158,7 @@ class AgentLabSourceChangesWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/lab-source-changes/{change_id}.
         """
         return self._core.execute_raw(
-            OPERATION_134,
+            OPERATION_140,
             (agent_id, change_id),
             options=options,
             response_media_type=response_media_type,
@@ -178,7 +178,7 @@ class AgentLabSourceChangesWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/lab-source-changes/{change_id}/rollback.
         """
         return self._core.execute_raw(
-            OPERATION_135,
+            OPERATION_141,
             (agent_id, change_id),
             body=body,
             media_type=media_type,
@@ -207,7 +207,7 @@ class AgentLabSourceChangesWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/lab-source-changes/{change_id}.
         """
         return self._core.stream(
-            OPERATION_134,
+            OPERATION_140,
             (agent_id, change_id),
             options=options,
             response_media_type=response_media_type,
@@ -227,7 +227,7 @@ class AgentLabSourceChangesWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/lab-source-changes/{change_id}/rollback.
         """
         return self._core.stream(
-            OPERATION_135,
+            OPERATION_141,
             (agent_id, change_id),
             body=body,
             media_type=media_type,

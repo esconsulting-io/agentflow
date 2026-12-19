@@ -173,6 +173,18 @@ if TYPE_CHECKING:
         register_tenant_mapping_provider,
     )
     from framework.plugins.scope_levels import ScopeLevel
+    from framework.plugins.scope_management import (
+        ManagedScope,
+        ScopeCreate,
+        ScopeGrantChange,
+        ScopeGrantList,
+        ScopeGrantQuery,
+        ScopeGrantTarget,
+        ScopeManagement,
+        ScopeManagementConflict,
+        ScopeManagementDenied,
+        ScopeRename,
+    )
     from framework.provider_catalog.integrations import (
         IntegrationAgentBinding,
         IntegrationField,
@@ -226,6 +238,16 @@ __all__ = [
     "ScopeDirectoryLoadingError",
     "ScopeDirectoryProvider",
     "ScopeLevel",
+    "ScopeCreate",
+    "ScopeRename",
+    "ManagedScope",
+    "ScopeGrantTarget",
+    "ScopeGrantQuery",
+    "ScopeGrantList",
+    "ScopeGrantChange",
+    "ScopeManagementConflict",
+    "ScopeManagementDenied",
+    "ScopeManagement",
     "ScopeOption",
     "ScopePath",
     "ScopeRef",
@@ -351,6 +373,21 @@ __all__ = [
 ]
 
 _EXPORT_MODULES: dict[str, str] = {
+    **dict.fromkeys(
+        [
+            "ScopeCreate",
+            "ScopeRename",
+            "ManagedScope",
+            "ScopeGrantTarget",
+            "ScopeGrantQuery",
+            "ScopeGrantList",
+            "ScopeGrantChange",
+            "ScopeManagementConflict",
+            "ScopeManagementDenied",
+            "ScopeManagement",
+        ],
+        "framework.plugins.scope_management",
+    ),
     "ScopeLevel": "framework.plugins.scope_levels",
     **dict.fromkeys(["RuntimeSessionError"], "framework.execution.runtime_session_tokens"),
     **dict.fromkeys(

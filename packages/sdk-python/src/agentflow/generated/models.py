@@ -8001,6 +8001,31 @@ class ScopeLevelResponse(BaseModel):
     search_placeholder: str | None = Field(None, title='Search Placeholder')
 
 
+class ByLevelEnum(StrEnum):
+    create = 'create'
+    rename = 'rename'
+    list_grants = 'list_grants'
+    grant = 'grant'
+    revoke = 'revoke'
+
+
+class Operation2(StrEnum):
+    create = 'create'
+    rename = 'rename'
+    list_grants = 'list_grants'
+    grant = 'grant'
+    revoke = 'revoke'
+
+
+class ScopeManagementSupport(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    by_level: dict[str, list[ByLevelEnum]] = Field(..., title='By Level')
+    operations: list[Operation2] = Field(..., title='Operations')
+    provider_id: str = Field(..., title='Provider Id')
+
+
 class ScopeProviderResponse(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -8040,6 +8065,15 @@ class ScopeRefResponse(BaseModel):
     provider: str = Field(..., title='Provider')
     scope_id: str = Field(..., title='Scope Id')
     scope_type: str = Field(..., title='Scope Type')
+
+
+class ScopeRename(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    name: constr(max_length=255) = Field(..., title='Name')
+    path: list[ScopeRef] = Field(..., max_length=100, min_length=1, title='Path')
+    revision: conint(ge=0) = Field(..., title='Revision')
 
 
 class ScopedBudgetPatchRequest(BaseModel):
@@ -10876,6 +10910,12 @@ ApiV1AdminScopesEffectiveConfigGetQueryScopeTypeParameter = TypeAliasType(
 ApiV1AdminScopesEffectiveConfigGetQueryScopeIdParameter = TypeAliasType(
     "ApiV1AdminScopesEffectiveConfigGetQueryScopeIdParameter",
     Annotated[str | None, Field(..., title='Scope Id')],
+)
+
+
+ApiV1AdminScopesManagementGetQueryProviderIdParameter = TypeAliasType(
+    "ApiV1AdminScopesManagementGetQueryProviderIdParameter",
+    Annotated[str, Field(..., title='Provider Id')],
 )
 
 
@@ -21113,6 +21153,16 @@ class ListedToolkitResponse(BaseModel):
     tools: list[ListedToolkitToolResponse] = Field(..., title='Tools')
 
 
+class ManagedScope(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    name: constr(max_length=255) = Field(..., title='Name')
+    path: list[ScopeRef] = Field(..., max_length=100, min_length=1, title='Path')
+    revision: conint(ge=0) = Field(..., title='Revision')
+    tenant_name: constr(max_length=255) = Field(..., title='Tenant Name')
+
+
 class ManifestPrompts(BaseModel):
     dynamic: list[ManifestDynamicPromptBlock] = Field(..., title='Dynamic')
     static: list[ManifestStaticPromptBlock] = Field(
@@ -21744,6 +21794,56 @@ class RuntimeAuthExchangeRequest(BaseModel):
     scope: RuntimeScopeRefRequest | None = None
     sessionFamily: UUID | None = Field(None, title='Sessionfamily')
     token: str | None = Field(None, title='Token')
+
+
+class ScopeCreate(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    level: constr(max_length=255) = Field(..., title='Level')
+    name: constr(max_length=255) = Field(..., title='Name')
+    parent_path: list[ScopeRef] = Field(..., max_length=99, title='Parent Path')
+    provider_id: constr(max_length=255) = Field(..., title='Provider Id')
+
+
+class ScopeGrantChange(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    changed: bool = Field(..., title='Changed')
+    direct: bool = Field(..., title='Direct')
+    path: list[ScopeRef] = Field(..., max_length=100, min_length=1, title='Path')
+    subject: constr(max_length=255) = Field(..., title='Subject')
+    tenant_name: constr(max_length=255) = Field(..., title='Tenant Name')
+
+
+class ScopeGrantList(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    direct: bool = Field(..., title='Direct')
+    inherited_from: list[ScopeRef] = Field(..., max_length=100, title='Inherited From')
+    path: list[ScopeRef] = Field(..., max_length=100, min_length=1, title='Path')
+    subject: constr(max_length=255) = Field(..., title='Subject')
+    tenant_name: constr(max_length=255) = Field(..., title='Tenant Name')
+    truncated: bool = Field(..., title='Truncated')
+
+
+class ScopeGrantQuery(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    limit: conint(ge=1, le=100) | None = Field(100, title='Limit')
+    path: list[ScopeRef] = Field(..., max_length=100, min_length=1, title='Path')
+    subject: constr(max_length=255) = Field(..., title='Subject')
+
+
+class ScopeGrantTarget(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    path: list[ScopeRef] = Field(..., max_length=100, min_length=1, title='Path')
+    subject: constr(max_length=255) = Field(..., title='Subject')
 
 
 class ScopeOptionResponse(BaseModel):

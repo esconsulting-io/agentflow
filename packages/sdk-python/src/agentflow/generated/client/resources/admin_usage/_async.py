@@ -13,17 +13,17 @@ from agentflow.generated import models
 from pydantic import AwareDatetime
 
 from ..._operations import (
-    OPERATION_57,
-    OPERATION_58,
-    OPERATION_59,
-    OPERATION_60,
-    OPERATION_61,
-    OPERATION_62,
     OPERATION_63,
     OPERATION_64,
     OPERATION_65,
     OPERATION_66,
     OPERATION_67,
+    OPERATION_68,
+    OPERATION_69,
+    OPERATION_70,
+    OPERATION_71,
+    OPERATION_72,
+    OPERATION_73,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -79,7 +79,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_57,
+                OPERATION_63,
                 (limit, cursor),
                 options=options,
                 response_media_type=response_media_type,
@@ -99,7 +99,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_58,
+                OPERATION_64,
                 (),
                 body=body,
                 media_type=media_type,
@@ -128,7 +128,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_59,
+                OPERATION_65,
                 (
                     range,
                     limit,
@@ -165,7 +165,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_60,
+                OPERATION_66,
                 (
                     range,
                     limit,
@@ -196,7 +196,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_61,
+                OPERATION_67,
                 (range,),
                 options=options,
                 response_media_type=response_media_type,
@@ -217,7 +217,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_62,
+                OPERATION_68,
                 (range, top_limit, include_comparison),
                 options=options,
                 response_media_type=response_media_type,
@@ -239,7 +239,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_63,
+                OPERATION_69,
                 (since, range),
                 options=options,
                 response_media_type=response_media_type,
@@ -264,7 +264,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_64,
+                OPERATION_70,
                 (range, skill_name, limit, offset, cursor),
                 options=options,
                 response_media_type=response_media_type,
@@ -285,7 +285,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_65,
+                OPERATION_71,
                 (range,),
                 options=options,
                 response_media_type=response_media_type,
@@ -304,7 +304,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_66,
+                OPERATION_72,
                 (range,),
                 options=options,
                 response_media_type=response_media_type,
@@ -326,7 +326,7 @@ class AsyncAdminUsageResource:
         """
         return (
             await self._core.execute(
-                OPERATION_67,
+                OPERATION_73,
                 (range, user_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -356,7 +356,7 @@ class AsyncAdminUsageWithResponse:
         Call GET /api/v1/admin/usage/enforcement-reconciliation.
         """
         return await self._core.execute(
-            OPERATION_57,
+            OPERATION_63,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -376,7 +376,7 @@ class AsyncAdminUsageWithResponse:
         Call POST /api/v1/admin/usage/enforcement-reconciliation/query.
         """
         return await self._core.execute(
-            OPERATION_58,
+            OPERATION_64,
             (),
             body=body,
             media_type=media_type,
@@ -403,7 +403,7 @@ class AsyncAdminUsageWithResponse:
         Call GET /api/v1/admin/usage/events.
         """
         return await self._core.execute(
-            OPERATION_59,
+            OPERATION_65,
             (range, limit, offset, cursor, user_id, agent_id, provider, model, success),
             options=options,
             response_media_type=response_media_type,
@@ -428,7 +428,7 @@ class AsyncAdminUsageWithResponse:
         Call GET /api/v1/admin/usage/events.csv.
         """
         return await self._core.execute(
-            OPERATION_60,
+            OPERATION_66,
             (range, limit, offset, cursor, user_id, agent_id, provider, model, success),
             options=options,
             response_media_type=response_media_type,
@@ -447,7 +447,7 @@ class AsyncAdminUsageWithResponse:
         Call GET /api/v1/admin/usage/latency-stages.
         """
         return await self._core.execute(
-            OPERATION_61,
+            OPERATION_67,
             (range,),
             options=options,
             response_media_type=response_media_type,
@@ -466,7 +466,7 @@ class AsyncAdminUsageWithResponse:
         Call GET /api/v1/admin/usage/metrics.
         """
         return await self._core.execute(
-            OPERATION_62,
+            OPERATION_68,
             (range, top_limit, include_comparison),
             options=options,
             response_media_type=response_media_type,
@@ -486,7 +486,7 @@ class AsyncAdminUsageWithResponse:
         Call GET /api/v1/admin/usage/metrics/comparison.
         """
         return await self._core.execute(
-            OPERATION_63,
+            OPERATION_69,
             (since, range),
             options=options,
             response_media_type=response_media_type,
@@ -509,7 +509,7 @@ class AsyncAdminUsageWithResponse:
         Call GET /api/v1/admin/usage/metrics/skills.
         """
         return await self._core.execute(
-            OPERATION_64,
+            OPERATION_70,
             (range, skill_name, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -528,7 +528,7 @@ class AsyncAdminUsageWithResponse:
         Call GET /api/v1/admin/usage/prompt-composition.
         """
         return await self._core.execute(
-            OPERATION_65,
+            OPERATION_71,
             (range,),
             options=options,
             response_media_type=response_media_type,
@@ -545,7 +545,7 @@ class AsyncAdminUsageWithResponse:
         Call GET /api/v1/admin/usage/summary.
         """
         return await self._core.execute(
-            OPERATION_66,
+            OPERATION_72,
             (range,),
             options=options,
             response_media_type=response_media_type,
@@ -565,7 +565,7 @@ class AsyncAdminUsageWithResponse:
         Call GET /api/v1/admin/usage/user-breakdown.
         """
         return await self._core.execute(
-            OPERATION_67,
+            OPERATION_73,
             (range, user_id),
             options=options,
             response_media_type=response_media_type,
@@ -592,7 +592,7 @@ class AsyncAdminUsageWithRawResponse:
         Call GET /api/v1/admin/usage/enforcement-reconciliation.
         """
         return await self._core.execute_raw(
-            OPERATION_57,
+            OPERATION_63,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -610,7 +610,7 @@ class AsyncAdminUsageWithRawResponse:
         Call POST /api/v1/admin/usage/enforcement-reconciliation/query.
         """
         return await self._core.execute_raw(
-            OPERATION_58,
+            OPERATION_64,
             (),
             body=body,
             media_type=media_type,
@@ -637,7 +637,7 @@ class AsyncAdminUsageWithRawResponse:
         Call GET /api/v1/admin/usage/events.
         """
         return await self._core.execute_raw(
-            OPERATION_59,
+            OPERATION_65,
             (range, limit, offset, cursor, user_id, agent_id, provider, model, success),
             options=options,
             response_media_type=response_media_type,
@@ -662,7 +662,7 @@ class AsyncAdminUsageWithRawResponse:
         Call GET /api/v1/admin/usage/events.csv.
         """
         return await self._core.execute_raw(
-            OPERATION_60,
+            OPERATION_66,
             (range, limit, offset, cursor, user_id, agent_id, provider, model, success),
             options=options,
             response_media_type=response_media_type,
@@ -681,7 +681,7 @@ class AsyncAdminUsageWithRawResponse:
         Call GET /api/v1/admin/usage/latency-stages.
         """
         return await self._core.execute_raw(
-            OPERATION_61,
+            OPERATION_67,
             (range,),
             options=options,
             response_media_type=response_media_type,
@@ -700,7 +700,7 @@ class AsyncAdminUsageWithRawResponse:
         Call GET /api/v1/admin/usage/metrics.
         """
         return await self._core.execute_raw(
-            OPERATION_62,
+            OPERATION_68,
             (range, top_limit, include_comparison),
             options=options,
             response_media_type=response_media_type,
@@ -720,7 +720,7 @@ class AsyncAdminUsageWithRawResponse:
         Call GET /api/v1/admin/usage/metrics/comparison.
         """
         return await self._core.execute_raw(
-            OPERATION_63,
+            OPERATION_69,
             (since, range),
             options=options,
             response_media_type=response_media_type,
@@ -743,7 +743,7 @@ class AsyncAdminUsageWithRawResponse:
         Call GET /api/v1/admin/usage/metrics/skills.
         """
         return await self._core.execute_raw(
-            OPERATION_64,
+            OPERATION_70,
             (range, skill_name, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -762,7 +762,7 @@ class AsyncAdminUsageWithRawResponse:
         Call GET /api/v1/admin/usage/prompt-composition.
         """
         return await self._core.execute_raw(
-            OPERATION_65,
+            OPERATION_71,
             (range,),
             options=options,
             response_media_type=response_media_type,
@@ -779,7 +779,7 @@ class AsyncAdminUsageWithRawResponse:
         Call GET /api/v1/admin/usage/summary.
         """
         return await self._core.execute_raw(
-            OPERATION_66,
+            OPERATION_72,
             (range,),
             options=options,
             response_media_type=response_media_type,
@@ -799,7 +799,7 @@ class AsyncAdminUsageWithRawResponse:
         Call GET /api/v1/admin/usage/user-breakdown.
         """
         return await self._core.execute_raw(
-            OPERATION_67,
+            OPERATION_73,
             (range, user_id),
             options=options,
             response_media_type=response_media_type,
@@ -826,7 +826,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call GET /api/v1/admin/usage/enforcement-reconciliation.
         """
         return self._core.stream(
-            OPERATION_57,
+            OPERATION_63,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -844,7 +844,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call POST /api/v1/admin/usage/enforcement-reconciliation/query.
         """
         return self._core.stream(
-            OPERATION_58,
+            OPERATION_64,
             (),
             body=body,
             media_type=media_type,
@@ -871,7 +871,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call GET /api/v1/admin/usage/events.
         """
         return self._core.stream(
-            OPERATION_59,
+            OPERATION_65,
             (range, limit, offset, cursor, user_id, agent_id, provider, model, success),
             options=options,
             response_media_type=response_media_type,
@@ -896,7 +896,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call GET /api/v1/admin/usage/events.csv.
         """
         return self._core.stream(
-            OPERATION_60,
+            OPERATION_66,
             (range, limit, offset, cursor, user_id, agent_id, provider, model, success),
             options=options,
             response_media_type=response_media_type,
@@ -915,7 +915,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call GET /api/v1/admin/usage/latency-stages.
         """
         return self._core.stream(
-            OPERATION_61,
+            OPERATION_67,
             (range,),
             options=options,
             response_media_type=response_media_type,
@@ -934,7 +934,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call GET /api/v1/admin/usage/metrics.
         """
         return self._core.stream(
-            OPERATION_62,
+            OPERATION_68,
             (range, top_limit, include_comparison),
             options=options,
             response_media_type=response_media_type,
@@ -954,7 +954,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call GET /api/v1/admin/usage/metrics/comparison.
         """
         return self._core.stream(
-            OPERATION_63,
+            OPERATION_69,
             (since, range),
             options=options,
             response_media_type=response_media_type,
@@ -977,7 +977,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call GET /api/v1/admin/usage/metrics/skills.
         """
         return self._core.stream(
-            OPERATION_64,
+            OPERATION_70,
             (range, skill_name, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -996,7 +996,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call GET /api/v1/admin/usage/prompt-composition.
         """
         return self._core.stream(
-            OPERATION_65,
+            OPERATION_71,
             (range,),
             options=options,
             response_media_type=response_media_type,
@@ -1013,7 +1013,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call GET /api/v1/admin/usage/summary.
         """
         return self._core.stream(
-            OPERATION_66,
+            OPERATION_72,
             (range,),
             options=options,
             response_media_type=response_media_type,
@@ -1033,7 +1033,7 @@ class AsyncAdminUsageWithStreamingResponse:
         Call GET /api/v1/admin/usage/user-breakdown.
         """
         return self._core.stream(
-            OPERATION_67,
+            OPERATION_73,
             (range, user_id),
             options=options,
             response_media_type=response_media_type,
