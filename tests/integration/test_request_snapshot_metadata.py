@@ -68,7 +68,11 @@ from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider 
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 from tests.integration.test_llm_request_snapshot_storage import _MESSAGES, _PROVIDER_REQUESTS, _TOOLS
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("processing_tenant")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.usefixtures("processing_tenant"),
+    pytest.mark.prepared_catalog("OPENAI_API_KEY"),
+]
 
 _PARAMS = {"model": "openai/gpt-5.4", "temperature": 0.7, "response_format": {"type": "json_object"}}
 

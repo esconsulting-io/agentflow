@@ -41,7 +41,6 @@ from framework.batch import job_items, job_store
 from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import get_status, mark_completed, mark_processing, save_results
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget import funder_runtime, provider_dispatch_attempt as dispatch_attempts
 from framework.budget.errors import BudgetLimitReached, UserBudgetLimitReached
 from framework.budget.funder_delivery import deliver_funder_events
@@ -104,7 +103,6 @@ from framework.usage_contracts.execution_charges import BillableLineItem, Execut
 from framework.utils import redis_pool
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
-from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
@@ -3568,6 +3566,7 @@ class _SharingScriptedLLM(MockLLMService):
         ]
 
 
+@pytest.mark.prepared_catalog("OPENAI_API_KEY")
 async def test_evaluations_are_shared_by_every_user_of_the_tenant(
     requires_database: str,  # noqa: ARG001 - prerequisite gate
     monkeypatch: pytest.MonkeyPatch,
@@ -3580,9 +3579,7 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
     environment question replaces the human launcher's native ownership; when a candidate's own tools lose access
     to its conversation; or when a tool-call id the provider reuses across candidates prevents a later candidate's
     rows from being recorded."""
-    register_runtime_catalog_modules()
     db = await get_database()
-    await bootstrap_tenant(db)
     agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", "https://app.agentflow.test")
@@ -3997,6 +3994,7 @@ async def _eventually(condition: Callable[[], object], *, timeout: float = 30) -
             await asyncio.sleep(0.05)
 
 
+@pytest.mark.prepared_catalog("OPENAI_API_KEY")
 async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_restart(
     funded_processing_tenant, monkeypatch
 ) -> None:
@@ -4015,9 +4013,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
     monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
     monkeypatch.setattr(config.settings, "REDIS_URL", _CONFIGURED_REDIS_URL)
     await redis_pool.close_shared_redis()
-    register_runtime_catalog_modules()
     database = await get_database()
-    await bootstrap_tenant(database)
     agent = await AgentDefinitionStore(database).get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
@@ -4423,6 +4419,7 @@ class _MeteredProviderLLM(MockLLMService):
         return await super().create_chat_completion(*args, messages=messages, model=model, context=context, **kwargs)
 
 
+@pytest.mark.prepared_catalog("OPENAI_API_KEY")
 async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_calls(
     funded_processing_tenant, monkeypatch
 ) -> None:
@@ -4441,9 +4438,7 @@ async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_ca
     monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
     monkeypatch.setattr(config.settings, "REDIS_URL", _CONFIGURED_REDIS_URL)
     await redis_pool.close_shared_redis()
-    register_runtime_catalog_modules()
     database = await get_database()
-    await bootstrap_tenant(database)
     agent = await AgentDefinitionStore(database).get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)

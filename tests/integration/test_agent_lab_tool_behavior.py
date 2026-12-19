@@ -11,7 +11,6 @@ import sqlalchemy as sa
 from app.endpoints import agent_lab, agent_lab_session_state
 from app.job_runtimes import register_app_job_runtimes
 from framework.agent_lab.conversations import agent_lab_lane_job_id
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.conversation_management.conversation_service import ConversationService
@@ -29,7 +28,7 @@ from tests.integration.test_agent_lab_durable_dispatch import drain_lane_worker,
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 from tests.integration.test_manager_wait_runtime import _function_call
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 @pytest.mark.parametrize(
@@ -95,7 +94,6 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
         side_effects="once",
         supports_async=True,
     )
-    await bootstrap_tenant(db)
     isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tenant_tools.sync_system_tools_to_db(db)

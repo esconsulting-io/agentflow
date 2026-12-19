@@ -17,7 +17,6 @@ from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.result_preview import get_full_tool_result
 from framework.batch import background_follow_up, background_follow_up_jobs, job_store
 from framework.batch.child_notice_receipts import pending_root_child_notices
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.conversation_management.conversation_service import ConversationService
@@ -40,7 +39,7 @@ from tests.integration.conftest import create_completed_sub_agent_source
 from tests.integration.test_child_artifact_drafts import _create_report, _present
 from tests.integration.test_sub_agent_closed_progress import statements_for
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 async def test_active_receipts_revalidate_current_authority_without_query_fanout(completion_intent):
@@ -108,7 +107,6 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
     # The parent may receive selected draft IDs, but storage/API/trace metadata
     # must never fetch or copy the artifact's private body.
     secret = "PRIVATE-UNPRESENTED-ARTIFACT-BODY"
-    await bootstrap_tenant(db)
     with bound_scope_partition(state.partition):
         child_scope = ArtifactAuthoringScope(state.cid, state.call_id, "original_root")
         draft = await _create_report(child_scope, body=secret)

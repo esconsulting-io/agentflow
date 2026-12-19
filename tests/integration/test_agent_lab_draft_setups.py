@@ -47,7 +47,7 @@ from tests.integration.test_evaluation_candidate_setup import (  # noqa: F401  #
 )
 from tests.integration.test_manager_wait_runtime import _function_call, _tool_names
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 _REPLACEMENT = "This answer is outside the arithmetic policy."
 

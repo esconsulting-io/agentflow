@@ -16,7 +16,7 @@ from framework.tools.tool import Tool
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 @pytest.mark.parametrize("terminal", ["completed", "incomplete", "failed", "eof"])

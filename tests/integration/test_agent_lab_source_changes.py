@@ -27,7 +27,6 @@ from app.endpoints import (
 )
 from framework.agents import agent_lab_source_changes as source_changes
 from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import capture_configuration, configuration_fingerprint
 from framework.database.base import AGENT_TEXT_PART_TYPE
@@ -43,7 +42,7 @@ from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_post_promotion import score_run
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_recovery_and_no_grant_changes(
@@ -52,7 +51,6 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
     monkeypatch,
 ):
     db = await get_database()
-    await bootstrap_tenant(db)
 
     # Compare the new table's actual migrated physical metadata on this fixture's disposable DB only.
     def parity(connection):

@@ -36,7 +36,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 from tests.integration.test_manager_wait_runtime import _function_call
 from tools.internal.load_skill import load_skill
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 async def test_ephemeral_skill_uses_bound_loader_without_granting_or_persisting_catalog_state(

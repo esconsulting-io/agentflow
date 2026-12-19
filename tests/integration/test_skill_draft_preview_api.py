@@ -31,7 +31,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 from tests.integration.test_agent_lab_durable_dispatch import drain_lane_worker
 from tests.integration.test_manager_wait_runtime import _function_call
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 @pytest.fixture

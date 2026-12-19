@@ -35,7 +35,7 @@ from framework.database.migration_models import Agent
 from framework.database.tenant_provisioning import TenantProvisioner
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 _REVISION = "0364_reasoning_effort_proposals_and_receipts"
 MODEL = "openai/gpt-5.4"

@@ -24,7 +24,7 @@ from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 async def drain_lane_worker(tenant):
@@ -770,6 +770,7 @@ async def test_accepted_council_catalog_survives_cold_worker_and_stale_redeliver
     tenant = get_current_tenant()
     assert tenant is not None
     db = await get_database()
+    # Gives the new agent its default prompt blocks now, so the cold worker's own bootstrap does not change the agent.
     await bootstrap_tenant(db)
     council = tool_registry.get_tool("model_council")
     assert council is not None

@@ -11,7 +11,6 @@ from app import agent_lab_sessions
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_lab as lab, agent_lab_evidence, agent_lab_session_state
 from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.database.migration_models import ConversationRun
@@ -21,13 +20,12 @@ from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 @pytest.fixture
 async def lab_tenant(processing_tenant, monkeypatch):
     """A bootstrapped tenant with a tool-calling chat model enabled for Lab candidates."""
-    await bootstrap_tenant(await get_database())
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
     models = get_tenant_llm_service()
     policy = await models.get_model_policy(processing_tenant)

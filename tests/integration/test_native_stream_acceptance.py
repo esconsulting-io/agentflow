@@ -14,7 +14,12 @@ from tests.fixtures.provider_http import block_external_provider_http  # noqa: F
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import _events, _run_row, chat  # noqa: F401
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("block_external_provider_http")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.usefixtures("block_external_provider_http"),
+    pytest.mark.prepared_catalog("OPENAI_API_KEY"),
+]
 
 
 @pytest.mark.parametrize("failure_mode", ["first-event-error", "after-start-error", "idle-after-start"])

@@ -29,7 +29,7 @@ from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_chat_turn_admission import _events
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 _SUPPLIED_LOCKED = {"number1": 6, "number2": 7, "operator": "+"}
 _WITHOUT_LOCKED = {"number1": 6, "number2": 7}

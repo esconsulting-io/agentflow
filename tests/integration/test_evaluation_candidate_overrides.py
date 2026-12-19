@@ -18,7 +18,6 @@ from framework.agents.agent_lab_source_changes import load_source_change_evidenc
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.database.connection import get_database
@@ -34,7 +33,7 @@ from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 _MODEL = "openai/gpt-5.4-mini"
 _LOW = {"mode": "effort", "effort": "low"}
@@ -72,7 +71,6 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
 ) -> None:
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
     db = await get_database()
-    await bootstrap_tenant(db)
     user = authenticated_principal_fixture(
         user_id=canonical_test_user_id("candidate-overrides"),
         tenant_name=processing_tenant,

@@ -25,7 +25,7 @@ from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 async def test_feedback_uses_exact_root_version_without_current_or_later_call_fallback(

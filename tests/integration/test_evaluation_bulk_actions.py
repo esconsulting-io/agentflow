@@ -472,15 +472,15 @@ async def test_cancelling_a_run_stops_its_bulk_job(bulk_actions_harness, monkeyp
     assert (await get_status(job_id))["status"] == "cancelled"
 
 
-@pytest.mark.parametrize("question_count", [1, 6])
 async def test_slow_judge_does_not_hold_candidate_capacity_and_setup_reads_stay_constant(
-    bulk_actions_harness, monkeypatch, question_count
+    bulk_actions_harness, monkeypatch
 ):
-    """A blocked scorer allows only candidate slots + judge slots + bounded handoff candidates to advance."""
+    """A blocked scorer allows only candidate slots + judge slots + bounded handoff candidates to advance: three of
+    the four questions. The run's settings are read once, however many attempts it has."""
     bulk, provider, database = bulk_actions_harness
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 1)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_JUDGE_CONCURRENCY_LIMIT", 1)
-    third_candidate = asyncio.Event()
+    fourth_candidate = asyncio.Event()
     judge_started = asyncio.Event()
     release_judge = asyncio.Event()
     candidate_calls = []
@@ -493,8 +493,8 @@ async def test_slow_judge_does_not_hold_candidate_capacity_and_setup_reads_stay_
             await release_judge.wait()
         else:
             candidate_calls.append(label)
-            if len(candidate_calls) == 3:
-                third_candidate.set()
+            if len(candidate_calls) == 4:
+                fourth_candidate.set()
         return await original(messages=messages, **kwargs)
 
     monkeypatch.setattr(provider, "create_response", blocked_judge)
@@ -509,14 +509,20 @@ async def test_slow_judge_does_not_hold_candidate_capacity_and_setup_reads_stay_
         ):
             counts["dispatch_settings"] += 1
 
-    created = await bulk.run([f"Q{i % 4 + 1}: six times seven?" for i in range(question_count)])
+    created = await bulk.run([f"Q{i + 1}: six times seven?" for i in range(4)])
     event.listen(database.engine.sync_engine, "before_cursor_execute", count_setup)
     work = asyncio.create_task(bulk.process(created["id"]))
     try:
         await asyncio.wait_for(judge_started.wait(), timeout=20)
-        if question_count > 1:
-            await asyncio.wait_for(third_candidate.wait(), timeout=20)
-            assert len(candidate_calls) == 3
+
+        async def three_candidates_answered() -> bool:
+            questions = (await bulk.get(created["id"]))["questions"]
+            return [q["candidate_attempts"][-1]["status"] for q in questions].count("completed") == 3
+
+        await _eventually(three_candidates_answered)
+        # The candidate slot is free now, so only the bounded handoff keeps the fourth from its provider.
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(fourth_candidate.wait(), timeout=2)
         pending = await bulk.get(created["id"])
         assert pending["status"] == "running"
         assert all(

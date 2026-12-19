@@ -28,13 +28,13 @@ from framework.database.prompt_store import PromptStore
 from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 @pytest.fixture
 async def history_api(processing_tenant):
-    db = await get_database()
-    await bootstrap_tenant(db)
+    # Modules without a prepared catalog import this fixture, so it bootstraps its own.
+    await bootstrap_tenant(await get_database())
     set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
     owner = authenticated_principal_fixture(
         user_id=canonical_test_user_id("agent-history-owner"),
