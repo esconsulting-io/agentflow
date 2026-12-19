@@ -9,7 +9,7 @@ tenant admin waives an approval the workspace requires.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 import os
 from uuid import uuid4
 
@@ -59,7 +59,12 @@ _OTHER = _principal("auth0|owner-perm-other")
 
 
 @pytest.fixture
-async def owner_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncClient]:
+async def owner_client(
+    managed_catalog: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[AsyncClient]:
+    # The shared tenant is already synced. Bootstrapping it again under this fixture's model policy would save that
+    # policy's models as the tenant's guardrail defaults, for every later test on this worker.
+    managed_catalog()
     set_current_tenant(os.environ["TENANT"])
     await close_database()
     set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))

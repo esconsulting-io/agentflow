@@ -517,6 +517,11 @@ async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without
                     {"id": brand_id},
                 )
             ).all()
+            live_grants = (
+                await session.scalars(
+                    sa.text("SELECT agent_id || '/' || skill_id FROM agent_skills WHERE archived_at IS NULL")
+                )
+            ).all()
             await session.commit()
         try:
             monkeypatch.setattr(content_paths, "AGENTFLOW_DEFAULT_CONTENT_ENABLED", not bare)
@@ -573,6 +578,13 @@ async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without
             # The narrowed syncs above hid every other first-party skill; later tests in this session need them.
             await _upsert_resource_defaults(db)
             async with db.async_session_factory() as session:
+                # The sync archived the bundled agents' grants of those skills, and never grants them again.
+                await session.execute(
+                    sa.text(
+                        "UPDATE agent_skills SET archived_at = NULL WHERE agent_id || '/' || skill_id = ANY(:grants)"
+                    ),
+                    {"grants": live_grants},
+                )
                 await session.execute(sa.text("DELETE FROM agents WHERE id=ANY(:ids)"), {"ids": agent_ids})
                 await session.commit()
 

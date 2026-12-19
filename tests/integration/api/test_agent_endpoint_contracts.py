@@ -7,7 +7,7 @@ links as idempotent assignments, guardrail re-assignment on a created agent, del
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 import os
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -21,6 +21,7 @@ from app.endpoints.agents import AgentDetail, AgentSummary
 from app.endpoints.shared import get_agent_by_id
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agent_catalog.shared_registry import set_agent_registry
+from framework.agents.configuration_service import AgentConfigurationService
 from framework.artifacts.defaults import artifact_id_for
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
@@ -64,7 +65,10 @@ def _member():
 
 
 @pytest.fixture
-async def agent_contract_client() -> AsyncIterator[AsyncClient]:
+async def agent_contract_client(managed_catalog: Callable[[], None]) -> AsyncIterator[AsyncClient]:
+    # The shared tenant is already synced. Bootstrapping it again under a test's model policy would save that
+    # policy's models as the tenant's guardrail defaults, for every later test on this worker.
+    managed_catalog()
     set_current_tenant(os.environ["TENANT"])
     await close_database()
     set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
@@ -74,10 +78,8 @@ async def agent_contract_client() -> AsyncIterator[AsyncClient]:
             http_client.created_agent_ids = created  # type: ignore[attr-defined]
             yield http_client
     finally:
-        if created:
-            async with (await get_database()).async_session_factory() as session:
-                await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": created})
-                await session.commit()
+        for agent_id in created:
+            await AgentConfigurationService.delete_agent(agent_id)  # also corrects the parent's sub-agent count
         set_agent_registry(None)
         await close_database()
         set_current_tenant(None)

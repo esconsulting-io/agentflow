@@ -3281,13 +3281,11 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
 
 
 async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_refused_before_planning(
-    monkeypatch,
+    monkeypatch, processing_tenant: str
 ) -> None:
     """Defects: duplicate model_id was rejected, so one run could not compare reasoning shapes of one model;
     a model the tenant had disabled was accepted and every planned slot then failed pre-dispatch."""
-    tenant = os.environ["TENANT"]
-    set_current_tenant(tenant)
-    await close_database()
+    tenant = processing_tenant
     database = await get_database()
     agent_id = f"eval-source-{uuid4().hex}"
     async with database.async_session_factory() as session, session.begin():
@@ -3508,7 +3506,6 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
             assert final is not None and final.status == "completed"
             assert len(final.questions[0].candidate_attempts) == 5
     finally:
-        await set_enabled(set(original_policy.enabled_models))
         async with database.async_session_factory() as session, session.begin():
             await session.execute(delete(Agent).where(Agent.id == agent_id))
             await session.execute(

@@ -870,7 +870,9 @@ async def test_deleted_indirect_playbook_releases_tools_and_seed_restoration_con
             name="planning",
             description=planning["description"],
             body=planning["body"],
+            tags=planning["tags"],
             required_tools=planning["required_tools"],
+            required_artifacts=planning["required_artifacts"],
             is_system_skill=planning["is_system_skill"],
         )
 

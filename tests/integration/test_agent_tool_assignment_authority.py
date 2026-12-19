@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 import os
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import make_url, text
 from sqlalchemy.exc import IntegrityError
 
 from framework.agent_tool_requirements import sync_agent_tool_requirements
@@ -34,34 +35,20 @@ from tests.fixtures.agent_assignments import replace_agent_tools, update_agent_c
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
+    pytest.mark.prepared_catalog("OPENAI_API_KEY"),
 ]
 
 
 @pytest.fixture(autouse=True)
-async def _restore_bundled_tool_catalog_after_test(monkeypatch: pytest.MonkeyPatch):
-    """Undo test-local catalog convergence before the next shared-DB test.
+def _own_catalog(processing_tenant: str) -> Iterator[None]:
+    """Give each test its own synced tenant and undo its tool defaults.
 
-    Several cases intentionally converge a one-tool runtime snapshot, which
-    correctly deactivates every other system tool as removed from code. The
-    serial CI shard reuses one disposable tenant, so restore the real runtime
-    snapshot after monkeypatch teardown instead of leaking that mutation into
-    later KB/artifact/sub-agent contract tests.
+    Several cases sync a catalog of one or two tools, which correctly removes every other system tool and the grants
+    of the system agents. Another sync does not bring all of those grants back.
     """
-
-    async def restore_catalog() -> None:
-        database = await _make_database()
-        try:
-            await create_tenant_tool_state().sync_system_tools_to_db(database)
-        finally:
-            await database.close()
-
-    contribution_snapshot = extension_contribution_registry.snapshot()
-    # Required infrastructure is a fixture prerequisite, including standalone runs.
-    await restore_catalog()
+    contributions = extension_contribution_registry.snapshot()
     yield
-    monkeypatch.undo()
-    extension_contribution_registry.restore(contribution_snapshot)
-    await restore_catalog()
+    extension_contribution_registry.restore(contributions)
 
 
 def _set_composed_tool_defaults(defaults: dict[str, frozenset[str]]) -> None:
@@ -143,7 +130,8 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
 
 
 async def _make_database() -> PostgreSQLSessionPool:
-    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
+    url = make_url(os.environ["DATABASE_URL"]).set(database=os.environ["TENANT"])
+    database = PostgreSQLSessionPool(parse_database_url(url.render_as_string(hide_password=False)))
     await database.initialize()
     return database
 

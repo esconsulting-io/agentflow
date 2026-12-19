@@ -1135,6 +1135,7 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
             tags=planning["tags"],
             frontmatter=planning["frontmatter"],
             required_tools=planning["required_tools"],
+            required_artifacts=planning["required_artifacts"],
             is_system_skill=planning["is_system_skill"],
         )
         await ContentCatalogStore(db).update_db_skill(planning["id"], available=planning["available"])
