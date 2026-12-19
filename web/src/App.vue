@@ -277,7 +277,7 @@ onMounted(loadConfiguration);
 <template>
   <StartupLoadingView v-if="startupLoading && startupLogoVisible" />
   <div v-if="mcpCallbackActive || !loading || startupComplete" class="startup-destination" :inert="startupLoading" :aria-hidden="startupLoading || undefined">
-    <ArtifactDemoSetup v-if="artifactDemo && liveWorkspace && config?.agentflow.tenantMode === 'fixed'" :client="liveWorkspace.agentflow" :tenant="config.agentflow.tenant!" />
+    <ArtifactDemoSetup v-if="artifactDemo && liveWorkspace?.tenantRole === 'admin' && config?.agentflow.tenantMode === 'fixed'" :client="liveWorkspace.agentflow" :tenant="config.agentflow.tenant!" />
     <McpOauthCallback v-if="mcpCallbackActive" :config="config" :workspace="liveWorkspace" :session-resolved="!loading" :href="incoming.href" @done="returnFromMcp" />
     <component v-else-if="previewEntry && demoWorkspace && demoRepository && demoContext && demoScopeDirectory" :is="previewEntry" :repository="demoRepository" :active-context="demoContext" :scope-directory="demoScopeDirectory" :demo-repositories="demoWorkspaceRepositories ?? undefined" @apply-context="applyDemoContext" />
     <component v-else-if="standaloneEntry && liveWorkspace?.tenantAccess && workspaceRequested" :is="standaloneEntry" :workspace="liveWorkspace" @sign-out="endSession" />

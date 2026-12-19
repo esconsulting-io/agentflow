@@ -49,12 +49,12 @@ function bareCore(tenant: string | null = "fabrikam") {
   const row = { ...kbCatalogWire(), owner_scope: null, scope_relation: "tenant" };
   const state = {
     paths: [] as string[], tenantName: "fabrikam", settings: 200, providersStatus: 200,
-    providers: { providers: [] } as unknown, row: row as Record<string, unknown>, writes: 0,
+    providers: { providers: [] } as unknown, refusal: { detail: "Refused" } as unknown, row: row as Record<string, unknown>, writes: 0,
   };
   const fetcher: typeof fetch = async (input, init) => {
     const path = new URL(String(input instanceof Request ? input.url : input)).pathname; state.paths.push(path);
     if (path.endsWith("/settings")) return Response.json({ settings: {}, user_id: "real-actor", tenant_name: state.tenantName }, { status: state.settings });
-    if (path.endsWith("/admin/scopes/providers")) return Response.json(state.providersStatus === 200 ? state.providers : { detail: "Refused" }, { status: state.providersStatus });
+    if (path.endsWith("/admin/scopes/providers")) return Response.json(state.providersStatus === 200 ? state.providers : state.refusal, { status: state.providersStatus });
     if (path.endsWith("/admin/scopes/effective-config")) return Response.json({ provider_id: "standalone", path: [], config: {}, sources: [], resource_bindings: [], resource_decisions: [], tool_decisions: [] }, { status: state.providersStatus });
     if (path.endsWith(`/knowledge-bases/${row.id}`)) {
       if (init?.method === "PATCH") { state.writes++; state.row = { ...state.row, ...JSON.parse(String(init.body)), updated_at: "2026-11-19T15:01:00.123456Z" }; }
@@ -74,7 +74,7 @@ test("Core alone admits a tenant admin of the pinned tenant to the flat site con
   const core = bareCore(), { client } = core;
   t.mock.method(globalThis, "fetch", core.fetcher);
   assert.equal(hostedTenantContext(client), null);
-  await authorizeHostedTenant(client, "fabrikam");
+  assert.equal(await authorizeHostedTenant(client, "fabrikam"), "admin");
   const context = hostedTenantContext(client)!;
   assert.equal(context.singleTenant, true);
   assert.equal(context.localDevelopment, undefined);
@@ -88,7 +88,9 @@ test("Core alone admits a tenant admin of the pinned tenant to the flat site con
 });
 
 for (const [name, change, message] of [
-  ["a tenant member", { providersStatus: 403 }, /tenant-wide/],
+  ["an unexplained refusal", { providersStatus: 403 }, /Refused/],
+  ["a refusal for another reason than missing admin access", { providersStatus: 403, refusal: { code: "tenant_mapping_invalid", message: "Refused" } }, /./],
+  ["an admin code on an answer that is not a refusal", { providersStatus: 503, refusal: { code: "tenant_admin_required", message: "Unavailable" } }, /./],
   ["an identity from another tenant", { tenantName: "other" }, /identity/],
   ["an expired sign-in", { settings: 401 }, /./],
   ["a sign-in refused by settings", { settings: 403 }, /./],
@@ -101,6 +103,16 @@ for (const [name, change, message] of [
   await authorizeHostedTenant(core.client, "fabrikam");
   Object.assign(core.state, change);
   await assert.rejects(authorizeHostedTenant(core.client, "fabrikam"), message);
+  assert.equal(hostedTenantContext(core.client), null);
+  assert.equal(hostedTenantDirectory(core.client), null);
+});
+
+test("a fixed site reports a tenant member and gives them no admin context, even after it admitted an admin", async t => {
+  const core = bareCore();
+  t.mock.method(globalThis, "fetch", core.fetcher);
+  await authorizeHostedTenant(core.client, "fabrikam");
+  Object.assign(core.state, { providersStatus: 403, refusal: { code: "tenant_admin_required", message: "Tenant admin permission required for scope administration." } });
+  assert.equal(await authorizeHostedTenant(core.client, "fabrikam"), "member");
   assert.equal(hostedTenantContext(core.client), null);
   assert.equal(hostedTenantDirectory(core.client), null);
 });

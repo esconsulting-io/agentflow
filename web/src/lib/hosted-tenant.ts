@@ -1,4 +1,5 @@
 import { getSettingsApiV1SettingsGet, listScopeProvidersApiV1AdminScopesProvidersGet, type AuthStrategy } from '@es-agentflow/sdk';
+import { AgentFlowError } from './responses/errors.ts';
 import { scopedCoreSession } from './scoped-core-session.ts';
 import type { coreSession, WorkspaceSession } from './core-session.ts';
 import type { ScopeProvider } from "./responses/resources/admin_scopes.ts";
@@ -20,6 +21,10 @@ const directory: ScopeDirectory = {
 };
 const sessions = new WeakMap<AuthStrategy, { tenant: string | null; endpoint: string }>();
 
+export function tenantAdminRequired(error: unknown): boolean {
+  return error instanceof AgentFlowError && error.status_code === 403 && error.code === "tenant_admin_required";
+}
+
 export async function readTenantAdmin(request: ReturnType<ReturnType<typeof coreSession>>): Promise<boolean> {
   try {
     const { data } = await listScopeProvidersApiV1AdminScopesProvidersGet(request);
@@ -40,7 +45,7 @@ async function readTenantName(request: ReturnType<ReturnType<typeof coreSession>
   return identity.tenant_name;
 }
 
-export async function authorizeHostedTenant(client: WorkspaceSession, tenant: string) {
+export async function authorizeHostedTenant(client: WorkspaceSession, tenant: string): Promise<"admin" | "member"> {
   sessions.delete(client.auth);
   if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(tenant) ||
       new Headers(client.transport.extra_headers).get("x-agentflow-tenant") !== tenant ||
@@ -49,8 +54,14 @@ export async function authorizeHostedTenant(client: WorkspaceSession, tenant: st
   }
   const request = scopedCoreSession(client, null)(new AbortController().signal);
   if (await readTenantName(request()) !== tenant) throw new Error("The site's tenant identity could not be verified.");
-  if (!await readTenantAdmin(request())) throw new Error("This site requires tenant-wide administrative access.");
+  try {
+    if (!Array.isArray((await listScopeProvidersApiV1AdminScopesProvidersGet(request())).data?.providers)) throw new Error("Tenant access could not be verified.");
+  } catch (error) {
+    if (tenantAdminRequired(error)) return "member";
+    throw error;
+  }
   sessions.set(client.auth, { tenant, endpoint: client.endpoint });
+  return "admin";
 }
 
 export async function openTokenTenant(client: WorkspaceSession, providers: readonly ScopeProvider[], signal: AbortSignal): Promise<WorkspaceContext | null> {

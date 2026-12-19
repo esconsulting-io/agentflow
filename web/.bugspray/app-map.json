@@ -11751,6 +11751,7 @@
         "src/App.vue",
         "src/components/agents/LiveAgentsEntry.vue",
         "src/components/agents/AgentsWorkspace.vue",
+        "src/components/chat/MemberWorkspace.vue",
         "src/lib/hosted-tenant.ts",
         "src/lib/auth.ts",
         "src/lib/runtime-config.ts",
@@ -11770,6 +11771,14 @@
           "facts": {
             "entry": "chat",
             "authorization": "backend-verified-tenant-admin"
+          }
+        },
+        {
+          "id": "member",
+          "name": "Chat as a tenant member",
+          "facts": {
+            "entry": "chat",
+            "authorization": "backend-verified-tenant-member"
           }
         },
         {

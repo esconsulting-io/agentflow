@@ -59,10 +59,14 @@ test("a Keycloak user signs in, opens the workspace on bare Core, renews the ses
   expect(urls.filter(url => /[?&#](?:access_token|id_token|id_token_hint|refresh_token)=/.test(url))).toEqual([]);
 });
 
-test("a Keycloak user without agentflow:admin signs in but cannot open the workspace", async ({ page }) => {
+test("a Keycloak user without agentflow:admin gets chat instead of the admin workspace", async ({ page }) => {
   const refused = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/api/v1/admin/scopes/providers"));
-  await signInWithKeycloak(page, "member");
-  expect((await refused).status()).toBe(403);
-  await expect(page.getByText(/^You need tenant admin access to manage agents here\.|^Your account does not have the tenant-wide access this site requires\.$/)).toBeVisible();
+  await signInWithKeycloak(page, "member", "/chat");
+  const refusal = await refused;
+  expect([refusal.status(), (await refusal.json()).code]).toEqual([403, "tenant_admin_required"]);
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeVisible();
+  await page.goto("/configuration/agents");
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/chat\/conversations$/);
   await expect(page.getByRole("row").filter({ hasText: "AI Agent" })).toHaveCount(0);
 });

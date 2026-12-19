@@ -34,7 +34,7 @@ AGENTFLOW_ALLOW_INSECURE_UPSTREAM=true
 
 The container reaches Core on the host with `--network host -e HOST=127.0.0.1 -e PORT=5173`. Open the app at exactly
 `WEB_ORIGIN`, then run the checks: an admin signs in, opens the workspace, renews the session and signs out, and a
-user without the admin permission is refused. They also pass with `AGENTFLOW_TENANT_MODE=fixed` and
+user without the admin permission gets Chat and no admin page. They also pass with `AGENTFLOW_TENANT_MODE=fixed` and
 `AGENTFLOW_TENANT=agentflow`.
 
 ```sh

@@ -690,7 +690,6 @@ test("fix-a/a caller the scope directory refuses is told what access is needed, 
   const warnings = warningsOf(page);
   const providers = "GET /api/v1/admin/scopes/providers";
   const needed = "You need tenant admin access to manage agents here. Ask a tenant admin for access, then sign in again.";
-  // A deep link to a workspace, as Core answers a caller without tenant admin.
   const { api } = await connect(context, page, undefined, fixture => fixture.failures.set(providers, 403));
   await expect(page.getByRole("heading", { name: "Choose your workspace", exact: true })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveText(needed);

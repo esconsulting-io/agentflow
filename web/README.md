@@ -354,8 +354,9 @@ What each mode needs from the backend:
 
 `fixed` and `token` make no `/api/v1/standalone/*` request while a tenant is open without a hierarchy. Core's own
 answers decide access: `GET /api/v1/settings` must name a tenant, which in `fixed` mode is the configured one, and
-`GET /api/v1/admin/scopes/providers` is refused to anyone who is not a tenant admin. Any refusal, mismatch or
-unreadable answer keeps the workspace closed. Scope management appears only with the standalone extension.
+`GET /api/v1/admin/scopes/providers` is refused to anyone who is not a tenant admin. A member, whom Core refuses with
+the code `tenant_admin_required`, gets Chat with the agents and conversations Core allows them, and no admin page. Any
+other refusal, mismatch or unreadable answer keeps the workspace closed. Scope management appears only with the standalone extension.
 
 ## App-owned Vue artifacts
 

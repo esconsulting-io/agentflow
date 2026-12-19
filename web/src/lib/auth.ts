@@ -78,9 +78,9 @@ export async function restoreWorkspace(
     const endpoint = `${window.location.origin}${config.agentflow.proxyPath}`;
     const fixedTenant = config.agentflow.tenantMode === "fixed" ? config.agentflow.tenant : undefined;
     const agentflow = workspaceSession(endpoint, strategy, fixedTenant ? { [tenantHeader]: fixedTenant } : {});
-    let fixedRole: "admin" | undefined;
+    let fixedRole: "admin" | "member" | undefined;
     if (fixedTenant) {
-      try { await authorizeHostedTenant(agentflow, fixedTenant); fixedRole = "admin"; }
+      try { fixedRole = await authorizeHostedTenant(agentflow, fixedTenant); }
       catch { return { workspace: null, error: "Your account does not have the tenant-wide access this site requires." }; }
     }
     const tenantAccess = config.agentflow.tenantSwitching ? {

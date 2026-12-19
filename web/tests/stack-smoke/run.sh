@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test of a built web container against bare Core: Keycloak sign-in, the agent list and one streamed chat turn
+# Smoke test of a built web container against bare Core: Keycloak sign-in, the agent list, and a chat turn as an admin and as a member
 # (smoke.spec.ts), then a clean stop on SIGTERM. .github/workflows/stack-e2e-full.yml runs it; see README.md.
 # Usage: web/tests/stack-smoke/run.sh <web image> [passes]
 set -euo pipefail

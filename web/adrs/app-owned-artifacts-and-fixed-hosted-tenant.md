@@ -7,8 +7,9 @@ continue to use the normal extension-backed standalone flow.
 
 The admin check uses Core alone, so a fixed site needs no extension. Core answers `GET /api/v1/settings` for the
 token's own tenant even when the request names another, so the returned tenant is compared first. Core then lists
-scope providers to tenant admins only, so a successful `GET /api/v1/admin/scopes/providers` proves the role and a 403
-refuses it. Repositories repeat the admin check for each operation, so a revoked grant stops the next change. A token site
+scope providers to tenant admins only, so a successful `GET /api/v1/admin/scopes/providers` proves the role. A 403 with
+the code `tenant_admin_required` means a member: fixed and token sites then open Chat alone, which makes no admin request
+and selects no scope. Any other 403, such as a tenant mismatch, and every other failure stay errors. Repositories repeat the admin check for each operation, so a revoked grant stops the next change. A token site
 without a scope hierarchy opens the same flat context for the token's own tenant, after Core confirms that identity.
 
 The shared conversation package owns artifact selection, layout, close actions, existing permission decisions and

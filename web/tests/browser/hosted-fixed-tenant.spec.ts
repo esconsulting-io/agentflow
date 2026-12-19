@@ -5,7 +5,7 @@ import { connect } from './sdk-workspace-fixture';
 type Mode = 'fixed' | 'token';
 const tenant = 'standalone_dev_a';
 
-async function openOnCoreAlone(context: BrowserContext, page: Page, mode: Mode, options: { role?: 'admin' | 'member'; tenantName?: string; query?: string; path?: string } = {}) {
+async function openOnCoreAlone(context: BrowserContext, page: Page, mode: Mode, options: { role?: 'refused'; tenantName?: string; query?: string; path?: string } = {}) {
   const requests: { path: string; status: number; headers: Record<string, string> }[] = [];
   page.on('response', response => {
     const path = new URL(response.url()).pathname;
@@ -24,7 +24,7 @@ async function openOnCoreAlone(context: BrowserContext, page: Page, mode: Mode, 
   const { api } = await connect(context, page, options.query ?? '', api => {
     Object.assign(api.sub, { available: true });
     api.scopeProviders.length = 0;
-    if (options.role === 'member') api.failures.set('GET /api/v1/admin/scopes/providers', 403);
+    if (options.role === 'refused') api.failures.set('GET /api/v1/admin/scopes/providers', 403);
   }, options.path);
   return { api, requests };
 }
@@ -60,9 +60,9 @@ for (const mode of ['fixed', 'token'] as const) test(`${mode} mode opens the ten
 });
 
 const refusals = [
-  { name: 'a fixed site refuses a tenant member', mode: 'fixed', role: 'member', message: 'Your account does not have the tenant-wide access this site requires.', asked: ['/settings', '/admin/scopes/providers'] },
+  { name: 'a fixed site shows a refusal that does not say admin access is missing', mode: 'fixed', role: 'refused', message: 'Your account does not have the tenant-wide access this site requires.', asked: ['/settings', '/admin/scopes/providers'] },
   { name: 'a fixed site refuses an identity from another tenant', mode: 'fixed', tenantName: 'someone_else', message: 'Your account does not have the tenant-wide access this site requires.', asked: ['/settings'] },
-  { name: 'token mode refuses a tenant member', mode: 'token', role: 'member', message: 'You need tenant admin access to manage agents here. Ask a tenant admin for access, then sign in again.', asked: ['/admin/scopes/providers'] },
+  { name: 'token mode shows a refusal that does not say admin access is missing', mode: 'token', role: 'refused', message: 'You need tenant admin access to manage agents here. Ask a tenant admin for access, then sign in again.', asked: ['/admin/scopes/providers'] },
 ] as const;
 for (const { name, mode, message, asked, ...options } of refusals) test(`${name} on Core alone and loads nothing`, async ({ page, context }) => {
   const { requests } = await openOnCoreAlone(context, page, mode, options);

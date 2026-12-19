@@ -20,6 +20,7 @@ import type { SelectChangeRequestDetail, SelectElement } from "@esconsulting-io/
 import type { AuthenticatedWorkspace } from "../../lib/types";
 import type { AgentsRepository } from "../../lib/agents";
 import { agentsContextKey, agentsPath } from "../../lib/agents";
+import { chatPath } from "../../lib/chat-replay";
 import { scopesPath, standaloneProvider } from "../../lib/standalone-access";
 import { contextUrl, createSdkScopeDirectory, loadConfiguredScopeProvider } from "../../lib/workspace-scope";
 import type { WorkspaceContext } from "../../lib/workspace-scope";
@@ -27,7 +28,7 @@ import { createSdkAgentsRepository } from "../../lib/sdk-agents-repository";
 import { canManageAgents, hiddenSections, withAccess } from "../../lib/agents/access";
 import { accessDenied } from "../../lib/agents/aggregate-save";
 import { workspaceAccessDenied, workspaceRefused } from "../../lib/workspace-scope";
-import { hostedTenantContext, hostedTenantDirectory, openTokenTenant } from "../../lib/hosted-tenant";
+import { hostedTenantContext, hostedTenantDirectory, openTokenTenant, tenantAdminRequired } from "../../lib/hosted-tenant";
 import type { ScopeProvider } from "../../lib/responses/resources/admin_scopes.ts";
 import { isLocalSession } from "../../lib/local-session";
 import { localContext, localDirectory } from "../../lib/local-workspace";
@@ -87,6 +88,7 @@ import ScopePickerForm from "./ScopePickerForm.vue";
 
 const { lazy } = useLazyComponents();
 const ScopeManagementPage = lazy(() => import("../scopes/ScopeManagementPage.vue"));
+const MemberWorkspace = lazy(() => import("../chat/MemberWorkspace.vue"));
 
 // A Boolean prop that is not passed would be false, so the default is stated: the section is on unless it is turned off.
 const props = withDefaults(defineProps<{ workspace: AuthenticatedWorkspace; verifiedTenant?: AuthorizedTenant; /** False when the deployment turns the Knowledge Bases section off (P16). */ knowledgeBases?: boolean }>(), { knowledgeBases: true });
@@ -150,6 +152,7 @@ const loading = ref(true), error = ref<string | null>(null), heading = ref<HTMLE
 const denied = ref(false);
 /** The directory itself answered and only the linked workspace refused: the user can still choose another one (review F5). */
 const canChoose = ref(false);
+const member = ref(false);
 const managingScopes = ref(window.location.pathname === scopesPath && !tokenTenant);
 const scopeManagement = ref(!tokenTenant);
 let agentsLocation: string = agentsPath;
@@ -237,11 +240,20 @@ function openFlat(context: WorkspaceContext) {
   managingScopes.value = false;
   commit(context);
 }
+function openMemberChat() {
+  const url = new URL(window.location.href);
+  if (url.pathname !== "/chat" && url.pathname !== chatPath) Object.assign(url, { pathname: chatPath, search: "", hash: "" });
+  for (const key of ["tenant", "provider", "scopeType", "scopeId"]) url.searchParams.delete(key);
+  window.history.replaceState(window.history.state, "", url);
+  managingScopes.value = false;
+  member.value = true;
+}
 async function openTokenWorkspace(current: AbortController): Promise<boolean> {
   let providers: ScopeProvider[];
   try { providers = await directory.value.providers(current.signal); }
   catch (cause) {
     if (current !== request || current.signal.aborted) return true;
+    if (tenantAdminRequired(cause)) { openMemberChat(); return true; }
     managingScopes.value = window.location.pathname === scopesPath;
     if (managingScopes.value) return true;
     if (accessDenied(cause)) throw cause;
@@ -263,6 +275,7 @@ async function restore() {
   // True once the directory has answered and the linked workspace itself is being authorized.
   let resolving = false;
   try {
+    if (hostedFixed && props.workspace.tenantRole === "member") { openMemberChat(); return; }
     if (singleTenant) {
       openFlat(hostedFixed ? hostedTenantContext(client.value)! : localContext);
       return;
@@ -379,6 +392,7 @@ function initialActionLabel() { return window.location.pathname === chatConfigur
 function openScopes() { agentsLocation = window.location.pathname + window.location.search + window.location.hash; request?.abort(); window.history.pushState(null, "", scopesPath); managingScopes.value = true; }
 function backToAgents() { window.history.pushState(null, "", agentsLocation); updatePage(); }
 function updatePage() {
+  if (member.value) { openMemberChat(); return; }
   if ((singleTenant || !scopeManagement.value) && window.location.pathname === scopesPath) {
     window.history.replaceState(window.history.state, "", agentsPath);
     managingScopes.value = false;
@@ -415,7 +429,8 @@ holdStartupWhile(() => loading.value && !managingScopes.value);
 </script>
 
 <template>
-  <ScopeManagementPage v-if="managingScopes && workspace.scopeAdmin && !standalone" :admin="workspace.scopeAdmin" :directory="directory" :tenant-label="workspace.tenantLabel" :can-change-tenant="!!workspace.tenantAccess" @back="backToAgents" @change-tenant="emit('changeTenant')" @sign-out="emit('signOut')" />
+  <MemberWorkspace v-if="member" :workspace="workspace" @sign-out="emit('signOut')" />
+  <ScopeManagementPage v-else-if="managingScopes && workspace.scopeAdmin && !standalone" :admin="workspace.scopeAdmin" :directory="directory" :tenant-label="workspace.tenantLabel" :can-change-tenant="!!workspace.tenantAccess" @back="backToAgents" @change-tenant="emit('changeTenant')" @sign-out="emit('signOut')" />
   <AgentsWorkspace v-else-if="repository && active && knowledgeBasesRepository && modelAccessRepository && costRepository && usageRepository && toolsRepository && artifactsRepository && mentionsRepository && guardrailsRepository && skillsRepository" :repository="repository" :evaluations-repository="evaluationsRepository ?? undefined" :experiments-repository="experimentsRepository ?? undefined" :explorer-repository="explorerRepository ?? undefined" :analytics-repository="analyticsRepository" :topics-repository="topicsRepository" :chat-repository="chatRepository??undefined" :chat-configuration-repository="chatConfiguration??undefined" :knowledge-bases-repository="knowledgeBasesRepository" :kb-recovery-repository="kbRecoveryRepository??undefined" :kb-availability-repository="kbAvailabilityRepository??undefined" :kb-replacement-repository="kbReplacementRepository??undefined" :kb-configuration-repository="kbConfigurationRepository??undefined" :kb-index-repository="kbIndexRepository??undefined" :model-access-repository="modelAccessRepository" :cost-repository="costRepository" :usage-repository="usageRepository" :child-scope-report-read="childScopeReportRead" :tools-repository="toolsRepository" :artifacts-repository="artifactsRepository" :mentions-repository="mentionsRepository" :guardrails-repository="guardrailsRepository" :skills-repository="skillsRepository" :memory-catalog-repository="memoryCatalogRepository??undefined" :memory-capability-repository="memoryCapabilityRepository??undefined" :personal-repository="personalRepository??undefined" :wiki-repository="wikiRepository??undefined" :files-repository="filesRepository??undefined" :brand-assets-repository="brandAssetsRepository??undefined" :brand-profile-repository="brandProfileRepository??undefined" :tenant-id="tenant?.tenant ?? workspace.tenantLabel" :tenant-label="workspace.tenantLabel" :can-change-tenant="!!workspace.tenantAccess" :can-manage-scopes="!!workspace.scopeAdmin && !standalone && scopeManagement" :active-context="active" :scope-directory="directory" @open-scopes="openScopes" @apply-context="commit" @change-workspace="leaveWorkspace" @change-tenant="changeTenant" @sign-out="emit('signOut')" />
   <main v-else class="live-workspace-entry" aria-labelledby="live-workspace-title">
     <AcornSurfaceHeader><AcornHeading size="sm" slot="heading"><h1 id="live-workspace-title" ref="heading" tabindex="-1">{{ workspace.tenantLabel || 'Choose your workspace' }}</h1></AcornHeading><div slot="actions"><AcornButton v-if="workspace.tenantAccess" variant="ghost" size="sm"><button type="button" @click="emit('changeTenant')">Change tenant</button></AcornButton><AcornButton variant="ghost" size="sm"><button type="button" @click="emit('signOut')">Sign out</button></AcornButton></div></AcornSurfaceHeader>

@@ -54,3 +54,30 @@ test("the web container signs in, lists Core's agents and streams a saved chat t
     expect.soft(browserErrors, "console errors and uncaught page errors").toEqual([]);
   }
 });
+
+test("a user without agentflow:admin chats on bare Core and sees only their own conversations", async ({ page, request }) => {
+  const refused: string[] = [];
+  page.on("response", response => { if ([401, 403].includes(response.status())) refused.push(new URL(response.url()).pathname); });
+  const token = crypto.randomUUID(), answer = `Member answer ${token}`;
+  expect((await request.post(`${provider}/__e2e/scripts`, { data: { token, steps: [{ text: answer }] } })).status()).toBe(200);
+
+  const listed = page.waitForRequest(sent => new URL(sent.url()).pathname === "/api/agentflow/api/v1/conversations");
+  await signInWithKeycloak(page, "member", "/chat");
+  const editor = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(editor).toBeVisible();
+  const authorization = (await (await listed).allHeaders()).authorization!;
+  const admin = await request.get(`${core}/api/v1/admin/scopes/providers`, { headers: { authorization } });
+  expect([admin.status(), (await admin.json()).code]).toEqual([403, "tenant_admin_required"]);
+
+  await editor.fill(`STACK_E2E_SCRIPT ${token}`);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByText(answer, { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(answer, { exact: true })).toBeVisible();
+
+  const own = await request.get(`${core}/api/v1/conversations`, { headers: { authorization } });
+  expect(own.status(), await own.text()).toBe(200);
+  expect((await own.json()).conversations).toHaveLength(1);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect([...new Set(refused)]).toEqual(["/api/agentflow/api/v1/admin/scopes/providers"]);
+});

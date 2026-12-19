@@ -178,7 +178,6 @@ test("sdk/config.agents.access.viewer", async ({ page, context, browser }) => {
     await context.unroute("**/api/agentflow/api/v1/**");await context.unroute("https://login.example.invalid/**");
   }
 
-  // ---- The same user against Core as its checkout answers: the workspace is refused, and says so. --
   const refusedContext = await browser.newContext({ viewport: { width: 1600, height: 1000 } }), refused = await refusedContext.newPage(), refusedWarnings = diagnostics(refused);
   grantAccessToken(refusedContext, viewerClaims);
   const { api: core } = await connect(refusedContext, refused, tenant, api => { variants(api);refuseNonAdmin(api); });
