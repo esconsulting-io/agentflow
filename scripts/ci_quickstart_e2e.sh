@@ -38,6 +38,7 @@ test -z "${PLATFORM_LLM_API_KEY_SOURCE:-}" || { echo "PLATFORM_LLM_API_KEY_SOURC
 grep -qx 'PLATFORM_LLM_API_KEY_SOURCE=environment' .env || { echo ".env.sample no longer selects environment"; exit 1; }
 
 dump_logs() {
+  df -h / || true
   docker compose --profile development --profile database logs --no-color >"$LOG_DIR/compose.log" 2>&1 || true
   docker exec "$DEV_CONTAINER" cat /tmp/stub.log >"$LOG_DIR/stub.log" 2>/dev/null || true
 }

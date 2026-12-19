@@ -191,9 +191,10 @@ services:
     command: redis-server --appendonly yes
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 30s
+      # The API waits for the first healthy probe, which runs one interval after Redis starts.
+      interval: 5s
       timeout: 10s
-      retries: 3
+      retries: 18
 
   # Optional: PostgreSQL for persistent data storage
   postgres:
