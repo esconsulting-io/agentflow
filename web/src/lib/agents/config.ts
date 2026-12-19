@@ -1,4 +1,3 @@
-// Agent repository domain: saved detail, identity, model, reasoning, style and memory. Owner: P08, then P02 (see docs/workflows/scenes/README.md).
 import { operations } from "./errors.ts";
 import type { AgentUpdateFields, AgentUpdateFields as SubAgentUpdateFields } from "../responses/resources/agents.ts";
 import type { ModelInfo } from "../responses/models.ts";

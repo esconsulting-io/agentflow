@@ -1,5 +1,4 @@
 import {skillWire,artifactTypeWire,knowledgeBaseWire,guardrailWire} from '../sdk3-contract.ts';
-// Synthetic Core wire handlers: assigned resource detail reads (skill detail and files, artifact type). Owner: P13 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 //
 // Tools, knowledge bases and guardrails have no detail endpoint here on purpose: their overlays read

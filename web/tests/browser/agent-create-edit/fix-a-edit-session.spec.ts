@@ -10,9 +10,6 @@ import { instructionsBlock, instructionsSavedElsewhere } from "../../fixtures/sd
 import { builderBlock, seedBuilderPrompt } from "../../fixtures/sdk/prompt-builder";
 
 // Fix A · the saved agent's edit session, the aggregate Save and the host page.
-// Regression tests for the issues listed in docs/workflows/scenes/fix-a-report.md. They are not
-// Behavior IDs, so none is titled `sdk/`. Every test drives the real app and installed SDK against the
-// synthetic Auth0 and Core boundaries. Local results only; not connected verification.
 
 type Api = SdkApiFixture;
 const prompts = `${wirePaths.specialist}/prompt-blocks`;

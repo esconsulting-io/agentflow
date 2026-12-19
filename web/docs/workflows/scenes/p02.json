@@ -1,7 +1,6 @@
 {
   "scene": "P02",
   "title": "Identity, model, reasoning, style and memory",
-  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
   "spec": "tests/browser/agent-create-edit/p02-identity-model.spec.ts",
   "count": 26,
   "behaviors": [
@@ -11,7 +10,6 @@
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
-      "catalog_anchor": "agent-create-edit-catalog.md#w05",
       "e2e_test_id": "e2e/config.agents.configure.specialist-name",
       "local_test_title": "sdk/config.agents.configure.specialist-name"
     },
@@ -21,7 +19,6 @@
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
-      "catalog_anchor": "agent-create-edit-catalog.md#w05",
       "e2e_test_id": "e2e/config.agent-settings.save",
       "local_test_title": "sdk/config.agent-settings.save"
     },
@@ -31,7 +28,6 @@
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
-      "catalog_anchor": "agent-create-edit-catalog.md#w05",
       "e2e_test_id": "e2e/config.agents.configure.icon",
       "local_test_title": "sdk/config.agents.configure.icon"
     },
@@ -41,7 +37,6 @@
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
-      "catalog_anchor": "agent-create-edit-catalog.md#w05",
       "e2e_test_id": "e2e/config.agents.configure.display-name",
       "local_test_title": "sdk/config.agents.configure.display-name"
     },
@@ -51,7 +46,6 @@
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
-      "catalog_anchor": "agent-create-edit-catalog.md#w05",
       "e2e_test_id": "e2e/config.agents.configure.identity-validation",
       "local_test_title": "sdk/config.agents.configure.identity-validation"
     },
@@ -61,7 +55,6 @@
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
-      "catalog_anchor": "agent-create-edit-catalog.md#w05",
       "e2e_test_id": "e2e/config.agents.configure.main-identity",
       "local_test_title": "sdk/config.agents.configure.main-identity"
     },
@@ -71,7 +64,6 @@
       "checkpoint": "P02.B",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.model",
       "local_test_title": "sdk/config.agents.configure.model"
     },
@@ -81,7 +73,6 @@
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.default-model",
       "local_test_title": "sdk/config.agents.configure.default-model"
     },
@@ -91,7 +82,6 @@
       "checkpoint": "P02.B",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.unavailable-model",
       "local_test_title": "sdk/config.agents.configure.unavailable-model"
     },
@@ -101,7 +91,6 @@
       "checkpoint": "P02.B",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.catalogue-unavailable",
       "local_test_title": "sdk/config.agents.configure.catalogue-unavailable"
     },
@@ -111,7 +100,6 @@
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.reasoning",
       "local_test_title": "sdk/config.agents.configure.reasoning"
     },
@@ -121,7 +109,6 @@
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.unsupported-reasoning",
       "local_test_title": "sdk/config.agents.configure.unsupported-reasoning"
     },
@@ -131,7 +118,6 @@
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.model-switch",
       "local_test_title": "sdk/config.agents.configure.model-switch"
     },
@@ -141,7 +127,6 @@
       "checkpoint": "P02.B",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.model-picker.open",
       "local_test_title": "sdk/config.agents.configure.model-picker.open"
     },
@@ -151,7 +136,6 @@
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.reasoning-default",
       "local_test_title": "sdk/config.agents.configure.reasoning-default"
     },
@@ -161,7 +145,6 @@
       "checkpoint": "P02.B",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.model-search",
       "local_test_title": "sdk/config.agents.configure.model-search"
     },
@@ -171,7 +154,6 @@
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
-      "catalog_anchor": "agent-create-edit-catalog.md#w06",
       "e2e_test_id": "e2e/config.agents.configure.reasoning-detail-model",
       "local_test_title": "sdk/config.agents.configure.reasoning-detail-model"
     },
@@ -181,7 +163,6 @@
       "checkpoint": "P02.E",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
-      "catalog_anchor": "agent-create-edit-catalog.md#w08",
       "e2e_test_id": "e2e/config.agents.configure.dispatch-approval",
       "local_test_title": "sdk/config.agents.configure.dispatch-approval"
     },
@@ -191,7 +172,6 @@
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
-      "catalog_anchor": "agent-create-edit-catalog.md#w08",
       "e2e_test_id": "e2e/config.agents.configure.voice",
       "local_test_title": "sdk/config.agents.configure.voice"
     },
@@ -201,7 +181,6 @@
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
-      "catalog_anchor": "agent-create-edit-catalog.md#w08",
       "e2e_test_id": "e2e/config.agents.configure.style",
       "local_test_title": "sdk/config.agents.configure.style"
     },
@@ -211,7 +190,6 @@
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
-      "catalog_anchor": "agent-create-edit-catalog.md#w08",
       "e2e_test_id": "e2e/config.agents.configure.verbosity",
       "local_test_title": "sdk/config.agents.configure.verbosity"
     },
@@ -221,7 +199,6 @@
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
-      "catalog_anchor": "agent-create-edit-catalog.md#w08",
       "e2e_test_id": "e2e/config.agents.configure.saved-memory",
       "local_test_title": "sdk/config.agents.configure.saved-memory"
     },
@@ -231,7 +208,6 @@
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
-      "catalog_anchor": "agent-create-edit-catalog.md#w08",
       "e2e_test_id": "e2e/config.agents.configure.past-conversations",
       "local_test_title": "sdk/config.agents.configure.past-conversations"
     },
@@ -241,7 +217,6 @@
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
-      "catalog_anchor": "agent-create-edit-catalog.md#w08",
       "e2e_test_id": "e2e/config.agents.configure.style-memory.open",
       "local_test_title": "sdk/config.agents.configure.style-memory.open"
     },
@@ -251,7 +226,6 @@
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
-      "catalog_anchor": "agent-create-edit-catalog.md#w08",
       "e2e_test_id": "e2e/config.agents.configure.memory-preserve",
       "local_test_title": "sdk/config.agents.configure.memory-preserve"
     },
@@ -261,7 +235,6 @@
       "checkpoint": "P02.E",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
-      "catalog_anchor": "agent-create-edit-catalog.md#w08",
       "e2e_test_id": "e2e/config.agents.configure.approval-distinction",
       "local_test_title": "sdk/config.agents.configure.approval-distinction"
     }

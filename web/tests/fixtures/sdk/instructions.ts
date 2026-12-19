@@ -1,4 +1,3 @@
-// Synthetic Core wire handlers: saved prompt configuration and block catalog. Owner: P09, then P06 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 //
 

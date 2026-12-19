@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// P17 · Delete a custom agent. Owner: the P17 scene session (docs/workflows/scenes/README.md).
 // Mounted once per region by AgentsWorkspace.vue. P17's own UI lives where the user acts:
 //   - the "Delete agent" section at the end of a saved agent's Config page (edit/P17DeleteSection.vue,
 //     placed by AgentConfigSection.vue), with its confirmation and whatever a delete left behind;

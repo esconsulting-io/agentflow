@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// The saved agent's Config page. Owner: P02 (docs/workflows/scenes/README.md).
 // The Config form's own fields (name, description, verbosity) are the workspace draft `modelValue`;
 // P02's fields (specialist name, icon, model, reasoning, approval, voice, style, recall) are edit-session
 // slices; other scenes add groups and fields through the registry's `configForm` seam.

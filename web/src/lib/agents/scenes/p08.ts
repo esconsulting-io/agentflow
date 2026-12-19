@@ -1,4 +1,3 @@
-// P08 · Saved detail, edit session and leaving. Owner: the P08 scene session (docs/workflows/scenes/README.md).
 // P08 registers nothing in the scene registry: its edit-session work is the workspace's own Edit, Cancel,
 // Save changes and leave dialog. It exports the leave dialog's decision so it can be tested on its own.
 import { defineAgentScene } from "./registry.ts";

@@ -1,4 +1,3 @@
-// Agent repository domain: specialist creation and scope setup. Owner: P01, then P07 (see docs/workflows/scenes/README.md).
 // P01 adds the creation drafts, the catalog reads a new agent chooses from and the create request.
 import {
   listAgentSubAgentsApiV1AgentsAgentIdSubAgentsGet, listArtifactTypesApiV1ArtifactTypesGet,

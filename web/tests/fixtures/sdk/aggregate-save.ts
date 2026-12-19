@@ -1,4 +1,3 @@
-// Synthetic Core wire handlers: aggregate Save sequencing across builder, instructions and config. Owner: P15 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 //
 // An aggregate Save needs no endpoint of its own: its three steps are the Prompt Builder's

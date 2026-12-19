@@ -14,6 +14,15 @@ The app supplies data, layout and workflow state. Acorn supplies component appea
 - For a tablist styled with an underline marker, keep the selected tab background transparent and draw the underline from Acorn's native selection state when the component release paints the selected state as a pill.
 - An Acorn table can supply a pointer row shortcut alongside a native keyboard action, and an actions column can keep an accessible label with its heading visually hidden. The app's Panel guidance keeps the unsaved-change status near Save and Clear. The Acorn lint follow-up tracks restoring enforcement for these patterns.
 
+### Local workarounds for Acorn gaps
+
+Each one relies on current Acorn behavior. Check it when the Acorn version changes and remove it when Acorn no longer needs it.
+
+- Acorn Select keeps its native `<select>` visually hidden with `position: absolute` but gives it no positioned ancestor, so it is laid out against `<body>` and can make the document a second scroll owner. `.agent-form-fields` in `agents.css` and `.p05` in `P05StartingPrompts.vue` contain it with `position: relative`.
+- ResourceAssignment has no public way to do what `P12AssignmentInternals.ts` does inside it. Those helpers rely on the element's own structure, browser tests check them, and they style nothing.
+- The Vue binding of the reorderable list assigns `items` before `messages`, so the list would first announce "Items updated by the app…". `P06OrderRun.vue` sets `messages` on the element as soon as it exists.
+- MainContent has no bottom inset, so the last line of a page can be clipped by a pixel or two at the end of the scroll. The phone-width delete test in `p17-delete-agent.spec.ts` accepts a 0.9 visible ratio for that reason.
+
 ## Consequences
 
 The app can move and reproject controls without duplicating Acorn or browser interaction logic. Focus tests need to follow the actual native target, including targets projected through slots and located inside an open shadow tree.

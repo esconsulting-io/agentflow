@@ -1,7 +1,6 @@
 {
   "scene": "P09",
   "title": "Instructions and published prompt",
-  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
   "spec": "tests/browser/agent-create-edit/p09-instructions.spec.ts",
   "count": 24,
   "behaviors": [
@@ -11,7 +10,6 @@
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.view",
       "local_test_title": "sdk/config.agents.instructions.view"
     },
@@ -21,7 +19,6 @@
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.empty",
       "local_test_title": "sdk/config.agents.instructions.empty"
     },
@@ -31,7 +28,6 @@
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.expand",
       "local_test_title": "sdk/config.agents.instructions.expand"
     },
@@ -41,7 +37,6 @@
       "checkpoint": "P09.B",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.full-preview",
       "local_test_title": "sdk/config.agents.instructions.full-preview"
     },
@@ -51,7 +46,6 @@
       "checkpoint": "P09.B",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.preview-empty",
       "local_test_title": "sdk/config.agents.instructions.preview-empty"
     },
@@ -61,7 +55,6 @@
       "checkpoint": "P09.B",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.preview-error",
       "local_test_title": "sdk/config.agents.instructions.preview-error"
     },
@@ -71,7 +64,6 @@
       "checkpoint": "P09.B",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.preview-retry",
       "local_test_title": "sdk/config.agents.instructions.preview-retry"
     },
@@ -81,7 +73,6 @@
       "checkpoint": "P09.B",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.preview-mode-switch",
       "local_test_title": "sdk/config.agents.instructions.preview-mode-switch"
     },
@@ -91,7 +82,6 @@
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.managed-read-only",
       "local_test_title": "sdk/config.agents.instructions.managed-read-only"
     },
@@ -101,7 +91,6 @@
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.view.full",
       "local_test_title": "sdk/config.agents.instructions.view.full"
     },
@@ -111,7 +100,6 @@
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.view.blocks",
       "local_test_title": "sdk/config.agents.instructions.view.blocks"
     },
@@ -121,7 +109,6 @@
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.block-collapse",
       "local_test_title": "sdk/config.agents.instructions.block-collapse"
     },
@@ -131,7 +118,6 @@
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.empty.custom",
       "local_test_title": "sdk/config.agents.instructions.empty.custom"
     },
@@ -141,7 +127,6 @@
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
-      "catalog_anchor": "agent-create-edit-catalog.md#w15",
       "e2e_test_id": "e2e/config.agents.instructions.empty.blocks",
       "local_test_title": "sdk/config.agents.instructions.empty.blocks"
     },
@@ -151,7 +136,6 @@
       "checkpoint": "P09.C",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
-      "catalog_anchor": "agent-create-edit-catalog.md#w16",
       "e2e_test_id": "e2e/config.agents.instructions.draft",
       "local_test_title": "sdk/config.agents.instructions.draft"
     },
@@ -161,7 +145,6 @@
       "checkpoint": "P09.C",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
-      "catalog_anchor": "agent-create-edit-catalog.md#w16",
       "e2e_test_id": "e2e/config.agents.instructions.clear",
       "local_test_title": "sdk/config.agents.instructions.clear"
     },
@@ -171,7 +154,6 @@
       "checkpoint": "P09.D",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
-      "catalog_anchor": "agent-create-edit-catalog.md#w16",
       "e2e_test_id": "e2e/config.agents.instructions.save-confirmation",
       "local_test_title": "sdk/config.agents.instructions.save-confirmation"
     },
@@ -181,7 +163,6 @@
       "checkpoint": "P09.E",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
-      "catalog_anchor": "agent-create-edit-catalog.md#w16",
       "e2e_test_id": "e2e/config.agents.instructions.rebase",
       "local_test_title": "sdk/config.agents.instructions.rebase"
     },
@@ -191,7 +172,6 @@
       "checkpoint": "P09.E",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
-      "catalog_anchor": "agent-create-edit-catalog.md#w16",
       "e2e_test_id": "e2e/config.agents.instructions.reload",
       "local_test_title": "sdk/config.agents.instructions.reload"
     },
@@ -201,7 +181,6 @@
       "checkpoint": "P09.E",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
-      "catalog_anchor": "agent-create-edit-catalog.md#w16",
       "e2e_test_id": "e2e/config.agents.instructions.refresh-error",
       "local_test_title": "sdk/config.agents.instructions.refresh-error"
     },
@@ -211,7 +190,6 @@
       "checkpoint": "P09.D",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
-      "catalog_anchor": "agent-create-edit-catalog.md#w16",
       "e2e_test_id": "e2e/config.instructions.save",
       "local_test_title": "sdk/config.instructions.save"
     },
@@ -221,7 +199,6 @@
       "checkpoint": "P09.E",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
-      "catalog_anchor": "agent-create-edit-catalog.md#w16",
       "e2e_test_id": "e2e/config.instructions.conflict-recover",
       "local_test_title": "sdk/config.instructions.conflict-recover"
     },
@@ -231,7 +208,6 @@
       "checkpoint": "P09.D",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
-      "catalog_anchor": "agent-create-edit-catalog.md#w16",
       "e2e_test_id": "e2e/config.agents.instructions.save-rejected",
       "local_test_title": "sdk/config.agents.instructions.save-rejected"
     },
@@ -241,7 +217,6 @@
       "checkpoint": "P09.C",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
-      "catalog_anchor": "agent-create-edit-catalog.md#w16",
       "e2e_test_id": "e2e/config.agents.instructions.target",
       "local_test_title": "sdk/config.agents.instructions.target"
     }

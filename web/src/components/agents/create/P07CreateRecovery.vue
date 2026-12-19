@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// P07 · Create, scope setup and recovery. Owner: the P07 scene session (docs/workflows/scenes/README.md).
 // Mounted once per region by AgentsWorkspace.vue and create/CreateSceneMounts.vue. It owns:
 //   create-submit  what follows the Create action (P01 keeps the Create and Cancel buttons), under
 //                  P01's own create outcome at the top of the creation body: the progress line while

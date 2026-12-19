@@ -1,4 +1,3 @@
-// Synthetic Core wire handlers: agent deletion (DELETE /api/v1/agent/{root}[/subagents/{sub}]). Owner: P17 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 //
 // The answers follow the Core checkout of 2026-09-02:

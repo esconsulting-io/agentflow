@@ -1,4 +1,3 @@
-// Agent repository domain: resource catalogs and assignments. Owner: P12 (see docs/workflows/scenes/README.md).
 import {
   listCatalogToolsApiV1ToolsGet as listCatalogTools,
   listCatalogSkillsApiV1SkillsGet as listCatalogSkills,

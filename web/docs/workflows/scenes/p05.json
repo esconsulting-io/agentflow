@@ -1,7 +1,6 @@
 {
   "scene": "P05",
   "title": "Suggested starting prompts",
-  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
   "spec": "tests/browser/agent-create-edit/p05-starting-prompts.spec.ts",
   "count": 16,
   "behaviors": [
@@ -11,7 +10,6 @@
       "checkpoint": "P05.A",
       "workflow": "W13",
       "workflow_title": "Inspect suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w13",
       "e2e_test_id": "e2e/config.agents.chips.view",
       "local_test_title": "sdk/config.agents.chips.view"
     },
@@ -21,7 +19,6 @@
       "checkpoint": "P05.A",
       "workflow": "W13",
       "workflow_title": "Inspect suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w13",
       "e2e_test_id": "e2e/config.agents.chips.source",
       "local_test_title": "sdk/config.agents.chips.source"
     },
@@ -31,7 +28,6 @@
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.add",
       "local_test_title": "sdk/config.agents.chips.add"
     },
@@ -41,7 +37,6 @@
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.edit",
       "local_test_title": "sdk/config.agents.chips.edit"
     },
@@ -51,7 +46,6 @@
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.reorder",
       "local_test_title": "sdk/config.agents.chips.reorder"
     },
@@ -61,7 +55,6 @@
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.remove",
       "local_test_title": "sdk/config.agents.chips.remove"
     },
@@ -71,7 +64,6 @@
       "checkpoint": "P05.D",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.empty-override",
       "local_test_title": "sdk/config.agents.chips.empty-override"
     },
@@ -81,7 +73,6 @@
       "checkpoint": "P05.D",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.defaults",
       "local_test_title": "sdk/config.agents.chips.defaults"
     },
@@ -91,7 +82,6 @@
       "checkpoint": "P05.C",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.limit",
       "local_test_title": "sdk/config.agents.chips.limit"
     },
@@ -101,7 +91,6 @@
       "checkpoint": "P05.C",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.invalid",
       "local_test_title": "sdk/config.agents.chips.invalid"
     },
@@ -111,7 +100,6 @@
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.edit-label",
       "local_test_title": "sdk/config.agents.chips.edit-label"
     },
@@ -121,7 +109,6 @@
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.edit-prompt",
       "local_test_title": "sdk/config.agents.chips.edit-prompt"
     },
@@ -131,7 +118,6 @@
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.edit-icon",
       "local_test_title": "sdk/config.agents.chips.edit-icon"
     },
@@ -141,7 +127,6 @@
       "checkpoint": "P05.D",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.save-confirm",
       "local_test_title": "sdk/config.agents.chips.save-confirm"
     },
@@ -151,7 +136,6 @@
       "checkpoint": "P05.C",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.trim",
       "local_test_title": "sdk/config.agents.chips.trim"
     },
@@ -161,7 +145,6 @@
       "checkpoint": "P05.C",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
-      "catalog_anchor": "agent-create-edit-catalog.md#w14",
       "e2e_test_id": "e2e/config.agents.chips.feedback",
       "local_test_title": "sdk/config.agents.chips.feedback"
     }

@@ -1,4 +1,3 @@
-// Synthetic Core wire handlers: parent delegation (parent_ids) and scoped availability bindings. Owner: P14 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 //
 // Core 0.3.0a140 allows an empty parent set without disabling the specialist. Duplicates

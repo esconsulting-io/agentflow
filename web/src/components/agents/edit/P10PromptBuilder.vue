@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// P10 · Prompt Builder composition and preview. Owner: the P10 scene session (docs/workflows/scenes/README.md).
 import { computed, nextTick, onScopeDispose, ref, watch } from "vue";
 import { AcornBadge, AcornBox, AcornButton, AcornConfirmationDialog, AcornDrawer, AcornStack, AcornSurfaceHeader } from "@esconsulting-io/acorn-ui-vue";
 import type { ConfirmationDialogActionDetail, DrawerOpenChangeDetail } from "@esconsulting-io/acorn-ui-elements";

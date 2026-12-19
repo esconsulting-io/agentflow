@@ -1,9 +1,5 @@
 // Everything P12 does to the inside of Acorn ResourceAssignment, in one place. Owner: P12.
 //
-// ResourceAssignment has no public way to do any of these, and each is recorded as an Acorn
-// gap in docs/workflows/scenes/README.md. They rely on the element's own structure, so they are checked by
-// browser tests and must be revisited when the Acorn version changes. Nothing here styles anything.
-//
 // Revisited for Acorn 0.85.0, which rebuilt ResourceAssignment on `acorn-collection`: the header is now the
 // collection's own (`acorn-content-section[slot="__collection-header"]`, a light-DOM child assigned to a named slot),
 // `data-acorn-assignment-header` is gone, `data-acorn-assignment-header-actions` and the `h3` remain, and a status

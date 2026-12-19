@@ -1,4 +1,3 @@
-// New-agent creation session (prototype map section 2). Foundation-owned and framework-free:
 // independent local drafts with no writes before Create, plus the create-then-setup operation
 // whose returned ID and completed steps stay known across retries. Scenes add typed slices
 // through ./drafts.ts and never edit this file.

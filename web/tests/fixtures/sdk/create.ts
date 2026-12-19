@@ -1,5 +1,3 @@
-// Synthetic Core wire handlers: specialist creation (POST /api/v1/agent/{root}/subagents) and the
-// runtime model catalog creation reads (GET /api/v1/models). Owner: P01, then P07 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 import type { WireDomain } from "./types.ts";
 import type { WireState } from "./state.ts";

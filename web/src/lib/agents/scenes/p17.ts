@@ -1,4 +1,3 @@
-// P17 · Delete a custom agent. Owner: the P17 scene session (docs/workflows/scenes/README.md).
 // This scene's contributions to shared operations: see ./registry.ts for what can be declared.
 import { unsettledDeleteReason } from "../delete.ts";
 import type { DeleteRepository } from "../delete.ts";

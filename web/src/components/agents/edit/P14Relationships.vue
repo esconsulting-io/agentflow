@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// P14 · Parents and scoped availability. Owner: the P14 scene session (docs/workflows/scenes/README.md).
 // Mounted once per region by AgentsWorkspace.vue. P14's own UI lives where the user acts:
 //   - the Agents table (AgentsTable.vue with edit/P14Availability.ts): the availability switch saves
 //     one scoped binding at once, so the shell's "Change availability?" dialog is not rendered;

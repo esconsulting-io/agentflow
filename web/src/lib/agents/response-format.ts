@@ -1,5 +1,3 @@
-// Agent repository domain: structured response format. Owner: P03 (see docs/workflows/scenes/README.md).
-//
 // This module holds everything about a response format that
 // needs no framework: the draft slice, the field builder's model and its mapping to and from a
 // strict JSON Schema, the checks Core applies to a schema (framework/llm/response_formats.py in

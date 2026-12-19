@@ -1,4 +1,3 @@
-// Synthetic Core wire handlers: suggested starting prompts (prompt_chips, prompt_chips_source). Owner: P05 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 //
 // Core keeps one nullable override per agent and one list of defaults for every agent

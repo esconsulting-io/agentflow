@@ -1,4 +1,3 @@
-// P12 · Existing resource assignments and recovery. Owner: the P12 scene session (docs/workflows/scenes/README.md).
 // Assignments on a saved agent are immediate writes, not edit-session drafts, so this scene adds
 // nothing to the aggregate Save, the create request or the Config form. It keeps the view state
 // its mounts share: the pending write, the outcome notice and what has to be reconciled.

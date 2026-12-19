@@ -1,4 +1,3 @@
-// Synthetic Core wire handlers: agent records, saved config and display name. Owner: P08, then P02 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 import type { WireDomain } from "./types.ts";
 import { rootId } from "./state.ts";

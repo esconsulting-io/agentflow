@@ -4,7 +4,6 @@ import { writeFile } from "node:fs/promises";
 // helpers in its spec file (or a `pNN-*.ts` file beside it) and does not edit this file.
 //
 // Auth0 and Core HTTP boundaries are synthetic; the application and installed SDK are real.
-// A passing local test is not connected verification and advances no behaviors.json status.
 import { expect } from "@playwright/test";
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { isWrite, matches, rootId, specialistId } from "../../fixtures/sdk-agents-api";

@@ -756,7 +756,6 @@ test("p13/details close when their resource stops being assigned, and focus goes
   await expect(pageHeading(page)).toBeFocused();
 });
 
-// The seam with the resource lists (docs/workflows/scenes/README.md, "Opening an assigned resource's details").
 test("p13/every assigned row keeps its View details control, in read mode and in Edit", async ({ page, context }) => {
   const api = await start(context, page, "skills");
   const rows: [DetailSection, string[]][] = [["skills", ["Research brief", "Plain notes"]], ["artifacts", ["Account brief", "Meeting notes"]], ["tools", ["Same tool name"]], ["knowledge-bases", ["Team handbook"]], ["guardrails", ["PII detection"]]];

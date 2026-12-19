@@ -1,5 +1,3 @@
-// Agent repository domain: Prompt Builder composition, block edits and draft previews. Owner: P10, then P11 (see docs/workflows/scenes/README.md).
-//
 // The builder's draft is one edit-session slice, "builder.composition": the ordered IDs of the
 // selected blocks, and the block mutations staged for the next save (P10 stages a copy as a "create";
 // P11 adds new blocks and text edits). The session gives it what every draft has: dirty state, the

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 // P17 · Delete a custom agent: the "Delete agent" section at the end of a saved agent's Config page.
-// Owner: the P17 scene session (docs/workflows/scenes/README.md). State and the delete: ./P17Delete.ts.
 //
 // The section is rendered only for an agent this workspace may delete (a custom specialist it can
 // edit, live mode). It holds the action, the consequence beside it, and whatever a delete left

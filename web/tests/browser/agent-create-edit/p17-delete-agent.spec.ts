@@ -584,7 +584,6 @@ test("p17/at phone width the line that says a delete is running is in view", asy
   await launcher(page).scrollIntoViewIfNeeded();
   await confirmDelete(page);
   await held.held;
-  // The page's scroller has no bottom inset (an Acorn MainContent limit in the README), so the last line can be clipped by a pixel or two at the very end.
   await expect(section(page).getByText("Deleting SDK Specialist…", { exact: true })).toBeInViewport({ ratio: 0.9 });
   await expect(launcher(page)).toBeInViewport({ ratio: 1 });
   held.release();

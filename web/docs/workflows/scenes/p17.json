@@ -1,7 +1,6 @@
 {
   "scene": "P17",
   "title": "Delete a custom agent",
-  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
   "spec": "tests/browser/agent-create-edit/p17-delete-agent.spec.ts",
   "count": 8,
   "behaviors": [
@@ -11,7 +10,6 @@
       "checkpoint": "P17.A",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w34",
       "e2e_test_id": "e2e/config.agents.delete.confirm",
       "local_test_title": "sdk/config.agents.delete.confirm"
     },
@@ -21,7 +19,6 @@
       "checkpoint": "P17.A",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w34",
       "e2e_test_id": "e2e/config.agents.delete.cancel",
       "local_test_title": "sdk/config.agents.delete.cancel"
     },
@@ -31,7 +28,6 @@
       "checkpoint": "P17.B",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w34",
       "e2e_test_id": "e2e/config.subagent.delete",
       "local_test_title": "sdk/config.subagent.delete"
     },
@@ -41,7 +37,6 @@
       "checkpoint": "P17.B",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w34",
       "e2e_test_id": "e2e/config.agents.delete.error",
       "local_test_title": "sdk/config.agents.delete.error"
     },
@@ -51,7 +46,6 @@
       "checkpoint": "P17.B",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w34",
       "e2e_test_id": "e2e/config.agents.delete.retry",
       "local_test_title": "sdk/config.agents.delete.retry"
     },
@@ -61,7 +55,6 @@
       "checkpoint": "P17.A",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w34",
       "e2e_test_id": "e2e/config.agents.delete.restricted",
       "local_test_title": "sdk/config.agents.delete.restricted"
     },
@@ -71,7 +64,6 @@
       "checkpoint": "P17.B",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w34",
       "e2e_test_id": "e2e/config.agents.delete.busy",
       "local_test_title": "sdk/config.agents.delete.busy"
     },
@@ -81,7 +73,6 @@
       "checkpoint": "P17.B",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w34",
       "e2e_test_id": "e2e/config.agents.delete.confirmation-error",
       "local_test_title": "sdk/config.agents.delete.confirmation-error"
     }

@@ -26,5 +26,5 @@ Use this skill for focused unit tests of app-owned logic. It supplements the pro
 
 - Run the narrowest relevant test first, then the repository’s required test command for an implementation change. Confirm that tests actually ran and report the behavior protected and any unverified branches.
 - Keep claims within the unit’s boundary. A mocked SDK response proves the app’s handling of that response; it does not prove real authentication, backend authorization, hierarchy isolation, or persistence.
-- Every workflow still needs an automated browser end-to-end test through the real app and the approved non-production Auth0/AgentFlow environment. Track that test separately in `PROJECT_PLAN.md`.
+- Every workflow still needs an automated browser end-to-end test through the real app and the approved non-production Auth0/AgentFlow environment.
 - Local browser tests may replace runtime/network boundaries with explicit fixtures. Never record those as connected E2E passes. Connected Auth0 execution requires an approved environment and explicit authorization; keep traces, screenshots, video, credentials, tokens, and authenticated browser state out of connected-test artifacts.

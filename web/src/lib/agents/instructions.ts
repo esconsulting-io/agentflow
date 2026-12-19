@@ -1,5 +1,3 @@
-// Agent repository domain: plain-text instructions and the published prompt. Owner: P09, then P06 (see docs/workflows/scenes/README.md).
-//
 // An agent's plain-text instructions are one dedicated prompt block, `instructions`. Saving the
 // text is a versioned `prompts.save`: the block is updated, created, or left out of the prompt when
 // the text is cleared, and every other included block ID is sent back unchanged, in order.

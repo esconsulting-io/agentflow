@@ -1,5 +1,3 @@
-// P16 · Permission, scope and feature variants. Owner: the P16 scene session (docs/workflows/scenes/README.md).
-//
 // The one place a workspace's access variant is derived. Everything else reads what it always
 // read: a catalog row's `editable`, the catalog's `permissions`, and `kind`.
 //

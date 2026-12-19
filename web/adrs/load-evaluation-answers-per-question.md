@@ -17,4 +17,4 @@ A run with 20 candidates is polled every few seconds while it is live. Reading i
 
 A live 20-candidate poll carries no answer text. Opening a question costs one request, and the next failure's question is prefetched. Remove `evaluation-visuals.css` and its waiver when Acorn publishes a proportion bar and an activatable heatmap cell.
 
-[Answer store](../src/lib/evaluations/answer-store.ts) · [Analysis](../src/lib/evaluations/analysis.ts) · [Answer diff](../src/lib/evaluations/answer-diff.ts) · [Plan](../plans/plan-evaluation-run-redesign.md)
+[Answer store](../src/lib/evaluations/answer-store.ts) · [Analysis](../src/lib/evaluations/analysis.ts) · [Answer diff](../src/lib/evaluations/answer-diff.ts)

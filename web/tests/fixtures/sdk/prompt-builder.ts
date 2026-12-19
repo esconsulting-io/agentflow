@@ -1,4 +1,3 @@
-// Synthetic Core wire handlers: Prompt Builder block detail and draft previews. Owner: P10, then P11 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 //
 // The saved prompt configuration (`GET`/`PUT …/prompts/config`) and the block catalog

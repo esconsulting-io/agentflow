@@ -4,11 +4,8 @@ import {
   putScopedResourceBindingApiV1AdminScopesResourceBindingsPut as saveBinding,
   updateAgentApiV1AgentsAgentIdPatch as updateAgent,
 } from "@es-agentflow/sdk";
-// Agent repository domain: parent delegation and scoped availability. Owner: P14 (see docs/workflows/scenes/README.md).
-//
 // Both are immediate writes, outside the edit session: a parent change sends the specialist's
 // complete parent set, an availability change sends one scoped binding. Each is followed by a read
-// that confirms it, and reports exactly one of rejected, unconfirmed or confirmed (README, "Repository").
 import { AgentFlowError } from "../responses/errors.ts";
 import type { AgentSummary } from "../agents.ts";
 import { refuseWhileDeleteUnsettled } from "./delete.ts";

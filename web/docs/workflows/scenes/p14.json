@@ -1,7 +1,6 @@
 {
   "scene": "P14",
   "title": "Parents and scoped availability",
-  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
   "spec": "tests/browser/agent-create-edit/p14-relationships.spec.ts",
   "count": 20,
   "behaviors": [
@@ -11,7 +10,6 @@
       "checkpoint": "P14.A",
       "workflow": "W28",
       "workflow_title": "Inspect agent relationships",
-      "catalog_anchor": "agent-create-edit-catalog.md#w28",
       "e2e_test_id": "e2e/config.agents.parents.view",
       "local_test_title": "sdk/config.agents.parents.view"
     },
@@ -21,7 +19,6 @@
       "checkpoint": "P14.A",
       "workflow": "W28",
       "workflow_title": "Inspect agent relationships",
-      "catalog_anchor": "agent-create-edit-catalog.md#w28",
       "e2e_test_id": "e2e/config.agents.parents.options.open",
       "local_test_title": "sdk/config.agents.parents.options.open"
     },
@@ -31,7 +28,6 @@
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
-      "catalog_anchor": "agent-create-edit-catalog.md#w29",
       "e2e_test_id": "e2e/config.delegation.toggle",
       "local_test_title": "sdk/config.delegation.toggle"
     },
@@ -41,7 +37,6 @@
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
-      "catalog_anchor": "agent-create-edit-catalog.md#w29",
       "e2e_test_id": "e2e/config.agents.parents.remove",
       "local_test_title": "sdk/config.agents.parents.remove"
     },
@@ -51,7 +46,6 @@
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
-      "catalog_anchor": "agent-create-edit-catalog.md#w29",
       "e2e_test_id": "e2e/config.agents.parents.self",
       "local_test_title": "sdk/config.agents.parents.self"
     },
@@ -61,7 +55,6 @@
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
-      "catalog_anchor": "agent-create-edit-catalog.md#w29",
       "e2e_test_id": "e2e/config.agents.parents.error",
       "local_test_title": "sdk/config.agents.parents.error"
     },
@@ -71,7 +64,6 @@
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
-      "catalog_anchor": "agent-create-edit-catalog.md#w29",
       "e2e_test_id": "e2e/config.agents.parents.busy",
       "local_test_title": "sdk/config.agents.parents.busy"
     },
@@ -81,7 +73,6 @@
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
-      "catalog_anchor": "agent-create-edit-catalog.md#w29",
       "e2e_test_id": "e2e/config.agents.parents.cycle-rejected",
       "local_test_title": "sdk/config.agents.parents.cycle-rejected"
     },
@@ -91,7 +82,6 @@
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
-      "catalog_anchor": "agent-create-edit-catalog.md#w29",
       "e2e_test_id": "e2e/config.agents.parents.cancel-config",
       "local_test_title": "sdk/config.agents.parents.cancel-config"
     },
@@ -101,7 +91,6 @@
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.change",
       "local_test_title": "sdk/config.agents.availability.change"
     },
@@ -111,7 +100,6 @@
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.source",
       "local_test_title": "sdk/config.agents.availability.source"
     },
@@ -121,7 +109,6 @@
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.confirm",
       "local_test_title": "sdk/config.agents.availability.confirm"
     },
@@ -131,7 +118,6 @@
       "checkpoint": "P14.D",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.error",
       "local_test_title": "sdk/config.agents.availability.error"
     },
@@ -141,7 +127,6 @@
       "checkpoint": "P14.D",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.retry",
       "local_test_title": "sdk/config.agents.availability.retry"
     },
@@ -151,7 +136,6 @@
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.busy",
       "local_test_title": "sdk/config.agents.availability.busy"
     },
@@ -161,7 +145,6 @@
       "checkpoint": "P14.D",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.no-target",
       "local_test_title": "sdk/config.agents.availability.no-target"
     },
@@ -171,7 +154,6 @@
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.enable-new",
       "local_test_title": "sdk/config.agents.availability.enable-new"
     },
@@ -181,7 +163,6 @@
       "checkpoint": "P14.D",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.confirmation-error",
       "local_test_title": "sdk/config.agents.availability.confirmation-error"
     },
@@ -191,7 +172,6 @@
       "checkpoint": "P14.D",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.cancel-config",
       "local_test_title": "sdk/config.agents.availability.cancel-config"
     },
@@ -201,7 +181,6 @@
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
-      "catalog_anchor": "agent-create-edit-catalog.md#w30",
       "e2e_test_id": "e2e/config.agents.availability.event-isolation",
       "local_test_title": "sdk/config.agents.availability.event-isolation"
     }

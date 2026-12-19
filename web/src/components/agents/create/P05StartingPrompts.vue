@@ -226,11 +226,6 @@ if (props.region === "overlays") {
 </template>
 
 <style scoped>
-/* Arrangement only: where the section's parts sit. Every control, text style and color is Acorn's.
-   On a saved agent the section is one child of the Config page's section grid, which sets the gap
-   between sections; inside, it is a single column like the page's other sections (heading and
-   description, then the content), with fields as wide as the Config form's. position: relative
-   contains Acorn Select's visually hidden native control (README, "Acorn gaps to file"). */
 .p05 { position: relative; min-inline-size: 0; }
 .p05-body { min-inline-size: 0; }
 .p05-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); min-inline-size: 0; }

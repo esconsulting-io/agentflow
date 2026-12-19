@@ -1,4 +1,3 @@
-// Agent repository domain: aggregate Save across builder, instructions and config. Owner: P15 (see docs/workflows/scenes/README.md).
 // The order itself is foundation-owned and lives in ./scenes/operations.ts; this module is P15's
 // place for what else an aggregate Save needs: which domains a Save is about to send, what a failed
 // step's error proves, and how Cancel names what a Save already wrote. Framework-free.

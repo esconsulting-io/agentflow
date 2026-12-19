@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// P11 · New or edited prompt block. Owner: the P11 scene session (docs/workflows/scenes/README.md).
 // Mounted once per region by AgentsWorkspace.vue. Everything P11 shows lives inside P10's Prompt
 // Builder, so one mount does the work: `overlays`, which is always there (./P11Blocks.vue places
 // "Create block" and the block text field in the builder and renders the new-block form). Every

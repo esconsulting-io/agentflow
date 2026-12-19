@@ -32,5 +32,11 @@ def test_every_baselined_file_has_a_reviewed_reason_and_no_reason_is_stale() -> 
     assert all(reason.strip() for reason in rule.REASONS.values())
 
 
-def test_migration_history_is_exempt() -> None:
-    assert not any(path.startswith(rule.EXEMPT_PREFIXES) for path in rule.scoped_files(Repo(ROOT)))
+def test_only_migration_history_is_exempt() -> None:
+    repo = Repo(ROOT)
+    listed = {path for path in repo.git("ls-files", "-z", "--", *rule.SCOPE).split("\0") if path}
+
+    exempt = listed - set(rule.scoped_files(repo))
+
+    assert exempt
+    assert {path for path in exempt if not path.startswith("migrations/versions/")} == set()

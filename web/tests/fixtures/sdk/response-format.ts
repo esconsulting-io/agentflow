@@ -1,4 +1,3 @@
-// Synthetic Core wire handlers: structured response format (llm_config.response_format). Owner: P03 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 //
 // Core validates a response format before it applies an agent PATCH

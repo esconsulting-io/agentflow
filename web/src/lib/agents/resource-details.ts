@@ -1,5 +1,3 @@
-// Agent repository domain: read-only detail for an assigned resource. Owner: P13 (see docs/workflows/scenes/README.md).
-//
 import {
   getSkillDetailApiV1SkillsSkillIdGet, getArtifactTypeApiV1ArtifactTypesArtifactTypeIdGet,
   getToolDetailApiV1ToolsToolIdGet, getKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdGet,

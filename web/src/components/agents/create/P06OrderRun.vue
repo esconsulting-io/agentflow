@@ -16,11 +16,6 @@ const list = shallowRef<AcornReorderableListRef | null>(null);
  * block is included or removed), so it says what is true then: how many blocks this part holds.
  */
 const messages = { replaced: ({ total }: { total: number }) => total === 1 ? "1 block in this part of the prompt." : `${total} blocks in this part of the prompt.` };
-/**
- * Acorn's Vue binding assigns `items` once the element is connected, which the element reports as a
- * replacement ("Items updated by the app…"), and assigns `messages` only after that. Setting the
- * messages on the element as soon as it exists makes that first statement ours (README, Acorn gaps).
- */
 function bind(instance: unknown) {
   list.value = instance as AcornReorderableListRef | null;
   if (list.value?.element) list.value.element.messages = messages;

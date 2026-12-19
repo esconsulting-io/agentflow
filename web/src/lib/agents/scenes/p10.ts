@@ -1,4 +1,3 @@
-// P10 · Prompt Builder composition and preview. Owner: the P10 scene session (docs/workflows/scenes/README.md).
 // This scene's contributions to shared operations: see ./registry.ts for what can be declared.
 //
 // P10 owns the "builder" save domain: the first step of an aggregate Save (builder → Instructions →

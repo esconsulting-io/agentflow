@@ -1,5 +1,3 @@
-// Agent repository domain: deleting a custom agent. Owner: P17 (see docs/workflows/scenes/README.md).
-//
 // One DELETE, then a read of the agent lists that confirms it. The outcomes are the three of any write:
 //   rejected     nothing was deleted: refused here before sending (main, system or read-only agent),
 //                or Core answered 4xx and the agent is still listed;

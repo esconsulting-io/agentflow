@@ -1,5 +1,3 @@
-// Agent repository domain: suggested starting prompts. Owner: P05 (see docs/workflows/scenes/README.md).
-//
 // Core keeps one nullable list per agent and one list of defaults shared by every agent. The SDK
 // config returns the effective list (`prompt_chips`), where it came from (`prompt_chips_source`)
 // and the defaults (`default_prompt_chips`). An update sends `prompt_chips`: a list (an empty one

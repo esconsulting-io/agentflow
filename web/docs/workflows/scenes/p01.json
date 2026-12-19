@@ -1,7 +1,6 @@
 {
   "scene": "P01",
   "title": "New agent dialog and retired URL compatibility",
-  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
   "spec": "tests/browser/agent-create-edit/p01-create-workspace.spec.ts",
   "count": 10,
   "behaviors": [
@@ -11,7 +10,6 @@
       "checkpoint": "P01.A",
       "workflow": "W01",
       "workflow_title": "Open or cancel agent creation",
-      "catalog_anchor": "agent-create-edit-catalog.md#w01",
       "e2e_test_id": "e2e/config.agents.create.modal",
       "local_test_title": "sdk/config.agents.create.modal"
     },
@@ -21,7 +19,6 @@
       "checkpoint": "P01.A",
       "workflow": "W01",
       "workflow_title": "Open or cancel agent creation",
-      "catalog_anchor": "agent-create-edit-catalog.md#w01",
       "e2e_test_id": "e2e/config.agents.create.cancel",
       "local_test_title": "sdk/config.agents.create.cancel"
     },
@@ -31,7 +28,6 @@
       "checkpoint": "P01.A",
       "workflow": "W01",
       "workflow_title": "Open or cancel agent creation",
-      "catalog_anchor": "agent-create-edit-catalog.md#w01",
       "e2e_test_id": "e2e/config.agents.create.open.denied",
       "local_test_title": "sdk/config.agents.create.open.denied"
     },
@@ -41,7 +37,6 @@
       "checkpoint": "P01.A",
       "workflow": "W01",
       "workflow_title": "Open or cancel agent creation",
-      "catalog_anchor": "agent-create-edit-catalog.md#w01",
       "e2e_test_id": "e2e/config.agents.create.reopen",
       "local_test_title": "sdk/config.agents.create.reopen"
     },
@@ -51,7 +46,6 @@
       "checkpoint": "P01.B",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w02",
       "e2e_test_id": "e2e/config.agents.create.invalid-name",
       "local_test_title": "sdk/config.agents.create.invalid-name"
     },
@@ -61,7 +55,6 @@
       "checkpoint": "P01.B",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w02",
       "e2e_test_id": "e2e/config.agents.create.invalid-description",
       "local_test_title": "sdk/config.agents.create.invalid-description"
     },
@@ -71,7 +64,6 @@
       "checkpoint": "P01.B",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w02",
       "e2e_test_id": "e2e/config.agents.create.defaults",
       "local_test_title": "sdk/config.agents.create.defaults"
     },
@@ -81,7 +73,6 @@
       "checkpoint": "P01.B",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w02",
       "e2e_test_id": "e2e/config.agents.create.no-model",
       "local_test_title": "sdk/config.agents.create.no-model"
     },
@@ -91,7 +82,6 @@
       "checkpoint": "P01.E",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w02",
       "e2e_test_id": "e2e/config.agents.create.guardrail-defaults",
       "local_test_title": "sdk/config.agents.create.guardrail-defaults"
     },
@@ -101,7 +91,6 @@
       "checkpoint": "P01.B",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
-      "catalog_anchor": "agent-create-edit-catalog.md#w02",
       "e2e_test_id": "e2e/config.agents.create.default-resolution",
       "local_test_title": "sdk/config.agents.create.default-resolution"
     }

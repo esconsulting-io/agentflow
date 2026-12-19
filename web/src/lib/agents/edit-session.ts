@@ -1,4 +1,3 @@
-// Saved-agent edit session (prototype map section 2). Foundation-owned and framework-free:
 // it owns confirmed baselines, per-slice drafts and dirty state, busy state and the last write
 // outcome. Scenes add typed slices through ./drafts.ts and never edit this file.
 import { clone, createNestedEditor, deepEqual } from "./draft.ts";

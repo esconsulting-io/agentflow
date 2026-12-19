@@ -1,4 +1,3 @@
-// Synthetic Core wire handlers: resource catalogs and assignment writes. Owner: P12 (see docs/workflows/scenes/README.md).
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
 import type { WireDomain } from "./types.ts";
 import type { WireState } from "./state.ts";

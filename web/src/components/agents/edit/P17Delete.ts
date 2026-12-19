@@ -1,7 +1,5 @@
 // P17 · Delete a custom agent: the state every P17 mount shares and the delete itself.
-// Owner: the P17 scene session (docs/workflows/scenes/README.md).
 //
-// The flow (docs/behaviors.json, config.agents.delete.* and config.subagent.delete):
 //   Delete agent → one confirmation that names the agent → the confirmation closes → one DELETE,
 //   during which the page is busy as during a save → the agent lists are read to confirm it.
 //   confirmed    the agent leaves the catalog here, the agents list is shown and says so once;

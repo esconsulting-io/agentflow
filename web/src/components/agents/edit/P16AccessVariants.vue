@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// P16 · Permission, scope and feature variants. Owner: the P16 scene session (docs/workflows/scenes/README.md).
 // Mounted once per region by AgentsWorkspace.vue. The variant itself is derived in one place,
 // src/lib/agents/access.ts, and reaches every scene through the catalog read; this component only
 // says what that leaves the user with:

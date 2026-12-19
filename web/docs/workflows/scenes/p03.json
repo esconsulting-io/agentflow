@@ -1,7 +1,6 @@
 {
   "scene": "P03",
   "title": "Response format",
-  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
   "spec": "tests/browser/agent-create-edit/p03-response-format.spec.ts",
   "count": 36,
   "behaviors": [
@@ -11,7 +10,6 @@
       "checkpoint": "P03.A",
       "workflow": "W09",
       "workflow_title": "Open response-format settings",
-      "catalog_anchor": "agent-create-edit-catalog.md#w09",
       "e2e_test_id": "e2e/config.agents.response.modal",
       "local_test_title": "sdk/config.agents.response.modal"
     },
@@ -21,7 +19,6 @@
       "checkpoint": "P03.A",
       "workflow": "W09",
       "workflow_title": "Open response-format settings",
-      "catalog_anchor": "agent-create-edit-catalog.md#w09",
       "e2e_test_id": "e2e/config.agents.response.open.saved",
       "local_test_title": "sdk/config.agents.response.open.saved"
     },
@@ -31,7 +28,6 @@
       "checkpoint": "P03.A",
       "workflow": "W09",
       "workflow_title": "Open response-format settings",
-      "catalog_anchor": "agent-create-edit-catalog.md#w09",
       "e2e_test_id": "e2e/config.agents.response.reopen-draft",
       "local_test_title": "sdk/config.agents.response.reopen-draft"
     },
@@ -41,7 +37,6 @@
       "checkpoint": "P03.A",
       "workflow": "W09",
       "workflow_title": "Open response-format settings",
-      "catalog_anchor": "agent-create-edit-catalog.md#w09",
       "e2e_test_id": "e2e/config.agents.response.open.read-only",
       "local_test_title": "sdk/config.agents.response.open.read-only"
     },
@@ -51,7 +46,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.enable",
       "local_test_title": "sdk/config.agents.response.enable"
     },
@@ -61,7 +55,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.fields",
       "local_test_title": "sdk/config.agents.response.fields"
     },
@@ -71,7 +64,6 @@
       "checkpoint": "P03.C",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.choices",
       "local_test_title": "sdk/config.agents.response.choices"
     },
@@ -81,7 +73,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.optional",
       "local_test_title": "sdk/config.agents.response.optional"
     },
@@ -91,7 +82,6 @@
       "checkpoint": "P03.E",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.invalid-names",
       "local_test_title": "sdk/config.agents.response.invalid-names"
     },
@@ -101,7 +91,6 @@
       "checkpoint": "P03.C",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.invalid-choices",
       "local_test_title": "sdk/config.agents.response.invalid-choices"
     },
@@ -111,7 +100,6 @@
       "checkpoint": "P03.E",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.empty",
       "local_test_title": "sdk/config.agents.response.empty"
     },
@@ -121,7 +109,6 @@
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.view-json",
       "local_test_title": "sdk/config.agents.response.view-json"
     },
@@ -131,7 +118,6 @@
       "checkpoint": "P03.E",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.incomplete",
       "local_test_title": "sdk/config.agents.response.incomplete"
     },
@@ -141,7 +127,6 @@
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.edit-json",
       "local_test_title": "sdk/config.agents.response.edit-json"
     },
@@ -151,7 +136,6 @@
       "checkpoint": "P03.E",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.invalid-json",
       "local_test_title": "sdk/config.agents.response.invalid-json"
     },
@@ -161,7 +145,6 @@
       "checkpoint": "P03.E",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.invalid-schema",
       "local_test_title": "sdk/config.agents.response.invalid-schema"
     },
@@ -171,7 +154,6 @@
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.advanced",
       "local_test_title": "sdk/config.agents.response.advanced"
     },
@@ -181,7 +163,6 @@
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.reset-builder",
       "local_test_title": "sdk/config.agents.response.reset-builder"
     },
@@ -191,7 +172,6 @@
       "checkpoint": "P03.F",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.cancel",
       "local_test_title": "sdk/config.agents.response.cancel"
     },
@@ -201,7 +181,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.mode",
       "local_test_title": "sdk/config.agents.response.mode"
     },
@@ -211,7 +190,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.schema-name",
       "local_test_title": "sdk/config.agents.response.schema-name"
     },
@@ -221,7 +199,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.field-name",
       "local_test_title": "sdk/config.agents.response.field-name"
     },
@@ -231,7 +208,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.field-description",
       "local_test_title": "sdk/config.agents.response.field-description"
     },
@@ -241,7 +217,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.field-type",
       "local_test_title": "sdk/config.agents.response.field-type"
     },
@@ -251,7 +226,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.list-item-type",
       "local_test_title": "sdk/config.agents.response.list-item-type"
     },
@@ -261,7 +235,6 @@
       "checkpoint": "P03.F",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.apply",
       "local_test_title": "sdk/config.agents.response.apply"
     },
@@ -271,7 +244,6 @@
       "checkpoint": "P03.F",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.save-confirm",
       "local_test_title": "sdk/config.agents.response.save-confirm"
     },
@@ -281,7 +253,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.field-add",
       "local_test_title": "sdk/config.agents.response.field-add"
     },
@@ -291,7 +262,6 @@
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.field-remove",
       "local_test_title": "sdk/config.agents.response.field-remove"
     },
@@ -301,7 +271,6 @@
       "checkpoint": "P03.C",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.choice-add",
       "local_test_title": "sdk/config.agents.response.choice-add"
     },
@@ -311,7 +280,6 @@
       "checkpoint": "P03.C",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.choice-edit",
       "local_test_title": "sdk/config.agents.response.choice-edit"
     },
@@ -321,7 +289,6 @@
       "checkpoint": "P03.C",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.choice-remove",
       "local_test_title": "sdk/config.agents.response.choice-remove"
     },
@@ -331,7 +298,6 @@
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.edit-json.confirm",
       "local_test_title": "sdk/config.agents.response.edit-json.confirm"
     },
@@ -341,7 +307,6 @@
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.edit-json.cancel",
       "local_test_title": "sdk/config.agents.response.edit-json.cancel"
     },
@@ -351,7 +316,6 @@
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.reset-builder.confirm",
       "local_test_title": "sdk/config.agents.response.reset-builder.confirm"
     },
@@ -361,7 +325,6 @@
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
-      "catalog_anchor": "agent-create-edit-catalog.md#w10",
       "e2e_test_id": "e2e/config.agents.response.reset-builder.cancel",
       "local_test_title": "sdk/config.agents.response.reset-builder.cancel"
     }

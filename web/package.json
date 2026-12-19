@@ -13,7 +13,6 @@
     "test:e2e": "node --experimental-strip-types scripts/test-connected-signin.ts",
     "test:e2e:check": "node --experimental-strip-types scripts/test-connected-signin.ts --check",
     "test:e2e:callback": "node --experimental-strip-types scripts/test-connected-signin.ts --callback",
-    "scenes:manifest": "node scripts/agent-scenes.mjs manifest",
     "scenes:coverage": "node scripts/agent-scenes.mjs coverage",
     "acorn:link": "node scripts/acorn-link.mjs link",
     "acorn:unlink": "node scripts/acorn-link.mjs unlink",

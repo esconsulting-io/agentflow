@@ -1,7 +1,6 @@
 // Synthetic wire responses for the installed SDK's parsers. Never connected-data evidence.
 // Foundation-owned core: request parsing, recorded calls, failure/ordering controls, scope and
 // catalog reads, and the composition of the per-domain handler modules in this folder.
-// Scene sessions edit their own domain module (docs/workflows/scenes/README.md), not this file.
 import {sdk3Domain} from "./sdk3-domain.ts";
 import type { AgentTarget, WireCall, WireDomain, WireMatch, WireRequest } from "./types.ts";
 import { isWrite, matches, wireKey } from "./types.ts";

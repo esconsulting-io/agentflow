@@ -12,7 +12,6 @@ import { checkSave, composeCreatePayload, composeCreateSetup, composeSaveSteps, 
 import { WriteRejectedError, rejected } from "../write-outcome.ts";
 import type { AgentSceneDefinition, HydrateProblem } from "./registry.ts";
 
-/** Step order for an aggregate Save (prototype map P15.B). Clean domains are skipped. */
 export const aggregateSaveOrder = ["builder", "instructions", "config"] as const;
 
 /** After a detail read: every scene's slices from the saved config go into the edit session. */

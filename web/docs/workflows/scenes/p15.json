@@ -1,7 +1,6 @@
 {
   "scene": "P15",
   "title": "Aggregate Save and partial completion",
-  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
   "spec": "tests/browser/agent-create-edit/p15-aggregate-save.spec.ts",
   "count": 12,
   "behaviors": [
@@ -11,7 +10,6 @@
       "checkpoint": "P15.E",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.save-tab",
       "local_test_title": "sdk/config.agents.edit.save-tab"
     },
@@ -21,7 +19,6 @@
       "checkpoint": "P15.A",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.save-done",
       "local_test_title": "sdk/config.agents.edit.save-done"
     },
@@ -31,7 +28,6 @@
       "checkpoint": "P15.C",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.error",
       "local_test_title": "sdk/config.agents.edit.error"
     },
@@ -41,7 +37,6 @@
       "checkpoint": "P15.C",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.retry",
       "local_test_title": "sdk/config.agents.edit.retry"
     },
@@ -51,7 +46,6 @@
       "checkpoint": "P15.A",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.busy",
       "local_test_title": "sdk/config.agents.edit.busy"
     },
@@ -61,7 +55,6 @@
       "checkpoint": "P15.C",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.partial-save",
       "local_test_title": "sdk/config.agents.edit.partial-save"
     },
@@ -71,7 +64,6 @@
       "checkpoint": "P15.A",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.save-noop",
       "local_test_title": "sdk/config.agents.edit.save-noop"
     },
@@ -81,7 +73,6 @@
       "checkpoint": "P15.C",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.confirmation-error",
       "local_test_title": "sdk/config.agents.edit.confirmation-error"
     },
@@ -91,7 +82,6 @@
       "checkpoint": "P15.C",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.partial-retry",
       "local_test_title": "sdk/config.agents.edit.partial-retry"
     },
@@ -101,7 +91,6 @@
       "checkpoint": "P15.D",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.permission-changed",
       "local_test_title": "sdk/config.agents.edit.permission-changed"
     },
@@ -111,7 +100,6 @@
       "checkpoint": "P15.B",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.save-order",
       "local_test_title": "sdk/config.agents.edit.save-order"
     },
@@ -121,7 +109,6 @@
       "checkpoint": "P15.D",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
-      "catalog_anchor": "agent-create-edit-catalog.md#w31",
       "e2e_test_id": "e2e/config.agents.edit.builder-text-conflict",
       "local_test_title": "sdk/config.agents.edit.builder-text-conflict"
     }

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// P09 · Instructions and published prompt. Owner: the P09 scene session (docs/workflows/scenes/README.md).
 // Mounted once per region by AgentsWorkspace.vue. It renders in:
 //                        The text keeps the app's existing name, "Agent instructions": the catalog
 //                        calls it custom instructions, which the description and empty message say.

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// P08 · Saved detail, edit session and leaving. Owner: the P08 scene session (docs/workflows/scenes/README.md).
 // detail-header: the edit status and one group of edit actions. Cancel leaves Edit and drops the
 // agent's drafts directly, with no whole-agent confirmation (config.agents.edit.cancel, done-dirty).
 // Save changes is the header's one primary action: the save-all path (builder, Instructions, Config).

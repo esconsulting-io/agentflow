@@ -75,11 +75,6 @@
 .agent-section-card { min-inline-size: 0; }
 .agent-card-heading { display: flex; justify-content: space-between; align-items: start; gap: var(--acorn-space-md); flex-wrap: wrap; }
 .agent-chips { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); }
-/* position: relative works around an Acorn Select defect (0.84.3): acorn-select keeps its native <select>
-   visually hidden with position: absolute but gives it no positioned ancestor, so it is laid out against <body>.
-   Once the Config form is long enough the hidden control sits below the viewport and the document itself becomes
-   taller than the viewport, a second scroll owner. Containing it here keeps one. It changes no element's box.
-   Remove when Acorn contains the control itself (docs/workflows/scenes/README.md, "Acorn gaps to file"). */
 /* stylelint-disable-next-line declaration-property-value-allowed-list -- standalone/spacing-scale-only waiver: section separation is wider than the largest scale step (xl); remove when Acorn publishes a section-gap token. */
 .agent-form-fields { position: relative; display: grid; gap: calc(var(--acorn-space-xl) + var(--acorn-space-lg)); min-inline-size: 0; border: 0; padding: 0; margin: 0; }
 .settings-page-title { padding-inline-start: var(--acorn-space-sm); }

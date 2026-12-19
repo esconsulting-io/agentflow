@@ -1,4 +1,3 @@
-// P09 · Instructions and published prompt. Owner: the P09 scene session (docs/workflows/scenes/README.md).
 // This scene's contributions to shared operations: see ./registry.ts for what can be declared.
 //
 // P09 owns the "instructions" save domain. Its draft is the foundation's own slice,

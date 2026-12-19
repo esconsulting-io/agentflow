@@ -1,7 +1,6 @@
 {
   "scene": "P07",
   "title": "Create, scope setup and recovery",
-  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
   "spec": "tests/browser/agent-create-edit/p07-create-recovery.spec.ts",
   "count": 9,
   "behaviors": [
@@ -11,7 +10,6 @@
       "checkpoint": "P07.A",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
-      "catalog_anchor": "agent-create-edit-catalog.md#w03",
       "e2e_test_id": "e2e/config.subagent.create",
       "local_test_title": "sdk/config.subagent.create"
     },
@@ -21,7 +19,6 @@
       "checkpoint": "P07.A",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
-      "catalog_anchor": "agent-create-edit-catalog.md#w03",
       "e2e_test_id": "e2e/config.agents.create.busy",
       "local_test_title": "sdk/config.agents.create.busy"
     },
@@ -31,7 +28,6 @@
       "checkpoint": "P07.A",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
-      "catalog_anchor": "agent-create-edit-catalog.md#w03",
       "e2e_test_id": "e2e/config.agents.create.retry",
       "local_test_title": "sdk/config.agents.create.retry"
     },
@@ -41,7 +37,6 @@
       "checkpoint": "P07.B",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
-      "catalog_anchor": "agent-create-edit-catalog.md#w03",
       "e2e_test_id": "e2e/config.agents.create.scope-setup",
       "local_test_title": "sdk/config.agents.create.scope-setup"
     },
@@ -51,7 +46,6 @@
       "checkpoint": "P07.C",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
-      "catalog_anchor": "agent-create-edit-catalog.md#w03",
       "e2e_test_id": "e2e/config.agents.create.scope-error",
       "local_test_title": "sdk/config.agents.create.scope-error"
     },
@@ -61,7 +55,6 @@
       "checkpoint": "P07.C",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
-      "catalog_anchor": "agent-create-edit-catalog.md#w03",
       "e2e_test_id": "e2e/config.agents.create.scope-retry",
       "local_test_title": "sdk/config.agents.create.scope-retry"
     },
@@ -71,7 +64,6 @@
       "checkpoint": "P07.C",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
-      "catalog_anchor": "agent-create-edit-catalog.md#w03",
       "e2e_test_id": "e2e/config.agents.create.confirmation-error",
       "local_test_title": "sdk/config.agents.create.confirmation-error"
     },
@@ -81,7 +73,6 @@
       "checkpoint": "P07.D",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
-      "catalog_anchor": "agent-create-edit-catalog.md#w03",
       "e2e_test_id": "e2e/config.agents.create.uncertain-result",
       "local_test_title": "sdk/config.agents.create.uncertain-result"
     },
@@ -91,7 +82,6 @@
       "checkpoint": "P07.D",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
-      "catalog_anchor": "agent-create-edit-catalog.md#w03",
       "e2e_test_id": "e2e/config.agents.create.context-change",
       "local_test_title": "sdk/config.agents.create.context-change"
     }

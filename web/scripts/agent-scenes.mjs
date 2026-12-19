@@ -1,88 +1,31 @@
 // Scene manifests and test coverage for the agent create/edit scope.
 //
-//   node scripts/agent-scenes.mjs manifest [--check]   write (or verify) docs/workflows/scenes/pNN.json
 //   node scripts/agent-scenes.mjs coverage [--scene pNN] [--report]   exits 1 on any gap unless --report
-//
-// Manifests are generated from section 5 of docs/workflows/agent-create-edit-prototype-map.md
-// and docs/behaviors.json. Never edit a manifest by hand: change the map, then regenerate.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from 'typescript';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const mapPath = join(root, "docs/workflows/agent-create-edit-prototype-map.md");
-const registryPath = join(root, "docs/behaviors.json");
 const scenesDir = join(root, "docs/workflows/scenes");
 const specDir = "tests/browser/agent-create-edit";
 export const expectedCounts = { P01: 10, P02: 26, P03: 36, P05: 16, P06: 4, P07: 9, P08: 18, P09: 24, P10: 35, P11: 20, P12: 54, P13: 12, P14: 20, P15: 12, P16: 7, P17: 8 };
 export const expectedTotal = 311;
 
-export function buildManifests() {
-  const lines = readFileSync(mapPath, "utf8").split("\n");
-  const registry = new Map(JSON.parse(readFileSync(registryPath, "utf8")).behaviors.map(row => [row.id, row]));
-  const scenes = new Map();
-  for (const line of lines) {
-    const heading = /^### (P\d{2})\. (.+)$/.exec(line);
-    if (heading) scenes.set(heading[1], { scene: heading[1], title: heading[2].trim(), behaviors: [] });
-  }
-  const start = lines.findIndex(line => /^## 5\. /.test(line));
-  if (start < 0) throw new Error("Section 5 was not found in the prototype map.");
-  const end = lines.findIndex((line, index) => index > start && /^## /.test(line));
+export function readManifests() {
+  const manifests = Object.keys(expectedCounts).map(scene => JSON.parse(readFileSync(join(scenesDir, `${scene.toLowerCase()}.json`), "utf8")));
   const seen = new Set();
-  let workflow = null;
-  for (const line of lines.slice(start + 1, end < 0 ? undefined : end)) {
-    const heading = /^### \[?(W\d{2})\. ([^\]\n]+?)(?:\]\(([^)]+)\))?$/.exec(line);
-    if (heading) { workflow = { id: heading[1], title: heading[2].trim(), anchor: heading[3] ?? null };continue; }
-    const row = /^\| `([^`]+)` \| (\w+) \| \[(P\d{2})\.([A-Z])\]\(#p\d{2}\) \|$/.exec(line);
-    if (!row) {
-      if (/^\| `/.test(line)) throw new Error(`Unparsed behavior row: ${line}`);
-      continue;
-    }
-    const [, id, basis, scene, checkpoint] = row;
-    if (!workflow) throw new Error(`Behavior ${id} appears before a workflow heading.`);
-    if (!["Reference", "Correction", "Standalone"].includes(basis)) throw new Error(`Unknown basis for ${id}: ${basis}`);
-    if (seen.has(id)) throw new Error(`Behavior ${id} is mapped more than once.`);
-    const registered = registry.get(id);
-    if (!registered) throw new Error(`Behavior ${id} is not registered in docs/behaviors.json.`);
-    if (!scenes.has(scene)) throw new Error(`Behavior ${id} maps to unknown scene ${scene}.`);
-    seen.add(id);
-    scenes.get(scene).behaviors.push({ id, basis, checkpoint: `${scene}.${checkpoint}`, workflow: workflow.id, workflow_title: workflow.title, catalog_anchor: workflow.anchor, e2e_test_id: registered.e2e_test_id, local_test_title: `sdk/${id}` });
-  }
-  const manifests = [...scenes.values()].sort((a, b) => a.scene.localeCompare(b.scene));
   for (const manifest of manifests) {
     const expected = expectedCounts[manifest.scene];
-    if (manifest.behaviors.length !== expected) throw new Error(`${manifest.scene} has ${manifest.behaviors.length} behaviors; expected ${expected}.`);
+    if (manifest.count !== expected || manifest.behaviors.length !== expected) throw new Error(`${manifest.scene} has ${manifest.behaviors.length} behaviors; expected ${expected}.`);
+    for (const { id } of manifest.behaviors) {
+      if (seen.has(id)) throw new Error(`Behavior ${id} is mapped more than once.`);
+      seen.add(id);
+    }
   }
-  if (manifests.length !== 16 || seen.size !== expectedTotal) throw new Error(`Expected 16 scenes and ${expectedTotal} behaviors; found ${manifests.length} and ${seen.size}.`);
-  return manifests.map(manifest => ({
-    scene: manifest.scene, title: manifest.title,
-    source: "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
-    spec: specFiles()[manifest.scene] ?? null,
-    count: manifest.behaviors.length, behaviors: manifest.behaviors,
-  }));
-}
-function specFiles() {
-  const dir = join(root, specDir);
-  if (!existsSync(dir)) return {};
-  return Object.fromEntries(readdirSync(dir).filter(name => /^p\d{2}-.+\.spec\.ts$/.test(name)).map(name => [name.slice(0, 3).toUpperCase(), `${specDir}/${name}`]));
-}
-const manifestFile = scene => join(scenesDir, `${scene.toLowerCase()}.json`);
-const serialize = manifest => `${JSON.stringify(manifest, null, 2)}\n`;
-
-function manifestCommand(check) {
-  const manifests = buildManifests();
-  mkdirSync(scenesDir, { recursive: true });
-  const stale = [];
-  for (const manifest of manifests) {
-    const file = manifestFile(manifest.scene), next = serialize(manifest);
-    if (check) { if (!existsSync(file) || readFileSync(file, "utf8") !== next) stale.push(relative(root, file)); }
-    else writeFileSync(file, next);
-  }
-  for (const manifest of manifests) console.log(`${manifest.scene}  ${String(manifest.count).padStart(3)}  ${manifest.title}`);
-  console.log(`Total ${manifests.reduce((sum, manifest) => sum + manifest.count, 0)} behaviors in ${manifests.length} scenes.`);
-  if (stale.length) { console.error(`Stale manifests: ${stale.join(", ")}. Run: node scripts/agent-scenes.mjs manifest`);process.exitCode = 1; }
+  if (seen.size !== expectedTotal) throw new Error(`Expected ${expectedTotal} behaviors; found ${seen.size}.`);
+  return manifests;
 }
 
 // Playwright resolves generated titles (loops, template strings) that a source scan would miss.
@@ -190,7 +133,7 @@ export function analyzeCoverage(manifests, tests, { only = null, sameFileDuplica
 }
 function coverageCommand(only, strict) {
   const { tests, sameFileDuplicates } = listedTests();
-  const result = analyzeCoverage(buildManifests(), tests, { only, sameFileDuplicates });
+  const result = analyzeCoverage(readManifests(), tests, { only, sameFileDuplicates });
   for (const scene of result.scenes) {
     const flags = [["duplicate", "duplicated"], ["misplaced", "in another scene's spec"], ["unusable", "skipped or empty"], ["foreign", "from another scene"], ["unregistered", "unregistered"]].filter(([key]) => scene[key].length).map(([key, label]) => `${scene[key].length} ${label}`);
     console.log(`${scene.scene}  ${scene.count - scene.missing.length}/${scene.count} covered${flags.length ? `, ${flags.join(", ")}` : ""}`);
@@ -200,15 +143,14 @@ function coverageCommand(only, strict) {
   for (const entry of result.stray) console.log(`unregistered  ${entry}`);
   const { totals } = result;
   console.log(`Missing ${totals.missing}, duplicated ${totals.duplicate}, misplaced ${totals.misplaced}, skipped or empty ${totals.unusable}, foreign ${totals.foreign}, unregistered ${totals.unregistered}.`);
-  console.log("Local synthetic-boundary tests are not connected verification; no behaviors.json status advances from this report.");
+  console.log("Local synthetic-boundary tests are not connected verification.");
   if (strict && !result.ok) process.exitCode = 1;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const [command, ...args] = process.argv.slice(2);
   const option = name => { const index = args.indexOf(name);return index < 0 ? null : args[index + 1]; };
-  if (command === "manifest") manifestCommand(args.includes("--check"));
   // Coverage fails on any gap unless --report asks for the listing only.
-  else if (command === "coverage") coverageCommand(option("--scene"), !args.includes("--report"));
-  else { console.error("Usage: node scripts/agent-scenes.mjs manifest [--check] | coverage [--scene pNN] [--report]");process.exitCode = 2; }
+  if (command === "coverage") coverageCommand(option("--scene"), !args.includes("--report"));
+  else { console.error("Usage: node scripts/agent-scenes.mjs coverage [--scene pNN] [--report]");process.exitCode = 2; }
 }

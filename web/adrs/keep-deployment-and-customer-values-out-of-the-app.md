@@ -12,7 +12,8 @@
   `hq_pool` level pools account budgets at the HQ. Its account default is the `<provider>-independent-account` budget
   template.
 - The root uses Acorn's neutral theme through the `acorn-neutral-theme` class.
-- `NEUT-1` scans `web/` except the delivery history in `docs/`, `plans/`, `prds/` and `research/`.
+- `NEUT-1` scans all of `web/`, including `docs/`. Planning documents, delivery records and session logs do not belong in
+  this repository: `docs/` holds only what the app, its checks, a contributor or a self-hoster needs.
 
 ## Prompt composition
 

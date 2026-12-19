@@ -1,4 +1,3 @@
-// P02 · Identity, model, reasoning, style and memory. Owner: the P02 scene session (docs/workflows/scenes/README.md).
 // This scene's contributions to shared operations: see ./registry.ts for what can be declared.
 //
 // Saved agent: P02 hydrates independent Config slices and adds their changed fields to the one Config

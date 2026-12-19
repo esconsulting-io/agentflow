@@ -1,4 +1,3 @@
-// P03 · Response format. Owner: the P03 scene session (docs/workflows/scenes/README.md).
 // This scene's contributions to shared operations: see ./registry.ts for what can be declared.
 //
 // P03 owns one draft slice, `config.responseFormat` (the format, or null for none), and one key of

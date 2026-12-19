@@ -1,4 +1,3 @@
-// P05 · Suggested starting prompts. Owner: the P05 scene session (docs/workflows/scenes/README.md).
 // This scene's contributions to shared operations: see ./registry.ts for what can be declared.
 //
 // P05 owns one field, `prompt_chips`, in the Config save and in the create request, and one draft

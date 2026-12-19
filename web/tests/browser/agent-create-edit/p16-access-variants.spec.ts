@@ -11,7 +11,6 @@ import { resourceAuthor } from "../../fixtures/resource-author";
 // P16 · Permission, scope and feature variants — 7 behaviors, listed in docs/workflows/scenes/p16.json.
 // One test per Behavior ID. Auth0 and Core HTTP are synthetic; the app and the installed SDK are real.
 //
-// Where each variant comes from (docs/workflows/scenes/p16-report.md has the evidence):
 //   manager / viewer   what the access token grants, read as Core reads it (`scope`, `permissions`, a
 //                      namespaced permissions claim, a custom claim object). Core's one gate is the signed
 //                      `agentflow:admin` permission; it has no roles and no endpoint that reports them.
