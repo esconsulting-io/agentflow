@@ -2,14 +2,11 @@
 
 import asyncio
 import importlib
-import uuid
 
 from alembic import command
 import psycopg
 import pytest
 
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.extensions.migrations import alembic_config_for_target, build_migration_plan
 from framework.tenant_discovery import build_tenant_database_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -34,15 +31,10 @@ async def _label_columns(url: str) -> set[tuple[str, str]]:
     return {(table, column) for table, column in rows} & set(_LABEL_COLUMNS)
 
 
-async def test_rows_differing_only_by_label_stop_the_upgrade_and_the_downgrade_restores_labels():
-    tenant = "drop-labels-" + uuid.uuid4().hex[:12]
-    provisioner = TenantProvisioner()
-    created = False
-    try:
-        created = await provisioner.create_database(tenant)
+async def test_rows_differing_only_by_label_stop_the_upgrade_and_the_downgrade_restores_labels(database_at):
+    with database_at(MIGRATION.down_revision) as (config, engine):
+        tenant = engine.url.database
         url = build_tenant_database_url(tenant)
-        config = alembic_config_for_target(build_migration_plan([]).targets[0], database_url=url)
-        await asyncio.to_thread(command.upgrade, config, MIGRATION.down_revision)
         async with await psycopg.AsyncConnection.connect(url) as connection:
             await connection.execute(
                 "INSERT INTO scheduled_jobs (tenant_id, job_type, schedule) "
@@ -78,7 +70,3 @@ async def test_rows_differing_only_by_label_stop_the_upgrade_and_the_downgrade_r
             assert await (
                 await connection.execute("SELECT tenant_name FROM principal_display_profiles")
             ).fetchall() == [(tenant,)]
-    finally:
-        if created:
-            result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
-            assert result.database_dropped

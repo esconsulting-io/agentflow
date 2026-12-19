@@ -2,14 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 import json
-import os
-from uuid import uuid4
 
 from alembic import command
-from alembic.config import Config
 import pytest
 import sqlalchemy as sa
 
@@ -18,7 +13,6 @@ from framework.database.base import ConversationPartData
 from framework.llm.model_dispatch import _fence_reasoning_artifacts
 from framework.llm.providers.responses import messages_to_responses_input
 from framework.llm.reasoning import reasoning_tools_digest
-from tests.fixtures.session_database import record_provisioned_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -147,29 +141,8 @@ def _parts(connection: sa.Connection) -> list[ConversationPartData]:
     return [ConversationPartData(**row) for row in rows]
 
 
-@contextmanager
-def _database_before_revision() -> Iterator[tuple[Config, sa.Engine]]:
-    admin_url = sa.make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
-    name = f"reasoning_artifacts_{uuid4().hex}"
-    admin = sa.create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    engine = sa.create_engine(admin_url.set(database=name))
-    config = Config("alembic.ini")
-    config.attributes["database_url"] = admin_url.set(database=name).render_as_string(hide_password=False)
-    try:
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
-        record_provisioned_database(name)
-        command.upgrade(config, _BEFORE)
-        yield config, engine
-    finally:
-        engine.dispose()
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        admin.dispose()
-
-
-def test_stored_conversation_replays_every_turn_after_upgrade() -> None:
-    with _database_before_revision() as (config, engine):
+def test_stored_conversation_replays_every_turn_after_upgrade(database_at) -> None:
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             _insert_fixture(connection)
         command.upgrade(config, _REVISION)

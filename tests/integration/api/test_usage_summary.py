@@ -29,7 +29,6 @@ import sys
 import uuid
 
 from alembic import command
-from alembic.config import Config
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient, MockTransport, Response
 import pytest
@@ -45,7 +44,6 @@ from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.llm import counter_redis
 from framework.llm.billing.pricing import compute_cost
-from framework.tenant_discovery import build_tenant_database_url
 from framework.workers.outbox_handlers import _record_llm_usage
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings
@@ -577,35 +575,31 @@ async def test_reporting_deadline_cancels_postgres_and_leaves_pool_usable(authed
 
 
 @pytest.fixture
-async def restored_legacy_reporting_tenant(monkeypatch):
+async def restored_legacy_reporting_tenant(monkeypatch, database_at):
     """Restore a pre-contract receipt on the previous release and adopt it through the actual cutover."""
-    tenant = f"usage-history-{uuid.uuid4().hex[:12]}"
-    provisioner = TenantProvisioner()
-    assert await provisioner.create_database(tenant)
-    try:
-        config = Config("alembic.ini")
-        config.attributes["database_url"] = build_tenant_database_url(tenant)
-        await asyncio.to_thread(command.upgrade, config, "0387_approval_dispatch_wait")
-        monkeypatch.setattr(sys.modules[__name__], "TENANT", tenant)
-        monkeypatch.setenv("TENANT", tenant)
-        async with tenant_context(tenant):
-            event_id = await _insert_event(
-                tenant=tenant,
-                user_id=canonical_test_user_id("auth0|alice"),
-                provider="legacy",
-                model_name="legacy-embedding",
-                input_tokens=30,
-                output_tokens=7,
-                total_cost_usd=Decimal("99.99"),
-                accounting_contract_version=None,
-                metadata={"operation": "embedding", "provider_usage": {"cost": "99.99"}},
-            )
-            await asyncio.to_thread(command.upgrade, config, "head")
-            yield event_id
-    finally:
-        from tests.integration.conftest import _drop_tenant_database
+    with database_at("0387_approval_dispatch_wait") as (config, engine):
+        tenant = engine.url.database
+        try:
+            monkeypatch.setattr(sys.modules[__name__], "TENANT", tenant)
+            monkeypatch.setenv("TENANT", tenant)
+            async with tenant_context(tenant):
+                event_id = await _insert_event(
+                    tenant=tenant,
+                    user_id=canonical_test_user_id("auth0|alice"),
+                    provider="legacy",
+                    model_name="legacy-embedding",
+                    input_tokens=30,
+                    output_tokens=7,
+                    total_cost_usd=Decimal("99.99"),
+                    accounting_contract_version=None,
+                    metadata={"operation": "embedding", "provider_usage": {"cost": "99.99"}},
+                )
+                await asyncio.to_thread(command.upgrade, config, "head")
+                yield event_id
+        finally:
+            from tests.integration.conftest import _drop_tenant_database
 
-        await _drop_tenant_database(provisioner, tenant)
+            await _drop_tenant_database(TenantProvisioner(), tenant)
 
 
 @pytest.mark.asyncio

@@ -84,6 +84,9 @@ SHARED_SESSION_ENV = "AGENTFLOW_TEST_SHARED_SESSION"
 KEEP_SHARED_ENV = "AGENTFLOW_TEST_KEEP_SHARED"
 BUILD_INPUTS_ENV = "AGENTFLOW_TEST_BUILD_INPUTS"
 SHARED_TEMPLATE_READY_ENV = "AGENTFLOW_TEST_SHARED_TEMPLATE_READY"
+# The controller also names, but does not build, the database at an old migration revision that workers share; see
+# tests/fixtures/migration_history.py. It drops the database, if a worker built it, at the end of the run.
+SHARED_HISTORY_ENV = "AGENTFLOW_TEST_SHARED_HISTORY"
 _SHARED_TEMPLATE_WAIT_SECONDS = 600
 
 
@@ -681,6 +684,7 @@ _pending_provision: _PendingProvision | None = None
 class _SharedBuild:
     process: subprocess.Popen[bytes]
     databases: tuple[str, ...]
+    history: str
     ready: Path
     keep: bool
 
@@ -705,6 +709,7 @@ def _start_shared_databases(config: pytest.Config) -> None:
     template, source = os.environ[SHARED_TEMPLATE_ENV], os.environ[SHARED_SESSION_ENV]
     ready = Path(tempfile.gettempdir()) / f"shared-databases-{run}.ready"
     os.environ[SHARED_TEMPLATE_READY_ENV] = str(ready)
+    os.environ[SHARED_HISTORY_ENV] = history = f"migration-history-{run}"
     environment = dict(os.environ)
     if BUILD_INPUTS_ENV in environment:
         recorder = str(_REPO_ROOT / "scripts/local_tests/recorded_inputs")
@@ -715,7 +720,12 @@ def _start_shared_databases(config: pytest.Config) -> None:
         env=environment,
         stdin=subprocess.DEVNULL,
     )
-    _shared_build = _SharedBuild(process=process, databases=(source, template), ready=ready, keep=keep)
+    _shared_build = _SharedBuild(process=process, databases=(source, template), history=history, ready=ready, keep=keep)
+
+
+def history_lock(history: str) -> Path:
+    """The file a worker locks while it looks for or builds the run's shared ``history`` database."""
+    return Path(tempfile.gettempdir()) / f"{history}.lock"
 
 
 def _drop_shared_databases() -> None:
@@ -727,12 +737,12 @@ def _drop_shared_databases() -> None:
     _shared_build = None
     build.process.wait()
     try:
-        if not build.keep:
-            for database in build.databases:
-                # A failed build may have got as far as the template.
-                if asyncio.run(_database_exists(database)):
-                    asyncio.run(_drop_database(database))
+        for database in (build.history, *(() if build.keep else build.databases)):
+            # No worker may have needed the history, and a failed build may have got as far as the template.
+            if asyncio.run(_database_exists(database)):
+                asyncio.run(_drop_database(database))
     finally:
+        history_lock(build.history).unlink(missing_ok=True)
         build.ready.unlink(missing_ok=True)
 
 

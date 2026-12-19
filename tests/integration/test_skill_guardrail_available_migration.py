@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from uuid import uuid4
 
 from alembic import command
-from alembic.config import Config
 import pytest
 import sqlalchemy as sa
-
-from tests.fixtures.session_database import record_provisioned_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -35,19 +31,9 @@ def _columns(connection: sa.Connection, table: str) -> set[str]:
     )
 
 
-def test_upgrade_and_downgrade_preserve_switch_values() -> None:
-    admin_url = sa.make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
-    name = f"available_migration_{uuid4().hex}"
-    admin = sa.create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    engine = sa.create_engine(admin_url.set(database=name))
-    config = Config("alembic.ini")
-    config.attributes["database_url"] = admin_url.set(database=name).render_as_string(hide_password=False)
+def test_upgrade_and_downgrade_preserve_switch_values(database_at) -> None:
     skills = {"skill-on": True, "skill-off": False}
-    try:
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
-        record_provisioned_database(name)
-        command.upgrade(config, _BEFORE)
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             for slug, (enabled, in_catalog) in _COMBINATIONS.items():
                 connection.execute(
@@ -119,8 +105,3 @@ def test_upgrade_and_downgrade_preserve_switch_values() -> None:
                 )
                 == skills
             )
-    finally:
-        engine.dispose()
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        admin.dispose()

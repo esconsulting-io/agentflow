@@ -41,6 +41,7 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.guardrail_conversations import bound_session_tenant
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
+from tests.fixtures.migration_history import DatabaseAt, database_history
 from tests.fixtures.session_database import (
     RollbackBase,
     clone_migrated_tenant,
@@ -267,6 +268,13 @@ async def catalog_rollback_base(catalog_bootstrap):
 
     async with prepared_rollback_base(prepare) as base:
         yield base
+
+
+@pytest.fixture(scope="session")
+def database_at() -> Iterator[DatabaseAt]:
+    """Open a new database at an old migration revision: ``with database_at(revision) as (config, engine)``."""
+    with database_history() as open_at:
+        yield open_at
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")

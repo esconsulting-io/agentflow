@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
-from uuid import uuid4
 
 from alembic import command
-from alembic.config import Config
 import pytest
 import sqlalchemy as sa
 
 from framework.database.base import PromptBlockDefinition
 from framework.execution.runtime_context import RuntimeContext
-from tests.fixtures.session_database import record_provisioned_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -70,13 +66,7 @@ def _metadata(connection: sa.Connection, job_id: str) -> dict[str, Any]:
     return connection.execute(sa.text("SELECT metadata FROM batch_jobs WHERE id = :id"), {"id": job_id}).scalar_one()
 
 
-def test_upgrade_rewrites_queued_and_finished_job_contexts() -> None:
-    admin_url = sa.make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
-    name = f"async_job_prompt_definitions_{uuid4().hex}"
-    admin = sa.create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    engine = sa.create_engine(admin_url.set(database=name))
-    config = Config("alembic.ini")
-    config.attributes["database_url"] = admin_url.set(database=name).render_as_string(hide_password=False)
+def test_upgrade_rewrites_queued_and_finished_job_contexts(database_at) -> None:
     jobs = {
         "queued-earlier": (
             "queued",
@@ -89,11 +79,7 @@ def test_upgrade_rewrites_queued_and_finished_job_contexts() -> None:
         "current": ("queued", {"db_prompt_block_rows": [_DEFINITION], "prompt_block_overrides": {}}),
         "without-prompt-blocks": ("completed", {"user_timezone": "UTC"}),
     }
-    try:
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
-        record_provisioned_database(name)
-        command.upgrade(config, _BEFORE)
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             for job_id, (status, request_context) in jobs.items():
                 connection.execute(
@@ -121,8 +107,3 @@ def test_upgrade_rewrites_queued_and_finished_job_contexts() -> None:
             }
             for job_id in ("current", "without-prompt-blocks"):
                 assert _metadata(connection, job_id) == _job_metadata(jobs[job_id][1])
-    finally:
-        engine.dispose()
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        admin.dispose()

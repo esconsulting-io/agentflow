@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 from uuid import uuid4
 
+from alembic import command
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -17,7 +18,6 @@ from framework.mcp.credentials import (
 )
 from framework.tenant_models.tenant_llm_service import TenantLLMService
 from framework.utils.encryption import get_encryption_service
-from tests.integration.test_execution_charge_persistence_postgres import _disposable_database, _run_alembic
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 PREVIOUS = "0505_drop_retired_tables"
@@ -36,15 +36,14 @@ def secret_binding_cipher(monkeypatch):
         get_encryption_service.cache_clear()
 
 
-async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_cipher):
+async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_cipher, database_at):
     encryption = secret_binding_cipher
     original = encryption.encrypt("synthetic-secret")
     wrapped = {"__type": MARKER, "ciphertext": encryption.encrypt(json.dumps({"secret": "synthetic-secret"}))}
     server_id, credential_id, config_id = (str(uuid4()) for _ in range(3))
     client_key, state_key = "a" * 64, "b" * 64
-    async with _disposable_database() as url:
-        status, output = await _run_alembic(url, "upgrade", PREVIOUS)
-        assert status == 0, output
+    with database_at(PREVIOUS) as (config, previous):
+        url = previous.url.render_as_string(hide_password=False)
         tenant = sa.engine.make_url(url).database
         engine = create_async_engine(url.replace("+psycopg", "+asyncpg"))
         try:
@@ -99,9 +98,8 @@ async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_
                 )
 
             # One unreadable secret stops the cutover and leaves every other secret as it was.
-            status, output = await _run_alembic(url, "upgrade", BINDING)
-            assert status != 0
-            assert "Unexpected encrypted payload in oauth_flow_states" in output
+            with pytest.raises(RuntimeError, match="Unexpected encrypted payload in oauth_flow_states"):
+                command.upgrade(config, BINDING)
             async with engine.begin() as connection:
                 assert set(await connection.scalars(sa.text("SELECT encrypted_api_key FROM llm_configurations"))) == {
                     original
@@ -112,8 +110,7 @@ async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_
                     {"key": state_key, "secret": json.dumps(wrapped)},
                 )
 
-            status, output = await _run_alembic(url, "upgrade", BINDING)
-            assert status == 0, output
+            command.upgrade(config, BINDING)
             async with engine.connect() as connection:
                 saved_key = await connection.scalar(
                     sa.text("SELECT encrypted_api_key FROM llm_configurations WHERE uuid=:id"), {"id": config_id}
@@ -145,10 +142,10 @@ async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_
             async with tenant_context(tenant):
                 assert decrypt_mcp_server_secret(server_secret, server_id=server_id) == "synthetic-secret"
                 llm = TenantLLMService()
-                for config in configurations:
+                for saved_config in configurations:
                     assert (
                         llm._decrypt_tenant_api_key(
-                            tenant, config["provider"], config["uuid"], config["encrypted_api_key"]
+                            tenant, saved_config["provider"], saved_config["uuid"], saved_config["encrypted_api_key"]
                         )
                         == "synthetic-secret"
                     )
@@ -180,8 +177,7 @@ async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_
                     TenantLLMService()._decrypt_tenant_api_key("other-tenant", "openai", config_id, saved_key) is None
                 )
 
-            status, output = await _run_alembic(url, "downgrade", PREVIOUS)
-            assert status == 0, output
+            command.downgrade(config, PREVIOUS)
             async with engine.connect() as connection:
                 rolled = await connection.scalar(
                     sa.text("SELECT encrypted_api_key FROM llm_configurations WHERE uuid=:id"), {"id": config_id}
@@ -198,8 +194,7 @@ async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_
                     sa.text("SELECT oauth_client_secret_encrypted FROM mcp_servers")
                 )
                 assert encryption.decrypt(rolled_server[len(SERVER_PREFIX) :]) == "synthetic-secret"
-            status, output = await _run_alembic(url, "upgrade", BINDING)
-            assert status == 0, output
+            command.upgrade(config, BINDING)
         finally:
             await engine.dispose()
 
@@ -246,7 +241,7 @@ async def test_runtime_credential_owner_and_upsert_binding(processing_tenant):
 
 
 async def test_pending_oauth_exchange_survives_secret_cutover_without_reviving_stale_setup(
-    secret_binding_cipher, monkeypatch
+    database_at, secret_binding_cipher, monkeypatch
 ):
     """Ciphertext changes preserve live consent, but must never authorize superseded client setup."""
     import httpx2 as httpx
@@ -277,9 +272,8 @@ async def test_pending_oauth_exchange_survives_secret_cutover_without_reviving_s
         return httpx.Response(200, json={"access_token": "token-after-cutover", "token_type": "Bearer"})
 
     monkeypatch.setattr(oauth_flow, "assert_url_fetch_allowed", allowed_url)
-    async with _disposable_database() as url:
-        status, output = await _run_alembic(url, "upgrade", PREVIOUS)
-        assert status == 0, output
+    with database_at(PREVIOUS) as (config, previous):
+        url = previous.url.render_as_string(hide_password=False)
         tenant = sa.engine.make_url(url).database
         engine = create_async_engine(url.replace("+psycopg", "+asyncpg"))
         try:
@@ -338,10 +332,8 @@ async def test_pending_oauth_exchange_survives_secret_cutover_without_reviving_s
                     )
             for cutover in range(2):
                 if cutover:
-                    status, output = await _run_alembic(url, "downgrade", PREVIOUS)
-                    assert status == 0, output
-                status, output = await _run_alembic(url, "upgrade", BINDING)
-                assert status == 0, output
+                    command.downgrade(config, PREVIOUS)
+                command.upgrade(config, BINDING)
                 async with (
                     tenant_context(tenant),
                     httpx.AsyncClient(transport=httpx.MockTransport(token_endpoint)) as client,

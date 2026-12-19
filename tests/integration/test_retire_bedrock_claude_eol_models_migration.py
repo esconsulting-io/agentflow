@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import binascii
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import json
 import os
 import struct
-from uuid import uuid4
 
 from aiohttp import web
 from alembic import command
-from alembic.config import Config
 import pytest
 import sqlalchemy as sa
 from starlette.requests import Request
@@ -41,7 +39,6 @@ from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
-from tests.fixtures.session_database import record_provisioned_database
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("block_external_provider_http")]
@@ -152,32 +149,11 @@ def _state(connection: sa.Connection) -> dict[str, object]:
     }
 
 
-@contextmanager
-def _database_before_revision() -> Iterator[tuple[Config, sa.Engine]]:
-    admin_url = sa.make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
-    name = f"retire_bedrock_eol_{uuid4().hex}"
-    admin = sa.create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    engine = sa.create_engine(admin_url.set(database=name))
-    config = Config("alembic.ini")
-    config.attributes["database_url"] = admin_url.set(database=name).render_as_string(hide_password=False)
-    try:
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
-        record_provisioned_database(name)
-        command.upgrade(config, _BEFORE)
-        yield config, engine
-    finally:
-        engine.dispose()
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        admin.dispose()
-
-
-def test_upgrade_moves_saved_choices_to_bedrock_sonnet_5_5() -> None:
+def test_upgrade_moves_saved_choices_to_bedrock_sonnet_5_5(database_at) -> None:
     for retired in (HAIKU_35, SONNET_37, SONNET_4):
         assert get_model_spec(retired) is None
     assert get_model_spec(SONNET_55) is not None
-    with _database_before_revision() as (config, engine):
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             _insert_fixture(connection)
         command.upgrade(config, _REVISION)
@@ -288,8 +264,8 @@ async def _bedrock_converse_stream_stub(monkeypatch: pytest.MonkeyPatch, reply: 
         await runner.cleanup()
 
 
-def test_upgrade_leaves_stored_turns_and_moves_the_agent_off_the_retired_route() -> None:
-    with _database_before_revision() as (config, engine):
+def test_upgrade_leaves_stored_turns_and_moves_the_agent_off_the_retired_route(database_at) -> None:
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             _insert_fixture(connection)
             connection.execute(

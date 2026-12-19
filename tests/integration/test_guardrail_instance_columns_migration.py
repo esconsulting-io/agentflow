@@ -7,14 +7,10 @@ keep their ``customized`` value. A downgrade restores the previous columns from 
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 import json
-import os
 from uuid import uuid4
 
 from alembic import command
-from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 import pytest
@@ -22,7 +18,6 @@ import sqlalchemy as sa
 
 from framework.database.migration_models import AgentGuardrails, GuardrailModel
 from migrations.model_retirement import ModelRetirement, retire_models
-from tests.fixtures.session_database import record_provisioned_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -30,27 +25,6 @@ _BEFORE = "0357_finish_inflight_kb_creations"
 _REVISION = "0358_guardrail_catalog_columns"
 _WORKSPACE_SLUG = "custom_" + "a" * 32
 _AT = "2026-01-01T00:00:00"
-
-
-@contextmanager
-def _database_before_revision() -> Iterator[tuple[Config, sa.Engine]]:
-    admin_url = sa.make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
-    name = f"guardrail_instances_{uuid4().hex}"
-    admin = sa.create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    engine = sa.create_engine(admin_url.set(database=name))
-    config = Config("alembic.ini")
-    config.attributes["database_url"] = admin_url.set(database=name).render_as_string(hide_password=False)
-    try:
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
-        record_provisioned_database(name)
-        command.upgrade(config, _BEFORE)
-        yield config, engine
-    finally:
-        engine.dispose()
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        admin.dispose()
 
 
 def _insert_fixture(connection: sa.Connection) -> dict[str, str]:
@@ -184,8 +158,8 @@ def _model_checks(model: type) -> set[str]:
     }
 
 
-def test_upgrade_keeps_every_stored_instance_and_downgrade_restores_the_copied_columns() -> None:
-    with _database_before_revision() as (config, engine):
+def test_upgrade_keeps_every_stored_instance_and_downgrade_restores_the_copied_columns(database_at) -> None:
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             instance_ids = _insert_fixture(connection)
             before = _instances(connection, migrated=False)
@@ -226,8 +200,8 @@ def test_upgrade_keeps_every_stored_instance_and_downgrade_restores_the_copied_c
             assert _instances(connection, migrated=True) == before
 
 
-def test_upgrade_refuses_an_active_instance_that_would_change_how_it_runs() -> None:
-    with _database_before_revision() as (config, engine):
+def test_upgrade_refuses_an_active_instance_that_would_change_how_it_runs(database_at) -> None:
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             _insert_fixture(connection)
             # The bootstrap instance copied a stage the catalog no longer has; the removed one is inactive.
@@ -242,14 +216,14 @@ def test_upgrade_refuses_an_active_instance_that_would_change_how_it_runs() -> N
             assert "guardrail_slug" in _columns(connection, "agent_guardrails")
 
 
-def test_a_model_retirement_after_the_upgrade_moves_guardrail_models() -> None:
+def test_a_model_retirement_after_the_upgrade_moves_guardrail_models(database_at) -> None:
     retirement = ModelRetirement(
         replacements={"openai/gpt-5.4-mini": "openai/gpt-5.4"},
         accepted_reasoning_modes={"openai/gpt-5.4": ()},
         supported_efforts={"openai/gpt-5.4": ()},
         provider="openai",
     )
-    with _database_before_revision() as (config, engine):
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             _insert_fixture(connection)
         command.upgrade(config, _REVISION)

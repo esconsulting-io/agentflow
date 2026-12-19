@@ -6,10 +6,7 @@ revision built on them.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 import json
-import os
 from uuid import uuid4
 
 from alembic import command
@@ -24,7 +21,6 @@ from framework.models.agent_models import AgentConfig
 from framework.tenant_models.tenant_llm_service import TenantLLMService
 from framework.tools.tool_manager import ToolManager
 from tests.fixtures.argument_lock_probes import argument_lock_probes  # noqa: F401 - registers the probe tools
-from tests.fixtures.session_database import record_provisioned_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -251,27 +247,6 @@ def _state(connection: sa.Connection) -> dict[str, object]:
     }
 
 
-@contextmanager
-def _database_before_revision() -> Iterator[tuple[Config, sa.Engine]]:
-    admin_url = sa.make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
-    name = f"retire_gemini_25_{uuid4().hex}"
-    admin = sa.create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    engine = sa.create_engine(admin_url.set(database=name))
-    config = Config("alembic.ini")
-    config.attributes["database_url"] = admin_url.set(database=name).render_as_string(hide_password=False)
-    try:
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
-        record_provisioned_database(name)
-        command.upgrade(config, _BEFORE)
-        yield config, engine
-    finally:
-        engine.dispose()
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        admin.dispose()
-
-
 def _upgrade_twice(config: Config, engine: sa.Engine, state) -> dict[str, object]:
     command.upgrade(config, _REVISION)
     with engine.connect() as connection:
@@ -284,10 +259,10 @@ def _upgrade_twice(config: Config, engine: sa.Engine, state) -> dict[str, object
     return migrated
 
 
-def test_upgrade_moves_saved_choices_and_drops_retired_selections() -> None:
+def test_upgrade_moves_saved_choices_and_drops_retired_selections(database_at) -> None:
     for retired in (PRO_25, FLASH_25):
         assert get_model_spec(retired) is None
-    with _database_before_revision() as (config, engine):
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             _insert_fixture(connection)
         # Before the migration the retired ids no longer hydrate.
@@ -329,14 +304,14 @@ def test_upgrade_moves_saved_choices_and_drops_retired_selections() -> None:
     AgentRuntimeOverrides.model_validate(lab_metadata["agent_lab"]["evaluation_source"]["runtime_overrides"])
 
 
-def test_enabled_retired_model_is_replaced_without_any_saved_choice() -> None:
+def test_enabled_retired_model_is_replaced_without_any_saved_choice(database_at) -> None:
     def state(connection: sa.Connection) -> dict[str, object]:
         return {
             "enabled": connection.execute(sa.text("SELECT llm_enabled_models FROM tenant_config")).scalar_one(),
             "byo_allowed": connection.execute(sa.text("SELECT allowed_models FROM llm_configurations")).scalar_one(),
         }
 
-    with _database_before_revision() as (config, engine):
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             connection.execute(
                 sa.text(
@@ -365,7 +340,7 @@ def test_enabled_retired_model_is_replaced_without_any_saved_choice() -> None:
     TenantLLMService._validate_enabled_model_ids(migrated["enabled"])
 
 
-def test_locked_model_moves_to_replacement_and_tool_stays_with_its_agent(argument_lock_probes) -> None:  # noqa: F811
+def test_locked_model_moves_to_replacement_and_tool_stays_with_its_agent(database_at, argument_lock_probes) -> None:  # noqa: F811
     """Fails when a workspace lock on a retired model is left in place (the tool would leave every agent), when
     the lock moves anywhere but the retirement's replacement, when the replacement is not enabled for the tenant,
     or when other locks and configuration change."""
@@ -407,7 +382,7 @@ def test_locked_model_moves_to_replacement_and_tool_stays_with_its_agent(argumen
         manager.apply_catalog_policies("MainAgent", rows)
         return manager
 
-    with _database_before_revision() as (config, engine):
+    with database_at(_BEFORE) as (config, engine):
         with engine.begin() as connection:
             connection.execute(
                 sa.text(
