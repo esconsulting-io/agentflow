@@ -22,6 +22,7 @@ DYNAMIC = (
     _.pytest_collectreport,  # pytest reports collection errors to scripts/local_tests/progress.py
     _.pytest_configure,  # pytest lets scripts/local_tests/progress.py register its event writer
     _.pytest_fixture_setup,  # pytest discovers the preflight_pytest profiling plugin hooks by name
+    _.pytest_load_initial_conftests,  # pytest lets scripts/changed_coverage_plugin.py start before product imports
     _.pytest_make_collect_report,  # pytest tells scripts/local_tests/recorder.py that a test module loads
     _.pytest_runtest_protocol,  # pytest tells scripts/local_tests/recorder.py when a test starts and ends
     _.record_child,  # the .pth file that scripts/local_tests/recorder.py installs calls it in child processes
@@ -29,6 +30,7 @@ DYNAMIC = (
     _.pytest_runtest_makereport,  # pytest passes each setup, call and teardown report to mutation_probe
     _.pytest_runtestloop,  # pytest signals the start of test execution to mutation_probe
     _.pytest_sessionfinish,  # pytest flushes preflight_pytest counters on each worker
+    _.pytest_testnodedown,  # xdist hands each worker's lines to scripts/changed_coverage_plugin.py
     _.pytest_xdist_node_collection_finished,  # xdist reports the collected count to scripts/local_tests/progress.py
     _.popen,  # execnet waits for and kills the forked worker of scripts/local_tests/forked_workers.py through it
     _.RETAINED_EVIDENCE_TABLES,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported

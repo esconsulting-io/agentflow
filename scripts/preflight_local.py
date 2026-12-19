@@ -25,7 +25,7 @@ CI_REDIS = "redis://localhost:6379"
 TEST_ENV = {
     "OPENAI_API_KEY": "dummy-openai-key-for-testing",
     "REDIS_PORT_BASE": "6400",
-    "CI_COVERAGE_ARGS": "--cov --cov-report=",
+    "CI_COVERAGE_ARGS": "-p scripts.changed_coverage_plugin",
 }
 SERVICE_ENV = {
     "DATABASE_URL": CI_DB.replace("postgresql:", "postgresql+asyncpg:") + "/postgres",
@@ -333,7 +333,8 @@ class LocalRun(ExitStack):
         self.linux(self.setup["coverage"])
         self.linux("test -s lcov.info")
         self.call([*COMPOSE, "cp", "runner:/app/lcov.info", str(self.root / "lcov.info")])
-        self.coverage = True
+        # Bugspray rejects a receipt whose report names no file: a change without product code has no coverage.
+        self.coverage = "SF:" in (self.root / "lcov.info").read_text()
 
     def tests(self, check):
         if not self.ready:

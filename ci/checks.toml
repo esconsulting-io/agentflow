@@ -1024,13 +1024,13 @@ if (( ${#data_files[@]} == 0 )); then
 fi
 echo "Combining ${#data_files[@]} shard coverage files."
 python -m coverage combine --keep --data-file=.coverage "${data_files[@]}"
-python -m coverage lcov --data-file=.coverage --ignore-errors -o lcov.info
+python -I scripts/changed_coverage.py .coverage lcov.info
 if grep -q '^SF:/' lcov.info; then
   echo "::warning::lcov.info has absolute SF paths; Bugspray needs repo-relative paths."
   exit 1
 fi
 lcov_bytes=$(wc -c < lcov.info)
-echo "lcov.info: $(grep -c '^SF:' lcov.info) files, ${lcov_bytes} bytes"
+echo "lcov.info: $(grep -c '^SF:' lcov.info || true) changed files, ${lcov_bytes} bytes"
 if (( lcov_bytes > 16 * 1024 * 1024 )); then
   echo "::warning::lcov.info exceeds Bugspray's 16 MiB limit."
   exit 1

@@ -233,7 +233,7 @@ check still gets a log and result. A setup failure counts against the affected c
 | `manifest`, `manifest_sha256`, `uv_lock_sha256` | Manifest path and SHA-256 hashes of the merged files' bytes |
 | `versions` | Python, uv, postgres and redis version strings keyed by lowercase name. Unused services are null |
 | `checks` | Ordered list of executed checks. Missing names have no evidence |
-| `coverage` | Repository-relative `.preflight/lcov.info` with relative SF paths, or null without combined coverage |
+| `coverage` | Repository-relative `.preflight/lcov.info` with relative SF paths, or null without combined coverage or when the change touches no measured file |
 
 Outside fast mode, each check has `name`, `command` (manifest text before local bindings), integer `exit_code`,
 `duration_seconds` (elapsed time including local setup), and `log_sha256` for the combined output
