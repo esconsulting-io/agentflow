@@ -6,9 +6,9 @@ artifacts of one run::
     gh run download <run-id> -p 'ci-test-reports-*' -D runs/<run-id>
     uv run python -m scripts.refresh_ci_durations runs/*
 
-A test is recorded at its median over the runs, so one slow machine does not move it. The files change only when new
-durations would take at least ``--min-gain`` seconds per worker off the busiest integration shard, so ordinary noise
-changes nothing.
+The tests of the newest run are recorded, each at its median over the runs, so one slow machine does not move it and a
+test that was removed or renamed since the older runs is left out. The files change only when new durations would take
+at least ``--min-gain`` seconds per worker off the busiest integration shard, so ordinary noise changes nothing.
 """
 
 from __future__ import annotations
@@ -54,13 +54,16 @@ def junit_nodeid(*, classname: str, name: str, root_dir: Path) -> str | None:
     return None
 
 
-def median_seconds(*, reports: Iterable[Path], root_dir: Path) -> dict[str, float]:
+def median_seconds(*, reports_by_run: Iterable[Iterable[Path]], root_dir: Path) -> dict[str, float]:
+    """Each test of the first, newest run at its median over all runs that have it."""
+
     samples: dict[str, list[float]] = {}
-    for report in reports:
-        for case in ET.parse(report).getroot().iter("testcase"):
-            nodeid = junit_nodeid(classname=case.attrib["classname"], name=case.attrib["name"], root_dir=root_dir)
-            if nodeid is not None:
-                samples.setdefault(nodeid, []).append(float(case.attrib["time"]))
+    for index, reports in enumerate(reports_by_run):
+        for report in reports:
+            for case in ET.parse(report).getroot().iter("testcase"):
+                nodeid = junit_nodeid(classname=case.attrib["classname"], name=case.attrib["name"], root_dir=root_dir)
+                if nodeid is not None and (index == 0 or nodeid in samples):
+                    samples.setdefault(nodeid, []).append(float(case.attrib["time"]))
     return {nodeid: median(values) for nodeid, values in sorted(samples.items())}
 
 
@@ -141,7 +144,7 @@ def refresh(*, runs: list[Path], root_dir: Path, min_gain: float, workers: int) 
         return False
 
     serial_path, unit_path = (root_dir / "scripts" / path.name for path in (SERIAL_DURATIONS_PATH, UNIT_DURATIONS_PATH))
-    measured = median_seconds(reports=(path for index in usable for path in reports[index]), root_dir=root_dir)
+    measured = median_seconds(reports_by_run=(reports[index] for index in usable), root_dir=root_dir)
     serial = record(seconds=measured, root_dir=root_dir, listed_seconds=SERIAL_LISTED_SECONDS)
     now, then = (
         busiest_shard_seconds(planned_with=durations, measured=measured, root_dir=root_dir, shard_total=shard_total)
@@ -155,7 +158,7 @@ def refresh(*, runs: list[Path], root_dir: Path, min_gain: float, workers: int) 
     if now - then < min_gain:
         print(f"The gain is below {min_gain:.0f} s, so the recorded durations stay.")
         return False
-    unit = median_seconds(reports=(runs[index] / UNIT_REPORT for index in usable), root_dir=root_dir)
+    unit = median_seconds(reports_by_run=([runs[index] / UNIT_REPORT] for index in usable), root_dir=root_dir)
     write(serial_path, serial)
     write(unit_path, record(seconds=unit, root_dir=root_dir, listed_seconds=UNIT_LISTED_SECONDS))
     return True

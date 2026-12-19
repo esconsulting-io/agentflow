@@ -21,6 +21,12 @@ def _report(path: Path, seconds: dict[str, float]) -> None:
     path.write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>")
 
 
+def _add_case(report: Path, nodeid: str, seconds: float) -> None:
+    module, name = nodeid.split("::")
+    case = f"<testcase classname='{module[:-3].replace('/', '.')}' name='{name}' time='{seconds}'/>"
+    report.write_text(report.read_text().replace("</testsuite>", f"{case}</testsuite>", 1))
+
+
 def _runs(root: Path, *module_seconds: dict[str, float], shards: int = 2) -> list[Path]:
     """One run per mapping. Each module has two tests that share its seconds equally."""
     runs = []
@@ -75,6 +81,25 @@ def test_drifted_shards_are_recorded_at_the_median_and_then_stay(recorded_repo: 
     before = _files(recorded_repo)
     assert not _refresh(recorded_repo, runs)
     assert _files(recorded_repo) == before
+
+
+def test_only_the_tests_of_the_newest_run_are_recorded(recorded_repo: Path, tmp_path: Path) -> None:
+    runs = _runs(tmp_path, DRIFTED, DRIFTED, DRIFTED)
+    removed, added = f"{MODULES[1]}::test_removed", f"{MODULES[1]}::test_added"
+    unit_removed, unit_added = "tests/unit/test_u.py::test_removed", "tests/unit/test_u.py::test_added"
+    for run, serial, unit in ((runs[0], added, unit_added), *((run, removed, unit_removed) for run in runs[1:])):
+        _add_case(run / "ci-test-reports-integration-1" / "pytest-junit.xml", serial, 20.0)
+        _add_case(run / "ci-test-reports-unit" / "pytest-junit.xml", unit, 7.0)
+
+    assert _refresh(recorded_repo, runs)
+
+    recorded = RecordedDurations.load(recorded_repo / "scripts" / "ci_serial_durations.json")
+    assert removed not in recorded.seconds
+    assert recorded.seconds[added] == 20.0
+    assert recorded.modules[MODULES[1]].seconds == DRIFTED[MODULES[1]] + 20.0
+    unit_recorded = RecordedDurations.load(recorded_repo / "scripts" / "ci_unit_durations.json")
+    assert unit_removed not in unit_recorded.seconds
+    assert unit_recorded.seconds[unit_added] == 7.0
 
 
 def test_a_small_gain_changes_nothing(recorded_repo: Path, tmp_path: Path) -> None:
