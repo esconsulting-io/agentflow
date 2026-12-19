@@ -328,7 +328,8 @@ class LocalRun(ExitStack):
             )
         )
         self.linux(self.setup["merge"])
-        self.status["MERGE_RESULT"] = "success"
+        # Full mode always runs both test jobs.
+        self.status["MERGE_RESULT"] = self.status["DECISION_RESULT"] = "success"
         self.linux("test -s test-reports/unit/.coverage && test -s test-reports/integration/.coverage")
         self.linux(self.setup["coverage"])
         self.linux("test -s lcov.info")

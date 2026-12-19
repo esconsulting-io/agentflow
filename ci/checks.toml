@@ -657,6 +657,10 @@ services = "none"
 runner = "linux"
 mode = "full"
 command = '''
+if [[ "$DECISION_RESULT" != "success" ]]; then
+  echo "::error::The test jobs did not agree on whether this change needs tests."
+  exit 1
+fi
 if [[ "$UNIT_RESULT" != "success" || "$INTEGRATION_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
   echo "::error::CI tests or reports failed (unit=$UNIT_RESULT, integration=$INTEGRATION_RESULT, reports=$MERGE_RESULT)."
   exit 1
@@ -755,6 +759,11 @@ ci_step = "actions/checkout@v6"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "lint"
+ci_step = "./.github/actions/code-changed"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "lint"
 ci_step = "./.github/actions/preflight-receipt"
 
 [[setup]]
@@ -827,6 +836,11 @@ ci_step = "actions/checkout@v6"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "typecheck"
+ci_step = "./.github/actions/code-changed"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "typecheck"
 ci_step = "./.github/actions/preflight-receipt"
 
 [[setup]]
@@ -872,6 +886,21 @@ ci_step = "actions/checkout@v6"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "test-unit"
+ci_step = "./.github/actions/code-changed"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-unit"
+ci_step = "Record that there is nothing to test"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-unit"
+ci_step = "Upload the decision"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-unit"
 ci_step = "./.github/actions/test-environment"
 
 [[setup]]
@@ -883,6 +912,21 @@ ci_step = "Upload unit reports"
 workflow = "ci.yml"
 ci_job = "test-integration"
 ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "./.github/actions/code-changed"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "Record that there is nothing to test"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "Upload the decision"
 
 [[setup]]
 workflow = "ci.yml"
@@ -963,6 +1007,11 @@ ci_step = "Set up Python"
 workflow = "ci.yml"
 ci_job = "test"
 ci_step = "Download shard reports"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Compare the test jobs' decisions"
 
 [[setup]]
 workflow = "ci.yml"
@@ -1059,18 +1108,13 @@ ci_step = "Post test report comment on PR"
 
 [[setup]]
 workflow = "quickstart-e2e.yml"
-ci_job = "changes"
+ci_job = "quickstart"
 ci_step = "actions/checkout@v6"
-
-[[setup]]
-workflow = "quickstart-e2e.yml"
-ci_job = "changes"
-ci_step = "./.github/actions/code-changed"
 
 [[setup]]
 workflow = "quickstart-e2e.yml"
 ci_job = "quickstart"
-ci_step = "actions/checkout@v6"
+ci_step = "./.github/actions/code-changed"
 
 [[setup]]
 workflow = "quickstart-e2e.yml"

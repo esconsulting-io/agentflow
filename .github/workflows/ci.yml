@@ -20,9 +20,11 @@ concurrency:
 jobs:
   changes:
     # The workflow runs on every push and pull request so the required checks always report. Docs-only and web/-only
-    # changes skip the code jobs: a job skipped by its `if` reports success. Matrix jobs that are required by name skip
-    # their steps instead (a skipped matrix job reports one unexpanded name), and a failed `changes` job runs
-    # everything.
+    # changes need none of the code jobs. The jobs that decide when the required checks are green do not wait for this
+    # one: they make the same comparison themselves and skip their steps. The other jobs finish well before those, so
+    # they wait here and start no runner when there is nothing to do: a job skipped by its `if` reports success.
+    # A matrix job that is required by name must skip its steps instead (a skipped one reports an unexpanded name).
+    # A failed comparison, here or in a job, runs everything.
     name: changes
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 5
@@ -39,17 +41,19 @@ jobs:
             /.github/actions/
             /sandbox/sugarbun.ref
           sparse-checkout-cone-mode: false
+          # code-changed compares the commit with its first parent.
+          fetch-depth: 2
       - id: diff
         uses: ./.github/actions/code-changed
-        with:
+        with: &code-paths
           non-code: |
             *.md
             docs/*
             docs-site/*
             .cursor/*
             web/*
-      # With the wheel cached, the test jobs start now instead of after a job that only restores it. A failed lookup
-      # leaves the output empty, which runs that job.
+      # With the wheel cached, no job needs to check and cache it. A failed lookup leaves the output empty, which runs
+      # that job.
       - id: wheel
         continue-on-error: true
         uses: ./.github/actions/install-sugarbun
@@ -117,8 +121,6 @@ jobs:
         run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
 
   lint:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     # The code rules, most of this job, use every core.
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-4' || 'ubuntu-latest' }}
     permissions:
@@ -130,61 +132,67 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      # If the comparison breaks, its output is empty and the job runs.
+      - id: diff
+        continue-on-error: true
+        uses: ./.github/actions/code-changed
+        with: *code-paths
+
       - id: receipt
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: steps.diff.outputs.code != 'false' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: ./.github/actions/preflight-receipt
         with:
           origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
           checks: lint
 
       - name: Set up Python
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Install uv
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Verify uv.lock is up to date
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv lock --check
 
       - name: Sync project environment
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv sync --locked
 
       - name: No new import cycles (LAYER-2; the cold-imports job imports every module)
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_cold_imports.py --static-only
       - name: Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_import_contracts.py
       - name: The example extension imports Core only through the public API (LAYER-3 default-deny, the shipped checker)
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension
       - name: Dead-code candidates only shrink (ORG-3, vulture)
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_dead_code.py
       - name: Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, MIG-2 lock, LAYER-3 extension API, CFG-1 reference, ratchets)
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/af_rules.py
       - name: Every CI check is in the preflight manifest
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_preflight_manifest.py
       - name: Rule tests that replay release tags (MIG-6 against v0.8.0; needs this job's full history)
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run pytest $(grep -rl release_history tests/unit --include="*.py") -m release_history -o "addopts=--strict-markers" --no-cov -q
       - name: Every table declares how it stops growing (DATA-7; unbounded tables only shrink)
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_table_lifecycle.py
 
       - name: Lint and format all Python files
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: |
           uv run ruff check --output-format=github .
           uv run ruff format --check .
@@ -192,14 +200,14 @@ jobs:
       # Pull-request-only repository policy. These run even when an earlier lint step fails so
       # each finding still shows; lint's full-history checkout covers both diffs.
       - name: Reject silent reverts from a stale base
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.receipt.outputs.covered != 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true' }}
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: uv run python scripts/check_stale_base_revert.py --base "refs/remotes/origin/${BASE_REF}" --head "$HEAD_SHA"
 
       - name: Require the latest base migrations for migration changes
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.receipt.outputs.covered != 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true' }}
         shell: bash
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -278,7 +286,7 @@ jobs:
           exit 1
 
       - name: Report deployment file changes
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.receipt.outputs.covered != 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -424,8 +432,6 @@ jobs:
           exit 1
 
   typecheck:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -434,33 +440,40 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      # If the comparison breaks, its output is empty and the job runs.
+      - id: diff
+        continue-on-error: true
+        uses: ./.github/actions/code-changed
+        with: *code-paths
 
       - id: receipt
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: steps.diff.outputs.code != 'false' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: ./.github/actions/preflight-receipt
         with:
           origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
           checks: typecheck
 
       - name: Set up Python
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Install uv
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Sync project environment
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv sync --locked
 
       - name: Run pyright (regression gate)
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         env:
           NODE_OPTIONS: --max-old-space-size=3072
         run: |
@@ -469,10 +482,12 @@ jobs:
           uv run python scripts/check_pyright_baseline.py /tmp/agentflow-pyright.json
 
       - name: Check extension, transport, streaming and tool type contracts
-        if: steps.receipt.outputs.covered != 'true'
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run pyright --project pyright-contracts.json
 
-  # Builds the pinned SugarBun wheel once into the cache the test jobs restore (.github/actions/install-sugarbun).
+  # Runs only when the pinned SugarBun wheel is not cached yet: checks that it builds and installs, and caches it. The
+  # test jobs do not wait for it. When the pin changes each of them builds the wheel too, which takes less time than
+  # waiting for this smaller runner and costs about as much as their idle time would.
   sugarbun-wheel:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.wheel-cached != 'true' }}
@@ -511,8 +526,6 @@ jobs:
   # instead of a shard matrix. These tests use no services, so workers share nothing but the machine.
   test-unit:
     name: test / unit
-    needs: [changes, sugarbun-wheel]
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-16' || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
@@ -527,12 +540,35 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          # Changed-line coverage compares the pull request merge commit with its first parent (the base).
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          # The change check and changed-line coverage compare the commit with its first parent.
+          fetch-depth: 2
+
+      # If the comparison breaks, its output is empty and the job runs.
+      - id: diff
+        continue-on-error: true
+        uses: ./.github/actions/code-changed
+        with: *code-paths
+
+      - name: Record that there is nothing to test
+        if: steps.diff.outputs.code == 'false'
+        env:
+          BASE: ${{ steps.diff.outputs.base }}
+        run: python3 -I scripts/ci_test_decision.py skip test-reports/skipped --base "$BASE" --head "$GITHUB_SHA"
+
+      - name: Upload the decision
+        if: steps.diff.outputs.code == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-test-skipped-unit
+          path: test-reports/skipped
+          if-no-files-found: error
+          retention-days: 14
 
       - uses: ./.github/actions/test-environment
+        if: steps.diff.outputs.code != 'false'
 
       - name: Run unit and component tests across ${{ env.WORKERS }} workers
+        if: steps.diff.outputs.code != 'false'
         env:
           CI_TEST_SHARD: unit
           # C30 gate: unit and component runs must ignore a configured database. Port 1 refuses, so any
@@ -553,7 +589,7 @@ jobs:
           echo "Unit and component tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload unit reports
-        if: always()
+        if: always() && steps.diff.outputs.code != 'false'
         uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports-unit
@@ -569,8 +605,6 @@ jobs:
   # only the matrix: the `test` job checks that the shards it finds are complete and ran each test exactly once.
   test-integration:
     name: test / integration shard ${{ matrix.shard }}
-    needs: [changes, sugarbun-wheel]
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -589,10 +623,33 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          # Changed-line coverage compares the pull request merge commit with its first parent (the base).
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          # The change check and changed-line coverage compare the commit with its first parent.
+          fetch-depth: 2
+
+      # If the comparison breaks, its output is empty and the job runs.
+      - id: diff
+        continue-on-error: true
+        uses: ./.github/actions/code-changed
+        with: *code-paths
+
+      - name: Record that there is nothing to test
+        if: steps.diff.outputs.code == 'false'
+        env:
+          BASE: ${{ steps.diff.outputs.base }}
+          SHARDS: ${{ strategy.job-total }}
+        run: python3 -I scripts/ci_test_decision.py skip test-reports/skipped --base "$BASE" --head "$GITHUB_SHA" --shards "$SHARDS"
+
+      - name: Upload the decision
+        if: steps.diff.outputs.code == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-test-skipped-integration-${{ matrix.shard }}
+          path: test-reports/skipped
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Start PostgreSQL and Redis
+        if: steps.diff.outputs.code != 'false'
         # Containers started as steps rather than services, so PostgreSQL can take server flags: room for every
         # worker's pools, its data on tmpfs, and no durability work for databases dropped at the end of the run.
         # Tests open thousands of connections. One SCRAM iteration keeps password checks without the hashing cost; it
@@ -614,11 +671,13 @@ jobs:
           exit 1
 
       - uses: ./.github/actions/test-environment
+        if: steps.diff.outputs.code != 'false'
         with:
           restartable-redis: 'true'
           redis-service-container: redis
 
       - name: Start one redis-server per worker
+        if: steps.diff.outputs.code != 'false'
         # tests/conftest.py also offsets the budget Redis database by the worker number, hence --databases.
         run: |
           # The test-environment action copies only redis-server out of the redis container; the checks need redis-cli.
@@ -635,6 +694,7 @@ jobs:
           done
 
       - name: Run database tests across ${{ env.WORKERS }} workers
+        if: steps.diff.outputs.code != 'false'
         env:
           # Locates the server only: the controller migrates one template, every worker clones its own database.
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
@@ -660,11 +720,11 @@ jobs:
           echo "Database tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
 
       - name: PostgreSQL log
-        if: failure()
+        if: failure() && steps.diff.outputs.code != 'false'
         run: docker logs postgres 2>&1 | tail -200
 
       - name: Upload reports
-        if: always()
+        if: always() && steps.diff.outputs.code != 'false'
         uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports-integration-${{ matrix.shard }}
@@ -825,8 +885,8 @@ jobs:
           retention-days: 7
 
   test:
-    needs: [changes, sugarbun-wheel, test-unit, test-integration]
-    if: ${{ always() && needs.changes.outputs.code != 'false' }}
+    needs: [test-unit, test-integration]
+    if: ${{ always() }}
     name: test
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
@@ -847,11 +907,18 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: ci-test-reports-*
+          pattern: ci-test-{reports,skipped}-*
           path: test-reports/shards
+
+      # Each test job decides for itself whether the change needs tests. Fails unless they all decided the same.
+      - name: Compare the test jobs' decisions
+        id: decision
+        continue-on-error: true
+        run: python -I scripts/ci_test_decision.py needed test-reports/shards --head "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Merge shard reports
         id: merge-reports
+        if: steps.decision.outputs.code != 'false'
         continue-on-error: true
         shell: bash
         run: |
@@ -878,7 +945,7 @@ jobs:
             "$unit/pytest-junit.xml" "${shards[@]/%//pytest-junit.xml}"
 
       - name: Publish test summary
-        if: always()
+        if: always() && steps.decision.outputs.code != 'false'
         run: |
           python <<'PY'
           import os
@@ -1044,7 +1111,7 @@ jobs:
           PY
 
       - name: Upload test reports
-        if: always()
+        if: always() && steps.decision.outputs.code != 'false'
         uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports
@@ -1055,7 +1122,7 @@ jobs:
           retention-days: 14
 
       - name: Post test report comment on PR
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: always() && steps.decision.outputs.code != 'false' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         # The comment is a convenience copy of the job summary; a GitHub API failure (rate limit, outage) must never
         # turn the required `test` check red.
         continue-on-error: true
@@ -1117,8 +1184,14 @@ jobs:
         env:
           UNIT_RESULT: ${{ needs.test-unit.result }}
           INTEGRATION_RESULT: ${{ needs.test-integration.result }}
-          MERGE_RESULT: ${{ steps.merge-reports.outcome }}
+          # Without tests there are no reports to merge.
+          MERGE_RESULT: ${{ steps.decision.outputs.code == 'false' && 'success' || steps.merge-reports.outcome }}
+          DECISION_RESULT: ${{ steps.decision.outcome }}
         run: |
+          if [[ "$DECISION_RESULT" != "success" ]]; then
+            echo "::error::The test jobs did not agree on whether this change needs tests."
+            exit 1
+          fi
           if [[ "$UNIT_RESULT" != "success" || "$INTEGRATION_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
             echo "::error::CI tests or reports failed (unit=$UNIT_RESULT, integration=$INTEGRATION_RESULT, reports=$MERGE_RESULT)."
             exit 1

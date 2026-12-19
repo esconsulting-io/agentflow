@@ -33,6 +33,8 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/actions
+          # code-changed compares the commit with its first parent.
+          fetch-depth: 2
       - id: diff
         uses: ./.github/actions/code-changed
         with:

@@ -168,8 +168,11 @@ GitHub expressions are compared literally. The checker never executes the comman
 `web/` holds the standalone web app. It is not part of the Core package. A change only under
 `web/` (or other non-code paths) skips the Core jobs. Required checks still report:
 
-* `ci.yml` and `quickstart-e2e.yml` list `web/*` in their `code-changed` gate. The jobs are skipped
-  by `if`, so the required checks report success. Bash `[[ == ]]` lets `*` match `/`, so `web/*`
+* `ci.yml` and `quickstart-e2e.yml` list `web/*` in their `code-changed` gate, which compares the commit with its
+  first parent. Lint, typecheck, the test jobs and the quickstart run it themselves and skip their steps, because
+  waiting for another job would delay the required checks. The other jobs wait for `changes` and are skipped by `if`.
+  Either way the required checks report success. `test` fails if some test jobs ran tests and others found no change
+  (`scripts/ci_test_decision.py`). Bash `[[ == ]]` lets `*` match `/`, so `web/*`
   matches `web/src/App.vue`. Preflight's `fnmatchcase` treats the same globs the same way. A diff of
   300 files or more still runs everything.
 * `stack-e2e.yml`, `mutation-gate.yml`, `api-contract-impact.yml` and `package-runtime.yml` are

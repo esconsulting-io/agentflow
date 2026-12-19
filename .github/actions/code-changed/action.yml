@@ -1,7 +1,8 @@
 name: Code changed
 description: >-
-  Says whether a push or pull request changes anything outside the given non-code paths. Fails open: an unknown
-  base, an API error or a diff GitHub truncates (300 files or more) all count as a code change.
+  Says whether a push or pull request changes anything outside the given non-code paths. Check out with
+  `fetch-depth: 2` first. It compares the checked-out commit with its first parent, so every job of a run compares the
+  same two commits and no job needs the GitHub API. Fails open: anything it cannot compare counts as a code change.
 inputs:
   non-code:
     description: Newline-separated bash globs for paths that never need the code jobs (`*` also matches `/`).
@@ -10,26 +11,46 @@ outputs:
   code:
     description: "'false' only when every changed path matches a non-code glob; otherwise 'true'."
     value: ${{ steps.diff.outputs.code }}
+  base:
+    description: The commit it compared with. Set whenever `code` is 'false'.
+    value: ${{ steps.diff.outputs.base }}
 runs:
   using: composite
   steps:
     - id: diff
       shell: bash
       env:
-        GH_TOKEN: ${{ github.token }}
-        REPO: ${{ github.repository }}
-        BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        BEFORE: ${{ github.event.before }}
         NON_CODE: ${{ inputs.non-code }}
       run: |
         set -uo pipefail
         code=true
-        if [[ -n "${BASE}" && "${BASE}" != 0000000000000000000000000000000000000000 ]] \
-          && files=$(gh api "repos/${REPO}/compare/${BASE}...${HEAD}" --jq '.files[].filename'); then
-          count=$(grep -c . <<<"${files}" || true)
-          if (( count > 0 && count < 300 )); then
+        reason=""
+        # The step runs with errexit: a missing parent must reach the branch below.
+        base="$(git rev-parse --verify --quiet 'HEAD^1' || true)"
+        if [[ -z "${base}" ]]; then
+          reason="the checkout has no parent commit (it needs fetch-depth: 2)"
+        elif [[ "$(git rev-parse HEAD)" != "${GITHUB_SHA}" ]]; then
+          reason="the checkout is not the commit of this run"
+        elif [[ "${GITHUB_EVENT_NAME}" == push ]]; then
+          [[ "${base}" == "${BEFORE}" ]] || reason="the push has more than one commit, or no known start"
+        elif [[ "${GITHUB_EVENT_NAME}" == pull_request ]]; then
+          git rev-parse --verify --quiet 'HEAD^2' >/dev/null || reason="the checkout is not a pull request merge commit"
+        else
+          reason="event ${GITHUB_EVENT_NAME} has no change to compare"
+        fi
+        if [[ -z "${reason}" ]] && ! git diff --name-only --no-renames -z "${base}" HEAD > "${RUNNER_TEMP}/changed-paths"; then
+          reason="git diff failed"
+        fi
+        if [[ -n "${reason}" ]]; then
+          echo "Running every job: ${reason}."
+        else
+          mapfile -d '' -t files < "${RUNNER_TEMP}/changed-paths"
+          echo "${#files[@]} changed file(s) between ${base} and ${GITHUB_SHA}."
+          # An empty or very large diff runs everything, as in preflight.
+          if (( ${#files[@]} > 0 && ${#files[@]} < 300 )); then
             code=false
-            while IFS= read -r path; do
+            for path in "${files[@]}"; do
               matched=false
               while IFS= read -r glob; do
                 [[ -n "${glob}" && "${path}" == ${glob} ]] && { matched=true; break; }
@@ -39,10 +60,8 @@ runs:
                 echo "Code change: ${path}"
                 break
               fi
-            done <<<"${files}"
+            done
           fi
-          echo "${count} changed file(s)."
-        else
-          echo "No comparable base (event ${GITHUB_EVENT_NAME}); running every job."
         fi
+        echo "base=${base}" >> "${GITHUB_OUTPUT}"
         echo "code=${code}" | tee -a "${GITHUB_OUTPUT}"
