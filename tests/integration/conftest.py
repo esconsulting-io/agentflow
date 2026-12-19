@@ -775,6 +775,17 @@ async def close_llm_counter_redis_after_test() -> AsyncIterator[None]:
     await close_llm_counter_redis()
 
 
+@pytest.fixture
+def default_database_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Size pools this test opens as production does, not as ``session_database`` retains them.
+
+    For tests that assert how many connections open: a larger idle floor would hide an extra concurrent checkout.
+    Request it with ``usefixtures`` so it applies before another fixture opens the tenant's pool.
+    """
+    monkeypatch.delenv("DB_POOL_SIZE", raising=False)
+    monkeypatch.delenv("DB_MAX_OVERFLOW", raising=False)
+
+
 @pytest_asyncio.fixture
 async def fresh_database_instance() -> AsyncIterator[None]:
     """Drop the cached database instance before and after the test, so it binds the test's own event loop."""

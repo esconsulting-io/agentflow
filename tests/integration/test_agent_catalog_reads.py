@@ -10,6 +10,7 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
 from app.endpoints import agents, mention_types
+from config.database_pool import DB_POOL_SIZE_DEFAULT
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap import tenant_bootstrap
@@ -36,6 +37,7 @@ def catalog_fixture_bootstrap(monkeypatch):
     monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", converged)
 
 
+@pytest.mark.usefixtures("default_database_pool")
 async def test_agent_list_is_read_only_bounded_and_observes_revocation(processing_tenant, monkeypatch):
     db = await get_database()
     agent_ids = [str(uuid4()) for _ in range(50)]
@@ -91,6 +93,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
     statements, checkouts, opens = [], [], []
     statement_parameters = {}
     engine = db.engine.sync_engine
+    assert engine.pool.size() == DB_POOL_SIZE_DEFAULT
 
     def query(_conn, _cursor, statement, _params, _context, _many):
         statements.append(statement)

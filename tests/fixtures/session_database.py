@@ -629,6 +629,12 @@ def _is_xdist_controller(config: pytest.Config) -> bool:
     return not hasattr(config, "workerinput") and bool(getattr(config.option, "numprocesses", None))
 
 
+# The default pool keeps one connection and closes every burst connection on return, to bound what an idle fleet holds.
+# A test process serves one tenant at a time, so it keeps more of the same 11: reconnecting for each burst was about
+# 30% of a chat-turn test's CPU, mostly PostgreSQL password handshakes.
+_POOL_ENVIRONMENT = {"DB_POOL_SIZE": "5", "DB_MAX_OVERFLOW": "6"}
+
+
 def _session_environment(server_url: str, session: str) -> dict[str, str]:
     """The variables that aim the test environment at the ``session`` database on ``server_url``'s server."""
     session_url = make_url(server_url).set(database=session)
@@ -738,6 +744,8 @@ def provision_session_database(config: pytest.Config) -> None:
     # executing worker. No test will run, so there is no database to create.
     provision_environment = dict(os.environ)
     os.environ.update(_session_environment(server_url, SESSION_TENANT))
+    for name, value in _POOL_ENVIRONMENT.items():
+        os.environ.setdefault(name, value)
     if config.option.collectonly:
         return
     mutation = config.pluginmanager.hasplugin("scripts.mutation_probe")

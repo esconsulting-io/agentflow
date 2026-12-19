@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
+from config.database_pool import DB_POOL_SIZE_DEFAULT
 from framework.agent_catalog import shared_registry
 from framework.agents import agent_build_snapshot
 from framework.agents.agent_factory import AgentFactory
@@ -26,6 +27,7 @@ from framework.tools.tool import Tool
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
+@pytest.mark.usefixtures("default_database_pool")
 async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(processing_tenant, monkeypatch):
     db = await get_database()
     ids = [str(uuid4()) for _ in range(50)]
@@ -53,6 +55,7 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         session.add_all([AgentSubagents(parent_id=ids[0], child_id=agent_id) for agent_id in ids[1:]])
         await session.commit()
     engine = db.engine.sync_engine
+    assert engine.pool.size() == DB_POOL_SIZE_DEFAULT
     statements, checkouts, opens = [], [], []
 
     def query(_conn, _cursor, sql, _params, _context, _many):

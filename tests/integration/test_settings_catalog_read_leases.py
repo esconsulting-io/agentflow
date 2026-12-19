@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import event, text
 
 from app.endpoints import artifact_types, mcp_server_contracts, mcp_servers, skills
+from config.database_pool import DB_POOL_SIZE_DEFAULT
 from framework.artifacts.catalog import get_artifact
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.database.agent_assignment_store import AgentAssignmentStore
@@ -311,6 +312,7 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
                 await session.execute(text(f"DELETE FROM {kind} WHERE id=ANY(:ids)"), {"ids": controls})
 
 
+@pytest.mark.usefixtures("default_database_pool")
 async def test_cancelled_catalog_releases_lease_and_next_read_reuses_socket(monkeypatch):
     async with catalog_fixture(monkeypatch, 1) as (db, ids, body, principal, agent_name):
         acquired = asyncio.Event()
@@ -331,6 +333,7 @@ async def test_cancelled_catalog_releases_lease_and_next_read_reuses_socket(monk
             await task
         assert db.engine.sync_engine.pool.checkedout() == 0
         monkeypatch.setattr(AgentAssignmentStore, "get_agent_refs_by_skill", original)
+        assert db.engine.sync_engine.pool.size() == DB_POOL_SIZE_DEFAULT
         opened = []
 
         def connect(*args):
