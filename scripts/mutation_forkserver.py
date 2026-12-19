@@ -252,6 +252,8 @@ def _reap(running: dict[int, str], reply) -> None:
 
 
 def serve(root: Path) -> None:
+    # Inherited by every child. CPython's default of 700 collects so often that it cost the gate at least 5% of its CPU.
+    gc.set_threshold(20_000, 10, 10)
     proto = os.dup(1)
     os.dup2(2, 1)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
