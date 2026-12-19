@@ -137,7 +137,7 @@ async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(
 ) -> None:
     """Fails when a wake whose parent turn failed is dropped or marked done instead of requeued with its error,
     or when its message never reaches a later root turn."""
-    monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 1)
+    monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 0.001)
     retry_gate = asyncio.Event()
 
     async def script(call: ProviderCall) -> Any:

@@ -111,8 +111,13 @@ async def test_a_background_child_sends_and_the_parent_is_woken(children) -> Non
 
 
 async def test_message_parent_errors_and_budget(children) -> None:
-    """Fails when message_parent runs outside its own live background task, or when the 13th message is sent."""
+    """Fails when message_parent runs outside its own live background task, or when the 13th message is sent.
+
+    Every message wakes the parent, so the child sends its first, twelfth and thirteenth; its saved count is moved on
+    past the ones between."""
     gate = asyncio.Event()
+    first_sent = asyncio.Event()
+    count_moved = asyncio.Event()
     finish = asyncio.Event()
     budget_observed = asyncio.Event()
     results: list[dict[str, Any]] = []
@@ -125,7 +130,10 @@ async def test_message_parent_errors_and_budget(children) -> None:
         tool_results = call.last_tool_results()
         if "message_agent" in tool_results:
             results.append(json.loads(tool_results["message_agent"]))
-            if len(results) == 13:
+            if len(results) == 1:
+                first_sent.set()
+                await asyncio.wait_for(count_moved.wait(), SETTLE_TIMEOUT_SECONDS)
+            elif len(results) == 3:
                 budget_observed.set()
                 await asyncio.wait_for(finish.wait(), SETTLE_TIMEOUT_SECONDS)
                 return ["finished"]
@@ -199,11 +207,21 @@ async def test_message_parent_errors_and_budget(children) -> None:
         assert "mode" in renamed_mode.error["error_message"]
         assert await scope_parts() == scope_before
 
+        async def messages_counted() -> int:
+            return (await harness.job(task_id))["metadata"]["child_message_wakes"]
+
         gate.set()
+        await asyncio.wait_for(first_sent.wait(), SETTLE_TIMEOUT_SECONDS)
+        assert await messages_counted() == 1
+        await harness.execute(
+            "UPDATE batch_jobs SET metadata = jsonb_set(metadata, '{child_message_wakes}', '11') WHERE id = :id",
+            {"id": task_id},
+        )
+        count_moved.set()
         await asyncio.wait_for(budget_observed.wait(), SETTLE_TIMEOUT_SECONDS)
-        assert len(results) == 13
-        assert [result["sent"] for result in results[:12]] == [True] * 12
-        over_budget = results[12]
+        assert await messages_counted() == 12
+        assert [result["sent"] for result in results[:2]] == [True, True]
+        over_budget = results[2]
         assert over_budget == {
             "sent": False,
             "task_id": task_id,
@@ -211,7 +229,8 @@ async def test_message_parent_errors_and_budget(children) -> None:
             "finish your work, and let it complete.",
         }
         assert [part.content for part in _child_messages(await harness.parts(), child_call_id)] == [
-            f"update {index}" for index in range(12)
+            "update 0",
+            "update 1",
         ]
 
         finish.set()
@@ -232,6 +251,7 @@ async def test_message_parent_errors_and_budget(children) -> None:
         harness.assert_clean()
     finally:
         gate.set()
+        count_moved.set()
         finish.set()
 
 

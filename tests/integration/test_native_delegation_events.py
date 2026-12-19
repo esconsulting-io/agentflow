@@ -1127,8 +1127,8 @@ async def test_scoped_native_access_denies_other_authority_and_bounds_real_resum
     from framework.batch import internal_wake_jobs
     from framework.identity.scope_partition import canonical_scope_partition
 
-    # Keep the real finite policy/counter but use a short configured delay, rather than sleeping through 30/60s.
-    monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 1)
+    # Keep the real finite policy/counter but retry at once, rather than sleeping through 30/60s.
+    monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 0.001)
     scenario = NativeScenario()
     scenario.creator_may_finish.set()
     async with native_scenario(monkeypatch, prepared_catalog, scenario, scoped=True) as (
