@@ -209,12 +209,22 @@ jobs:
           AUTH0_AUDIENCE: ${{ vars.AUTH0_AUDIENCE }}
           AUTH_CLAIM_NAMESPACE: ${{ vars.AUTH_CLAIM_NAMESPACE }}
         run: |
-          # A new custom domain needs a few minutes for its DNS record and certificate.
-          curl --fail --silent --show-error --max-time 15 --retry 20 --retry-delay 15 --retry-all-errors "$WORKER_ORIGIN/api/runtime-config" |
-            jq -e --arg client "$AUTH0_CLIENT_ID" --arg domain "$AUTH0_DOMAIN" \
-              --arg audience "$AUTH0_AUDIENCE" --arg namespace "$AUTH_CLAIM_NAMESPACE" '
-              .mode == "live" and .auth.required and .auth.callbackPath == "/auth/callback" and
-              .auth.auth0.clientId == $client and .auth.auth0.domain == $domain and
-              .auth.auth0.audience == $audience and .auth.claimNamespace == $namespace and
-              .agentflow.enabled and .agentflow.tenantSwitching
-            '
+          # A new custom domain needs a few minutes for its DNS record and certificate, and Cloudflare can serve the
+          # previous version for a short time after a deployment. Retry until the new configuration is live.
+          for attempt in $(seq 1 20); do
+            if config=$(curl --fail --silent --show-error --max-time 15 "$WORKER_ORIGIN/api/runtime-config") &&
+              jq -e --arg client "$AUTH0_CLIENT_ID" --arg domain "$AUTH0_DOMAIN" \
+                --arg audience "$AUTH0_AUDIENCE" --arg namespace "$AUTH_CLAIM_NAMESPACE" '
+                .mode == "live" and .auth.required and .auth.callbackPath == "/auth/callback" and
+                .auth.auth0.clientId == $client and .auth.auth0.domain == $domain and
+                .auth.auth0.audience == $audience and .auth.claimNamespace == $namespace and
+                .agentflow.enabled and .agentflow.tenantSwitching
+              ' <<< "$config" > /dev/null
+            then
+              echo "The deployed configuration is live (attempt $attempt)."
+              exit 0
+            fi
+            if [ "$attempt" -lt 20 ]; then sleep 15; fi
+          done
+          echo '::error::The site did not serve the deployed configuration after 20 attempts.'
+          exit 1
