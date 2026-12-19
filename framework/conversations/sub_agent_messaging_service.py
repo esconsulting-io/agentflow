@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Any, NoReturn, NotRequired, TypedDict
+from typing import Annotated, Any, Literal, NoReturn, NotRequired, TypedDict
 import uuid
 
 from pydantic import Field
@@ -46,6 +46,7 @@ from framework.batch.subtree_cancellation import (
     has_unfinished_background_descendants,
     require_background_source_not_stopped,
     schedule_subtree_cancellation,
+    subtree_cancellation_succeeded,
 )
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
@@ -761,28 +762,65 @@ async def deliver_to_parent(
     }
 
 
-async def delegated_conversation_stop_call_id(session: AsyncSession, task_id: str, scope: RuntimeScope) -> str | None:
-    """The retained Stop scope, without rewriting a completed turn's result."""
+RetainedStopState = Literal["stopping", "unconfirmed", "stopped"]
+# Why a retained Stop that is not yet ``stopped`` is reported as ``cancellation_requested``.
+UNFINISHED_STOP_NOTES: dict[RetainedStopState, str] = {
+    "stopping": "Stop is recorded; unfinished work is stopping.",
+    "unconfirmed": "The stop could not be confirmed; some of the work may still be running.",
+}
+
+
+async def _retained_stop(session: AsyncSession, task_id: str, scope: RuntimeScope) -> sa.Row[Any] | None:
+    """The Stop job that closed this delegated conversation: the call it covers, its status and whether it succeeded."""
     anchor = BatchJob.__table__.alias("conversation_anchor")
-    return await session.scalar(
-        sa.select(BatchJob.job_metadata["config"]["parent_call_id"].astext)
-        .where(
-            anchor.c.id == task_id,
-            anchor.c.created_by_user_id == scope.user_id,
-            BatchJob.created_by_user_id == scope.user_id,
-            BatchJob.operation == "subtree_cancellation",
-            BatchJob.job_metadata["config"]["close_conversation"].as_boolean().is_(True),
-            BatchJob.job_metadata["config"]["conversation_id"].astext == scope.conversation_id,
-            BatchJob.job_metadata["config"]["parent_call_id"].astext
-            == anchor.c.metadata["config"]["tool_call_id"].astext,
+    parent_call_id = BatchJob.job_metadata["config"]["parent_call_id"].astext
+    return (
+        await session.execute(
+            sa.select(
+                parent_call_id.label("call_id"),
+                BatchJob.status,
+                subtree_cancellation_succeeded().label("succeeded"),
+            )
+            .where(
+                anchor.c.id == task_id,
+                anchor.c.created_by_user_id == scope.user_id,
+                BatchJob.created_by_user_id == scope.user_id,
+                BatchJob.operation == "subtree_cancellation",
+                BatchJob.job_metadata["config"]["close_conversation"].as_boolean().is_(True),
+                BatchJob.job_metadata["config"]["conversation_id"].astext == scope.conversation_id,
+                parent_call_id == anchor.c.metadata["config"]["tool_call_id"].astext,
+            )
+            .limit(1)
         )
-        .limit(1)
-    )
+    ).one_or_none()
+
+
+async def retained_stop_state(session: AsyncSession, task_id: str, scope: RuntimeScope) -> RetainedStopState | None:
+    """How far the Stop that closed this delegated conversation got; ``None`` when none did.
+
+    The Stop job marks descendant rows cancelled before it signals their runs, so those rows alone cannot show that
+    the work halted; a job that succeeded waited for every run to halt. ``unconfirmed`` means the job ended without
+    showing that.
+    """
+    stop = await _retained_stop(session, task_id, scope)
+    if stop is None:
+        return None
+    if not is_terminal_async_job_status(stop.status):
+        return "stopping"
+    if not stop.succeeded or await has_unfinished_background_descendants(
+        session,
+        conversation_id=scope.conversation_id,
+        parent_call_id=stop.call_id,
+        tenant_id=scope.tenant_id,
+        user_id=scope.user_id,
+    ):
+        return "unconfirmed"
+    return "stopped"
 
 
 async def delegated_conversation_is_stopped(session: AsyncSession, task_id: str, scope: RuntimeScope) -> bool:
     """A retained Stop intent closes input without rewriting a completed turn's result."""
-    return (await delegated_conversation_stop_call_id(session, task_id, scope)) is not None
+    return (await _retained_stop(session, task_id, scope)) is not None
 
 
 async def _close_finished_conversation(
@@ -799,6 +837,17 @@ async def _close_finished_conversation(
         )
         if anchor is None:
             raise ValueError("Delegated conversation address is missing")
+        stop_state = await retained_stop_state(write_session, job.conversation_task_id, scope)
+        if stop_state == "stopped":
+            return _already_finished_stop_result(job.task_id, job.raw_status)
+        if stop_state is not None:
+            return {
+                "task_id": job.conversation_task_id,
+                "stopped": True,
+                "status": "cancellation_requested",
+                "confirmed": False,
+                "note": UNFINISHED_STOP_NOTES[stop_state],
+            }
         parent_call_id = anchor["config"]["tool_call_id"]
         unfinished = await has_unfinished_background_descendants(
             write_session,
@@ -809,13 +858,6 @@ async def _close_finished_conversation(
         )
         if not unfinished:
             return _already_finished_stop_result(job.task_id, job.raw_status)
-        if await delegated_conversation_is_stopped(write_session, job.conversation_task_id, scope):
-            return {
-                "task_id": job.conversation_task_id,
-                "stopped": True,
-                "status": "cancellation_requested",
-                "confirmed": False,
-            }
         return await enqueue_subtree_cancellation_job_in_session(
             write_session,
             tenant_id=scope.tenant_id,

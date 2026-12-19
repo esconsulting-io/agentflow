@@ -11,18 +11,17 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from framework.agents.sub_agent_progress_evidence import closed_task_evidence
 from framework.batch.job_store import is_terminal_async_job_status, public_async_job_status
-from framework.batch.subtree_cancellation import has_unfinished_background_descendants
 from framework.citations.egress import expand_visible_citation_parts
 from framework.context.prompt_text import sanitize_assistant_artifacts
 from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.sub_agent_messaging_service import (
-    RuntimeScope,
-    delegated_conversation_stop_call_id,
+    UNFINISHED_STOP_NOTES,
     require_runtime_scope,
+    retained_stop_state,
 )
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_session_scope
@@ -37,9 +36,6 @@ from framework.security.redaction import redact_text
 from framework.tools.content_trust import SUB_AGENT_OUTPUT
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.json_types import JsonObject
-
-if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
 
 PROGRESS_RECENT_PARTS = 20
 RECENT_ACTIVITY_LIMIT = 5
@@ -122,24 +118,6 @@ def _pending_parent_question(
     return _clip(str(arguments["message"]), PENDING_PARENT_QUESTION_MAX_CHARS)
 
 
-async def _retained_stop_state(
-    task_id: str, conversation_id: str, scope: RuntimeScope, *, session: AsyncSession | None = None
-) -> tuple[str | None, bool]:
-    """The retained Stop's call id, and whether descendants it covers are still unfinished."""
-    async with tenant_session_scope(session) as read_session:
-        stop_call_id = await delegated_conversation_stop_call_id(read_session, task_id, scope)
-        if stop_call_id is None:
-            return None, False
-        unfinished = await has_unfinished_background_descendants(
-            read_session,
-            conversation_id=conversation_id,
-            parent_call_id=stop_call_id,
-            tenant_id=scope.tenant_id,
-            user_id=scope.user_id,
-        )
-    return stop_call_id, unfinished
-
-
 async def build_progress_snapshot(
     *,
     task_id: str,
@@ -159,16 +137,15 @@ async def build_progress_snapshot(
     now = datetime.now(timezone.utc)
     if raw_status in {"completed", "failed"}:
         scope = require_runtime_scope(runtime, "get_agent_progress")
-        stop_call_id, unfinished = await _retained_stop_state(task_id, conversation_id, scope)
-        if stop_call_id is not None:
-            snapshot.update(
-                status="cancellation_requested" if unfinished else "cancelled",
-                confirmed=not unfinished,
-                note="Stop is recorded; unfinished work is stopping." if unfinished else _TERMINAL_NOTES["cancelled"],
-            )
-            if not unfinished:
-                snapshot.update(await closed_task_evidence(task_id=job["id"], job=job, runtime=runtime))
-                snapshot["content_trust"] = SUB_AGENT_OUTPUT
+        async with tenant_session_scope(None) as session:
+            stop_state = await retained_stop_state(session, task_id, scope)
+        if stop_state == "stopped":
+            snapshot.update(status="cancelled", confirmed=True, note=_TERMINAL_NOTES["cancelled"])
+            snapshot.update(await closed_task_evidence(task_id=job["id"], job=job, runtime=runtime))
+            snapshot["content_trust"] = SUB_AGENT_OUTPUT
+            return snapshot
+        if stop_state is not None:
+            snapshot.update(status="cancellation_requested", confirmed=False, note=UNFINISHED_STOP_NOTES[stop_state])
             return snapshot
     if raw_status == "queued":
         snapshot["queued_for_seconds"] = _seconds_since(_required_job_datetime(job, "created_at"), now)

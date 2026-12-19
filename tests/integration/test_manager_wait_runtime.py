@@ -20,8 +20,9 @@ import sqlalchemy as sa
 
 from framework import conversation_part_store
 from framework.agents.tool_runners import _background_child_context
-from framework.batch import async_job_recovery, job_store
+from framework.batch import async_job_recovery, internal_wake_jobs, job_store, subtree_cancellation
 from framework.budget.providers import tenant_budget_context
+from framework.cancellation import is_call_active
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.conversation_management.conversation_service import ConversationService
@@ -46,6 +47,7 @@ from tests.fixtures.tenant_model_policy import (
 from tests.integration.conftest import CompletionIntent, provider_user_text
 from tests.integration.test_parent_sub_agent_stop import parent_control_runtime, stop, subtree_jobs
 from tests.integration.test_root_background_cancellation import ROOT, statuses
+from tools.internal.background_sub_agents import get_agent_progress
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -343,7 +345,6 @@ async def test_idle_manager_resumes_for_each_child_notice_without_redispatch(man
     assert "MANAGER_FINAL total=33" in await manager_output(tree)
     from framework.conversations.sub_agent_messaging_service import load_owned_sub_agent_job
     from framework.tools.runtime_context import build_tool_runtime_context
-    from tools.internal.background_sub_agents import get_agent_progress
 
     manager = await AgentDefinitionStore(await get_database()).get_agent_by_name(tree.state.child_name)
     assert manager is not None
@@ -442,7 +443,6 @@ async def manager_output(tree: ManagerTree) -> str:
 async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tree, monkeypatch):
     """Stop reaches the subtree and progress reports the conversation, not its completed earlier turn."""
     from framework.conversations import sub_agent_messaging_service
-    from tools.internal.background_sub_agents import get_agent_progress
 
     tree = manager_tree
     worker = await drive(
@@ -488,6 +488,110 @@ async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tre
     assert len(tree.manager_inputs) == 2
     assert all(owner is None for owner in (await notices(tree)).values())
     assert tree.capacity.active_count == 0
+
+
+async def progress(tree: ManagerTree) -> dict:
+    with bound_scope_partition(tree.state.partition):
+        return await get_agent_progress(tree.manager_job, runtime=parent_control_runtime(tree.state))
+
+
+async def test_idle_manager_stop_is_unconfirmed_until_its_running_child_halts(manager_tree, monkeypatch):
+    """Fails when cancelled child rows alone confirm a Stop that has not signalled the running child yet."""
+    tree = manager_tree
+    worker = await drive(
+        tree,
+        lambda: manager_waiting(tree),
+        worker=BatchJobWorker(tenant=tree.state.tenant, background_capacity=tree.capacity),
+    )
+    signalling, release = asyncio.Event(), asyncio.Event()
+    deliver = subtree_cancellation.deliver_call_cancellation
+
+    async def held_delivery(*args, **kwargs):
+        signalling.set()
+        await release.wait()
+        return await deliver(*args, **kwargs)
+
+    monkeypatch.setattr(subtree_cancellation, "deliver_call_cancellation", held_delivery)
+    stopping = {
+        "status": "cancellation_requested",
+        "confirmed": False,
+        "note": "Stop is recorded; unfinished work is stopping.",
+    }
+    try:
+        await stop(tree.state, tree.manager_job)
+        await asyncio.wait_for(signalling.wait(), timeout=30)
+        children = await child_jobs(tree)
+        assert set(children.values()) == {"cancelled"}
+        assert [await is_call_active(child) for child in children].count(True) == 1
+
+        assert await progress(tree) == {
+            "task_id": tree.manager_job,
+            "tool_name": tree.state.child_name,
+            **stopping,
+        }
+        assert await stop(tree.state, tree.manager_job) == {"task_id": tree.manager_job, "stopped": True, **stopping}
+
+        release.set()
+
+        async def stop_succeeded() -> bool:
+            return await subtree_jobs(tree.state, tree.manager_call) == ["completed"]
+
+        await drive(tree, stop_succeeded, worker=worker)
+        assert not any([await is_call_active(child) for child in children])
+        stopped = await progress(tree)
+        assert (stopped["status"], stopped["confirmed"]) == ("cancelled", True)
+        assert stopped["summary_mode"] == "recorded_partial"
+        assert (await stop(tree.state, tree.manager_job))["stopped"] is False
+    finally:
+        release.set()
+        await worker.shutdown_background_tasks()
+
+
+async def test_failed_idle_manager_stop_is_reported_as_unconfirmed(manager_tree, monkeypatch):
+    """Fails when a Stop job that ran out of retries reads as confirmed, or as still stopping."""
+    tree = manager_tree
+    worker = await drive(
+        tree,
+        lambda: manager_waiting(tree),
+        worker=BatchJobWorker(tenant=tree.state.tenant, background_capacity=tree.capacity),
+    )
+
+    async def broken_delivery(*_args, **_kwargs):
+        raise RuntimeError("signal transport is broken")
+
+    monkeypatch.setattr(subtree_cancellation, "deliver_call_cancellation", broken_delivery)
+    monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 0.001)
+    unconfirmed = {
+        "status": "cancellation_requested",
+        "confirmed": False,
+        "note": "The stop could not be confirmed; some of the work may still be running.",
+    }
+    # The running child keeps the tree's only slot, so the Stop's retries need a worker with its own.
+    stop_worker = BatchJobWorker(tenant=tree.state.tenant, background_capacity=BatchJobBackgroundCapacity(1))
+    try:
+        await stop(tree.state, tree.manager_job)
+
+        async def stop_failed() -> bool:
+            return await subtree_jobs(tree.state, tree.manager_call) == ["failed"]
+
+        await drive(tree, stop_failed, worker=stop_worker)
+        children = await child_jobs(tree)
+        assert set(children.values()) == {"cancelled"}
+        assert [await is_call_active(child) for child in children].count(True) == 1
+
+        assert await progress(tree) == {
+            "task_id": tree.manager_job,
+            "tool_name": tree.state.child_name,
+            **unconfirmed,
+        }
+        assert await stop(tree.state, tree.manager_job) == {
+            "task_id": tree.manager_job,
+            "stopped": True,
+            **unconfirmed,
+        }
+    finally:
+        await stop_worker.shutdown_background_tasks()
+        await worker.shutdown_background_tasks()
 
 
 async def manager_claim(tree: ManagerTree) -> tuple[str, int]:

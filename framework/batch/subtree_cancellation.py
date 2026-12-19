@@ -1014,6 +1014,23 @@ async def subtree_cancellation_started_at(job_id: str, *, session: AsyncSession 
     return created_at
 
 
+# A generic internal wake can complete by skipping work; only this saved outcome proves the Stop itself ran.
+_STOP_ITEM_SUCCEEDED = sa.and_(
+    BatchJobItem.item_index == 0,
+    BatchJobItem.status == "completed",
+    BatchJobItem.error.is_(None),
+    BatchJobItem.result == {"status": "completed"},
+)
+
+
+def subtree_cancellation_succeeded() -> sa.ColumnElement[bool]:
+    """Whether the selected Stop job saw every call it stopped halt, as a column of a ``BatchJob`` query."""
+    return sa.and_(
+        BatchJob.status == "completed",
+        sa.exists().where(BatchJobItem.job_id == BatchJob.id, _STOP_ITEM_SUCCEEDED),
+    )
+
+
 async def read_subtree_cancellation_results(session: Any, job_ids: list[str], *, user_id: str) -> dict[str, Any]:
     """One bounded bulk read of owned Stop producers and their exact saved outcome.
 
@@ -1028,14 +1045,7 @@ async def read_subtree_cancellation_results(session: Any, job_ids: list[str], *,
         sa.select(
             item.job_id,
             sa.func.count().label("item_count"),
-            sa.func.count()
-            .filter(
-                item.item_index == 0,
-                item.status == "completed",
-                item.error.is_(None),
-                item.result == {"status": "completed"},
-            )
-            .label("completed_count"),
+            sa.func.count().filter(_STOP_ITEM_SUCCEEDED).label("completed_count"),
         )
         .where(item.job_id.in_(job_ids))
         .group_by(item.job_id)
@@ -1553,5 +1563,6 @@ __all__ = [
     "require_background_source_not_stopped",
     "subtree_cancellation_started_at",
     "read_subtree_cancellation_results",
+    "subtree_cancellation_succeeded",
     "subtree_stopped_since",
 ]
