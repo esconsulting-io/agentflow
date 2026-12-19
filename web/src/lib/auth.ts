@@ -1,0 +1,124 @@
+import { listRuntimeAgents } from "./runtime-agents.ts";
+import { authorizeHostedTenant } from "./hosted-tenant.ts";
+import type { InjectionKey, Ref } from "vue";
+import { Auth0Client } from "@auth0/auth0-spa-js";
+import type { AuthStrategy } from "@es-agentflow/sdk";
+import { workspaceSession } from "./core-session.ts";
+import type { AuthenticatedWorkspace, RuntimeConfig } from "./types";
+import { createAuthSession } from "./auth-session.ts";
+import { createCallbackHandler } from "./auth-callback.ts";
+import { createScopeAdmin, createStandaloneAccess, tenantHeader } from "./standalone-access.ts";
+import { hasAuthSettings } from "./runtime-config.ts";
+import { tokenGrants } from "./agents/grant.ts";
+
+const session = createAuthSession((options) => new Auth0Client(options));
+const callback = createCallbackHandler(session.getClient);
+
+export function completeCallback(config: RuntimeConfig, url: string) {
+  return callback(config, url, window.location.origin);
+}
+
+export interface AuthStatus {
+  workspace: AuthenticatedWorkspace | null;
+  error: string | null;
+}
+
+function tenantLabelFromAccessToken(token: string | undefined): string | undefined {
+  const segments = token?.split(".");
+  if (segments?.length !== 3) return undefined;
+  try {
+    // Display only. AgentFlow verifies the token and authorizes workspace requests.
+    const payload = atob(segments[1].replace(/-/g, "+").replace(/_/g, "/"));
+    const tenant: unknown = JSON.parse(payload)?.["https://useagentflow.co/tenant"];
+    return typeof tenant === "string" ? tenant.trim() || undefined : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function restoreWorkspace(
+  config: RuntimeConfig,
+): Promise<AuthStatus> {
+  if (config.mode !== "live" || !config.agentflow.enabled || !hasAuthSettings(config)) {
+    return { workspace: null, error: "The live workspace is not configured yet." };
+  }
+
+  try {
+    const auth0 = session.getClient(config, window.location.origin);
+
+    if (!await auth0.isAuthenticated()) await auth0.checkSession();
+    const isAuthenticated = await auth0.isAuthenticated();
+    if (!isAuthenticated) return { workspace: null, error: null };
+    const accessToken = await auth0.getTokenSilently();
+    // What the token grants, read as Core reads it; null when that cannot be told (P16). The token itself is not kept.
+    const scopes = tokenGrants(accessToken);
+
+    const profile = await auth0.getUser();
+    if (!profile) return { workspace: null, error: "Auth0 did not return a user profile." };
+
+    const token = async (forceRefresh = false) => {
+      const result = await auth0.getTokenSilently({ cacheMode: forceRefresh ? "off" : "on" });
+      if (!result) throw new Error("Auth0 did not return an access token.");
+      return result;
+    };
+
+    const strategy: AuthStrategy = {
+      async headers() {
+        return {
+          Authorization: `Bearer ${await token()}`,
+        };
+      },
+      async refresh() {
+        await token(true);
+      },
+    };
+
+    const endpoint = `${window.location.origin}${config.agentflow.proxyPath}`;
+    const fixedTenant = config.agentflow.tenantMode === "fixed" ? config.agentflow.tenant : undefined;
+    const agentflow = workspaceSession(endpoint, strategy, fixedTenant ? { [tenantHeader]: fixedTenant } : {});
+    let fixedRole: "admin" | undefined;
+    if (fixedTenant) {
+      try { await authorizeHostedTenant(agentflow, fixedTenant); fixedRole = "admin"; }
+      catch { return { workspace: null, error: "Your account does not have the tenant-wide access this site requires." }; }
+    }
+    const tenantAccess = config.agentflow.tenantSwitching ? {
+      ...createStandaloneAccess(endpoint, token, (runtimeToken, signal) =>
+        listRuntimeAgents(endpoint, runtimeToken, signal)),
+      adminClient: (tenant: string) => workspaceSession(endpoint, strategy, { [tenantHeader]: tenant }),
+      scopeAdmin: (tenant: string) => createScopeAdmin(endpoint, token, tenant),
+    } : undefined;
+
+    const displayName =
+      profile.name?.trim() || profile.nickname?.trim() || profile.email?.trim() || "AgentFlow user";
+    return {
+      workspace: {
+        auth0,
+        agentflow,
+        tenantAccess,
+        scopeAdmin: tenantAccess || fixedTenant ? undefined : createScopeAdmin(endpoint, token),
+        tenantLabel: fixedTenant ?? (tenantAccess ? undefined : tenantLabelFromAccessToken(accessToken)),
+        tenantRole: fixedRole,
+        tenantMode: config.agentflow.tenantMode ?? "token",
+        displayName,
+        scopes,
+        email: profile.email ?? null,
+      },
+      error: null,
+    };
+  } catch (error) {
+    return { workspace: null, error: "Your session could not be restored. Please sign in again." };
+  }
+}
+
+export async function signIn(config: RuntimeConfig) {
+  await session.signIn(config, window.location);
+}
+
+export async function signOut(workspace: AuthenticatedWorkspace) {
+  if (!workspace.auth0) return;
+  await workspace.auth0.logout({
+    logoutParams: { returnTo: window.location.origin },
+  });
+}
+
+export const sessionSignInKey: InjectionKey<{ start: () => Promise<void>; pending: Readonly<Ref<boolean>> }> = Symbol("session sign-in");

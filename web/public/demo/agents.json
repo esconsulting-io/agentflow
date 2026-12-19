@@ -1,0 +1,1099 @@
+{
+  "context": {
+    "workspace": "AgentFlow workspace",
+    "product": "Atlas",
+    "scope": "Customer success"
+  },
+  "permissions": {
+    "create": false,
+    "availability": true
+  },
+  "agents": [
+    {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "name": "Main agent",
+      "icon": "ai-sparkle",
+      "description": "Coordinates requests and delegates work to specialist agents.",
+      "kind": "main",
+      "available": true,
+      "availabilitySetAt": "Atlas",
+      "createdAt": "Atlas",
+      "editable": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000002",
+      "name": "Appointment Scheduler",
+      "icon": "calendar",
+      "description": "Finds available times and books customer appointments.",
+      "kind": "specialist",
+      "available": true,
+      "availabilitySetAt": "Customer success",
+      "createdAt": "Customer success",
+      "editable": true
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000003",
+      "name": "Customer Support",
+      "icon": "message",
+      "description": "Answers customer questions and resolves common issues.",
+      "kind": "specialist",
+      "available": true,
+      "availabilitySetAt": "Atlas",
+      "createdAt": "Atlas",
+      "editable": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000004",
+      "name": "Knowledge Assistant",
+      "icon": "knowledge-base",
+      "description": "Finds answers in product documentation and team knowledge.",
+      "kind": "specialist",
+      "available": true,
+      "availabilitySetAt": "Atlas",
+      "createdAt": "Atlas",
+      "editable": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000005",
+      "name": "Sales Assistant",
+      "icon": "chart",
+      "description": "Qualifies opportunities and prepares sales follow-ups.",
+      "kind": "specialist",
+      "available": false,
+      "availabilitySetAt": "Customer success",
+      "createdAt": "Customer success",
+      "editable": true
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000006",
+      "name": "Operations Coordinator",
+      "icon": "workflow",
+      "description": "Coordinates internal requests and operational handoffs.",
+      "kind": "specialist",
+      "available": true,
+      "availabilitySetAt": "Customer success",
+      "createdAt": "Customer success",
+      "editable": true
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000007",
+      "name": "Research Assistant",
+      "icon": "search",
+      "description": "Researches topics and summarizes relevant sources.",
+      "kind": "specialist",
+      "available": false,
+      "availabilitySetAt": "Atlas",
+      "createdAt": "Atlas",
+      "editable": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000008",
+      "name": "Report Writer",
+      "icon": "file-text",
+      "description": "Turns structured information into clear, shareable reports.",
+      "kind": "system",
+      "available": true,
+      "availabilitySetAt": "Customer success",
+      "createdAt": "Customer success",
+      "editable": false
+    }
+  ],
+  "details": {
+    "10000000-0000-4000-8000-000000000001": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "config": {
+        "name": "Main agent",
+        "description": "Coordinates requests and delegates work to specialist agents.",
+        "model": "Workspace default",
+        "reasoning": "Medium",
+        "approval": "Ask when required",
+        "verbosity": "Balanced",
+        "memory": "Use workspace defaults"
+      },
+      "instructions": "You are Main agent.\n\nCoordinates requests and delegates work to specialist agents.\n\nUse the resources assigned to you. Confirm important details before taking action. If information is missing, ask a clear question.",
+      "startingPrompts": [
+        "Help me get started",
+        "Summarize a request"
+      ],
+      "parents": [],
+      "children": [
+        "Appointment Scheduler",
+        "Customer Support",
+        "Knowledge Assistant"
+      ]
+    },
+    "10000000-0000-4000-8000-000000000002": {
+      "id": "10000000-0000-4000-8000-000000000002",
+      "config": {
+        "name": "Appointment Scheduler",
+        "description": "Finds available times and books customer appointments.",
+        "model": "Workspace default",
+        "reasoning": "Medium",
+        "approval": "Ask when required",
+        "verbosity": "Balanced",
+        "memory": "Use workspace defaults"
+      },
+      "instructions": "You are Appointment Scheduler.\n\nFinds available times and books customer appointments.\n\nUse the resources assigned to you. Confirm important details before taking action. If information is missing, ask a clear question.",
+      "startingPrompts": [
+        "Help me get started",
+        "Find an appointment time"
+      ],
+      "parents": [
+        "Main agent"
+      ],
+      "children": []
+    },
+    "10000000-0000-4000-8000-000000000003": {
+      "id": "10000000-0000-4000-8000-000000000003",
+      "config": {
+        "name": "Customer Support",
+        "description": "Answers customer questions and resolves common issues.",
+        "model": "Workspace default",
+        "reasoning": "Medium",
+        "approval": "Ask when required",
+        "verbosity": "Balanced",
+        "memory": "Use workspace defaults"
+      },
+      "instructions": "You are Customer Support.\n\nAnswers customer questions and resolves common issues.\n\nUse the resources assigned to you. Confirm important details before taking action. If information is missing, ask a clear question.",
+      "startingPrompts": [
+        "Help me get started",
+        "Summarize a request"
+      ],
+      "parents": [
+        "Main agent"
+      ],
+      "children": []
+    },
+    "10000000-0000-4000-8000-000000000004": {
+      "id": "10000000-0000-4000-8000-000000000004",
+      "config": {
+        "name": "Knowledge Assistant",
+        "description": "Finds answers in product documentation and team knowledge.",
+        "model": "Workspace default",
+        "reasoning": "Medium",
+        "approval": "Ask when required",
+        "verbosity": "Balanced",
+        "memory": "Use workspace defaults"
+      },
+      "instructions": "You are Knowledge Assistant.\n\nFinds answers in product documentation and team knowledge.\n\nUse the resources assigned to you. Confirm important details before taking action. If information is missing, ask a clear question.",
+      "startingPrompts": [
+        "Help me get started",
+        "Summarize a request"
+      ],
+      "parents": [
+        "Main agent"
+      ],
+      "children": []
+    },
+    "10000000-0000-4000-8000-000000000005": {
+      "id": "10000000-0000-4000-8000-000000000005",
+      "config": {
+        "name": "Sales Assistant",
+        "description": "Qualifies opportunities and prepares sales follow-ups.",
+        "model": "Workspace default",
+        "reasoning": "Medium",
+        "approval": "Ask when required",
+        "verbosity": "Balanced",
+        "memory": "Use workspace defaults"
+      },
+      "instructions": "You are Sales Assistant.\n\nQualifies opportunities and prepares sales follow-ups.\n\nUse the resources assigned to you. Confirm important details before taking action. If information is missing, ask a clear question.",
+      "startingPrompts": [
+        "Help me get started",
+        "Summarize a request"
+      ],
+      "parents": [
+        "Main agent"
+      ],
+      "children": []
+    },
+    "10000000-0000-4000-8000-000000000006": {
+      "id": "10000000-0000-4000-8000-000000000006",
+      "config": {
+        "name": "Operations Coordinator",
+        "description": "Coordinates internal requests and operational handoffs.",
+        "model": "Workspace default",
+        "reasoning": "Medium",
+        "approval": "Ask when required",
+        "verbosity": "Balanced",
+        "memory": "Use workspace defaults"
+      },
+      "instructions": "You are Operations Coordinator.\n\nCoordinates internal requests and operational handoffs.\n\nUse the resources assigned to you. Confirm important details before taking action. If information is missing, ask a clear question.",
+      "startingPrompts": [
+        "Help me get started",
+        "Summarize a request"
+      ],
+      "parents": [
+        "Main agent"
+      ],
+      "children": []
+    },
+    "10000000-0000-4000-8000-000000000007": {
+      "id": "10000000-0000-4000-8000-000000000007",
+      "config": {
+        "name": "Research Assistant",
+        "description": "Researches topics and summarizes relevant sources.",
+        "model": "Workspace default",
+        "reasoning": "Medium",
+        "approval": "Ask when required",
+        "verbosity": "Balanced",
+        "memory": "Use workspace defaults"
+      },
+      "instructions": "You are Research Assistant.\n\nResearches topics and summarizes relevant sources.\n\nUse the resources assigned to you. Confirm important details before taking action. If information is missing, ask a clear question.",
+      "startingPrompts": [
+        "Help me get started",
+        "Summarize a request"
+      ],
+      "parents": [
+        "Main agent"
+      ],
+      "children": []
+    },
+    "10000000-0000-4000-8000-000000000008": {
+      "id": "10000000-0000-4000-8000-000000000008",
+      "config": {
+        "name": "Report Writer",
+        "description": "Turns structured information into clear, shareable reports.",
+        "model": "Workspace default",
+        "reasoning": "Medium",
+        "approval": "Ask when required",
+        "verbosity": "Balanced",
+        "memory": "Use workspace defaults"
+      },
+      "instructions": "You are Report Writer.\n\nTurns structured information into clear, shareable reports.\n\nUse the resources assigned to you. Confirm important details before taking action. If information is missing, ask a clear question.",
+      "startingPrompts": [
+        "Help me get started",
+        "Summarize a request"
+      ],
+      "parents": [
+        "Main agent"
+      ],
+      "children": []
+    }
+  },
+  "resources": {
+    "10000000-0000-4000-8000-000000000001": {
+      "skills": [
+        {
+          "id": "skills-1",
+          "name": "Schedule appointments",
+          "description": "Find a suitable time, confirm details, and prepare a booking.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "skills-2",
+          "name": "Write a customer reply",
+          "description": "Draft a clear response using the customer’s context.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-3",
+          "name": "Summarize a request",
+          "description": "Extract intent, constraints, and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "artifacts-1",
+          "name": "Appointment summary",
+          "description": "A shareable summary of the agreed appointment.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "artifacts-2",
+          "name": "Customer brief",
+          "description": "Customer context and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "tools": [
+        {
+          "id": "tools-1",
+          "name": "Check availability",
+          "description": "Read open times from the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-2",
+          "name": "Create appointment",
+          "description": "Book a confirmed time on the team calendar.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "tools-3",
+          "name": "Find customer",
+          "description": "Look up customer contact details.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-4",
+          "name": "Send email",
+          "description": "Send a reviewed message to the customer.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "knowledge-bases": [
+        {
+          "id": "knowledge-bases-1",
+          "name": "Product documentation",
+          "description": "Product details and common questions.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "knowledge-bases-2",
+          "name": "Customer success playbook",
+          "description": "Team processes and communication guidance.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "guardrails": [
+        {
+          "id": "guardrails-1",
+          "name": "Protect personal information",
+          "description": "Avoid exposing private customer information.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "guardrails-2",
+          "name": "Confirm before booking",
+          "description": "Ask for confirmation before creating an appointment.",
+          "assigned": true,
+          "available": true
+        }
+      ]
+    },
+    "10000000-0000-4000-8000-000000000002": {
+      "skills": [
+        {
+          "id": "skills-1",
+          "name": "Schedule appointments",
+          "description": "Find a suitable time, confirm details, and prepare a booking.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-2",
+          "name": "Write a customer reply",
+          "description": "Draft a clear response using the customer’s context.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-3",
+          "name": "Summarize a request",
+          "description": "Extract intent, constraints, and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "artifacts-1",
+          "name": "Appointment summary",
+          "description": "A shareable summary of the agreed appointment.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "artifacts-2",
+          "name": "Customer brief",
+          "description": "Customer context and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "tools": [
+        {
+          "id": "tools-1",
+          "name": "Check availability",
+          "description": "Read open times from the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-2",
+          "name": "Create appointment",
+          "description": "Book a confirmed time on the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-3",
+          "name": "Find customer",
+          "description": "Look up customer contact details.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-4",
+          "name": "Send email",
+          "description": "Send a reviewed message to the customer.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "knowledge-bases": [
+        {
+          "id": "knowledge-bases-1",
+          "name": "Product documentation",
+          "description": "Product details and common questions.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "knowledge-bases-2",
+          "name": "Customer success playbook",
+          "description": "Team processes and communication guidance.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "guardrails": [
+        {
+          "id": "guardrails-1",
+          "name": "Protect personal information",
+          "description": "Avoid exposing private customer information.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "guardrails-2",
+          "name": "Confirm before booking",
+          "description": "Ask for confirmation before creating an appointment.",
+          "assigned": true,
+          "available": true
+        }
+      ]
+    },
+    "10000000-0000-4000-8000-000000000003": {
+      "skills": [
+        {
+          "id": "skills-1",
+          "name": "Schedule appointments",
+          "description": "Find a suitable time, confirm details, and prepare a booking.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-2",
+          "name": "Write a customer reply",
+          "description": "Draft a clear response using the customer’s context.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "skills-3",
+          "name": "Summarize a request",
+          "description": "Extract intent, constraints, and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "artifacts-1",
+          "name": "Appointment summary",
+          "description": "A shareable summary of the agreed appointment.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "artifacts-2",
+          "name": "Customer brief",
+          "description": "Customer context and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "tools": [
+        {
+          "id": "tools-1",
+          "name": "Check availability",
+          "description": "Read open times from the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-2",
+          "name": "Create appointment",
+          "description": "Book a confirmed time on the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-3",
+          "name": "Find customer",
+          "description": "Look up customer contact details.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "tools-4",
+          "name": "Send email",
+          "description": "Send a reviewed message to the customer.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "knowledge-bases": [
+        {
+          "id": "knowledge-bases-1",
+          "name": "Product documentation",
+          "description": "Product details and common questions.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "knowledge-bases-2",
+          "name": "Customer success playbook",
+          "description": "Team processes and communication guidance.",
+          "assigned": false,
+          "available": true
+        }
+      ],
+      "guardrails": [
+        {
+          "id": "guardrails-1",
+          "name": "Protect personal information",
+          "description": "Avoid exposing private customer information.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "guardrails-2",
+          "name": "Confirm before booking",
+          "description": "Ask for confirmation before creating an appointment.",
+          "assigned": true,
+          "available": true
+        }
+      ]
+    },
+    "10000000-0000-4000-8000-000000000004": {
+      "skills": [
+        {
+          "id": "skills-1",
+          "name": "Schedule appointments",
+          "description": "Find a suitable time, confirm details, and prepare a booking.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "skills-2",
+          "name": "Write a customer reply",
+          "description": "Draft a clear response using the customer’s context.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-3",
+          "name": "Summarize a request",
+          "description": "Extract intent, constraints, and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "artifacts-1",
+          "name": "Appointment summary",
+          "description": "A shareable summary of the agreed appointment.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "artifacts-2",
+          "name": "Customer brief",
+          "description": "Customer context and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "tools": [
+        {
+          "id": "tools-1",
+          "name": "Check availability",
+          "description": "Read open times from the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-2",
+          "name": "Create appointment",
+          "description": "Book a confirmed time on the team calendar.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "tools-3",
+          "name": "Find customer",
+          "description": "Look up customer contact details.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-4",
+          "name": "Send email",
+          "description": "Send a reviewed message to the customer.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "knowledge-bases": [
+        {
+          "id": "knowledge-bases-1",
+          "name": "Product documentation",
+          "description": "Product details and common questions.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "knowledge-bases-2",
+          "name": "Customer success playbook",
+          "description": "Team processes and communication guidance.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "guardrails": [
+        {
+          "id": "guardrails-1",
+          "name": "Protect personal information",
+          "description": "Avoid exposing private customer information.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "guardrails-2",
+          "name": "Confirm before booking",
+          "description": "Ask for confirmation before creating an appointment.",
+          "assigned": true,
+          "available": true
+        }
+      ]
+    },
+    "10000000-0000-4000-8000-000000000005": {
+      "skills": [
+        {
+          "id": "skills-1",
+          "name": "Schedule appointments",
+          "description": "Find a suitable time, confirm details, and prepare a booking.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-2",
+          "name": "Write a customer reply",
+          "description": "Draft a clear response using the customer’s context.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-3",
+          "name": "Summarize a request",
+          "description": "Extract intent, constraints, and next steps.",
+          "assigned": false,
+          "available": true
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "artifacts-1",
+          "name": "Appointment summary",
+          "description": "A shareable summary of the agreed appointment.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "artifacts-2",
+          "name": "Customer brief",
+          "description": "Customer context and next steps.",
+          "assigned": false,
+          "available": true
+        }
+      ],
+      "tools": [
+        {
+          "id": "tools-1",
+          "name": "Check availability",
+          "description": "Read open times from the team calendar.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "tools-2",
+          "name": "Create appointment",
+          "description": "Book a confirmed time on the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-3",
+          "name": "Find customer",
+          "description": "Look up customer contact details.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-4",
+          "name": "Send email",
+          "description": "Send a reviewed message to the customer.",
+          "assigned": false,
+          "available": true
+        }
+      ],
+      "knowledge-bases": [
+        {
+          "id": "knowledge-bases-1",
+          "name": "Product documentation",
+          "description": "Product details and common questions.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "knowledge-bases-2",
+          "name": "Customer success playbook",
+          "description": "Team processes and communication guidance.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "guardrails": [
+        {
+          "id": "guardrails-1",
+          "name": "Protect personal information",
+          "description": "Avoid exposing private customer information.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "guardrails-2",
+          "name": "Confirm before booking",
+          "description": "Ask for confirmation before creating an appointment.",
+          "assigned": false,
+          "available": true
+        }
+      ]
+    },
+    "10000000-0000-4000-8000-000000000006": {
+      "skills": [
+        {
+          "id": "skills-1",
+          "name": "Schedule appointments",
+          "description": "Find a suitable time, confirm details, and prepare a booking.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-2",
+          "name": "Write a customer reply",
+          "description": "Draft a clear response using the customer’s context.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "skills-3",
+          "name": "Summarize a request",
+          "description": "Extract intent, constraints, and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "artifacts-1",
+          "name": "Appointment summary",
+          "description": "A shareable summary of the agreed appointment.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "artifacts-2",
+          "name": "Customer brief",
+          "description": "Customer context and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "tools": [
+        {
+          "id": "tools-1",
+          "name": "Check availability",
+          "description": "Read open times from the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-2",
+          "name": "Create appointment",
+          "description": "Book a confirmed time on the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-3",
+          "name": "Find customer",
+          "description": "Look up customer contact details.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "tools-4",
+          "name": "Send email",
+          "description": "Send a reviewed message to the customer.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "knowledge-bases": [
+        {
+          "id": "knowledge-bases-1",
+          "name": "Product documentation",
+          "description": "Product details and common questions.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "knowledge-bases-2",
+          "name": "Customer success playbook",
+          "description": "Team processes and communication guidance.",
+          "assigned": false,
+          "available": true
+        }
+      ],
+      "guardrails": [
+        {
+          "id": "guardrails-1",
+          "name": "Protect personal information",
+          "description": "Avoid exposing private customer information.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "guardrails-2",
+          "name": "Confirm before booking",
+          "description": "Ask for confirmation before creating an appointment.",
+          "assigned": true,
+          "available": true
+        }
+      ]
+    },
+    "10000000-0000-4000-8000-000000000007": {
+      "skills": [
+        {
+          "id": "skills-1",
+          "name": "Schedule appointments",
+          "description": "Find a suitable time, confirm details, and prepare a booking.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "skills-2",
+          "name": "Write a customer reply",
+          "description": "Draft a clear response using the customer’s context.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-3",
+          "name": "Summarize a request",
+          "description": "Extract intent, constraints, and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "artifacts-1",
+          "name": "Appointment summary",
+          "description": "A shareable summary of the agreed appointment.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "artifacts-2",
+          "name": "Customer brief",
+          "description": "Customer context and next steps.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "tools": [
+        {
+          "id": "tools-1",
+          "name": "Check availability",
+          "description": "Read open times from the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-2",
+          "name": "Create appointment",
+          "description": "Book a confirmed time on the team calendar.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "tools-3",
+          "name": "Find customer",
+          "description": "Look up customer contact details.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-4",
+          "name": "Send email",
+          "description": "Send a reviewed message to the customer.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "knowledge-bases": [
+        {
+          "id": "knowledge-bases-1",
+          "name": "Product documentation",
+          "description": "Product details and common questions.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "knowledge-bases-2",
+          "name": "Customer success playbook",
+          "description": "Team processes and communication guidance.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "guardrails": [
+        {
+          "id": "guardrails-1",
+          "name": "Protect personal information",
+          "description": "Avoid exposing private customer information.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "guardrails-2",
+          "name": "Confirm before booking",
+          "description": "Ask for confirmation before creating an appointment.",
+          "assigned": true,
+          "available": true
+        }
+      ]
+    },
+    "10000000-0000-4000-8000-000000000008": {
+      "skills": [
+        {
+          "id": "skills-1",
+          "name": "Schedule appointments",
+          "description": "Find a suitable time, confirm details, and prepare a booking.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-2",
+          "name": "Write a customer reply",
+          "description": "Draft a clear response using the customer’s context.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "skills-3",
+          "name": "Summarize a request",
+          "description": "Extract intent, constraints, and next steps.",
+          "assigned": false,
+          "available": true
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "artifacts-1",
+          "name": "Appointment summary",
+          "description": "A shareable summary of the agreed appointment.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "artifacts-2",
+          "name": "Customer brief",
+          "description": "Customer context and next steps.",
+          "assigned": false,
+          "available": true
+        }
+      ],
+      "tools": [
+        {
+          "id": "tools-1",
+          "name": "Check availability",
+          "description": "Read open times from the team calendar.",
+          "assigned": false,
+          "available": true
+        },
+        {
+          "id": "tools-2",
+          "name": "Create appointment",
+          "description": "Book a confirmed time on the team calendar.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-3",
+          "name": "Find customer",
+          "description": "Look up customer contact details.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "tools-4",
+          "name": "Send email",
+          "description": "Send a reviewed message to the customer.",
+          "assigned": false,
+          "available": true
+        }
+      ],
+      "knowledge-bases": [
+        {
+          "id": "knowledge-bases-1",
+          "name": "Product documentation",
+          "description": "Product details and common questions.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "knowledge-bases-2",
+          "name": "Customer success playbook",
+          "description": "Team processes and communication guidance.",
+          "assigned": true,
+          "available": true
+        }
+      ],
+      "guardrails": [
+        {
+          "id": "guardrails-1",
+          "name": "Protect personal information",
+          "description": "Avoid exposing private customer information.",
+          "assigned": true,
+          "available": true
+        },
+        {
+          "id": "guardrails-2",
+          "name": "Confirm before booking",
+          "description": "Ask for confirmation before creating an appointment.",
+          "assigned": false,
+          "available": true
+        }
+      ]
+    }
+  }
+}

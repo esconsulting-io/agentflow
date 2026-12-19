@@ -1,0 +1,83 @@
+{
+  "7d": {
+    "range": "7d",
+    "since": "2026-11-12T00:00:00Z",
+    "comparison": {
+      "previous_since": "2026-11-05T00:00:00.000Z",
+      "previous_until": "2026-11-12T00:00:00Z",
+      "requests_percent_change": 14.7541,
+      "active_users_percent_change": -7.6923,
+      "conversations_percent_change": 8.1081,
+      "input_tokens_percent_change": 8.1081,
+      "output_tokens_percent_change": -4.7619,
+      "tool_calls_percent_change": 20,
+      "sub_agent_calls_percent_change": 13.2075,
+      "total_tokens_percent_change": 5.2632,
+      "requests_per_active_user_percent_change": 113.1148,
+      "avg_tool_calls_per_sub_agent_call_percent_change": 8.6957,
+      "p95_request_duration_ms_percent_change": -4,
+      "avg_request_duration_ms_percent_change": -5.5556,
+      "p50_request_duration_ms_percent_change": 4.1667,
+      "p95_tool_duration_ms_percent_change": 5.5556,
+      "avg_sub_agent_duration_ms_percent_change": -7.6923,
+      "avg_sub_agent_reasoning_duration_ms_percent_change": -3.2258,
+      "avg_sub_agent_response_duration_ms_percent_change": -6.25,
+      "avg_sub_agent_nested_tool_duration_ms_percent_change": 3.8961,
+      "success_rate_percentage_point_change": 2
+    }
+  },
+  "30d": {
+    "range": "30d",
+    "since": "2026-10-20T00:00:00Z",
+    "comparison": {
+      "previous_since": "2026-09-20T00:00:00.000Z",
+      "previous_until": "2026-10-20T00:00:00Z",
+      "requests_percent_change": 14.2857,
+      "active_users_percent_change": 20,
+      "conversations_percent_change": -5.8824,
+      "input_tokens_percent_change": 15.942,
+      "output_tokens_percent_change": 11.1111,
+      "tool_calls_percent_change": 13.3333,
+      "sub_agent_calls_percent_change": 18.0952,
+      "total_tokens_percent_change": 14.9425,
+      "requests_per_active_user_percent_change": -4.7619,
+      "avg_tool_calls_per_sub_agent_call_percent_change": 8.6957,
+      "p95_request_duration_ms_percent_change": -4,
+      "avg_request_duration_ms_percent_change": -5.5556,
+      "p50_request_duration_ms_percent_change": 4.1667,
+      "p95_tool_duration_ms_percent_change": 5.5556,
+      "avg_sub_agent_duration_ms_percent_change": -7.6923,
+      "avg_sub_agent_reasoning_duration_ms_percent_change": -3.2258,
+      "avg_sub_agent_response_duration_ms_percent_change": -6.25,
+      "avg_sub_agent_nested_tool_duration_ms_percent_change": 3.8961,
+      "success_rate_percentage_point_change": 2
+    }
+  },
+  "90d": {
+    "range": "90d",
+    "since": "2026-08-21T00:00:00Z",
+    "comparison": {
+      "previous_since": "2026-05-23T00:00:00.000Z",
+      "previous_until": "2026-08-21T00:00:00Z",
+      "requests_percent_change": 28.5714,
+      "active_users_percent_change": 9.0909,
+      "conversations_percent_change": 21.2121,
+      "input_tokens_percent_change": 12.6761,
+      "output_tokens_percent_change": -16.6667,
+      "tool_calls_percent_change": 13.5135,
+      "sub_agent_calls_percent_change": 11.7647,
+      "total_tokens_percent_change": 5.2632,
+      "requests_per_active_user_percent_change": -60.7143,
+      "avg_tool_calls_per_sub_agent_call_percent_change": 8.6957,
+      "p95_request_duration_ms_percent_change": -4,
+      "avg_request_duration_ms_percent_change": -5.5556,
+      "p50_request_duration_ms_percent_change": 4.1667,
+      "p95_tool_duration_ms_percent_change": 5.5556,
+      "avg_sub_agent_duration_ms_percent_change": -7.6923,
+      "avg_sub_agent_reasoning_duration_ms_percent_change": -3.2258,
+      "avg_sub_agent_response_duration_ms_percent_change": -6.25,
+      "avg_sub_agent_nested_tool_duration_ms_percent_change": 3.8961,
+      "success_rate_percentage_point_change": 2
+    }
+  }
+}

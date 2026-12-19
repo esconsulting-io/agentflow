@@ -1,0 +1,24 @@
+{
+  "policy_id": "xplor-independent-account",
+  "version": 2,
+  "lock_version": 4,
+  "digest": "synthetic-digest",
+  "document": {
+    "schema_version": 1,
+    "monthly_cap_usd": "125.50",
+    "user_budget_enabled": false,
+    "user_monthly_cap_usd": null,
+    "counter_rules": {
+      "retained": {
+        "counter_kind": "agent",
+        "selector": {
+          "agent_id": "synthetic"
+        },
+        "monthly_cap_usd": "10",
+        "schema_version": 1,
+        "enabled": true,
+        "label": "Retained rule"
+      }
+    }
+  }
+}

@@ -1,0 +1,549 @@
+{
+  "scene": "P12",
+  "title": "Existing resource assignments and recovery",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p12-resource-assignments.spec.ts",
+  "count": 54,
+  "behaviors": [
+    {
+      "id": "config.agents.resources.read-only",
+      "basis": "Xplor",
+      "checkpoint": "P12.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.read-only",
+      "local_test_title": "sdk/config.agents.resources.read-only"
+    },
+    {
+      "id": "config.agents.resources.empty",
+      "basis": "Xplor",
+      "checkpoint": "P12.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.empty",
+      "local_test_title": "sdk/config.agents.resources.empty"
+    },
+    {
+      "id": "config.agents.resources.loading",
+      "basis": "Xplor",
+      "checkpoint": "P12.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.loading",
+      "local_test_title": "sdk/config.agents.resources.loading"
+    },
+    {
+      "id": "config.agents.resources.eligibility",
+      "basis": "Xplor",
+      "checkpoint": "P12.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.eligibility",
+      "local_test_title": "sdk/config.agents.resources.eligibility"
+    },
+    {
+      "id": "config.agents.resources.tool-identity",
+      "basis": "Correction",
+      "checkpoint": "P12.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.tool-identity",
+      "local_test_title": "sdk/config.agents.resources.tool-identity"
+    },
+    {
+      "id": "config.agents.resources.tool-search",
+      "basis": "Xplor",
+      "checkpoint": "P12.B",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.tool-search",
+      "local_test_title": "sdk/config.agents.resources.tool-search"
+    },
+    {
+      "id": "config.agents.resources.tool-no-match",
+      "basis": "Xplor",
+      "checkpoint": "P12.B",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.tool-no-match",
+      "local_test_title": "sdk/config.agents.resources.tool-no-match"
+    },
+    {
+      "id": "config.agents.resources.search-add",
+      "basis": "Xplor",
+      "checkpoint": "P12.B",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.search-add",
+      "local_test_title": "sdk/config.agents.resources.search-add"
+    },
+    {
+      "id": "config.agents.resources.all-assigned",
+      "basis": "Xplor",
+      "checkpoint": "P12.B",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.all-assigned",
+      "local_test_title": "sdk/config.agents.resources.all-assigned"
+    },
+    {
+      "id": "config.agents.resources.availability-status",
+      "basis": "Xplor",
+      "checkpoint": "P12.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.availability-status",
+      "local_test_title": "sdk/config.agents.resources.availability-status"
+    },
+    {
+      "id": "config.agents.resources.agent-switch",
+      "basis": "Xplor",
+      "checkpoint": "P12.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.agent-switch",
+      "local_test_title": "sdk/config.agents.resources.agent-switch"
+    },
+    {
+      "id": "config.agents.resources.chooser.open",
+      "basis": "Xplor",
+      "checkpoint": "P12.B",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.chooser.open",
+      "local_test_title": "sdk/config.agents.resources.chooser.open"
+    },
+    {
+      "id": "config.agents.resources.chooser.cancel",
+      "basis": "Xplor",
+      "checkpoint": "P12.B",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.chooser.cancel",
+      "local_test_title": "sdk/config.agents.resources.chooser.cancel"
+    },
+    {
+      "id": "config.agents.resources.unavailable-assigned",
+      "basis": "Correction",
+      "checkpoint": "P12.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.unavailable-assigned",
+      "local_test_title": "sdk/config.agents.resources.unavailable-assigned"
+    },
+    {
+      "id": "config.agents.resources.bulk-menu.open",
+      "basis": "Xplor",
+      "checkpoint": "P12.B",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-menu.open",
+      "local_test_title": "sdk/config.agents.resources.bulk-menu.open"
+    },
+    {
+      "id": "config.agents.resources.tool-search.clear",
+      "basis": "Xplor",
+      "checkpoint": "P12.B",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.tool-search.clear",
+      "local_test_title": "sdk/config.agents.resources.tool-search.clear"
+    },
+    {
+      "id": "config.agents.resources.search-add.no-match",
+      "basis": "Xplor",
+      "checkpoint": "P12.B",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.search-add.no-match",
+      "local_test_title": "sdk/config.agents.resources.search-add.no-match"
+    },
+    {
+      "id": "config.agents.resources.search-add.clear",
+      "basis": "Xplor",
+      "checkpoint": "P12.B",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.search-add.clear",
+      "local_test_title": "sdk/config.agents.resources.search-add.clear"
+    },
+    {
+      "id": "config.agent.resources.assign",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W22",
+      "workflow_title": "Update skill assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w22",
+      "e2e_test_id": "e2e/config.agent.resources.assign",
+      "local_test_title": "sdk/config.agent.resources.assign"
+    },
+    {
+      "id": "config.agents.resources.remove-skill",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W22",
+      "workflow_title": "Update skill assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w22",
+      "e2e_test_id": "e2e/config.agents.resources.remove-skill",
+      "local_test_title": "sdk/config.agents.resources.remove-skill"
+    },
+    {
+      "id": "config.agents.resources.bulk-add-skill",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W22",
+      "workflow_title": "Update skill assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w22",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-add-skill",
+      "local_test_title": "sdk/config.agents.resources.bulk-add-skill"
+    },
+    {
+      "id": "config.agents.resources.bulk-remove-skill",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W22",
+      "workflow_title": "Update skill assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w22",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-remove-skill",
+      "local_test_title": "sdk/config.agents.resources.bulk-remove-skill"
+    },
+    {
+      "id": "config.agents.resources.add-artifact",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W23",
+      "workflow_title": "Update artifact-type assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w23",
+      "e2e_test_id": "e2e/config.agents.resources.add-artifact",
+      "local_test_title": "sdk/config.agents.resources.add-artifact"
+    },
+    {
+      "id": "config.agents.resources.remove-artifact",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W23",
+      "workflow_title": "Update artifact-type assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w23",
+      "e2e_test_id": "e2e/config.agents.resources.remove-artifact",
+      "local_test_title": "sdk/config.agents.resources.remove-artifact"
+    },
+    {
+      "id": "config.agents.resources.bulk-add-artifact",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W23",
+      "workflow_title": "Update artifact-type assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w23",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-add-artifact",
+      "local_test_title": "sdk/config.agents.resources.bulk-add-artifact"
+    },
+    {
+      "id": "config.agents.resources.bulk-remove-artifact",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W23",
+      "workflow_title": "Update artifact-type assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w23",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-remove-artifact",
+      "local_test_title": "sdk/config.agents.resources.bulk-remove-artifact"
+    },
+    {
+      "id": "config.agents.resources.add-tool",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W24",
+      "workflow_title": "Update tools and per-tool approval",
+      "catalog_anchor": "agent-create-edit-catalog.md#w24",
+      "e2e_test_id": "e2e/config.agents.resources.add-tool",
+      "local_test_title": "sdk/config.agents.resources.add-tool"
+    },
+    {
+      "id": "config.agents.resources.remove-tool",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W24",
+      "workflow_title": "Update tools and per-tool approval",
+      "catalog_anchor": "agent-create-edit-catalog.md#w24",
+      "e2e_test_id": "e2e/config.agents.resources.remove-tool",
+      "local_test_title": "sdk/config.agents.resources.remove-tool"
+    },
+    {
+      "id": "config.agents.resources.bulk-add-tool",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W24",
+      "workflow_title": "Update tools and per-tool approval",
+      "catalog_anchor": "agent-create-edit-catalog.md#w24",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-add-tool",
+      "local_test_title": "sdk/config.agents.resources.bulk-add-tool"
+    },
+    {
+      "id": "config.agents.resources.bulk-remove-tool",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W24",
+      "workflow_title": "Update tools and per-tool approval",
+      "catalog_anchor": "agent-create-edit-catalog.md#w24",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-remove-tool",
+      "local_test_title": "sdk/config.agents.resources.bulk-remove-tool"
+    },
+    {
+      "id": "config.agents.resources.tool-approval-activation",
+      "basis": "Xplor",
+      "checkpoint": "P12.D",
+      "workflow": "W24",
+      "workflow_title": "Update tools and per-tool approval",
+      "catalog_anchor": "agent-create-edit-catalog.md#w24",
+      "e2e_test_id": "e2e/config.agents.resources.tool-approval-activation",
+      "local_test_title": "sdk/config.agents.resources.tool-approval-activation"
+    },
+    {
+      "id": "config.agents.resources.tool-approval-draft",
+      "basis": "Xplor",
+      "checkpoint": "P12.D",
+      "workflow": "W24",
+      "workflow_title": "Update tools and per-tool approval",
+      "catalog_anchor": "agent-create-edit-catalog.md#w24",
+      "e2e_test_id": "e2e/config.agents.resources.tool-approval-draft",
+      "local_test_title": "sdk/config.agents.resources.tool-approval-draft"
+    },
+    {
+      "id": "config.agents.resources.tool-approval-confirm",
+      "basis": "Correction",
+      "checkpoint": "P12.D",
+      "workflow": "W24",
+      "workflow_title": "Update tools and per-tool approval",
+      "catalog_anchor": "agent-create-edit-catalog.md#w24",
+      "e2e_test_id": "e2e/config.agents.resources.tool-approval-confirm",
+      "local_test_title": "sdk/config.agents.resources.tool-approval-confirm"
+    },
+    {
+      "id": "config.agents.resources.tool-main-queue",
+      "basis": "Xplor",
+      "checkpoint": "P12.D",
+      "workflow": "W24",
+      "workflow_title": "Update tools and per-tool approval",
+      "catalog_anchor": "agent-create-edit-catalog.md#w24",
+      "e2e_test_id": "e2e/config.agents.resources.tool-main-queue",
+      "local_test_title": "sdk/config.agents.resources.tool-main-queue"
+    },
+    {
+      "id": "config.agents.resources.tool-main-partial",
+      "basis": "Xplor",
+      "checkpoint": "P12.D",
+      "workflow": "W24",
+      "workflow_title": "Update tools and per-tool approval",
+      "catalog_anchor": "agent-create-edit-catalog.md#w24",
+      "e2e_test_id": "e2e/config.agents.resources.tool-main-partial",
+      "local_test_title": "sdk/config.agents.resources.tool-main-partial"
+    },
+    {
+      "id": "config.agents.resources.add-kb",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W25",
+      "workflow_title": "Update knowledge-base assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w25",
+      "e2e_test_id": "e2e/config.agents.resources.add-kb",
+      "local_test_title": "sdk/config.agents.resources.add-kb"
+    },
+    {
+      "id": "config.agents.resources.remove-kb",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W25",
+      "workflow_title": "Update knowledge-base assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w25",
+      "e2e_test_id": "e2e/config.agents.resources.remove-kb",
+      "local_test_title": "sdk/config.agents.resources.remove-kb"
+    },
+    {
+      "id": "config.agents.resources.bulk-add-kb",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W25",
+      "workflow_title": "Update knowledge-base assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w25",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-add-kb",
+      "local_test_title": "sdk/config.agents.resources.bulk-add-kb"
+    },
+    {
+      "id": "config.agents.resources.bulk-remove-kb",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W25",
+      "workflow_title": "Update knowledge-base assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w25",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-remove-kb",
+      "local_test_title": "sdk/config.agents.resources.bulk-remove-kb"
+    },
+    {
+      "id": "config.agents.resources.add-guardrail",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W26",
+      "workflow_title": "Update guardrail assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w26",
+      "e2e_test_id": "e2e/config.agents.resources.add-guardrail",
+      "local_test_title": "sdk/config.agents.resources.add-guardrail"
+    },
+    {
+      "id": "config.agents.resources.remove-guardrail",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W26",
+      "workflow_title": "Update guardrail assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w26",
+      "e2e_test_id": "e2e/config.agents.resources.remove-guardrail",
+      "local_test_title": "sdk/config.agents.resources.remove-guardrail"
+    },
+    {
+      "id": "config.agents.resources.bulk-add-guardrail",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W26",
+      "workflow_title": "Update guardrail assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w26",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-add-guardrail",
+      "local_test_title": "sdk/config.agents.resources.bulk-add-guardrail"
+    },
+    {
+      "id": "config.agents.resources.bulk-remove-guardrail",
+      "basis": "Xplor",
+      "checkpoint": "P12.C",
+      "workflow": "W26",
+      "workflow_title": "Update guardrail assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w26",
+      "e2e_test_id": "e2e/config.agents.resources.bulk-remove-guardrail",
+      "local_test_title": "sdk/config.agents.resources.bulk-remove-guardrail"
+    },
+    {
+      "id": "config.agents.resources.guardrail-error",
+      "basis": "Xplor",
+      "checkpoint": "P12.E",
+      "workflow": "W26",
+      "workflow_title": "Update guardrail assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w26",
+      "e2e_test_id": "e2e/config.agents.resources.guardrail-error",
+      "local_test_title": "sdk/config.agents.resources.guardrail-error"
+    },
+    {
+      "id": "config.agents.resources.guardrail-partial",
+      "basis": "Xplor",
+      "checkpoint": "P12.E",
+      "workflow": "W26",
+      "workflow_title": "Update guardrail assignments",
+      "catalog_anchor": "agent-create-edit-catalog.md#w26",
+      "e2e_test_id": "e2e/config.agents.resources.guardrail-partial",
+      "local_test_title": "sdk/config.agents.resources.guardrail-partial"
+    },
+    {
+      "id": "config.agents.resources.tool-error",
+      "basis": "Xplor",
+      "checkpoint": "P12.F",
+      "workflow": "W27",
+      "workflow_title": "Recover assignment writes and confirming reads",
+      "catalog_anchor": "agent-create-edit-catalog.md#w27",
+      "e2e_test_id": "e2e/config.agents.resources.tool-error",
+      "local_test_title": "sdk/config.agents.resources.tool-error"
+    },
+    {
+      "id": "config.agents.resources.tool-save-error",
+      "basis": "Xplor",
+      "checkpoint": "P12.F",
+      "workflow": "W27",
+      "workflow_title": "Recover assignment writes and confirming reads",
+      "catalog_anchor": "agent-create-edit-catalog.md#w27",
+      "e2e_test_id": "e2e/config.agents.resources.tool-save-error",
+      "local_test_title": "sdk/config.agents.resources.tool-save-error"
+    },
+    {
+      "id": "config.agents.resources.tool-retry",
+      "basis": "Xplor",
+      "checkpoint": "P12.F",
+      "workflow": "W27",
+      "workflow_title": "Recover assignment writes and confirming reads",
+      "catalog_anchor": "agent-create-edit-catalog.md#w27",
+      "e2e_test_id": "e2e/config.agents.resources.tool-retry",
+      "local_test_title": "sdk/config.agents.resources.tool-retry"
+    },
+    {
+      "id": "config.agents.resources.tool-refresh-error",
+      "basis": "Xplor",
+      "checkpoint": "P12.F",
+      "workflow": "W27",
+      "workflow_title": "Recover assignment writes and confirming reads",
+      "catalog_anchor": "agent-create-edit-catalog.md#w27",
+      "e2e_test_id": "e2e/config.agents.resources.tool-refresh-error",
+      "local_test_title": "sdk/config.agents.resources.tool-refresh-error"
+    },
+    {
+      "id": "config.agents.resources.tool-busy",
+      "basis": "Xplor",
+      "checkpoint": "P12.D",
+      "workflow": "W27",
+      "workflow_title": "Recover assignment writes and confirming reads",
+      "catalog_anchor": "agent-create-edit-catalog.md#w27",
+      "e2e_test_id": "e2e/config.agents.resources.tool-busy",
+      "local_test_title": "sdk/config.agents.resources.tool-busy"
+    },
+    {
+      "id": "config.agents.resources.settings-error",
+      "basis": "Xplor",
+      "checkpoint": "P12.F",
+      "workflow": "W27",
+      "workflow_title": "Recover assignment writes and confirming reads",
+      "catalog_anchor": "agent-create-edit-catalog.md#w27",
+      "e2e_test_id": "e2e/config.agents.resources.settings-error",
+      "local_test_title": "sdk/config.agents.resources.settings-error"
+    },
+    {
+      "id": "config.agents.resources.save-rejected",
+      "basis": "Xplor",
+      "checkpoint": "P12.F",
+      "workflow": "W27",
+      "workflow_title": "Recover assignment writes and confirming reads",
+      "catalog_anchor": "agent-create-edit-catalog.md#w27",
+      "e2e_test_id": "e2e/config.agents.resources.save-rejected",
+      "local_test_title": "sdk/config.agents.resources.save-rejected"
+    },
+    {
+      "id": "config.agents.resources.confirmation-error",
+      "basis": "Correction",
+      "checkpoint": "P12.F",
+      "workflow": "W27",
+      "workflow_title": "Recover assignment writes and confirming reads",
+      "catalog_anchor": "agent-create-edit-catalog.md#w27",
+      "e2e_test_id": "e2e/config.agents.resources.confirmation-error",
+      "local_test_title": "sdk/config.agents.resources.confirmation-error"
+    },
+    {
+      "id": "config.agents.resources.retry-confirm",
+      "basis": "Correction",
+      "checkpoint": "P12.F",
+      "workflow": "W27",
+      "workflow_title": "Recover assignment writes and confirming reads",
+      "catalog_anchor": "agent-create-edit-catalog.md#w27",
+      "e2e_test_id": "e2e/config.agents.resources.retry-confirm",
+      "local_test_title": "sdk/config.agents.resources.retry-confirm"
+    }
+  ]
+}

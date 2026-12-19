@@ -1,0 +1,17 @@
+html, body, #app { inline-size: 100%; block-size: 100%; min-inline-size: 320px; margin: 0; }
+body { overflow: hidden; }
+
+:root {
+  --app-drawer-scroll-fade: linear-gradient(to bottom, var(--acorn-app-foreground) calc(100% - var(--acorn-space-lg)), transparent);
+}
+
+@media (forced-colors: active) {
+  :root { --app-drawer-scroll-fade: none; }
+}
+
+acorn-collection { --collection-primary-cell-max-width: 300px; }
+
+.surface-tabs { display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; }
+.surface-tabs > [data-acorn-tabs-list] { flex: none; }
+.surface-tabs-fill { flex: 1; block-size: 100%; }
+.surface-tabs-fill > [data-acorn-tabs-panels] { flex: 1; min-block-size: 0; overflow: auto; }

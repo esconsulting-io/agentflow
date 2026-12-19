@@ -1,0 +1,266 @@
+import { readFile } from 'node:fs/promises';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { savedChatId, sdkChatApi } from '../fixtures/sdk-chat-api';
+import { connectLiveChat } from './chat-live-fixture';
+
+test.use({ acceptDownloads: true });
+
+const rows = [
+  { region: 'North', revenue: 140, volume: 20, accounts: 7 },
+  { region: 'South', revenue: 180, volume: 30, accounts: 9 },
+];
+const dataset = {
+  columns: [{ name: 'region' }, ...['revenue', 'volume', 'accounts'].map(name => ({ name, type_family: 'numeric' }))],
+  rows, total_rows: 5, truncated: true,
+  note: 'Revenue reflects closed invoices.',
+};
+const categorical = { label_key: 'region', series: [{ key: 'revenue', label: 'Revenue' }] };
+const numeric = { ...categorical, label_key: 'volume' };
+
+const artifacts = [
+  { type: 'line_chart', title: 'Revenue line', plot: 'line', content: categorical },
+  { type: 'bar_chart', title: 'Revenue bars', plot: 'bar', content: categorical },
+  { type: 'donut_chart', title: 'Revenue share', plot: 'donut', content: categorical },
+  { type: 'scatter_chart', title: 'Revenue and volume', plot: 'scatter', content: numeric },
+  { type: 'bubble_chart', title: 'Revenue bubble size', plot: 'bubble', content: { ...numeric, size_key: 'accounts' } },
+  { type: 'heatmap_chart', title: 'Revenue intensity', plot: 'heatmap', content: categorical },
+  { type: 'table', title: 'Revenue records', content: { columns: [{ key: 'region', label: 'Region' }, { key: 'revenue', label: 'Revenue', format: 'number' }] } },
+  { type: 'metric', title: 'Revenue metric', content: { label: 'Total regional revenue', aggregate: 'sum', field: 'revenue', format: 'number' } },
+  { type: 'waterfall_chart', title: 'Revenue bridge', plot: 'waterfall', content: {
+    label_key: 'region', value_key: 'revenue', baseline: 100, baseline_label: 'Opening revenue', total_label: 'Closing revenue',
+    dataset: { ...dataset, rows: [rows[0], { ...rows[1], revenue: -180 }] },
+  } },
+  { type: 'beeswarm_chart', title: 'Regional revenue distribution', plot: 'beeswarm', content: {
+    label_key: 'region', value_key: 'revenue', x_label: 'Revenue',
+  } },
+];
+
+function fixture(items: readonly { type: string; title: string; content: Record<string, unknown>; streamStatus?: string; markerStatus?: string }[]) {
+  const wire = sdkChatApi();
+  const markers = items.map(({ title, type, content, streamStatus = 'complete', markerStatus = streamStatus }, index) => {
+    const id = 'saved-dataset-' + index;
+    wire.artifacts.set(id, {
+      id, conversation_id: savedChatId, artifact_type: type, content: { title, dataset, ...content },
+      state: { stream_status: streamStatus },
+    });
+    return `<artifact-marker id="${id}" type="${type}" title="${title}" stream_status="${markerStatus}" />`;
+  });
+  wire.messages.set(savedChatId, [
+    { id: 'request', role: 'user', content: 'Summarize regional revenue.' },
+    { id: 'response', role: 'assistant', content: markers.join('\n') },
+  ]);
+  return wire;
+}
+
+function opener(page: Page, title: string) {
+  return page.getByRole('button', { name: 'Open ' + title, exact: true });
+}
+
+async function openDataset(page: Page, title: string) {
+  await opener(page, title).press('Enter');
+  return page.locator('acorn-dataset-artifact').filter({ visible: true });
+}
+
+async function closeDataset(page: Page, title: string) {
+  await page.getByRole('button', { name: 'Close artifact', exact: true }).press('Enter');
+  await expect(opener(page, title)).toBeFocused();
+}
+
+async function expectSingleChartToolbar(report: Locator) {
+  await expect(report).toHaveCSS('border-top-width', '0px');
+  await expect(report).toHaveCSS('box-shadow', 'none');
+  await expect(report.locator('[data-acorn-dataset-count]')).toBeHidden();
+  const names = ['Chart controls', 'Expand chart', 'Export chart or data'];
+  const centers = await Promise.all(names.map(async name => {
+    const button = report.getByRole('button', { name, exact: true });
+    await expect(button).toBeVisible();
+    await expect(button.locator('..')).toHaveAttribute('size', 'icon-sm');
+    const box = (await button.boundingBox())!;
+    return box.y + box.height / 2;
+  }));
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
+  await expect(report.getByRole('button', { name: 'Zoom in', exact: true })).toHaveCount(0);
+  await expect(report.getByRole('button', { name: 'Expand chart', exact: true }).locator('[data-acorn-button-icon]'))
+    .toHaveAttribute('data-acorn-icon', 'arrows-maximize');
+}
+
+test('live Chat routes all ten saved dataset kinds through the Acorn companion', async ({ context, page }) => {
+  const wire = fixture(artifacts);
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    for (const { title, type, plot } of artifacts) {
+      const viewer = await openDataset(page, title);
+      const exportData = viewer.getByRole('button', { name: plot ? 'Export chart or data' : 'Export data', exact: true });
+      await expect(exportData).toBeEnabled();
+      if (plot) {
+        const report = viewer.locator('acorn-report-card[variant="chart"]');
+        await expect(report.locator('acorn-chart')).toHaveAttribute('kind', plot);
+        await expect(report.getByLabel('Truncated: 2 of 5 rows kept')).toBeVisible();
+        await expect(viewer.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
+        await expect(page.getByRole('heading', { name: title, exact: true })).toHaveCount(1);
+        await expect(viewer.getByRole('button', { name: 'Chart downloads', exact: true })).toHaveCount(0);
+        await expect(viewer.locator('[data-chart-plot] svg').first()).toBeVisible();
+        if (plot === 'line') await expectSingleChartToolbar(report);
+        if (plot === 'donut' || plot === 'heatmap')
+          await expect(report.getByRole('button', { name: 'Chart controls', exact: true })).toBeHidden();
+        if (plot === 'donut') {
+          const legend = report.getByRole('group', { name: 'Chart legend' });
+          const north = legend.getByRole('button', { name: 'North', exact: true });
+          await north.click();
+          await legend.getByRole('button', { name: 'South', exact: true }).click();
+          await expect(report.getByRole('heading', { name: 'No slices selected.', exact: true })).toBeVisible();
+          await exportData.press('Enter');
+          const chartPng = page.getByRole('menuitem', { name: 'Download chart PNG', exact: true });
+          await expect(chartPng).toBeDisabled();
+          await expect(page.getByRole('menuitem', { name: 'Download CSV', exact: true })).toBeEnabled();
+          await page.keyboard.press('Escape');
+          await north.click();
+          await expect(report.locator('[data-chart-plot] svg').first()).toBeVisible();
+          await exportData.press('Enter');
+          await expect(chartPng).toBeEnabled();
+          await page.keyboard.press('Escape');
+        }
+        if (plot === 'waterfall' || plot === 'beeswarm') {
+          const pending = page.waitForEvent('download');
+          await exportData.press('Enter');
+          await page.getByRole('menuitem', { name: 'Download CSV', exact: true }).click();
+          const download = await pending;
+          expect(download.suggestedFilename()).toBe(title + '.csv');
+          const csv = await readFile(await download.path(), 'utf8');
+          expect(csv.trim().split(/\r?\n/)).toEqual([
+            'region,revenue,volume,accounts', 'North,140,20,7', plot === 'waterfall' ? 'South,-180,30,9' : 'South,180,30,9',
+          ]);
+        }
+      } else if (type === 'table') {
+        await expect(viewer.locator('acorn-table-reader').getByRole('rowheader', { name: 'North' })).toBeVisible();
+      } else {
+        await expect(viewer.getByText('Total regional revenue', { exact: true })).toBeVisible();
+        await expect(viewer.getByText('320', { exact: true })).toBeVisible();
+      }
+      await closeDataset(page, title);
+    }
+    expect(wire.calls.some(call => call.path === '/api/v1/artifacts/types')).toBe(false);
+    expect(errors).toEqual([]);
+  } finally { await close(); }
+});
+
+test('dataset inspection and exports work from the narrow Chat companion', async ({ context, page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const lineArtifact = artifacts[0]!;
+  const chartRows = [
+    ...rows,
+    { region: 'East', revenue: 120, volume: 18, accounts: 5 },
+    { region: 'West', revenue: 160, volume: 24, accounts: 8 },
+  ];
+  const wire = fixture([
+    { ...lineArtifact, content: { ...lineArtifact.content, dataset: { ...dataset, rows: chartRows } } },
+    artifacts[6]!,
+  ]);
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const line = await openDataset(page, 'Revenue line');
+    await expectSingleChartToolbar(line.locator('acorn-report-card'));
+    const controls = line.getByRole('button', { name: 'Chart controls', exact: true });
+    const menu = line.getByRole('menu', { name: 'Chart controls', exact: true });
+    await controls.press('Enter');
+    await expect(menu.getByRole('menuitem', { name: 'Zoom out', exact: true })).toBeVisible();
+    await expect(menu.getByRole('menuitemradio', { name: 'Selection zoom', checked: true }).locator('[data-acorn-icon="zoom-in-area"]'))
+      .toBeVisible();
+    await menu.getByRole('menuitem', { name: 'Zoom in', exact: true }).click();
+    await expect(controls).toBeFocused();
+    await controls.press('Enter');
+    await menu.getByRole('menuitem', { name: 'Reset zoom', exact: true }).click();
+    await controls.press('Enter');
+    await menu.getByRole('menuitemradio', { name: 'Panning', exact: true }).click();
+    await expect(line.locator('[data-chart-plot]')).toHaveAttribute('data-chart-gesture', 'pan');
+    await controls.press('Enter');
+    await expect(menu.getByRole('menuitemradio', { name: 'Panning', checked: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(controls).toBeFocused();
+    await line.getByText('View data', { exact: true }).click();
+    await expect(line.getByRole('table').getByText('South', { exact: true })).toBeVisible();
+    await line.getByText('View data', { exact: true }).click();
+    await page.screenshot({ path: info.outputPath('saved-chart-report.png') });
+    const chartExport = line.getByRole('button', { name: 'Export chart or data', exact: true });
+    for (const [label, format] of [['Download chart SVG', 'svg'], ['Download chart PNG', 'png'], ['Download plotted data CSV', 'csv']]) {
+      const pending = page.waitForEvent('download');
+      await chartExport.press('Enter');
+      await page.getByRole('menuitem', { name: label, exact: true }).click();
+      const download = await pending;
+      expect(download.suggestedFilename()).toBe('Revenue line.' + format);
+      const bytes = await readFile(await download.path());
+      if (format === 'svg') expect(bytes.toString()).toContain('<svg');
+      if (format === 'png') expect(bytes.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      if (format === 'csv') {
+        expect(bytes.toString()).toContain('South');
+        expect(bytes.toString()).not.toContain('accounts');
+      }
+    }
+    const expand = line.getByRole('button', { name: 'Expand chart' });
+    await expand.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Revenue line', exact: true });
+    await expect(dialog.locator('[data-chart-plot] svg').first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(expand).toBeFocused();
+    await closeDataset(page, 'Revenue line');
+
+    const table = await openDataset(page, 'Revenue records');
+    await expect(table.getByText('2 rows', { exact: true })).toBeVisible();
+    await expect(table.getByRole('columnheader', { name: 'Volume' })).toBeHidden();
+    await expect(table.getByLabel('Truncated: 2 of 5 rows kept')).toBeVisible();
+    await table.getByRole('searchbox', { name: 'Search Revenue records' }).fill('North');
+    await expect(table.getByRole('rowheader', { name: 'South' })).toBeHidden();
+    const exportData = table.getByRole('button', { name: 'Export data' });
+    for (const format of ['CSV', 'XLSX']) {
+      const pending = page.waitForEvent('download');
+      await exportData.press('Enter');
+      await page.getByRole('menuitem', { name: 'Download ' + format, exact: true }).click();
+      const download = await pending;
+      expect(download.suggestedFilename()).toBe('Revenue records.' + format.toLowerCase());
+      const bytes = await readFile(await download.path());
+      if (format === 'CSV') {
+        expect(bytes.toString().trim().split(/\r?\n/)).toEqual(['region,revenue,volume,accounts', 'North,140,20,7', 'South,180,30,9']);
+      } else {
+        expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 3, 4]));
+        expect(bytes.includes(Buffer.from('xl/worksheets/sheet1.xml'))).toBe(true);
+      }
+    }
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+    expect(wire.calls.some(call => call.path.includes('/download'))).toBe(false);
+  } finally { await close(); }
+});
+
+test('datasets distinguish loading, failed generation, and invalid saved data', async ({ context, page }) => {
+  const wire = fixture([
+    { type: 'line_chart', title: 'Saving revenue', content: {}, streamStatus: 'in_progress' },
+    { type: 'metric', title: 'Failed revenue', content: { aggregate: 'count' }, streamStatus: 'error', markerStatus: 'complete' },
+    { type: 'table', title: 'Invalid revenue', content: { dataset: null } },
+    { type: 'table', title: 'Empty revenue', content: { dataset: { ...dataset, rows: [], total_rows: 0, truncated: false } } },
+  ]);
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    for (const [title, status] of [
+      ['Saving revenue', 'Loading visual…'],
+      ['Failed revenue', 'Visual unavailable'],
+      ['Invalid revenue', 'View unavailable'],
+      ['Empty revenue', 'No data'],
+    ]) {
+      const viewer = await openDataset(page, title!);
+      await expect(viewer.getByText(status!, { exact: true })).toBeVisible();
+      const exportData = viewer.getByRole('button', { name: 'Export data' });
+      if (title === 'Empty revenue') {
+        await exportData.press('Enter');
+        await expect(page.getByRole('menuitem', { name: 'Download CSV' })).toBeDisabled();
+        await expect(page.getByRole('menuitem', { name: 'Download XLSX' })).toBeDisabled();
+        await page.keyboard.press('Escape');
+      } else {
+        await expect(exportData).toBeHidden();
+      }
+      await closeDataset(page, title!);
+    }
+  } finally { await close(); }
+});

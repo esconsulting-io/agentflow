@@ -1,0 +1,189 @@
+{
+  "scene": "P08",
+  "title": "Saved detail, edit session and leaving",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p08-saved-detail.spec.ts",
+  "count": 18,
+  "behaviors": [
+    {
+      "id": "config.agents.create.configure-disabled",
+      "basis": "Xplor",
+      "checkpoint": "P08.B",
+      "workflow": "W03",
+      "workflow_title": "Create the agent and finish scope setup",
+      "catalog_anchor": "agent-create-edit-catalog.md#w03",
+      "e2e_test_id": "e2e/config.agents.create.configure-disabled",
+      "local_test_title": "sdk/config.agents.create.configure-disabled"
+    },
+    {
+      "id": "config.agents.edit.start",
+      "basis": "Xplor",
+      "checkpoint": "P08.B",
+      "workflow": "W04",
+      "workflow_title": "Open saved settings and enter Edit",
+      "catalog_anchor": "agent-create-edit-catalog.md#w04",
+      "e2e_test_id": "e2e/config.agents.edit.start",
+      "local_test_title": "sdk/config.agents.edit.start"
+    },
+    {
+      "id": "config.agents.edit.saved-values",
+      "basis": "Xplor",
+      "checkpoint": "P08.A",
+      "workflow": "W04",
+      "workflow_title": "Open saved settings and enter Edit",
+      "catalog_anchor": "agent-create-edit-catalog.md#w04",
+      "e2e_test_id": "e2e/config.agents.edit.saved-values",
+      "local_test_title": "sdk/config.agents.edit.saved-values"
+    },
+    {
+      "id": "config.agents.edit.tab-drafts",
+      "basis": "Xplor",
+      "checkpoint": "P08.C",
+      "workflow": "W04",
+      "workflow_title": "Open saved settings and enter Edit",
+      "catalog_anchor": "agent-create-edit-catalog.md#w04",
+      "e2e_test_id": "e2e/config.agents.edit.tab-drafts",
+      "local_test_title": "sdk/config.agents.edit.tab-drafts"
+    },
+    {
+      "id": "config.agents.edit.baseline.loading",
+      "basis": "Correction",
+      "checkpoint": "P08.A",
+      "workflow": "W04",
+      "workflow_title": "Open saved settings and enter Edit",
+      "catalog_anchor": "agent-create-edit-catalog.md#w04",
+      "e2e_test_id": "e2e/config.agents.edit.baseline.loading",
+      "local_test_title": "sdk/config.agents.edit.baseline.loading"
+    },
+    {
+      "id": "config.agents.edit.reopen",
+      "basis": "Xplor",
+      "checkpoint": "P08.A",
+      "workflow": "W04",
+      "workflow_title": "Open saved settings and enter Edit",
+      "catalog_anchor": "agent-create-edit-catalog.md#w04",
+      "e2e_test_id": "e2e/config.agents.edit.reopen",
+      "local_test_title": "sdk/config.agents.edit.reopen"
+    },
+    {
+      "id": "config.agents.edit.agent-switch",
+      "basis": "Xplor",
+      "checkpoint": "P08.A",
+      "workflow": "W04",
+      "workflow_title": "Open saved settings and enter Edit",
+      "catalog_anchor": "agent-create-edit-catalog.md#w04",
+      "e2e_test_id": "e2e/config.agents.edit.agent-switch",
+      "local_test_title": "sdk/config.agents.edit.agent-switch"
+    },
+    {
+      "id": "config.agents.edit.done-clean",
+      "basis": "Xplor",
+      "checkpoint": "P08.D",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.done-clean",
+      "local_test_title": "sdk/config.agents.edit.done-clean"
+    },
+    {
+      "id": "config.agents.edit.done-dirty",
+      "basis": "Xplor",
+      "checkpoint": "P08.D",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.done-dirty",
+      "local_test_title": "sdk/config.agents.edit.done-dirty"
+    },
+    {
+      "id": "config.agents.edit.keep",
+      "basis": "Standalone",
+      "checkpoint": "P08.F",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.keep",
+      "local_test_title": "sdk/config.agents.edit.keep"
+    },
+    {
+      "id": "config.agents.edit.discard",
+      "basis": "Standalone",
+      "checkpoint": "P08.F",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.discard",
+      "local_test_title": "sdk/config.agents.edit.discard"
+    },
+    {
+      "id": "config.agents.edit.navigation-dirty",
+      "basis": "Standalone",
+      "checkpoint": "P08.F",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.navigation-dirty",
+      "local_test_title": "sdk/config.agents.edit.navigation-dirty"
+    },
+    {
+      "id": "config.agents.edit.navigation-save-error",
+      "basis": "Standalone",
+      "checkpoint": "P08.F",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.navigation-save-error",
+      "local_test_title": "sdk/config.agents.edit.navigation-save-error"
+    },
+    {
+      "id": "config.agents.edit.reload-dirty",
+      "basis": "Xplor",
+      "checkpoint": "P08.D",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.reload-dirty",
+      "local_test_title": "sdk/config.agents.edit.reload-dirty"
+    },
+    {
+      "id": "config.agents.edit.nested-cancel",
+      "basis": "Xplor",
+      "checkpoint": "P08.D",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.nested-cancel",
+      "local_test_title": "sdk/config.agents.edit.nested-cancel"
+    },
+    {
+      "id": "config.agents.edit.background-refresh",
+      "basis": "Correction",
+      "checkpoint": "P08.E",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.background-refresh",
+      "local_test_title": "sdk/config.agents.edit.background-refresh"
+    },
+    {
+      "id": "config.agents.edit.cancel",
+      "basis": "Xplor",
+      "checkpoint": "P08.D",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.cancel",
+      "local_test_title": "sdk/config.agents.edit.cancel"
+    },
+    {
+      "id": "config.agents.edit.source-close",
+      "basis": "Xplor",
+      "checkpoint": "P08.D",
+      "workflow": "W32",
+      "workflow_title": "Finish editing, discard or leave",
+      "catalog_anchor": "agent-create-edit-catalog.md#w32",
+      "e2e_test_id": "e2e/config.agents.edit.source-close",
+      "local_test_title": "sdk/config.agents.edit.source-close"
+    }
+  ]
+}

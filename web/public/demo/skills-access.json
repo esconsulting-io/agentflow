@@ -1,0 +1,5 @@
+{
+  "kind": "skills-access-demo-v1",
+  "state": "ready",
+  "permissions": { "read": true, "create": true, "update": true, "delete": true, "availability": true, "authoring": true }
+}

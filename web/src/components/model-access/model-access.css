@@ -1,0 +1,3 @@
+.model-access-setting-layout { display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:var(--acorn-space-md); }
+.model-access-setting-layout > acorn-information-list { flex:1 1 12rem;min-inline-size:0; }
+.model-access-form-actions { display:flex;flex-wrap:wrap;gap:var(--acorn-space-sm); }

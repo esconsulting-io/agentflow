@@ -1,0 +1,20 @@
+{
+  "kind": "skills-authoring-demo-v1",
+  "text": "Here is a fictitious skill draft to review. Describe the workflow you want to refine next.",
+  "artifact": {
+    "id": "demo-draft-skill-1",
+    "version": 1,
+    "type": "draft_skill",
+    "content": {
+      "name": "appointment-planning",
+      "description": "Prepare an appointment plan after confirming the customer, time zone and requested duration.",
+      "body": "# Appointment planning\n\n1. Confirm the customer and time zone.\n2. Check the requested duration and constraints.\n3. Prepare a plan for review before making a booking.",
+      "tags": ["scheduling"],
+      "required_tools": ["schedule_appointment"],
+      "files": {}
+    },
+    "state": {},
+    "persistable": true,
+    "editable": true
+  }
+}

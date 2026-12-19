@@ -1,0 +1,146 @@
+{
+  "host": {
+    "state": "ready",
+    "canManageTenant": true,
+    "list": true,
+    "update": true,
+    "scopeWrite": true,
+    "identity": "atlas-session"
+  },
+  "guardrails": [
+    {
+      "id": "pii_detection",
+      "label": "PII detection",
+      "description": "Detect sensitive information in prompts.",
+      "stage": "prompt",
+      "execution_mode": "blocking",
+      "evaluator_type": "llm",
+      "policy": "Do not disclose personal data.",
+      "default_policy": "Protect personal information.",
+      "replacement_message": "Please remove personal information.",
+      "default_replacement_message": "This request contains sensitive information.",
+      "model": "openai/mini",
+      "default_model": "openai/standard",
+      "enabled": true,
+      "default_enabled": false,
+      "cadence": "every_turn",
+      "available": false,
+      "available_models": [
+        "openai/mini",
+        "openai/standard"
+      ],
+      "allowed_models": [
+        "openai/mini",
+        "openai/standard",
+        "anthropic/sonnet"
+      ],
+      "is_custom": false,
+      "config": {},
+      "default_config": {},
+      "config_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "id": "adherence_detection",
+      "label": "Adherence detection",
+      "description": "Check response policy.",
+      "stage": "response",
+      "execution_mode": "background",
+      "evaluator_type": "llm",
+      "policy": "Do not disclose personal data.",
+      "default_policy": "Protect personal information.",
+      "replacement_message": "Please remove personal information.",
+      "default_replacement_message": "This request contains sensitive information.",
+      "model": "openai/mini",
+      "default_model": "openai/standard",
+      "enabled": false,
+      "default_enabled": false,
+      "cadence": "every_turn",
+      "available": true,
+      "available_models": [
+        "openai/mini",
+        "openai/standard"
+      ],
+      "allowed_models": [
+        "openai/mini",
+        "openai/standard",
+        "anthropic/sonnet"
+      ],
+      "is_custom": false,
+      "config": {},
+      "default_config": {},
+      "config_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "id": "maximum_response_length",
+      "label": "Maximum response length",
+      "description": "Limit response size.",
+      "stage": "response",
+      "execution_mode": "blocking",
+      "evaluator_type": "deterministic",
+      "policy": null,
+      "default_policy": null,
+      "replacement_message": "Please remove personal information.",
+      "default_replacement_message": "This request contains sensitive information.",
+      "model": null,
+      "default_model": null,
+      "enabled": true,
+      "default_enabled": false,
+      "cadence": "every_turn",
+      "available": false,
+      "available_models": [],
+      "allowed_models": [],
+      "is_custom": false,
+      "config": {
+        "max_characters": 2000
+      },
+      "default_config": {
+        "max_characters": 1500
+      },
+      "config_schema": {
+        "type": "object",
+        "properties": {
+          "max_characters": {
+            "type": "integer",
+            "title": "Maximum characters",
+            "description": "Counted as Unicode code points.",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "max_characters"
+        ]
+      }
+    }
+  ],
+  "models": [
+    {
+      "id": "openai/mini",
+      "label": "Mini",
+      "provider": "OpenAI"
+    },
+    {
+      "id": "openai/standard",
+      "label": "Standard",
+      "provider": "OpenAI"
+    },
+    {
+      "id": "anthropic/sonnet",
+      "label": "Sonnet",
+      "provider": "Anthropic",
+      "disabled": true,
+      "disabledReason": "Provider is unavailable."
+    }
+  ],
+  "effective": {
+    "resource_bindings": [],
+    "resource_decisions": []
+  }
+}

@@ -1,0 +1,249 @@
+{
+  "scene": "P09",
+  "title": "Instructions and published prompt",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p09-instructions.spec.ts",
+  "count": 24,
+  "behaviors": [
+    {
+      "id": "config.agents.instructions.view",
+      "basis": "Xplor",
+      "checkpoint": "P09.A",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.view",
+      "local_test_title": "sdk/config.agents.instructions.view"
+    },
+    {
+      "id": "config.agents.instructions.empty",
+      "basis": "Xplor",
+      "checkpoint": "P09.A",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.empty",
+      "local_test_title": "sdk/config.agents.instructions.empty"
+    },
+    {
+      "id": "config.agents.instructions.expand",
+      "basis": "Xplor",
+      "checkpoint": "P09.A",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.expand",
+      "local_test_title": "sdk/config.agents.instructions.expand"
+    },
+    {
+      "id": "config.agents.instructions.full-preview",
+      "basis": "Xplor",
+      "checkpoint": "P09.B",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.full-preview",
+      "local_test_title": "sdk/config.agents.instructions.full-preview"
+    },
+    {
+      "id": "config.agents.instructions.preview-empty",
+      "basis": "Xplor",
+      "checkpoint": "P09.B",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.preview-empty",
+      "local_test_title": "sdk/config.agents.instructions.preview-empty"
+    },
+    {
+      "id": "config.agents.instructions.preview-error",
+      "basis": "Xplor",
+      "checkpoint": "P09.B",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.preview-error",
+      "local_test_title": "sdk/config.agents.instructions.preview-error"
+    },
+    {
+      "id": "config.agents.instructions.preview-retry",
+      "basis": "Xplor",
+      "checkpoint": "P09.B",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.preview-retry",
+      "local_test_title": "sdk/config.agents.instructions.preview-retry"
+    },
+    {
+      "id": "config.agents.instructions.preview-mode-switch",
+      "basis": "Xplor",
+      "checkpoint": "P09.B",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.preview-mode-switch",
+      "local_test_title": "sdk/config.agents.instructions.preview-mode-switch"
+    },
+    {
+      "id": "config.agents.instructions.managed-read-only",
+      "basis": "Xplor",
+      "checkpoint": "P09.A",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.managed-read-only",
+      "local_test_title": "sdk/config.agents.instructions.managed-read-only"
+    },
+    {
+      "id": "config.agents.instructions.view.full",
+      "basis": "Xplor",
+      "checkpoint": "P09.A",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.view.full",
+      "local_test_title": "sdk/config.agents.instructions.view.full"
+    },
+    {
+      "id": "config.agents.instructions.view.blocks",
+      "basis": "Xplor",
+      "checkpoint": "P09.A",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.view.blocks",
+      "local_test_title": "sdk/config.agents.instructions.view.blocks"
+    },
+    {
+      "id": "config.agents.instructions.block-collapse",
+      "basis": "Xplor",
+      "checkpoint": "P09.A",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.block-collapse",
+      "local_test_title": "sdk/config.agents.instructions.block-collapse"
+    },
+    {
+      "id": "config.agents.instructions.empty.custom",
+      "basis": "Xplor",
+      "checkpoint": "P09.A",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.empty.custom",
+      "local_test_title": "sdk/config.agents.instructions.empty.custom"
+    },
+    {
+      "id": "config.agents.instructions.empty.blocks",
+      "basis": "Xplor",
+      "checkpoint": "P09.A",
+      "workflow": "W15",
+      "workflow_title": "Inspect instructions and the assembled prompt",
+      "catalog_anchor": "agent-create-edit-catalog.md#w15",
+      "e2e_test_id": "e2e/config.agents.instructions.empty.blocks",
+      "local_test_title": "sdk/config.agents.instructions.empty.blocks"
+    },
+    {
+      "id": "config.agents.instructions.draft",
+      "basis": "Xplor",
+      "checkpoint": "P09.C",
+      "workflow": "W16",
+      "workflow_title": "Update plain-text instructions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w16",
+      "e2e_test_id": "e2e/config.agents.instructions.draft",
+      "local_test_title": "sdk/config.agents.instructions.draft"
+    },
+    {
+      "id": "config.agents.instructions.clear",
+      "basis": "Xplor",
+      "checkpoint": "P09.C",
+      "workflow": "W16",
+      "workflow_title": "Update plain-text instructions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w16",
+      "e2e_test_id": "e2e/config.agents.instructions.clear",
+      "local_test_title": "sdk/config.agents.instructions.clear"
+    },
+    {
+      "id": "config.agents.instructions.save-confirmation",
+      "basis": "Xplor",
+      "checkpoint": "P09.D",
+      "workflow": "W16",
+      "workflow_title": "Update plain-text instructions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w16",
+      "e2e_test_id": "e2e/config.agents.instructions.save-confirmation",
+      "local_test_title": "sdk/config.agents.instructions.save-confirmation"
+    },
+    {
+      "id": "config.agents.instructions.rebase",
+      "basis": "Xplor",
+      "checkpoint": "P09.E",
+      "workflow": "W16",
+      "workflow_title": "Update plain-text instructions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w16",
+      "e2e_test_id": "e2e/config.agents.instructions.rebase",
+      "local_test_title": "sdk/config.agents.instructions.rebase"
+    },
+    {
+      "id": "config.agents.instructions.reload",
+      "basis": "Xplor",
+      "checkpoint": "P09.E",
+      "workflow": "W16",
+      "workflow_title": "Update plain-text instructions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w16",
+      "e2e_test_id": "e2e/config.agents.instructions.reload",
+      "local_test_title": "sdk/config.agents.instructions.reload"
+    },
+    {
+      "id": "config.agents.instructions.refresh-error",
+      "basis": "Xplor",
+      "checkpoint": "P09.E",
+      "workflow": "W16",
+      "workflow_title": "Update plain-text instructions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w16",
+      "e2e_test_id": "e2e/config.agents.instructions.refresh-error",
+      "local_test_title": "sdk/config.agents.instructions.refresh-error"
+    },
+    {
+      "id": "config.instructions.save",
+      "basis": "Xplor",
+      "checkpoint": "P09.D",
+      "workflow": "W16",
+      "workflow_title": "Update plain-text instructions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w16",
+      "e2e_test_id": "e2e/config.instructions.save",
+      "local_test_title": "sdk/config.instructions.save"
+    },
+    {
+      "id": "config.instructions.conflict-recover",
+      "basis": "Xplor",
+      "checkpoint": "P09.E",
+      "workflow": "W16",
+      "workflow_title": "Update plain-text instructions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w16",
+      "e2e_test_id": "e2e/config.instructions.conflict-recover",
+      "local_test_title": "sdk/config.instructions.conflict-recover"
+    },
+    {
+      "id": "config.agents.instructions.save-rejected",
+      "basis": "Xplor",
+      "checkpoint": "P09.D",
+      "workflow": "W16",
+      "workflow_title": "Update plain-text instructions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w16",
+      "e2e_test_id": "e2e/config.agents.instructions.save-rejected",
+      "local_test_title": "sdk/config.agents.instructions.save-rejected"
+    },
+    {
+      "id": "config.agents.instructions.target",
+      "basis": "Xplor",
+      "checkpoint": "P09.C",
+      "workflow": "W16",
+      "workflow_title": "Update plain-text instructions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w16",
+      "e2e_test_id": "e2e/config.agents.instructions.target",
+      "local_test_title": "sdk/config.agents.instructions.target"
+    }
+  ]
+}

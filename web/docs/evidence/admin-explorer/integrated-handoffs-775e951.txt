@@ -1,0 +1,186 @@
+ WARN  Issue while reading "/private/tmp/agentflow-explorer-handoffs.i45skc/worktree/.npmrc". Failed to replace env in config: ${GH_PACKAGES_TOKEN}
+ WARN  Issue while reading "/private/tmp/agentflow-explorer-handoffs.i45skc/worktree/.npmrc". Failed to replace env in config: ${GH_PACKAGES_TOKEN}
+
+> agentflow-standalone-app@0.1.0 test:browser /private/tmp/agentflow-explorer-handoffs.i45skc/worktree
+> playwright test --config playwright.local.config.ts tests/browser/admin-surfaces-integration.spec.ts tests/browser/lab-explorer-experiment-handoff.spec.ts tests/browser/analytics-week-handoff.tmp.spec.ts tests/browser/explorer-experiments-handoff.tmp.spec.ts --grep 'Analytics feedback link|demo Analytics counts|Explorer response seeds|Explorer asks before|Analytics week link|Analytics through Explorer' --workers=3
+
+[WebServer] (node:56169) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 7 tests using 3 workers
+(node:56173) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:56171) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:56172) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+FF(node:56319) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:56320) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+FF(node:56463) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+F(node:56609) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+FF
+
+  1) tests/browser/admin-surfaces-integration.spec.ts:111:1 › an Analytics feedback link filters Explorer when settings are tenant-owned
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByRole('link', { name: 'Conversation from the report', exact: true })
+    Expected: visible
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByRole('link', { name: 'Conversation from the report', exact: true }) with timeout 5000ms
+      - waiting for getByRole('link', { name: 'Conversation from the report', exact: true })
+
+
+      162 |   await page.getByRole("region", { name: "Feedback by topic", exact: true })
+      163 |     .getByRole("link", { name: /Workflow topics: Thumbs up/ }).press("Enter", { timeout: 8_000 });
+    > 164 |   await expect(page.getByRole("link", { name: rowName, exact: true })).toBeVisible();
+          |                                                                        ^
+      165 |   expect(new URL(page.url()).searchParams.get("scopeId")).toBe("division-support");
+      166 |   const request = listRequests.at(-1)!;
+      167 |   expect(Object.fromEntries(request.url.searchParams)).toMatchObject({
+        at /private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/admin-surfaces-integration.spec.ts:164:72
+
+    Error Context: test-results/admin-surfaces-integration-f0eb9-n-settings-are-tenant-owned/error-context.md
+
+  2) tests/browser/admin-surfaces-integration.spec.ts:180:1 › demo Analytics counts and Explorer results use the same conversations
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByRole('link', { name: 'Inviting a teammate', exact: true })
+    Expected: visible
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByRole('link', { name: 'Inviting a teammate', exact: true }) with timeout 5000ms
+      - waiting for getByRole('link', { name: 'Inviting a teammate', exact: true })
+
+
+      185 |   await expect(positive).toHaveText("1", { timeout: 8_000 });
+      186 |   await positive.click();
+    > 187 |   await expect(page.getByRole("link", { name: "Inviting a teammate", exact: true })).toBeVisible();
+          |                                                                                      ^
+      188 |   await expect(page.getByRole("table", { name: "Conversations", exact: true }).locator("tbody tr")).toHaveCount(1);
+      189 | });
+      190 |
+        at /private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/admin-surfaces-integration.spec.ts:187:86
+
+    Error Context: test-results/admin-surfaces-integration-a6e6d--use-the-same-conversations/error-context.md
+
+  3) tests/browser/analytics-week-handoff.tmp.spec.ts:13:1 › Analytics week link filters at the clipped UTC dates in Explorer
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByRole('link', { name: 'Conversation on the first included day', exact: true })
+    Expected: visible
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByRole('link', { name: 'Conversation on the first included day', exact: true }) with timeout 5000ms
+      - waiting for getByRole('link', { name: 'Conversation on the first included day', exact: true })
+
+
+      67 |   await page.getByRole("option", { name: firstWeek, exact: true }).click();
+      68 |   await page.getByRole("table", { name: "Topics in the selected week" }).getByRole("link", { name: topic.name, exact: true }).click();
+    > 69 |   await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
+         |                                                                      ^
+      70 |   await expect(page.getByRole("table", { name: "Conversations" }).locator("tbody tr")).toHaveCount(1);
+      71 |   expect(Object.fromEntries(listCalls.at(-1)!.searchParams)).toMatchObject({
+      72 |     topic_id: topic.id, created_from: reportStart, created_before: firstWeekEnd, scope: "tenant",
+        at /private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/analytics-week-handoff.tmp.spec.ts:69:70
+
+    Error Context: test-results/analytics-week-handoff.tmp-87afe-ipped-UTC-dates-in-Explorer/error-context.md
+
+  4) tests/browser/explorer-experiments-handoff.tmp.spec.ts:128:1 › Explorer response seeds and saves an Experiment through the integrated UI
+
+    TimeoutError: locator.click: Timeout 15000ms exceeded.
+    Call log:
+      - waiting for getByRole('link', { name: 'Reviewing a workspace invitation', exact: true })
+
+
+      121 |       url.searchParams.get("feedback") === "positive");
+      122 |   }
+    > 123 |   await page.getByRole("link", { name: title, exact: true }).click({ timeout: 15_000 });
+          |                                                              ^
+      124 |   await expect(page.getByText(response, { exact: true })).toBeVisible();
+      125 |   return calls;
+      126 | }
+        at openExplorer (/private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/explorer-experiments-handoff.tmp.spec.ts:123:62)
+        at /private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/explorer-experiments-handoff.tmp.spec.ts:129:17
+
+    Error Context: test-results/explorer-experiments-hando-89c97-t-through-the-integrated-UI/error-context.md
+
+  5) tests/browser/explorer-experiments-handoff.tmp.spec.ts:172:1 › Analytics through Explorer opens and saves the seeded Experiment for the same turn
+
+    TimeoutError: locator.click: Timeout 15000ms exceeded.
+    Call log:
+      - waiting for getByRole('link', { name: 'Reviewing a workspace invitation', exact: true })
+
+
+      121 |       url.searchParams.get("feedback") === "positive");
+      122 |   }
+    > 123 |   await page.getByRole("link", { name: title, exact: true }).click({ timeout: 15_000 });
+          |                                                              ^
+      124 |   await expect(page.getByText(response, { exact: true })).toBeVisible();
+      125 |   return calls;
+      126 | }
+        at openExplorer (/private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/explorer-experiments-handoff.tmp.spec.ts:123:62)
+        at /private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/explorer-experiments-handoff.tmp.spec.ts:173:17
+
+    Error Context: test-results/explorer-experiments-hando-71bd4-xperiment-for-the-same-turn/error-context.md
+
+  6) tests/browser/lab-explorer-experiment-handoff.spec.ts:100:1 › Explorer response seeds and saves an Experiment through the integrated UI
+
+    TimeoutError: locator.click: Timeout 15000ms exceeded.
+    Call log:
+      - waiting for getByRole('link', { name: 'Reviewing a workspace invitation', exact: true })
+
+
+      93 |     };
+      94 |   }, "/lab/explorer");
+    > 95 |   await page.getByRole("link", { name: title, exact: true }).click({ timeout: 15_000 });
+         |                                                              ^
+      96 |   await expect(page.getByText(response, { exact: true })).toBeVisible();
+      97 |   return calls;
+      98 | }
+        at openExplorer (/private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/lab-explorer-experiment-handoff.spec.ts:95:62)
+        at /private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/lab-explorer-experiment-handoff.spec.ts:101:17
+
+    Error Context: test-results/lab-explorer-experiment-ha-5ab09-t-through-the-integrated-UI/error-context.md
+
+  7) tests/browser/lab-explorer-experiment-handoff.spec.ts:135:1 › Explorer asks before continuing a seeded Experiment in the tenant workspace
+
+    TimeoutError: locator.click: Timeout 15000ms exceeded.
+    Call log:
+      - waiting for getByRole('link', { name: 'Reviewing a workspace invitation', exact: true })
+
+
+      93 |     };
+      94 |   }, "/lab/explorer");
+    > 95 |   await page.getByRole("link", { name: title, exact: true }).click({ timeout: 15_000 });
+         |                                                              ^
+      96 |   await expect(page.getByText(response, { exact: true })).toBeVisible();
+      97 |   return calls;
+      98 | }
+        at openExplorer (/private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/lab-explorer-experiment-handoff.spec.ts:95:62)
+        at /private/tmp/agentflow-explorer-handoffs.i45skc/worktree/tests/browser/lab-explorer-experiment-handoff.spec.ts:137:17
+
+    Error Context: test-results/lab-explorer-experiment-ha-b35de-ent-in-the-tenant-workspace/error-context.md
+
+  7 failed
+    tests/browser/admin-surfaces-integration.spec.ts:111:1 › an Analytics feedback link filters Explorer when settings are tenant-owned
+    tests/browser/admin-surfaces-integration.spec.ts:180:1 › demo Analytics counts and Explorer results use the same conversations
+    tests/browser/analytics-week-handoff.tmp.spec.ts:13:1 › Analytics week link filters at the clipped UTC dates in Explorer
+    tests/browser/explorer-experiments-handoff.tmp.spec.ts:128:1 › Explorer response seeds and saves an Experiment through the integrated UI
+    tests/browser/explorer-experiments-handoff.tmp.spec.ts:172:1 › Analytics through Explorer opens and saves the seeded Experiment for the same turn
+    tests/browser/lab-explorer-experiment-handoff.spec.ts:100:1 › Explorer response seeds and saves an Experiment through the integrated UI
+    tests/browser/lab-explorer-experiment-handoff.spec.ts:135:1 › Explorer asks before continuing a seeded Experiment in the tenant workspace
+ ELIFECYCLE  Command failed with exit code 1.

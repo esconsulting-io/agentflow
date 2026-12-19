@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fixtureSession } from "./fixtures/workspace-session.ts";
+import { defaultKnowledgeBaseDraft } from '../src/lib/knowledge-base-create.ts';
+import { createKnowledgeBaseCreationStore, knowledgeBaseCreationPayload } from '../src/lib/knowledge-base-creation.ts';
+import { createSdkKnowledgeBasesRepository } from '../src/lib/sdk-knowledge-bases-repository.ts';
+import { authorizedPath, sdkApiFixture } from './fixtures/sdk-agents-api.ts';
+function setup(){const api=sdkApiFixture(),client=fixtureSession({endpoint:'https://sdk.example.invalid',strategy:{headers:async()=>({Authorization:'Bearer synthetic-sdk-test'})} });const repository=createSdkKnowledgeBasesRepository({client,providerId:'standalone',scope:authorizedPath,fetch:api.fetcher});return{api,repository};}
+test('creation projection excludes unsupported visibility and inactive source values while retaining raw identity and JSON objects',()=>{
+ const draft={...defaultKnowledgeBaseDraft(),name:' Raw name ',visibility:'organization',tags:' one, two ,,',source:'website' as const,websiteUrl:' example.com/docs ',maxDepth:'',multiVector:true,multiVectorFields:['title'],fieldAlphas:{title:'.5',summary:''},enrichmentSchema:'{}',metadata:'{"a":1}',chunkOverlap:'0'};
+ const payload=knowledgeBaseCreationPayload(draft,[new File(['secret'],'inactive.txt')]);assert.equal(payload.source,'website');assert.equal(payload.options.name,' Raw name ');assert.deepEqual(payload.options.tags,['one','two']);assert.equal(payload.options.overlap_percentage,.05);assert.deepEqual(payload.options.default_field_alphas,{title:.5});assert.deepEqual(payload.options.enrichment_schema,{});assert.deepEqual(payload.options.kb_metadata,{a:1});assert.equal('visibility' in payload.options,false);assert.equal('files' in payload.options,false);if(payload.source==='website'){assert.equal(payload.options.max_crawl_depth,undefined);assert.equal(payload.options.website_url,'https://example.com/docs');}
+ const off=knowledgeBaseCreationPayload({...draft,multiVector:false},[]);assert.deepEqual(off.options.multi_vector_fields,[]);assert.deepEqual(off.options.default_field_alphas,{});assert.equal(draft.fieldAlphas.title,'.5');
+});
+test('real SDK multipart creation retains bytes and original scope, then retrieves independent saved state',async()=>{
+ const {api,repository}=setup(),store=createKnowledgeBaseCreationStore(),draft={...defaultKnowledgeBaseDraft(),name:'SDK source'};const file=new File(['original bytes'],'guide.txt');const result=await store.submit('original','Original product',repository,draft,[file]);assert.equal(result.phase,'accepted');assert.ok(result.id);const call=api.calls.find(c=>c.method==='POST')!;assert.equal(await (call.body.files as File).text(),'original bytes');assert.equal(call.headers.get('x-agentflow-scope-id'),authorizedPath.scope.scope_id);api.knowledgeBases[0]!.name='Authoritative changed value';assert.equal((await repository.retrieve(result.id,new AbortController().signal)).name,'Authoritative changed value');assert.equal(store.entries.value[0]!.draft.name,'SDK source');
+});
+test('legacy lost response preserves identity and snapshot; checking cannot issue another unsafe create',async()=>{
+ const {api,repository}=setup(),originalCreate=repository.create!;repository.create=async(...args)=>{await originalCreate(...args);throw new TypeError('Connection lost');};const store=createKnowledgeBaseCreationStore(),draft={...defaultKnowledgeBaseDraft(),name:'Original legacy'};const result=await store.submit('original','Tenant',repository,draft,[new File(['source'],'guide.txt')]);draft.name='Later edit';assert.equal(result.phase,'uncertain');await store.check(result.submissionId);assert.equal(api.calls.filter(c=>c.method==='POST').length,1);assert.equal(api.knowledgeBases.length,1);assert.equal(store.entries.value[0]!.draft.name,'Original legacy');assert.match(store.entries.value[0]!.error!,/cannot be safely repeated/);
+});
+test('an absent creation resource rejects before any network write rather than becoming an uncertain submission',async()=>{
+ const {api,repository}=setup();repository.create=undefined;const result=await createKnowledgeBaseCreationStore().submit('original','Tenant',repository,{...defaultKnowledgeBaseDraft(),name:'Unavailable'},[]);assert.equal(result.phase,'rejected');assert.match(result.error!,/requires a connected SDK resource/);assert.equal(api.calls.filter(c=>c.method==='POST').length,0);
+});
+test('a malformed legacy receipt with no ID stays uncertain under the installed SDK parser',async()=>{
+ const {api,repository}=setup();api.creation.result='no-id';const store=createKnowledgeBaseCreationStore(),result=await store.submit('original','Tenant',repository,{...defaultKnowledgeBaseDraft(),name:'Missing receipt identity'},[new File(['source'],'guide.txt')]);assert.equal(result.phase,'uncertain');assert.match(result.error!,/id is required/);await store.check(result.submissionId);assert.equal(api.calls.filter(c=>c.method==='POST').length,1);
+});

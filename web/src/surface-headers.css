@@ -1,0 +1,53 @@
+:is(acorn-surface-header > :is([slot="heading"], [slot="breadcrumbs"]), acorn-panel > [slot="header"]) {
+  &,
+  & :is(acorn-heading, acorn-breadcrumb) {
+    min-inline-size: 0;
+  }
+
+  &,
+  & acorn-breadcrumb > nav > ol {
+    flex-wrap: nowrap;
+  }
+
+  & > :is(acorn-badge, acorn-button),
+  & acorn-breadcrumb > nav > ol > li:not(:last-child) {
+    flex: none;
+  }
+}
+
+acorn-heading:has(> :is([data-acorn-dialog-title], [data-acorn-confirmation-dialog-title], [data-acorn-drawer-title])) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+:is(
+  acorn-surface-header > :is([slot="heading"], [slot="breadcrumbs"]),
+  acorn-panel > [slot="header"]
+) :is(h1, h2, h3, h4, h5, h6),
+:is([data-acorn-dialog-title], [data-acorn-confirmation-dialog-title], [data-acorn-drawer-title]) {
+  &,
+  & > span:not([data-acorn-heading-icon]) {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & {
+    flex-wrap: nowrap;
+  }
+
+  & > span:only-child:not([data-acorn-heading-icon]) {
+    display: block;
+  }
+
+  &:has(> [data-acorn-heading-icon]:not([hidden])):not(:has(> span:not([data-acorn-heading-icon]))) {
+    display: block;
+
+    & > [data-acorn-heading-icon] {
+      display: inline-block;
+      margin-inline-end: var(--acorn-space-sm);
+      vertical-align: middle;
+    }
+  }
+}

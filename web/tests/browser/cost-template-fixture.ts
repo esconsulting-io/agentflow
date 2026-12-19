@@ -1,0 +1,7 @@
+import {expect,type Page} from '@playwright/test';
+import {costTemplateApi} from '../fixtures/cost-template-api';
+export async function installTemplate(page:Page){const api=costTemplateApi();await page.route('**/api/runtime-config',async route=>{const response=await route.fetch(),config=await response.json();await route.fulfill({json:{...config,mode:'preview',agentflow:{...config.agentflow,enabled:false}}});});await page.route('**/demo/cost/**',async route=>{const request=route.request(),result=await api.fetch(new URL(request.url()),request.method(),request.postData()?JSON.parse(request.postData()!):null);if('loseResponse'in result&&result.loseResponse){await route.abort('connectionreset');return;}await route.fulfill({status:result.status,json:result.json}).catch(()=>{});});return api;}
+export const defaults=(page:Page)=>page.getByRole('region',{name:'Default budget for each account',exact:true});
+export const defaultField=(page:Page)=>defaults(page).getByRole('textbox',{name:'Default monthly budget for each account in USD',exact:true});
+export const defaultSave=(page:Page)=>defaults(page).getByRole('button',{name:'Save account default',exact:true});
+export async function openDefaults(page:Page){await page.goto('/configuration/cost');const tab=page.getByRole('tab',{name:'Budget',exact:true});await tab.click();await expect(tab).toHaveAttribute('aria-selected','true');await expect(defaults(page)).toBeVisible();}

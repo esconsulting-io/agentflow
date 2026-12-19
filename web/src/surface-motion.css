@@ -1,0 +1,29 @@
+:root {
+  --workspace-surface-enter-duration: 300ms;
+  --workspace-surface-enter-easing: cubic-bezier(0, 0, 0.2, 1);
+  --workspace-panel-enter-offset: 12px;
+  --acorn-motion-surface-enter-duration: var(--workspace-surface-enter-duration);
+  --acorn-motion-surface-enter-easing: var(--workspace-surface-enter-easing);
+  --acorn-split-layout-enter-offset: var(--workspace-panel-enter-offset);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-workspace-drawer-entry] {
+    --workspace-drawer-enter-offset: 100%;
+    transition: transform var(--workspace-surface-enter-duration) var(--workspace-surface-enter-easing);
+  }
+
+  [data-workspace-drawer-entry]:dir(rtl) { --workspace-drawer-enter-offset: -100%; }
+
+  .agents-resource-drawer-backdrop {
+    transition: opacity var(--workspace-surface-enter-duration) var(--workspace-surface-enter-easing);
+  }
+
+  @starting-style {
+    [data-workspace-drawer-entry] { transform: translateX(var(--workspace-drawer-enter-offset)); }
+    .agents-resource-drawer-backdrop {
+      /* stylelint-disable-next-line property-disallowed-list -- Start the scrim fade from the same pose as the modal drawer. */
+      opacity: 0;
+    }
+  }
+}

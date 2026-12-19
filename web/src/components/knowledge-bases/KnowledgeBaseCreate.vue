@@ -1,0 +1,157 @@
+<script setup lang="ts">
+import { computed,nextTick,ref,shallowRef,watch } from 'vue';
+import { AcornButton,AcornConfigurationForm,AcornContentSection,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornRadio,AcornRadioGroup,AcornSelect,AcornStack,AcornTextArea } from '@esconsulting-io/acorn-ui-vue';
+import type { ConfigurationChangeDetail,ConfigurationFormConfiguration,FileUploadItem } from '@esconsulting-io/acorn-ui-vue';
+import { AcornHeading, AcornText } from '../AcornTypography';
+import AppIcon from '../AppIcon.vue';
+import CreateChoiceLabel from '../CreateChoiceLabel.vue';
+import CreateDrawer from '../CreateDrawer.vue';
+import CreateFormDisclosure from '../CreateFormDisclosure.vue';
+import CreateFormSections from '../CreateFormSections.vue';
+import KnowledgeBaseFileSource from './KnowledgeBaseFileSource.vue';
+import KnowledgeBaseWebsiteSource from './KnowledgeBaseWebsiteSource.vue';
+import KnowledgeBaseAdvanced from './KnowledgeBaseAdvanced.vue';
+import type { KnowledgeBaseCreateDraft } from '../../lib/knowledge-base-create';
+
+const props=defineProps<{open:boolean;returnFocus:HTMLElement|null;draft:KnowledgeBaseCreateDraft;items:readonly FileUploadItem[];errors:Record<string,string>;error:string|null;busy:boolean;blocked:boolean;canCheck:boolean;checking:boolean;validationAttempt:number}>();
+const emit=defineEmits<{draft:[draft:KnowledgeBaseCreateDraft];choose:[files:readonly File[]];remove:[id:string];submit:[];close:[];check:[]}>();
+const form=ref<HTMLFormElement|null>(null);
+const sources=[
+ {value:'files',label:'Upload files',description:'Use documents from your device.',icon:'action.upload'},
+ {value:'website',label:'Website URL',description:'Follow links from a starting URL.',icon:'knowledge-base.source.website'},
+] as const;
+const appearanceKeys=['icon','iconColor'] as const;
+const crawlKeys=['maxDepth','maxPages','crawlDelay','includePatterns','excludePatterns'];
+const appearanceOpen=ref(false),advancedOpen=ref(false),crawlOpen=ref(false);
+const detailsVisible=computed(()=>props.draft.source!=='files'||props.items.length>0);
+
+const appearance=shallowRef<ConfigurationFormConfiguration>({
+ fields:[{key:'icon',label:'Icon',kind:'text'},{key:'iconColor',label:'Icon color',kind:'text'}],
+ values:Object.fromEntries(appearanceKeys.map(key=>[key,props.draft[key]])),
+ defaults:Object.fromEntries(appearanceKeys.map(key=>[key,props.draft[key]])),
+});
+
+function common(key:'name'|'description'|'group'|'tags'|'visibility',event:Event){
+ const control=event.target as HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement;
+ emit('draft',{...props.draft,[key]:control.value});
+}
+function appearanceChange(detail:ConfigurationChangeDetail){
+ const draft={...props.draft};
+ for(const key of appearanceKeys){const value=detail.values[key];if(typeof value==='string')draft[key]=value;}
+ emit('draft',draft);
+}
+function selectSource(source:KnowledgeBaseCreateDraft['source']){
+ if(!props.busy&&!props.blocked)emit('draft',{...props.draft,source});
+}
+let submitTimer:ReturnType<typeof setTimeout>|null=null;
+function submit(){
+ if(submitTimer!==null||!props.open||!detailsVisible.value||props.busy||props.blocked)return;
+ submitTimer=setTimeout(()=>{
+  submitTimer=null;
+  if(props.open&&!props.busy&&!props.blocked)emit('submit');
+ },0);
+}
+watch(()=>props.validationAttempt,async()=>{
+ const key=Object.keys(props.errors).find(key=>Boolean(props.errors[key]));
+ if(!key)return;
+ if(props.draft.source==='website'&&crawlKeys.some(key=>props.errors[key]))crawlOpen.value=true;
+ if(appearanceKeys.includes(key as typeof appearanceKeys[number]))appearanceOpen.value=true;
+ else if(['chunkStrategy','vectorDatabase','chunkSize','chunkOverlap','autoLabels','enrichmentSchema','metadata','multiVector','multiVectorFields'].includes(key)||key.startsWith('alpha:'))advancedOpen.value=true;
+ await nextTick();form.value?.querySelector<HTMLElement>(`[name="${key}"]`)?.focus();
+});
+</script>
+<template>
+ <CreateDrawer :open="open" title="Create Knowledge Base" heading-id="kb-create-heading" form-id="kb-create-form"
+   submit-label="Create knowledge base" :submit-visible="detailsVisible" :submit-disabled="busy||blocked"
+   close-aria-label="Close knowledge base creation" :initial-focus="null" :return-focus="returnFocus" @close="emit('close')">
+  <AcornStack><AcornForm layout="vertical"><form id="kb-create-form" ref="form" aria-labelledby="kb-create-heading" novalidate @submit.prevent="submit"><fieldset :inert="busy||blocked" :aria-disabled="busy||blocked?'true':undefined" class="kb-create-controls"><legend class="sr-only">Knowledge base creation</legend>
+  <CreateFormSections>
+   <AcornContentSection>
+    <AcornHeading slot="heading" size="lg"><h3>Source</h3></AcornHeading>
+    <AcornStack gap="--acorn-space-md">
+     <AcornRadioGroup appearance="tiles" orientation="horizontal">
+      <fieldset data-acorn-fieldset :disabled="busy||blocked">
+       <legend class="sr-only">Source</legend>
+       <div data-acorn-radio-options>
+        <AcornRadio v-for="source in sources" :key="source.value">
+         <label>
+          <input type="radio" name="kb-source" :value="source.value" :checked="draft.source===source.value"
+            :aria-labelledby="`kb-source-${source.value}-label`" :aria-describedby="`kb-source-${source.value}-help`"
+            @change="selectSource(source.value)">
+          <AppIcon :name="source.icon" data-acorn-radio-icon />
+          <span>
+           <CreateChoiceLabel :id="`kb-source-${source.value}-label`">{{ source.label }}</CreateChoiceLabel>
+           <span :id="`kb-source-${source.value}-help`" data-radio-description>{{ source.description }}</span>
+          </span>
+         </label>
+        </AcornRadio>
+       </div>
+      </fieldset>
+     </AcornRadioGroup>
+     <KnowledgeBaseFileSource v-if="draft.source==='files'" :items="items" :busy="busy||blocked" :error="errors.files??null"
+       @choose="emit('choose',$event)" @remove="emit('remove',$event)" />
+     <KnowledgeBaseWebsiteSource v-else :draft="draft" :errors="errors" v-model:settings-open="crawlOpen" @draft="emit('draft',$event)" />
+    </AcornStack>
+   </AcornContentSection>
+   <div v-show="detailsVisible" class="kb-create-details" :aria-hidden="!detailsVisible">
+    <AcornContentSection>
+     <AcornHeading slot="heading" size="lg"><h3>Details</h3></AcornHeading>
+     <AcornStack gap="--acorn-space-md">
+      <AcornInput><AcornFormField label="Name" :error-message="errors.name??''">
+       <input name="name" required :value="draft.name" @input="common('name',$event)">
+      </AcornFormField></AcornInput>
+      <AcornTextArea><AcornFormField label="Description" :error-message="errors.description??''">
+       <textarea name="description" rows="2" :value="draft.description" @input="common('description',$event)"></textarea>
+      </AcornFormField></AcornTextArea>
+      <div class="kb-create-metadata">
+       <AcornInput><AcornFormField label="Group" :error-message="errors.group??''">
+        <input name="group" :value="draft.group" @input="common('group',$event)">
+       </AcornFormField></AcornInput>
+       <AcornFormField label="Visibility" :error-message="errors.visibility??''"
+         :help-text="draft.visibility!=='private' ? 'Team and Organization visibility cannot be saved by this API. Creation uses the server’s default visibility.' : undefined">
+        <AcornSelect :value="draft.visibility"><select name="visibility" data-acorn-select-control @change="common('visibility',$event)">
+         <option value="private">Private</option>
+         <option value="team">Team</option>
+         <option value="organization">Organization</option>
+        </select></AcornSelect>
+       </AcornFormField>
+      </div>
+      <AcornInput><AcornFormField label="Tags" help-text="Separate tags with commas." :error-message="errors.tags??''">
+       <input name="tags" :value="draft.tags" @input="common('tags',$event)">
+      </AcornFormField></AcornInput>
+     </AcornStack>
+    </AcornContentSection>
+    <AcornStack gap="--acorn-space-sm">
+     <CreateFormDisclosure v-model:open="appearanceOpen" label="Appearance settings" :summary="`${draft.icon || 'No icon'} · ${draft.iconColor || 'Default color'}`">
+      <AcornConfigurationForm :configuration="appearance" mode="edit" @configuration-change="appearanceChange" />
+     </CreateFormDisclosure>
+     <CreateFormDisclosure v-model:open="advancedOpen" label="Ingestion and indexing settings" :summary="`${draft.chunkSize || 'Default'} characters · ${draft.vectorDatabase || 'Default database'}`">
+      <KnowledgeBaseAdvanced :draft="draft" :errors="errors" :validation-attempt="validationAttempt" @draft="emit('draft',$event)" />
+     </CreateFormDisclosure>
+    </AcornStack>
+   </div>
+  </CreateFormSections></fieldset></form></AcornForm>
+  <AcornText v-if="busy" size="sm" role="status"><p>Submitting creation… You can close this drawer while it continues.</p></AcornText>
+  <AcornInlineAlert v-if="error" tone="critical" announcement="assertive">
+   <div data-acorn-inline-alert-message>
+    <p v-if="canCheck">We couldn’t confirm creation. Your draft is still here.</p>
+    <p>{{ error }}</p>
+   </div>
+   <div v-if="canCheck" data-acorn-inline-alert-actions>
+    <AcornButton variant="secondary" size="sm">
+     <button type="button" :disabled="checking" @click="emit('check')">{{ checking?'Checking…':'Check creation status' }}</button>
+    </AcornButton>
+   </div>
+  </AcornInlineAlert></AcornStack>
+ </CreateDrawer>
+</template>
+<style scoped>
+.kb-create-controls{display:contents}
+.kb-create-details{display:contents}
+.kb-create-metadata {
+ display: grid;
+ grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+ align-items: start;
+ gap: var(--acorn-space-md);
+}
+</style>

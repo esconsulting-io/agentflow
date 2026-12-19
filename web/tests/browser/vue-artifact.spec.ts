@@ -1,0 +1,31 @@
+import { expect, test } from '@playwright/test';
+
+test('an app-owned Vue artifact mounts, interacts, cleans up and leaves unregistered types alone', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('/tests/browser/fixtures/vue-artifact.html');
+  await page.getByRole('button', { name: 'Open ES App Launch', exact: true }).click();
+  const expand = page.getByRole('button', { name: 'Show milestones', exact: true });
+  await expect(expand).toHaveAttribute('aria-expanded', 'false');
+  await expand.focus();
+  await expand.press('Enter');
+  await expect(page.getByRole('list', { name: 'Project milestones' })).toContainText('Custom Vue artifact · In progress');
+  await expect(page.getByRole('button', { name: 'Hide milestones' })).toHaveAttribute('aria-expanded', 'true');
+  await page.screenshot({ path: info.outputPath('project-brief-vue.png') });
+  await page.getByRole('button', { name: 'Close artifact', exact: true }).click();
+  await expect(page.getByRole('list', { name: 'Project milestones' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Open ES App Launch', exact: true }).click();
+  await expect(expand).toHaveAttribute('aria-expanded', 'false');
+  await page.getByRole('button', { name: 'Open Default renderer sample', exact: true }).click();
+  await expect(page.getByText('Unregistered types keep the existing Acorn renderer.', { exact: false })).toBeVisible();
+  await expect(expand).toHaveCount(0);
+  await page.getByRole('button', { name: 'Open Invalid brief sample', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t display this artifact.');
+  await page.getByRole('button', { name: 'Open ES App Launch', exact: true }).click();
+  await expect(expand).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.reload();
+  await page.getByRole('button', { name: 'Open ES App Launch', exact: true }).click();
+  await expect(expand).toBeVisible();
+  expect(errors).toEqual([]);
+});

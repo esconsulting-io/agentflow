@@ -1,0 +1,129 @@
+{
+  "scene": "P15",
+  "title": "Aggregate Save and partial completion",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p15-aggregate-save.spec.ts",
+  "count": 12,
+  "behaviors": [
+    {
+      "id": "config.agents.edit.save-tab",
+      "basis": "Standalone",
+      "checkpoint": "P15.E",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.save-tab",
+      "local_test_title": "sdk/config.agents.edit.save-tab"
+    },
+    {
+      "id": "config.agents.edit.save-done",
+      "basis": "Xplor",
+      "checkpoint": "P15.A",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.save-done",
+      "local_test_title": "sdk/config.agents.edit.save-done"
+    },
+    {
+      "id": "config.agents.edit.error",
+      "basis": "Xplor",
+      "checkpoint": "P15.C",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.error",
+      "local_test_title": "sdk/config.agents.edit.error"
+    },
+    {
+      "id": "config.agents.edit.retry",
+      "basis": "Xplor",
+      "checkpoint": "P15.C",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.retry",
+      "local_test_title": "sdk/config.agents.edit.retry"
+    },
+    {
+      "id": "config.agents.edit.busy",
+      "basis": "Xplor",
+      "checkpoint": "P15.A",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.busy",
+      "local_test_title": "sdk/config.agents.edit.busy"
+    },
+    {
+      "id": "config.agents.edit.partial-save",
+      "basis": "Xplor",
+      "checkpoint": "P15.C",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.partial-save",
+      "local_test_title": "sdk/config.agents.edit.partial-save"
+    },
+    {
+      "id": "config.agents.edit.save-noop",
+      "basis": "Xplor",
+      "checkpoint": "P15.A",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.save-noop",
+      "local_test_title": "sdk/config.agents.edit.save-noop"
+    },
+    {
+      "id": "config.agents.edit.confirmation-error",
+      "basis": "Correction",
+      "checkpoint": "P15.C",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.confirmation-error",
+      "local_test_title": "sdk/config.agents.edit.confirmation-error"
+    },
+    {
+      "id": "config.agents.edit.partial-retry",
+      "basis": "Correction",
+      "checkpoint": "P15.C",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.partial-retry",
+      "local_test_title": "sdk/config.agents.edit.partial-retry"
+    },
+    {
+      "id": "config.agents.edit.permission-changed",
+      "basis": "Correction",
+      "checkpoint": "P15.D",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.permission-changed",
+      "local_test_title": "sdk/config.agents.edit.permission-changed"
+    },
+    {
+      "id": "config.agents.edit.save-order",
+      "basis": "Xplor",
+      "checkpoint": "P15.B",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.save-order",
+      "local_test_title": "sdk/config.agents.edit.save-order"
+    },
+    {
+      "id": "config.agents.edit.builder-text-conflict",
+      "basis": "Xplor",
+      "checkpoint": "P15.D",
+      "workflow": "W31",
+      "workflow_title": "Save one section or all pending changes",
+      "catalog_anchor": "agent-create-edit-catalog.md#w31",
+      "e2e_test_id": "e2e/config.agents.edit.builder-text-conflict",
+      "local_test_title": "sdk/config.agents.edit.builder-text-conflict"
+    }
+  ]
+}

@@ -1,0 +1,208 @@
+{
+  "catalog_baseline": "Keep existing public/demo/tools JSON and tools.spec.ts assertions as the selected shell baseline. Per-test workflow responses may add typed domain fields, but illustrative provider names are not supported-provider evidence.",
+  "context_A": {
+    "tenant_key": "tenant-tools-A",
+    "principal_id": "user-tools-admin",
+    "provider_id": "demo",
+    "scope_path": [
+      {
+        "provider": "demo",
+        "scope_type": "product",
+        "scope_id": "atlas"
+      },
+      {
+        "provider": "demo",
+        "scope_type": "department",
+        "scope_id": "customer-success"
+      }
+    ],
+    "capabilities": {
+      "manage_tools": true
+    }
+  },
+  "context_B": {
+    "tenant_key": "tenant-tools-B",
+    "principal_id": "user-tools-reader",
+    "provider_id": "demo",
+    "scope_path": [
+      {
+        "provider": "demo",
+        "scope_type": "product",
+        "scope_id": "boreal"
+      },
+      {
+        "provider": "demo",
+        "scope_type": "department",
+        "scope_id": "research"
+      }
+    ],
+    "capabilities": {
+      "manage_tools": false
+    }
+  },
+  "context_scope_variants": "For TP13 product/HQ/account scope types, add Tools-only external directory responses using valid SDK ScopeRef/ScopePath and unchanged host validation; never rename the shared demo hierarchy or edit KB fixtures.",
+  "agents": [
+    {
+      "id": "agent-main",
+      "name": "MainAgent"
+    },
+    {
+      "id": "agent-B",
+      "name": "Specialist"
+    }
+  ],
+  "tools": [
+    {
+      "id": "tool-custom",
+      "name": "lookup_account",
+      "description": "Find an account",
+      "source": "custom",
+      "enabled": true,
+      "revision": 8,
+      "group": "Customer data",
+      "tags": [
+        "crm"
+      ],
+      "approval_required": false,
+      "agent_id": "agent-main"
+    },
+    {
+      "id": "tool-system",
+      "name": "system_search",
+      "source": "system",
+      "enabled": true,
+      "revision": 3,
+      "group": "System"
+    },
+    {
+      "id": "tool-module",
+      "name": "lookup_order",
+      "source": "toolkit",
+      "enabled": false,
+      "revision": 5,
+      "group": "Customer data",
+      "agents": [
+        "agent-main",
+        "agent-B"
+      ]
+    }
+  ],
+  "execution_schema": {
+    "type": "object",
+    "properties": {
+      "account_name": {
+        "type": "string"
+      },
+      "limit": {
+        "type": "integer",
+        "default": 10
+      },
+      "include_archived": {
+        "type": "boolean"
+      },
+      "filters": {
+        "type": "object"
+      },
+      "labels": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "account_name"
+    ]
+  },
+  "module": {
+    "filename": "account-tools.ts",
+    "module_name": "account-tools",
+    "exports": [
+      "lookup_order",
+      "lookup_status"
+    ],
+    "source": "/** @tool\n * @name lookup_order\n * @description Find an order\n */\nexport function lookup_order(order_id: string) { return {order_id}; }\n/** @tool\n * @description Get order status\n */\nexport function lookup_status(order_id: string) { return {order_id, status: \"open\"}; }"
+  },
+  "mcps": [
+    {
+      "id": "mcp-none",
+      "name": "docs",
+      "display_name": "Documentation",
+      "endpoint_url": "https://mcp.example.invalid/docs",
+      "auth_type": "none",
+      "allowed_credential_scopes": [
+        "tenant"
+      ],
+      "default_credential_scope": "tenant",
+      "status": "active"
+    },
+    {
+      "id": "mcp-static",
+      "name": "crm",
+      "display_name": "CRM API",
+      "endpoint_url": "https://mcp.example.invalid/crm",
+      "auth_type": "static_headers",
+      "allowed_credential_scopes": [
+        "tenant"
+      ],
+      "default_credential_scope": "tenant",
+      "status": "active"
+    },
+    {
+      "id": "mcp-oauth",
+      "name": "personal",
+      "display_name": "Personal service",
+      "endpoint_url": "https://mcp.example.invalid/personal",
+      "auth_type": "oauth",
+      "allowed_credential_scopes": [
+        "user"
+      ],
+      "default_credential_scope": "user",
+      "status": "active"
+    }
+  ],
+  "mcp_discovery": "Two tools with different imported_tool_id values (one ID, one null), plus empty and error/reauth variants. Imported count/readback is independent, never inferred from enabled status.",
+  "integration": {
+    "id": "integration-api",
+    "kind": "custom_api",
+    "source": "tenant",
+    "slug": "example_api",
+    "display_name": "Example API",
+    "base_url": "https://api.example.invalid/v1",
+    "description": "Account API",
+    "auth_scheme": "api_key",
+    "auth_header_name": "X-API-Key",
+    "configured": true,
+    "revision": 4
+  },
+  "draft": {
+    "id": "artifact-tool-draft",
+    "type": "draft_tool",
+    "content": {
+      "name": "lookup_account",
+      "description": "Find an account",
+      "function_code": "export function lookup_account(account_name) { return {account_name}; }",
+      "args_schema": {
+        "type": "object",
+        "properties": {
+          "account_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_name"
+        ]
+      },
+      "export_name": "lookup_account",
+      "group": "Customer data",
+      "tags": [
+        "crm"
+      ],
+      "require_approval": false,
+      "sandbox_mode": "deno"
+    },
+    "state": {}
+  },
+  "fault_schedule": "Each transition fixture starts with a fresh cloned seed. Apply the state named after its final slash: loading defers read, error rejects it, empty returns [], invalid returns the stated validation finding, 409 bumps external revision, no-agent removes agents, readonly revokes capability. Accepted-step failures mutate the independent external store before rejecting only the next scheduled stage. Use explicit per-method hold/release, not wall-clock sleeps.",
+  "secrets": "Use only synthetic values local-header-value-A/local-header-value-B and never record actual credentials. Assert omission/replacement using a redacted ledger plus stateful independent test readback; never expose plaintext in product summaries."
+}

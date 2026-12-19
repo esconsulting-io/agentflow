@@ -1,0 +1,25 @@
+{
+  "enabled": true,
+  "state": "ready",
+  "canManageTenant": true,
+  "presentation": "package",
+  "isXplor": false,
+  "fixtureBase": "P",
+  "clock": "2026-04-15T12:00:00.000Z",
+  "capabilities": [
+    "summary",
+    "budget",
+    "enforcement",
+    "reporting",
+    "policy",
+    "template",
+    "userDetail",
+    "setTenantCap",
+    "setUserCap",
+    "setScopedCap",
+    "setTemplate",
+    "setPartition"
+  ],
+  "tenantId": "cost-tenant-a",
+  "authEpoch": 1
+}

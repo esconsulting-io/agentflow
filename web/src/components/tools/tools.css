@@ -1,0 +1,32 @@
+.tools-search-field { display: grid; gap: var(--acorn-space-xs); inline-size: min(100%, 280px); }
+.tool-settings-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--acorn-space-sm); }
+.tools-result-count { align-self: end; }
+.tools-add { margin-inline-start: auto; }
+.tools-table { min-inline-size: 720px; }
+.tools-cell-name { min-inline-size: 14rem; }
+.tools-cell-description { min-inline-size: 220px; }
+.tools-table-description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; max-inline-size: 28rem; }
+.tools-cell-credentials { white-space: nowrap; }
+.tools-cell-enabled, .tools-cell-status, .tools-cell-connection, .tools-cell-installation { min-inline-size: 128px; }
+.tools-feedback { display: flex; min-block-size: 280px; flex-direction: column; align-items: center; justify-content: center; gap: var(--acorn-space-md); }
+.tool-delete-dialog { width: min(32rem, calc(100vw - 2rem)); }
+.mcp-catalog-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: var(--acorn-space-md); }
+.mcp-catalog-grid article { min-inline-size: 0; overflow-wrap: anywhere; }
+.mcp-header-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: var(--acorn-space-sm); align-items: end; }
+.mcp-leave-dialog { width: min(32rem, calc(100vw - 2rem)); }
+@media (max-width: 600px) { .mcp-header-row { grid-template-columns: minmax(0,1fr); } }
+
+.mcp-tool-schema { white-space: pre-wrap; overflow-wrap: anywhere; min-inline-size: 0; max-inline-size: 100%; }
+.integration-fields { min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+.tool-authoring-workspace { display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; block-size: 100%; }
+.tool-authoring-conversation { flex: 1; min-block-size: 0; overflow: auto; }
+.tool-authoring-conversation article { overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.tools-scope-table { min-width: 44rem; table-layout: auto; }
+.tools-scope-table th:first-child { min-width: 10rem; }
+.tools-scope-table td:nth-child(2) { min-width: 11rem; }
+.tools-scope-table td:nth-child(3) { min-width: 13rem; }
+
+/* Supplied record content wraps in disclosures; table identities stay on one line. */
+.mcp-panel-heading { min-inline-size: 0; max-inline-size: 100%; overflow: hidden; }
+.mcp-panel-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

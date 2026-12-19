@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" class="acorn-theme" data-theme="light">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Artifact catalog prototype test</title>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <script type="module">
+      import { createApp } from 'vue';
+      import '@esconsulting-io/acorn-ui-elements/styles.css';
+      import '../../../src/theme.css';
+      import '../../../src/styles.css';
+      import '../../../src/components/agents/agents.css';
+      import CatalogSurface from '../../../prototypes/artifact-catalog/CatalogSurface.vue';
+
+      const layout = new URLSearchParams(location.search).get('layout') === 'split' ? 'split' : 'grouped';
+      createApp(CatalogSurface, { layout }).mount('#stage');
+    </script>
+  </body>
+</html>

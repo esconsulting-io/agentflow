@@ -1,0 +1,132 @@
+[
+  {
+    "id": "workspace-invite",
+    "title": "Inviting a teammate",
+    "owner": "Maya Chen",
+    "agent": "Support guide",
+    "feedback": "Positive",
+    "updated": "2026-11-09T14:10:00Z",
+    "turns": [
+      {
+        "prompt": "How do I invite someone to our workspace?",
+        "lanes": [
+          {
+            "name": "Support guide",
+            "content": "Open workspace settings, choose Members, and select Invite member. Enter their email address and select the appropriate role before sending the invitation.",
+            "feedback": "Positive"
+          }
+        ]
+      },
+      {
+        "prompt": "What if they already have an account?",
+        "lanes": [
+          {
+            "name": "Support guide",
+            "content": "Send the invitation to the email address they already use. They can accept it while signed in and switch to your workspace from the workspace chooser.",
+            "feedback": "None"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "export-results",
+    "title": "Exporting project results",
+    "owner": "Jordan Lee",
+    "agent": "Project assistant",
+    "feedback": "Negative",
+    "updated": "2026-11-09T13:00:00Z",
+    "turns": [
+      {
+        "prompt": "Can I export last month’s project results?",
+        "lanes": [
+          {
+            "name": "Project assistant",
+            "content": "Open the project report, select last month as the date range, and check the available export actions. The formats available depend on your role and reporting configuration.",
+            "feedback": "Negative"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "api-access",
+    "title": "Requesting API access",
+    "owner": "Sam Rivera",
+    "agent": "Technical specialist",
+    "feedback": "None",
+    "updated": "2026-11-09T11:40:00Z",
+    "turns": [
+      {
+        "prompt": "Where do I request access to the API?",
+        "lanes": [
+          {
+            "name": "Technical specialist",
+            "content": "Ask your workspace administrator to check your role and API access settings. Include the integration you are building and the permissions it needs so access can be scoped appropriately.",
+            "feedback": "None"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "billing-cycle",
+    "title": "Understanding the billing cycle",
+    "owner": "Maya Chen",
+    "agent": "Support guide",
+    "feedback": "None",
+    "updated": "2026-11-08T16:00:00Z",
+    "turns": [
+      {
+        "prompt": "When does our next billing cycle begin?",
+        "lanes": [
+          {
+            "name": "Support guide",
+            "content": "Your billing page shows the next renewal date and billing frequency. If you cannot see billing details, ask the billing owner or a workspace administrator.",
+            "feedback": "None"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "release-notes",
+    "title": "Preparing release notes",
+    "owner": "Jordan Lee",
+    "agent": "Project assistant",
+    "feedback": "Positive",
+    "updated": "2026-11-08T15:00:00Z",
+    "turns": [
+      {
+        "prompt": "Help me structure release notes for our onboarding update.",
+        "lanes": [
+          {
+            "name": "Project assistant",
+            "content": "Lead with what changed for users, then list the main improvements and any action they need to take. Keep technical details in a separate linked changelog.",
+            "feedback": "Positive"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "webhook-retry",
+    "title": "Checking webhook retries",
+    "owner": "Sam Rivera",
+    "agent": "Technical specialist",
+    "feedback": "Negative",
+    "updated": "2026-11-07T14:00:00Z",
+    "turns": [
+      {
+        "prompt": "Will a failed webhook delivery retry automatically?",
+        "lanes": [
+          {
+            "name": "Technical specialist",
+            "content": "Check the retry policy configured for your webhook. The delivery log should show the last attempt and whether another attempt is scheduled.",
+            "feedback": "Negative"
+          }
+        ]
+      }
+    ]
+  }
+]

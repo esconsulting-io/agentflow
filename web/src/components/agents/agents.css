@@ -1,0 +1,108 @@
+.agents-app, .agents-layout { block-size: 100%; }
+.agents-primary { flex: none; }
+.agents-context { display: grid; gap: var(--acorn-space-sm); overflow-wrap: anywhere; }
+.agents-live-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-xs); }
+.workspace-scope-picker { inline-size: min(320px, calc(100dvw - 32px)); max-block-size: calc(100dvh - 48px); overflow: auto; }
+.workspace-scope-field { display: grid; gap: var(--acorn-space-xs); min-inline-size: 0; }
+.workspace-scope-actions { display: flex; justify-content: flex-end; gap: var(--acorn-space-sm); flex-wrap: wrap; }
+.workspace-scope-label { white-space: normal; overflow-wrap: anywhere; }
+.agents-outer-work { min-inline-size: 0; flex: 1; }
+.evaluation-creation-target { display: contents; }
+.agents-workspace-split { flex: 1; min-inline-size: 0; min-block-size: 0; }
+.agents-workspace-split[data-split-panel-transition] { overflow: clip; }
+.agents-workspace-companion { display: flex; min-inline-size: 0; min-block-size: 0; block-size: 100%; }
+.agents-workspace-companion[data-split-panel-motion="enter"] {
+  transition: transform var(--workspace-surface-enter-duration) var(--workspace-surface-enter-easing),
+    opacity var(--workspace-surface-enter-duration) var(--workspace-surface-enter-easing);
+}
+.agents-resource-drawer-layout[view="split"] .agents-workspace-companion[data-split-panel-motion="enter"] {
+  transition-property: transform;
+}
+.agents-workspace-companion[data-split-panel-motion="leave"] { transition: opacity 125ms linear; }
+.agents-layout:has(> .agents-resource-drawer-backdrop) {
+  position: relative;
+  isolation: isolate;
+}
+.agents-resource-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  /* stylelint-disable-next-line property-disallowed-list -- The overlapping catalog uses the shared drawer scrim. */
+  background: var(--acorn-dialog-backdrop);
+}
+.agents-resource-drawer-layout[view="split"] { position: relative; }
+/* Retain Acorn's companion sizing while the catalog keeps its full layout underneath. */
+.agents-resource-drawer-layout[view="split"] .agents-main { position: absolute; inset: 0; z-index: 0; }
+.agents-resource-drawer-layout[view="split"] .agents-workspace-companion,
+.mention-details-overlay > .agents-workspace-companion {
+  position: relative;
+  z-index: 2;
+  /* stylelint-disable-next-line property-disallowed-list -- The overlapping drawer uses Acorn's shared floating-surface elevation. */
+  box-shadow: var(--acorn-shadow-lg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .agents-workspace-companion[data-split-panel-motion="leave"] { transition-duration: 100ms; }
+}
+.agents-main { position: relative; display: flex; flex: 1; flex-direction: column; min-block-size: 0; min-inline-size: 0; block-size: 100%; }
+.agents-inner-work { flex: 1; min-block-size: 0; }
+.agents-app { --workspace-section-navigation-width: 254px; }
+.agents-section-navigation { display: flex; flex-direction: column; inline-size: var(--workspace-section-navigation-width); flex: 0 0 auto; min-block-size: 0; overflow: clip; }
+.agents-section-navigation-content { display: flex; flex: 1; flex-direction: column; min-block-size: 0; }
+.agents-chrome-copy { position: absolute; z-index: 1; overflow: clip; pointer-events: none; }
+.agents-section-links { flex: 1; min-block-size: 0; overflow: auto; }
+.agent-count { margin-inline-start: auto; }
+.agents-page { display: flex; flex: 1; flex-direction: column; min-block-size: 0; min-inline-size: 0; }
+.agents-actions, .agents-header-identity { display: flex; align-items: center; gap: var(--acorn-space-sm); flex-wrap: wrap; min-inline-size: 0; }
+.agents-agent-identity { flex-wrap: wrap; }
+.agents-mobile-menu { display: none; }
+.agents-detail-header > [slot="breadcrumbs"] { min-inline-size: 0; }
+.agents-table { inline-size: 100%; }
+.agent-table-identity { inline-size: 0; min-inline-size: min(100%, var(--collection-primary-cell-max-width)); }
+.agent-table-availability { display: flex; flex-direction: column; align-items: flex-start; gap: var(--acorn-space-xs); }
+.agent-resource-table { min-inline-size: 640px; table-layout: fixed; }
+.agent-resource-name-column { inline-size: 27%; }.agent-resource-description-column { inline-size: 49%; }.agent-resource-status-column { inline-size: 24%; }
+.agent-resource-description { overflow-wrap: anywhere; }
+.agent-assigned-tool-description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; max-inline-size: 28rem; }
+.agent-assigned-tool-identity { display: grid; min-inline-size: 0; }
+.agent-assigned-tool-type { padding-inline-start: calc(var(--acorn-space-md) + var(--acorn-space-sm)); }
+.agent-assigned-tool-instructions { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-resource-error-state { display: flex; flex-direction: column; align-items: flex-start; gap: var(--acorn-space-md); }
+.agent-resource-detail-stack { --acorn-stack-gap: var(--acorn-space-lg); }
+.agent-table-description-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; max-inline-size: 28rem; }
+.agent-availability { display: flex; align-items: center; gap: var(--acorn-space-sm); min-inline-size: 0; }
+.agent-feedback-state > acorn-skeleton { inline-size: 100%; }
+.agent-feedback-state { display: flex; flex-direction: column; align-items: center; justify-content: center; min-block-size: 260px; gap: var(--acorn-space-md); }
+.agent-section-card { min-inline-size: 0; }
+.agent-card-heading { display: flex; justify-content: space-between; align-items: start; gap: var(--acorn-space-md); flex-wrap: wrap; }
+.agent-chips { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); }
+/* position: relative works around an Acorn Select defect (0.84.3): acorn-select keeps its native <select>
+   visually hidden with position: absolute but gives it no positioned ancestor, so it is laid out against <body>.
+   Once the Config form is long enough the hidden control sits below the viewport and the document itself becomes
+   taller than the viewport, a second scroll owner. Containing it here keeps one. It changes no element's box.
+   Remove when Acorn contains the control itself (docs/workflows/scenes/README.md, "Acorn gaps to file"). */
+/* stylelint-disable-next-line declaration-property-value-allowed-list -- standalone/spacing-scale-only waiver: section separation is wider than the largest scale step (xl); remove when Acorn publishes a section-gap token. */
+.agent-form-fields { position: relative; display: grid; gap: calc(var(--acorn-space-xl) + var(--acorn-space-lg)); min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+.settings-page-title { padding-inline-start: var(--acorn-space-sm); }
+.agent-section-card, .agent-resource-list, .agent-section-card details { display: grid; gap: var(--acorn-space-md); }
+.agent-config-extra { min-inline-size: 0; }
+.agent-config-extra-section, .agent-config-extra-intro { display: grid; gap: var(--acorn-space-md); min-inline-size: 0; }
+.agent-config-extra-intro { gap: var(--acorn-space-xs); }
+.agent-instruction-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-resource-list { list-style: none; padding: 0; margin: 0; }
+.agent-resource-list > li { display: flex; align-items: start; justify-content: space-between; gap: var(--acorn-space-md); }
+.agents-dialog { inline-size: min(520px,calc(100dvw - 32px)); }
+.agents-dialog-actions { display: flex; gap: var(--acorn-space-sm); justify-content: flex-end; flex-wrap: wrap; }
+.agents-skip { position: fixed; inset-block-start: -100px; inset-inline-start: 12px; z-index: 100; }
+.agents-skip:focus-within { inset-block-start: 8px; }
+.sr-only { position: absolute; inline-size: 1px; block-size: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+@media (max-width: 900px) {
+  .agents-primary,.agents-section-navigation,.agents-inner-work:not([data-composition-type]) .agents-section-header { display: none; }
+  .agents-mobile-menu { display: block; }
+}
+/* Acorn 0.85 ResourceAssignment: the box that holds Add is a plain block. With the host's Bulk actions placed in it
+   (edit/P12AssignmentInternals.ts) the two sit in one row, Bulk actions first, as they did in 0.84.3. An Acorn gap:
+   the component has no slot beside Add. */
+[data-acorn-assignment-header-actions]:has(> [data-p12-assignment-actions]:not([hidden])) { display: flex; align-items: center; flex-wrap: wrap;  }
+
+.information-term { display:inline-flex; align-items:flex-start; gap:var(--acorn-space-sm); }
+.agent-resource-full-description { white-space:pre-wrap; overflow-wrap:anywhere; }

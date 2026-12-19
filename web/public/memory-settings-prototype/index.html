@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Memory settings prototypes</title>
+  <style>
+    :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; }
+    body { margin: 0; padding: 24px clamp(16px, 4vw, 48px); color: CanvasText; background: Canvas; }
+    main { max-width: 1440px; margin-inline: auto; }
+    h1, p { margin: 0; }
+    h1 { font-size: 23px; }
+    .choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-block: 16px; }
+    .choice { text-align: start; color: inherit; background: Canvas; border: 1px solid GrayText; border-radius: 6px; padding: 9px 12px; font: inherit; }
+    .choice strong, .choice span { display: block; }
+    .choice[aria-pressed="true"] { border-color: LinkText; background: color-mix(in srgb, LinkText 8%, Canvas); }
+    a { color: LinkText; }
+    iframe { display: block; width: 100%; height: 720px; box-sizing: border-box; border: 1px solid GrayText; margin-block-start: 8px; }
+    @media (max-width: 680px) { .choices { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Memory settings prototypes</h1>
+    <div class="choices" aria-label="Setting placement">
+      <button class="choice" type="button" data-layout="above" aria-pressed="false">
+        <strong>Above the collection</strong><span>The setting is visible before search and results.</span>
+      </button>
+      <button class="choice" type="button" data-layout="side" aria-pressed="false">
+        <strong>Beside the collection</strong><span>The catalog comes first. The setting stays visible to its right on wide screens.</span>
+      </button>
+      <button class="choice" type="button" data-layout="drawer" aria-pressed="true">
+        <strong>In a drawer</strong><span>Open settings with the gear beside Add memory.</span>
+      </button>
+    </div>
+    <a id="full-page" href="/context/memory?memoryLayout=drawer" target="_blank" rel="noopener">Open full page</a>
+    <iframe id="preview" src="/context/memory?memoryLayout=drawer" title="Memory prototype, settings in a drawer"></iframe>
+  </main>
+  <script>
+    const preview = document.getElementById('preview');
+    const fullPage = document.getElementById('full-page');
+    const choices = document.querySelectorAll('[data-layout]');
+    for (const button of choices) {
+      button.addEventListener('click', () => {
+        for (const choice of choices) choice.setAttribute('aria-pressed', String(choice === button));
+        const url = '/context/memory?memoryLayout=' + button.dataset.layout;
+        preview.src = url;
+        preview.title = 'Memory prototype, ' + button.querySelector('strong').textContent;
+        fullPage.href = url;
+      });
+    }
+  </script>
+</body>
+</html>

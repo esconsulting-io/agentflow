@@ -1,0 +1,5 @@
+// Fictitious Core 85c78deb serialize_operation / response_model_exclude_none shape.
+export const kbRecoveryId='11111111-1111-4111-8111-111111111111';
+export const kbRecoveryProductScope={provider:'standalone',scope_type:'product',scope_id:'22222222-2222-4222-8222-222222222222'};
+export function kbRecoveryProductPath(){return{provider_id:'standalone',resolved:true,scope:kbRecoveryProductScope,path:[kbRecoveryProductScope]};}
+export function kbRecoveryWire(){return{id:kbRecoveryId,name:'Fictitious handbook',source_type:'files',owner_protocol_version:1,owner_intent:'product_global',owner_scope:{...kbRecoveryProductScope},status:'failed_clean',terminal_intent:'failed' as string|null,retention_expires_at:'2030-11-19T15:00:00.123456Z' as string|null,attempt:{id:'33333333-3333-4333-8333-333333333333',number:1,stage:'failed_clean',progress_percent:25},allowed_actions:['retry','dismiss'],safe_error:{category:'user_projection_missing',message:'Workspace identity needs review.'},version:1,created_at:'2026-11-19T15:00:00.123456Z',updated_at:'2026-11-19T15:01:00.123457Z'};}

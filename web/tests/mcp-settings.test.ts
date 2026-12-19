@@ -1,0 +1,31 @@
+import {mcpServerWire} from './fixtures/sdk3-contract.ts';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {mcpAuthReady,mcpCreatePayload,mcpCredentialPayload,mcpIconPayload,mcpServerSlug,mcpSettingsApiError,mcpSettingsFromServer,mcpSettingsReady,mcpUpdatePayload,emptyMcpSettings,readMcpCredential} from '../src/lib/mcp-settings.ts';
+import {createDemoToolsRepository} from '../src/lib/demo-tools-repository.ts';
+import type { McpServer } from "../src/lib/responses/mcp.ts";
+const server:McpServer=mcpServerWire({id:'saved',name:'static_connector',display_name:'Static connector',description:null,icon:null,endpoint_url:'https://connector.example.invalid/mcp',status:'active',auth_type:'static_headers',allowed_credential_scopes:['tenant','user'],default_credential_scope:'tenant',tenant_context_header:'X-Tenant',oauth_issuer:null,oauth_client_id:null,oauth_scopes:null,has_oauth_client_secret:false,catalog_digest:null,last_discovered_at:null,catalog_tool_count:0,imported_tool_count:0,credentials:[]}) as unknown as McpServer;
+test('MCP payloads preserve mounted auth pairings, hidden settings and immutable identity',()=>{
+ const draft={...emptyMcpSettings(),name:mcpServerSlug('Docs Portal'),displayName:'Docs Portal',endpointUrl:'https://docs.example.invalid/mcp'};
+ for(const auth of ['none','static_headers','oauth'] as const){const input=mcpCreatePayload({...draft,auth}),scope=auth==='oauth'?'user':'tenant';assert.equal(input.name,'docs_portal');assert.equal(input.auth_type,auth);assert.equal(Object.hasOwn(input,'allowed_credential_scopes'),false);assert.equal(Object.hasOwn(input,'default_credential_scope'),false);assert.equal(Object.hasOwn(input,'oauth_client_secret'),false);}
+ assert.equal(mcpServerSlug('  !Docs & Portal! '),'docs_portal');assert.equal(mcpSettingsReady({...draft,displayName:' Padded'},true),false);assert.equal(mcpSettingsReady({...draft,endpointUrl:'http://docs.example.invalid'},true),false);
+ const saved=mcpSettingsFromServer(server),patch=mcpUpdatePayload(server,{...saved,description:'Revised'});assert.equal(patch.available,false);assert.equal(Object.hasOwn(patch,'allowed_credential_scopes'),false);assert.equal(patch.tenant_context_header,'X-Tenant');assert.equal(Object.hasOwn(patch,'name'),false);assert.equal(Object.hasOwn(patch,'auth_type'),false);assert.equal(mcpAuthReady({...server,auth_type:'oauth'}),true);
+});
+test('static headers replace the complete map, preserving value bytes and rejecting invalid rows',()=>{
+ const rows=[{id:'one',name:'Authorization',value:' Bearer fixture-only '},{id:'two',name:'',value:''}],payload=mcpCredentialPayload(rows);assert.equal((payload.payload!.headers as Record<string,string>).Authorization,' Bearer fixture-only ');assert.equal(payload.auth_type,'static_headers');assert.equal(payload.credential_scope,'tenant');
+ for(const row of [{id:'bad',name:' Bad ',value:'fixture'},{id:'bad',name:'X-Test',value:'bad\r\nheader'},{id:'bad',name:'X-Test',value:''}])assert.throws(()=>mcpCredentialPayload([row]),/header/i);
+ assert.throws(()=>mcpCredentialPayload([{id:'one',name:'X-Test',value:'one'},{id:'two',name:'x-test',value:'two'}]),/unique/);
+ const special=mcpCredentialPayload([{id:'safe',name:'__proto__',value:'fixture-only'}]).payload!.headers as Record<string,string>;assert.equal(Object.hasOwn(special,'__proto__'),true);assert.equal(special.__proto__,'fixture-only');
+});
+test('icon validation and API errors reject unsafe metadata without echoing credential values',()=>{
+ assert.equal(mcpIconPayload('🤖'),'🤖');assert.equal(mcpIconPayload('https://icons.example.invalid/icon.svg'),'https://icons.example.invalid/icon.svg');
+ for(const icon of ['http://icons.example.invalid/a.svg','https://localhost/a.svg','https://127.0.0.1/a.svg','https://[::1]/a.svg','https://u:p@icons.example.invalid/a.svg','https://icons.example.invalid/a.svg#secret','https://icons.example.invalid/a.svg?api_key=fixture-only',' padded ','x'.repeat(17)])assert.throws(()=>mcpIconPayload(icon),/Icon|icon/);
+ const error=mcpSettingsApiError({detail:[{loc:['body','endpoint_url'],msg:'Rejected fixture-only-secret'}]},422,['fixture-only-secret']);assert.equal(error.field,'endpointUrl');assert.equal(error.message,'Rejected [redacted]');
+ const credential={id:'credential',server_id:'saved',credential_scope:'tenant',user_id:null,auth_type:'static_headers',status:'active',background_safe:false,refreshable:false,needs_reauth:false,token_expires_at:null,created_at:null,updated_at:null,payload:{headers:{Authorization:'fixture-only-secret'}}};assert.equal(Object.hasOwn(readMcpCredential(credential,'saved'),'payload'),false);assert.throws(()=>readMcpCredential(credential,'different'),(error:any)=>error.status===202);
+});
+test('default MCP preview writes survive fresh reads without leaking into another tenant',async t=>{
+ const row={id:server.id,name:server.display_name,description:'',status:'Active',credentials:'Organization · Missing',connection:'Not tested',tools:0,mcpInfo:server};t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify([row]),{headers:{'content-type':'application/json'}}));
+ const repository=createDemoToolsRepository(),host={state:'ready',permissions:{manage:true,approval:true,execute:true},mainAgentId:'main'} as const,signal=new AbortController().signal,a={key:'tenant-a',host},b={key:'tenant-b',host};await repository.list('mcp-servers',signal,{...host,contextKey:a.key});
+ const draft={...emptyMcpSettings(),name:'new_server',displayName:'New server',auth:'static_headers' as const,endpointUrl:'https://new.example.invalid/mcp'},created=await repository.createMcpServer(a,mcpCreatePayload(draft),signal);await repository.upsertMcpCredential(a,created.id,mcpCredentialPayload([{id:'one',name:'Authorization',value:'fixture-only'}]),signal);
+ const current=await repository.list('mcp-servers',signal,{...host,contextKey:a.key});assert.equal(current.find(row=>row.id===created.id)!.mcpInfo!.credentials[0]!.status,'active');current.find(row=>row.id===created.id)!.mcpInfo!.display_name='mutated snapshot';assert.equal((await repository.list('mcp-servers',signal,{...host,contextKey:a.key})).find(row=>row.id===created.id)!.name,'New server');assert.equal((await repository.list('mcp-servers',signal,{...host,contextKey:b.key})).some(row=>row.id===created.id),false);
+});

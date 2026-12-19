@@ -1,0 +1,3 @@
+// Canonical Core 85c78deb BrandProfile wire shape; entirely fictitious data.
+export const emptyBrandProfileWire={company_name:null as string|null,overview:null as string|null,colors:[],color_blends:[],color_usage_rules:[],typography:[],hierarchy:[],social_links:[],company_links:[],hero_image_url:null as string|null,design_tokens:{radius_px:[],spacing_px:[],shadow_tokens:[]},updated_at:'2026-11-19T15:00:00.123456',updated_by_user_id:'fictitious-brand-user'};
+export function brandProfileWire(){return{...structuredClone(emptyBrandProfileWire),company_name:'Fictitious Company',overview:'Independent saved brand profile.'};}

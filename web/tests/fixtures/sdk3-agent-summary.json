@@ -1,0 +1,72 @@
+{
+  "id": "6f1c9a2e-3d4b-4c5a-9e8f-0a1b2c3d4e5f",
+  "name": "ResearchAgent",
+  "description": "Research customer context",
+  "source": "custom",
+  "available": true,
+  "editable": true,
+  "default_for_new_agent": false,
+  "agents": [{ "id": "main-agent", "name": "MainAgent" }],
+  "created_at": "2026-07-19T10:00:00Z",
+  "updated_at": "2026-07-19T10:00:00Z",
+  "label": null,
+  "display_name": "Research",
+  "default_display_name": "ResearchAgent",
+  "display_name_override": "Research",
+  "created_by_user_id": "user_1",
+  "icon": "group",
+  "icon_url": null,
+  "icon_display": "group",
+  "icon_color": null,
+  "role": "sub_agent",
+  "can_be_chat_root": true,
+  "performance_stats": {
+    "name": "ResearchAgent",
+    "total_requests": 4,
+    "success_count": 3,
+    "error_count": 1,
+    "success_rate": 0.75,
+    "total_duration": 12.5,
+    "avg_duration": 3.125
+  },
+  "tool_count": 2,
+  "sub_agent_count": 0,
+  "knowledge_base_count": 1,
+  "skill_count": 0,
+  "llm_config": { "model": "openai/gpt-5.4-mini" },
+  "resolved_llm_config": {
+    "model": "openai/gpt-5.4-mini",
+    "temperature": 1,
+    "top_p": null,
+    "frequency_penalty": null,
+    "presence_penalty": null,
+    "max_tokens": 4096,
+    "reasoning": null
+  },
+  "memory_policy": {
+    "archival_auto_recall": false,
+    "conversation_auto_recall": false,
+    "min_score": 0.25,
+    "archival_limit": 10,
+    "conversation_limit": 1,
+    "conversation_max_chars": 3000,
+    "include_user_core": true,
+    "include_agent_core": true
+  },
+  "retrieval_mode": "both",
+  "kb_retrieval_options": {
+    "enable_query_rewrite": false,
+    "limit": 10,
+    "neighboring_chunks_count": 0,
+    "query_count": 1,
+    "search_type": "hybrid"
+  },
+  "prompt_chips": [
+    { "icon": "calendar", "label": "Upcoming meetings", "prompt": "Show upcoming meetings." }
+  ],
+  "prompt_chips_source": "default",
+  "default_prompt_chips": [
+    { "icon": "calendar", "label": "Upcoming meetings", "prompt": "Show upcoming meetings." }
+  ],
+  "tool_definition": null
+}

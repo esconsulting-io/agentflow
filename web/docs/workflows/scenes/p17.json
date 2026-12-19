@@ -1,0 +1,89 @@
+{
+  "scene": "P17",
+  "title": "Delete a custom agent",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p17-delete-agent.spec.ts",
+  "count": 8,
+  "behaviors": [
+    {
+      "id": "config.agents.delete.confirm",
+      "basis": "Xplor",
+      "checkpoint": "P17.A",
+      "workflow": "W34",
+      "workflow_title": "Delete a custom agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w34",
+      "e2e_test_id": "e2e/config.agents.delete.confirm",
+      "local_test_title": "sdk/config.agents.delete.confirm"
+    },
+    {
+      "id": "config.agents.delete.cancel",
+      "basis": "Xplor",
+      "checkpoint": "P17.A",
+      "workflow": "W34",
+      "workflow_title": "Delete a custom agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w34",
+      "e2e_test_id": "e2e/config.agents.delete.cancel",
+      "local_test_title": "sdk/config.agents.delete.cancel"
+    },
+    {
+      "id": "config.subagent.delete",
+      "basis": "Xplor",
+      "checkpoint": "P17.B",
+      "workflow": "W34",
+      "workflow_title": "Delete a custom agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w34",
+      "e2e_test_id": "e2e/config.subagent.delete",
+      "local_test_title": "sdk/config.subagent.delete"
+    },
+    {
+      "id": "config.agents.delete.error",
+      "basis": "Xplor",
+      "checkpoint": "P17.B",
+      "workflow": "W34",
+      "workflow_title": "Delete a custom agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w34",
+      "e2e_test_id": "e2e/config.agents.delete.error",
+      "local_test_title": "sdk/config.agents.delete.error"
+    },
+    {
+      "id": "config.agents.delete.retry",
+      "basis": "Xplor",
+      "checkpoint": "P17.B",
+      "workflow": "W34",
+      "workflow_title": "Delete a custom agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w34",
+      "e2e_test_id": "e2e/config.agents.delete.retry",
+      "local_test_title": "sdk/config.agents.delete.retry"
+    },
+    {
+      "id": "config.agents.delete.restricted",
+      "basis": "Xplor",
+      "checkpoint": "P17.A",
+      "workflow": "W34",
+      "workflow_title": "Delete a custom agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w34",
+      "e2e_test_id": "e2e/config.agents.delete.restricted",
+      "local_test_title": "sdk/config.agents.delete.restricted"
+    },
+    {
+      "id": "config.agents.delete.busy",
+      "basis": "Xplor",
+      "checkpoint": "P17.B",
+      "workflow": "W34",
+      "workflow_title": "Delete a custom agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w34",
+      "e2e_test_id": "e2e/config.agents.delete.busy",
+      "local_test_title": "sdk/config.agents.delete.busy"
+    },
+    {
+      "id": "config.agents.delete.confirmation-error",
+      "basis": "Correction",
+      "checkpoint": "P17.B",
+      "workflow": "W34",
+      "workflow_title": "Delete a custom agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w34",
+      "e2e_test_id": "e2e/config.agents.delete.confirmation-error",
+      "local_test_title": "sdk/config.agents.delete.confirmation-error"
+    }
+  ]
+}

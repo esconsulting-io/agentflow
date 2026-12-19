@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fixtureSession } from "./fixtures/workspace-session.ts";
+import { type ScopePath } from "../src/lib/responses/resources/admin_scopes.ts";
+import {kbRecoveryWire,kbRecoveryProductScope,kbRecoveryProductPath} from './fixtures/knowledge-base-recovery.ts';
+import {createSdkKbRecoveryRepository,retireSdkKbRecoverySession} from '../src/lib/sdk-kb-recovery.ts';
+import type {KbRecoveryWriteError} from '../src/lib/kb-recovery.ts';
+const signal=()=>new AbortController().signal;
+function fixture(scope:ScopePath|null=kbRecoveryProductPath() as ScopePath){
+ const state={operation:kbRecoveryWire() as Record<string,unknown>,owner:'user-a',bearer:true,foreignAck:false,status:200,lost:false,readStatus:200,next:'2026-11-19T15:00:00.123456Z' as string|null};const calls:{path:string;method:string;query:URLSearchParams;body:unknown;headers:Headers}[]=[];
+ const fetcher:typeof fetch=async(input,init)=>{const url=new URL(String(input)),method=init?.method??'GET',body=init?.body?JSON.parse(String(init.body)):null;calls.push({path:url.pathname,method,query:url.searchParams,body,headers:new Headers(init?.headers)});
+  if(url.pathname.endsWith('/settings'))return Response.json({settings:{},user_id:state.owner,tenant_name:'tenant-a'});
+  if(method!=='GET'){if(state.status!==200)return Response.json({detail:'Fixture action rejected'},{status:state.status});state.operation={...state.operation,status:'queued',version:Number(state.operation.version)+1,allowed_actions:['cancel'],updated_at:'2026-11-19T15:02:00.123458',...(state.foreignAck?{owner_intent:'selected_scope',owner_scope:{provider:'standalone',scope_type:'team',scope_id:'foreign-team'}}:{})};if(state.lost)throw Error('Lost action acknowledgment');return Response.json(state.operation,{status:202});}
+  if(state.readStatus!==200)return Response.json({detail:'Fixture read failed'},{status:state.readStatus});
+  return Response.json(url.pathname.endsWith('/knowledge-base-operations')?{items:[state.operation],next_cursor:state.next}:state.operation);
+ };
+ const client=fixtureSession({endpoint:'https://kb-recovery.test',extra_headers:{'x-agentflow-tenant':'tenant-a','X-AgentFlow-Scope-Id':'ambient-other-scope'},strategy:{headers:async():Promise<Record<string,string>>=>state.bearer?{Authorization:'Bearer fictitious-kb-owner'}:{},refresh:async()=>{throw Error('Unexpected refresh');}} });
+ return{state,calls,client,fetcher,repository:createSdkKbRecoveryRepository({client,session:client,providerId:'standalone',scope,fetch:fetcher})};
+}
+test('KB recovery reads actual product ownership and preserves exact cursor strings through the SDK transport',async()=>{
+ const f=fixture(),page=await f.repository.list(null,signal());assert.deepEqual(page.items[0]!.ownerScope,kbRecoveryProductScope);assert.equal(page.items[0]!.canAct,true);assert.equal(page.nextCursor,'2026-11-19T15:00:00.123456Z');f.state.next=null;await f.repository.list(page.nextCursor,signal());assert.equal(f.calls.filter(c=>c.path.endsWith('/knowledge-base-operations'))[1]!.query.get('cursor'),page.nextCursor);assert(f.calls.every(c=>c.headers.get('x-agentflow-scope-id')===kbRecoveryProductScope.scope_id));assert.equal(page.items[0]!.updatedAt,'2026-11-19T15:01:00.123457Z');f.repository.retire();
+});
+test('KB recovery legacy ownership remains readable without actions and malformed raw versions never become defaults',async()=>{
+ const f=fixture(null);delete f.state.operation.owner_protocol_version;delete f.state.operation.owner_intent;delete f.state.operation.owner_scope;const page=await f.repository.list(null,signal());assert.equal(page.items[0]!.canAct,false);await assert.rejects(f.repository.act(page.items[0]!,'retry','fictitious-key',signal()));assert.equal(f.calls.filter(c=>c.method==='POST').length,0);f.state.operation.version=1.5;await assert.rejects(f.repository.list(null,signal()));f.repository.retire();
+});
+test('KB recovery rechecks version and allowed action before dispatch, retaining the current operation on conflict',async()=>{
+ const f=fixture(),before=await f.repository.read('11111111-1111-4111-8111-111111111111',signal());f.state.operation.version=2;await assert.rejects(f.repository.act(before,'retry','fictitious-key',signal()),e=>(e as KbRecoveryWriteError).kind==='conflict'&&(e as KbRecoveryWriteError).current!.version===2);assert.equal(f.calls.filter(c=>c.method==='POST').length,0);f.state.operation.version=1;f.state.operation.allowed_actions=['dismiss'];await assert.rejects(f.repository.act(before,'retry','fictitious-key',signal()),e=>(e as KbRecoveryWriteError).kind==='conflict');assert.equal(f.calls.filter(c=>c.method==='POST').length,0);f.repository.retire();
+});
+test('KB recovery sends one exact supported action and independently reads its accepted processing state',async()=>{
+ const f=fixture(),before=await f.repository.read('11111111-1111-4111-8111-111111111111',signal()),result=await f.repository.act(before,'retry','fictitious-key',signal());const writes=f.calls.filter(c=>c.method==='POST');assert.equal(writes.length,1);assert.equal(writes[0]!.path,'/api/v1/knowledge-base-operations/11111111-1111-4111-8111-111111111111/retry');assert.deepEqual(writes[0]!.body,{expected_version:1});assert.equal(writes[0]!.headers.get('Idempotency-Key'),'fictitious-key');assert.equal(result.ack.status,'queued');assert.equal(result.current?.status,'queued');assert.equal(result.current?.version,2);f.repository.retire();
+});
+test('KB recovery lost acknowledgments never trigger an automatic action replay',async()=>{
+ const f=fixture(),before=await f.repository.read('11111111-1111-4111-8111-111111111111',signal());f.state.lost=true;await assert.rejects(f.repository.act(before,'retry','fictitious-key',signal()),e=>(e as KbRecoveryWriteError).kind==='uncertain');const current=await f.repository.read(before.id,signal());assert.equal(current.status,'queued');assert.equal(f.calls.filter(c=>c.method==='POST').length,1);f.repository.retire();
+});
+test('KB recovery distinguishes definite permission rejection from a server failure after dispatch',async()=>{
+ const f=fixture(),before=await f.repository.read('11111111-1111-4111-8111-111111111111',signal());f.state.status=403;await assert.rejects(f.repository.act(before,'retry','fictitious-key',signal()),e=>(e as KbRecoveryWriteError).kind==='forbidden');f.state.status=503;await assert.rejects(f.repository.act(before,'retry','another-fictitious-key',signal()),e=>(e as KbRecoveryWriteError).kind==='uncertain');assert.equal(f.calls.filter(c=>c.method==='POST').length,2);f.repository.retire();
+});
+test('KB recovery changed raw ownership or an ended original session prevents an action before dispatch',async()=>{
+ const f=fixture(),before=await f.repository.read('11111111-1111-4111-8111-111111111111',signal());f.state.owner='replacement-user';await assert.rejects(f.repository.act(before,'retry','fictitious-key',signal()),e=>(e as Error).name==='KbRecoverySessionError');assert.equal(f.calls.filter(c=>c.method==='POST').length,0);f.repository.retire();
+ const g=fixture(),other=await g.repository.read('11111111-1111-4111-8111-111111111111',signal());retireSdkKbRecoverySession(g.client);await assert.rejects(g.repository.act(other,'retry','fictitious-key',signal()),e=>(e as Error).name==='KbRecoverySessionError');assert.equal(g.calls.filter(c=>c.method==='POST').length,0);g.repository.retire();
+});
+test('KB recovery a missing bearer retires the original repository instead of becoming an ordinary rejected action',async()=>{
+ const f=fixture(),before=await f.repository.read('11111111-1111-4111-8111-111111111111',signal());f.state.bearer=false;await assert.rejects(f.repository.act(before,'retry','fictitious-key',signal()),e=>(e as Error).name==='KbRecoverySessionError');assert.equal(f.calls.filter(c=>c.method==='POST').length,0);f.state.bearer=true;await assert.rejects(f.repository.read(before.id,signal()),e=>(e as Error).name==='KbRecoverySessionError');f.repository.retire();
+});
+test('KB recovery an acknowledgment for a different owner scope cannot confirm the captured action',async()=>{
+ const f=fixture(),before=await f.repository.read('11111111-1111-4111-8111-111111111111',signal());f.state.foreignAck=true;await assert.rejects(f.repository.act(before,'retry','fictitious-key',signal()),e=>(e as KbRecoveryWriteError).kind==='uncertain');assert.equal(f.calls.filter(c=>c.method==='POST').length,1);f.repository.retire();
+});
+test('KB recovery selected-scope reads and actions carry the captured ancestry instead of ambient overlays',async()=>{
+ const f=fixture(),leaf={provider:'standalone',scope_type:'team',scope_id:'fixture-team'},scope={provider_id:'standalone',resolved:true,scope:leaf,path:[leaf],segments:[]};f.state.operation.owner_intent='selected_scope';f.state.operation.owner_scope=leaf;const r=createSdkKbRecoveryRepository({client:f.client,session:f.client,providerId:'standalone',scope,fetch:f.fetcher}),before=await r.read('11111111-1111-4111-8111-111111111111',signal());assert.equal(before.canAct,true);await r.act(before,'retry','fictitious-scoped-key',signal());assert(f.calls.every(c=>c.headers.get('X-AgentFlow-Scope-Id')==='fixture-team'));assert(f.calls.every(c=>c.headers.get('X-AgentFlow-Scope-Path')===JSON.stringify([{provider:'standalone',scopeType:'team',scopeId:'fixture-team'}])));r.retire();f.repository.retire();
+});
+test('KB recovery an explicit foreign scope cannot publish into the original operation list or read',async()=>{
+ const f=fixture();f.state.operation.owner_intent='selected_scope';f.state.operation.owner_scope={provider:'standalone',scope_type:'team',scope_id:'foreign-team'};await assert.rejects(f.repository.read('11111111-1111-4111-8111-111111111111',signal()),e=>(e as Error).name==='KbRecoverySessionError');await assert.rejects(f.repository.list(null,signal()),e=>(e as Error).name==='KbRecoverySessionError');assert.equal(f.calls.filter(c=>c.method==='POST').length,0);f.repository.retire();
+});
+test('KB recovery an authentication failure remains session retirement after the SDK wraps a transport error',async()=>{
+ const f=fixture();f.state.readStatus=401;await assert.rejects(f.repository.read('11111111-1111-4111-8111-111111111111',signal()),e=>(e as Error).name==='KbRecoverySessionError');f.repository.retire();
+});
+test('KB recovery a retired repository rejects a late HTTP response even if the fetch ignores cancellation',async()=>{
+ const f=fixture();let release!:()=>void,enter!:()=>void;const held=new Promise<Response>(resolve=>release=()=>resolve(Response.json(kbRecoveryWire()))),entered=new Promise<void>(resolve=>enter=resolve);const fetcher:typeof fetch=(input,init)=>{if(new URL(String(input)).pathname.endsWith('/11111111-1111-4111-8111-111111111111')){enter();return held;}return f.fetcher(input,init);};const r=createSdkKbRecoveryRepository({client:f.client,session:f.client,providerId:'standalone',scope:kbRecoveryProductPath() as ScopePath,fetch:fetcher}),pending=r.read('11111111-1111-4111-8111-111111111111',signal());await entered;const rejected=assert.rejects(pending,e=>(e as Error).name==='KbRecoverySessionError');r.retire();release();await rejected;f.repository.retire();
+});
+test('KB recovery detaching a former scope preserves its confirmed in-flight action and prevents new requests there',async()=>{
+ const f=fixture();let release!:()=>void,enter!:()=>void;const held=new Promise<void>(resolve=>release=resolve),entered=new Promise<void>(resolve=>enter=resolve);const fetcher:typeof fetch=async(input,init)=>{if(init?.method==='POST'){enter();await held;}return f.fetcher(input,init);};const r=createSdkKbRecoveryRepository({client:f.client,session:f.client,providerId:'standalone',scope:kbRecoveryProductPath() as ScopePath,fetch:fetcher}),before=await r.read('11111111-1111-4111-8111-111111111111',signal()),pending=r.act(before,'retry','fictitious-detached-key',signal());try{await entered;r.detach();const reads=f.calls.length;await assert.rejects(r.read(before.id,signal()),e=>(e as Error).name==='KbRecoverySessionError');assert.equal(f.calls.length,reads);release();const result=await pending;assert.equal(result.current?.status,'queued');assert.equal(f.calls.filter(c=>c.method==='POST').length,1);await assert.rejects(r.read(before.id,signal()),e=>(e as Error).name==='KbRecoverySessionError');}finally{release();await pending.catch(()=>undefined);r.retire();f.repository.retire();}
+});

@@ -1,0 +1,63 @@
+@import "@esconsulting-io/acorn-ui-tokens/themes/syncly.css";
+@import "./components/settings/settings-forms.css";
+
+:root.acorn-theme {
+  --acorn-heading-sm-font-size: 0.8125rem;
+  --acorn-heading-sm-line-height: 1.125rem;
+  --acorn-heading-md-font-size: 0.875rem;
+  --acorn-heading-md-line-height: 1.25rem;
+  --acorn-heading-lg-font-size: 1rem;
+  --acorn-heading-lg-line-height: 1.5rem;
+  --acorn-heading-xl-font-size: 1.25rem;
+  --acorn-heading-xl-line-height: 1.75rem;
+  --acorn-heading-2xl-font-size: 1.5rem;
+  --acorn-heading-2xl-line-height: 2rem;
+  --acorn-metric-flush-card-value-font-size: var(--acorn-heading-2xl-font-size);
+  --app-create-form-max-inline-size: 680px;
+  --acorn-drawer-width-sm: 36rem;
+  --acorn-drawer-width-md: 48rem;
+  --acorn-drawer-width-lg: 64rem;
+  --acorn-form-control-lg-min-block-size: 36px;
+  /* Keep the light-palette backdrop identical in light and dark themes. */
+  /* stylelint-disable-next-line function-disallowed-list, acorn/no-raw-color -- User-requested fixed light gray backdrop reuses the approved light separator color. */
+  --acorn-dialog-backdrop: rgb(229 231 235 / 0.5);
+}
+
+:root.acorn-theme:not([data-theme="dark"]) {
+  --acorn-theme-primary-background: var(--acorn-theme-link);
+  --acorn-theme-information-background: var(--acorn-avatar-palette-light-blue-background);
+  --acorn-theme-information-foreground: var(--acorn-avatar-palette-light-blue-foreground);
+}
+
+:root.acorn-theme p {
+  /* stylelint-disable-next-line property-disallowed-list -- Standalone paragraphs use Acorn's 14px body text token. */
+  font-size: var(--acorn-text-md-font-size);
+}
+
+acorn-navigation [data-acorn-navigation-icon],
+acorn-navigation [data-acorn-navigation-icon] > .app-icon,
+.acorn-theme acorn-information-list dt .app-icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+:where(acorn-table > table > thead > tr > :is(th, td), acorn-table > table [data-acorn-table-numeric]) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+:where(acorn-table > table > thead > tr > :is(th, td), acorn-table > table [data-acorn-table-numeric]) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+acorn-badge[data-agent-identity] {
+  --acorn-badge-neutral-foreground: var(--acorn-app-foreground);
+}
+
+.local-pdf-thumbnail-renderer {
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline-start: -320px;
+  inline-size: 264px;
+}

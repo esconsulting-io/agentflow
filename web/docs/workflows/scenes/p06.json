@@ -1,0 +1,49 @@
+{
+  "scene": "P06",
+  "title": "Instructions after creation",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p06-creation-instructions.spec.ts",
+  "count": 4,
+  "behaviors": [
+    {
+      "id": "config.agents.create.prompt.defaults",
+      "basis": "Xplor",
+      "checkpoint": "P06.A",
+      "workflow": "W36",
+      "workflow_title": "Compose and preview an agent before it exists",
+      "catalog_anchor": "agent-create-edit-catalog.md#w36",
+      "e2e_test_id": "e2e/config.agents.create.prompt.defaults",
+      "local_test_title": "sdk/config.agents.create.prompt.defaults"
+    },
+    {
+      "id": "config.agents.create.prompt.defaults-error",
+      "basis": "Correction",
+      "checkpoint": "P06.A",
+      "workflow": "W36",
+      "workflow_title": "Compose and preview an agent before it exists",
+      "catalog_anchor": "agent-create-edit-catalog.md#w36",
+      "e2e_test_id": "e2e/config.agents.create.prompt.defaults-error",
+      "local_test_title": "sdk/config.agents.create.prompt.defaults-error"
+    },
+    {
+      "id": "config.agents.create.instructions",
+      "basis": "Xplor",
+      "checkpoint": "P06.B",
+      "workflow": "W36",
+      "workflow_title": "Compose and preview an agent before it exists",
+      "catalog_anchor": "agent-create-edit-catalog.md#w36",
+      "e2e_test_id": "e2e/config.agents.create.instructions",
+      "local_test_title": "sdk/config.agents.create.instructions"
+    },
+    {
+      "id": "config.agents.create.prompt.preview",
+      "basis": "Xplor",
+      "checkpoint": "P06.D",
+      "workflow": "W36",
+      "workflow_title": "Compose and preview an agent before it exists",
+      "catalog_anchor": "agent-create-edit-catalog.md#w36",
+      "e2e_test_id": "e2e/config.agents.create.prompt.preview",
+      "local_test_title": "sdk/config.agents.create.prompt.preview"
+    }
+  ]
+}

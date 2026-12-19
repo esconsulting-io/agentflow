@@ -1,0 +1,10 @@
+[
+  { "id": "skill-research", "name": "Research and summarize", "description": "Find relevant sources and turn them into a concise, cited summary.", "source": "System", "tags": ["Research", "Writing"], "available": true },
+  { "id": "skill-scheduling", "name": "Appointment scheduling", "description": "Coordinate availability and prepare appointment details.", "source": "User", "tags": ["Scheduling"], "available": true },
+  { "id": "skill-support", "name": "Customer support triage", "description": "Classify customer requests and identify the next step for resolution.", "source": "User", "tags": ["Support", "Operations"], "available": true },
+  { "id": "skill-data-analysis", "name": "Data analysis", "description": "Explore structured data and explain patterns and outliers.", "source": "System", "tags": ["Analysis"], "available": true },
+  { "id": "skill-meeting-notes", "name": "Meeting notes", "description": "Extract decisions, action items, and follow-ups from a meeting.", "source": "System", "tags": ["Writing", "Productivity"], "available": true },
+  { "id": "skill-onboarding", "name": "Customer onboarding", "description": "Prepare a tailored onboarding checklist for a new customer.", "source": "User", "tags": [], "available": false },
+  { "id": "skill-sales", "name": "Sales follow-up", "description": "Draft a follow-up using the conversation and opportunity context.", "source": "User", "tags": ["Sales", "Writing"], "available": false },
+  { "id": "skill-documents", "name": "Document review", "description": "Review a document for missing details and summarize suggested changes.", "source": "System", "tags": ["Documents"], "available": true }
+]

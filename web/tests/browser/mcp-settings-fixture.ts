@@ -1,0 +1,34 @@
+import {openSettingsSection} from './settings-sections';
+import type {Page} from '@playwright/test';
+import type { McpCredential as McpCredentialResponse, McpServer } from "../../src/lib/responses/mcp.ts";
+import type { McpCredentialUpsertOptions, McpServerCreateOptions, McpServerUpdateOptions } from "../../src/lib/responses/resources/mcp_servers.ts";
+import {installTools,openToolsSection} from './tools-fixture';
+import {catalogServer} from './mcp-catalog-fixture';
+import {deferred} from './tools-settings-fixture';
+export {deferred};
+export type SettingsCall={operation:'create-mcp-server';server:McpServerCreateOptions}|{operation:'update-mcp-server';server_id:string;patch:McpServerUpdateOptions}|{operation:'upsert-mcp-credential';server_id:string;credential:McpCredentialUpsertOptions};
+export async function installMcpSettings(page:Page,existing?:Awaited<ReturnType<typeof installTools>>){
+ const api=existing??await installTools(page);Object.assign(api.host,{operationsUrl:'/demo/tools/manage.json',mcpCatalog:{list:false,install:false},configurationScope:'tenant'});
+ const servers=new Map<string,McpServer>([['static-server',catalogServer({id:'static-server',name:'static_connector',display_name:'Static connector',auth_type:'static_headers',default_credential_scope:'tenant',allowed_credential_scopes:['tenant'],catalog_tool_count:0,imported_tool_count:0,credentials:[{credential_scope:'tenant',user_id:null,auth_type:'static_headers',status:'active',background_safe:false,refreshable:false}]})]]);
+ const service={api,servers,calls:[] as SettingsCall[],headers:new Map<string,Record<string,string>>([['static-server',{Authorization:'fixture-only-existing'}]]),failures:new Map<string,{status:number;body:unknown}>(),before:async(_call:SettingsCall)=>{},disconnectAfter:null as SettingsCall['operation']|null,
+  sync(){api.catalogs['mcp-servers']=[...api.catalogs['mcp-servers'].filter(row=>!servers.has(row.id)),...[...servers.values()].map(server=>({id:server.id,name:server.display_name,description:server.description??'',status:server.available?'Active':'Disabled',credentials:server.credentials.some(item=>item.status==='active')?'Organization · Saved':'Organization · Missing',connection:'Not tested',tools:server.imported_tool_count,mcpInfo:structuredClone(server)}))] as any;},
+  inspect(id='static-server'){return{server:structuredClone(servers.get(id)),headers:structuredClone(service.headers.get(id))};}
+ };service.sync();
+ await page.route('**/demo/tools/manage.json*',async route=>{
+  const request=route.request();if(request.method()==='GET'&&new URL(request.url()).searchParams.get('operation')==='read-mcp-catalog'){await route.fulfill({status:404,json:{message:'No saved catalog in this fixture.'}});return;}if(request.method()!=='POST'){await route.fallback();return;}const call=request.postDataJSON() as SettingsCall;if(!['create-mcp-server','update-mcp-server','upsert-mcp-credential'].includes(call.operation)){await route.fallback();return;}
+  service.calls.push(structuredClone(call));const failure=service.failures.get(call.operation);const respond=async(value:unknown)=>{if(service.disconnectAfter===call.operation){service.disconnectAfter=null;await route.abort('failed');return;}await route.fulfill({json:value});};await service.before(call);if(failure){await route.fulfill({status:failure.status,json:failure.body});return;}
+  if(call.operation==='create-mcp-server'){const input=call.server as McpServerCreateOptions&Partial<Pick<McpServer,'allowed_credential_scopes'|'default_credential_scope'>>;if([...servers.values()].some(server=>server.name===input.name)){await route.fulfill({status:409,json:{message:'Server ID already exists.'}});return;}const server=catalogServer({id:'created-'+input.name,name:input.name,display_name:input.display_name,description:input.description??null,icon:input.icon??null,endpoint_url:input.endpoint_url,auth_type:input.auth_type??'none',allowed_credential_scopes:input.allowed_credential_scopes??['tenant'],default_credential_scope:input.default_credential_scope??'tenant',tenant_context_header:input.tenant_context_header??null,catalog_tool_count:0,imported_tool_count:0,credentials:[]});servers.set(server.id,structuredClone(server));service.sync();await respond(server);return;}
+  const server=servers.get(call.server_id);if(!server){await route.fulfill({status:404,json:{message:'MCP server unavailable.'}});return;}
+  if(call.operation==='update-mcp-server'){if(Object.hasOwn(call.patch,'name')||Object.hasOwn(call.patch,'auth_type')){await route.fulfill({status:422,json:{message:'Server ID and auth method are immutable.'}});return;}Object.assign(server,structuredClone(call.patch));service.sync();await respond(structuredClone(server));return;}
+  const credential=call.credential;if(credential.auth_type!=='static_headers'||credential.credential_scope!=='tenant'){await route.fulfill({status:422,json:{message:'Static headers use organization credentials.'}});return;}
+  const headers=credential.payload?.headers as Record<string,string>|undefined;if(!headers||!Object.keys(headers).length){await route.fulfill({status:422,json:{message:'At least one header is required.'}});return;}service.headers.set(server.id,structuredClone(headers));
+  const result:McpCredentialResponse={id:'credential-'+server.id,server_id:server.id,credential_scope:'tenant',user_id:null,auth_type:'static_headers',status:'active',background_safe:false,refreshable:false,needs_reauth:false,token_expires_at:null,created_at:null,updated_at:null};server.credentials=[{credential_scope:result.credential_scope,user_id:null,auth_type:result.auth_type,status:result.status,background_safe:false,refreshable:false}];service.sync();await respond(result);
+ });return service;
+}
+export const panel=(page:Page)=>page.locator('#mcp-server-panel');
+export async function openMcpSettings(page:Page){await openSettingsSection(panel(page),'Server settings');if(await panel(page).getByRole('region',{name:'Organization credentials',exact:true}).count())await openSettingsSection(panel(page),'Organization credentials');}
+export async function openMcps(page:Page){await openToolsSection(page,'mcp-servers');}
+export async function openCreate(page:Page){await openMcps(page);return page.getByRole('button',{name:'Add MCP',exact:true});}
+export async function manage(page:Page){await openMcps(page);return page.getByRole('button',{name:'Manage Static connector',exact:true});}
+export async function fillCreate(page:Page){await panel(page).getByLabel('Name',{exact:true}).fill('Docs Portal');await panel(page).getByLabel('Endpoint URL',{exact:true}).fill('https://docs.example.invalid/mcp');}
+export async function auth(page:Page,name:string){await panel(page).getByRole('combobox',{name:'Auth',exact:true}).click();await page.getByRole('option',{name,exact:true}).click();}

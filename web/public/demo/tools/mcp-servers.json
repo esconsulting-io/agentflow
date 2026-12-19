@@ -1,0 +1,248 @@
+[
+  {
+    "id": "m-01",
+    "name": "GitHub",
+    "description": "Repository and issue tools",
+    "credentials": "Organization · Saved",
+    "connection": "Passed",
+    "tools": 12,
+    "status": "Active",
+    "mcpInfo": {
+      "id": "m-01",
+      "name": "github",
+      "display_name": "GitHub",
+      "description": "Repository and issue tools",
+      "icon": null,
+      "endpoint_url": "https://github.example.invalid/mcp",
+      "status": "active",
+      "auth_type": "static_headers",
+      "allowed_credential_scopes": [
+        "tenant"
+      ],
+      "default_credential_scope": "tenant",
+      "tenant_context_header": null,
+      "oauth_issuer": null,
+      "oauth_client_id": null,
+      "oauth_scopes": null,
+      "has_oauth_client_secret": false,
+      "catalog_digest": null,
+      "last_discovered_at": null,
+      "catalog_tool_count": 12,
+      "imported_tool_count": 12,
+      "credentials": [
+        {
+          "credential_scope": "tenant",
+          "user_id": null,
+          "auth_type": "static_headers",
+          "status": "active",
+          "background_safe": false,
+          "refreshable": false
+        }
+      ],
+      "available": true,
+      "oauth_resource": null
+    }
+  },
+  {
+    "id": "m-02",
+    "name": "Linear",
+    "description": "Project and issue tools",
+    "credentials": "User · Saved",
+    "connection": "Passed",
+    "tools": 8,
+    "status": "Active",
+    "mcpInfo": {
+      "id": "m-02",
+      "name": "linear",
+      "display_name": "Linear",
+      "description": "Project and issue tools",
+      "icon": null,
+      "endpoint_url": "https://linear.example.invalid/mcp",
+      "status": "active",
+      "auth_type": "oauth",
+      "allowed_credential_scopes": [
+        "user"
+      ],
+      "default_credential_scope": "user",
+      "tenant_context_header": null,
+      "oauth_issuer": null,
+      "oauth_client_id": null,
+      "oauth_scopes": null,
+      "has_oauth_client_secret": false,
+      "catalog_digest": null,
+      "last_discovered_at": null,
+      "catalog_tool_count": 8,
+      "imported_tool_count": 8,
+      "credentials": [
+        {
+          "credential_scope": "user",
+          "user_id": "demo-user",
+          "auth_type": "oauth",
+          "status": "active",
+          "background_safe": false,
+          "refreshable": false
+        }
+      ],
+      "available": true,
+      "oauth_resource": null
+    }
+  },
+  {
+    "id": "m-03",
+    "name": "Documentation",
+    "description": "Public documentation search",
+    "credentials": "No auth required",
+    "connection": "Passed",
+    "tools": 3,
+    "status": "Active",
+    "mcpInfo": {
+      "id": "m-03",
+      "name": "documentation",
+      "display_name": "Documentation",
+      "description": "Public documentation search",
+      "icon": null,
+      "endpoint_url": "https://documentation.example.invalid/mcp",
+      "status": "active",
+      "auth_type": "none",
+      "allowed_credential_scopes": [
+        "tenant"
+      ],
+      "default_credential_scope": "tenant",
+      "tenant_context_header": null,
+      "oauth_issuer": null,
+      "oauth_client_id": null,
+      "oauth_scopes": null,
+      "has_oauth_client_secret": false,
+      "catalog_digest": null,
+      "last_discovered_at": null,
+      "catalog_tool_count": 3,
+      "imported_tool_count": 3,
+      "credentials": [],
+      "available": true,
+      "oauth_resource": null
+    }
+  },
+  {
+    "id": "m-04",
+    "name": "Notion",
+    "description": "Pages and workspace search",
+    "credentials": "Organization · Missing",
+    "connection": "Not tested",
+    "tools": 0,
+    "status": "Active",
+    "mcpInfo": {
+      "id": "m-04",
+      "name": "notion",
+      "display_name": "Notion",
+      "description": "Pages and workspace search",
+      "icon": null,
+      "endpoint_url": "https://notion.example.invalid/mcp",
+      "status": "active",
+      "auth_type": "static_headers",
+      "allowed_credential_scopes": [
+        "tenant"
+      ],
+      "default_credential_scope": "tenant",
+      "tenant_context_header": null,
+      "oauth_issuer": null,
+      "oauth_client_id": null,
+      "oauth_scopes": null,
+      "has_oauth_client_secret": false,
+      "catalog_digest": null,
+      "last_discovered_at": null,
+      "catalog_tool_count": 0,
+      "imported_tool_count": 0,
+      "credentials": [],
+      "available": true,
+      "oauth_resource": null
+    }
+  },
+  {
+    "id": "m-05",
+    "name": "Google Drive",
+    "description": "File search and retrieval",
+    "credentials": "User · Saved",
+    "connection": "Failed",
+    "tools": 4,
+    "status": "Active",
+    "mcpInfo": {
+      "id": "m-05",
+      "name": "google_drive",
+      "display_name": "Google Drive",
+      "description": "File search and retrieval",
+      "icon": null,
+      "endpoint_url": "https://google-drive.example.invalid/mcp",
+      "status": "active",
+      "auth_type": "oauth",
+      "allowed_credential_scopes": [
+        "user"
+      ],
+      "default_credential_scope": "user",
+      "tenant_context_header": null,
+      "oauth_issuer": null,
+      "oauth_client_id": null,
+      "oauth_scopes": null,
+      "has_oauth_client_secret": false,
+      "catalog_digest": null,
+      "last_discovered_at": null,
+      "catalog_tool_count": 4,
+      "imported_tool_count": 4,
+      "credentials": [
+        {
+          "credential_scope": "user",
+          "user_id": "demo-user",
+          "auth_type": "oauth",
+          "status": "active",
+          "background_safe": false,
+          "refreshable": false
+        }
+      ],
+      "available": true,
+      "oauth_resource": null
+    }
+  },
+  {
+    "id": "m-06",
+    "name": "Internal knowledge",
+    "description": "Company knowledge search",
+    "credentials": "Organization · Saved",
+    "connection": "Not tested",
+    "tools": 6,
+    "status": "Disabled",
+    "mcpInfo": {
+      "id": "m-06",
+      "name": "internal_knowledge",
+      "display_name": "Internal knowledge",
+      "description": "Company knowledge search",
+      "icon": null,
+      "endpoint_url": "https://internal-knowledge.example.invalid/mcp",
+      "status": "disabled",
+      "auth_type": "static_headers",
+      "allowed_credential_scopes": [
+        "tenant"
+      ],
+      "default_credential_scope": "tenant",
+      "tenant_context_header": null,
+      "oauth_issuer": null,
+      "oauth_client_id": null,
+      "oauth_scopes": null,
+      "has_oauth_client_secret": false,
+      "catalog_digest": null,
+      "last_discovered_at": null,
+      "catalog_tool_count": 6,
+      "imported_tool_count": 6,
+      "credentials": [
+        {
+          "credential_scope": "tenant",
+          "user_id": null,
+          "auth_type": "static_headers",
+          "status": "active",
+          "background_safe": false,
+          "refreshable": false
+        }
+      ],
+      "available": false,
+      "oauth_resource": null
+    }
+  }
+]

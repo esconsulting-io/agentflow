@@ -1,0 +1,5 @@
+{
+  "state": "ready",
+  "permissions": { "manage": true, "approval": true, "execute": true },
+  "mainAgentId": "agent-main"
+}

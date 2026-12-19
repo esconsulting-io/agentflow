@@ -1,0 +1,79 @@
+{
+  "scene": "P16",
+  "title": "Permission, scope and feature variants",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p16-access-variants.spec.ts",
+  "count": 7,
+  "behaviors": [
+    {
+      "id": "config.agents.access.viewer",
+      "basis": "Standalone",
+      "checkpoint": "P16.A",
+      "workflow": "W33",
+      "workflow_title": "Apply scope, role and managed-agent restrictions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w33",
+      "e2e_test_id": "e2e/config.agents.access.viewer",
+      "local_test_title": "sdk/config.agents.access.viewer"
+    },
+    {
+      "id": "config.agents.access.owner",
+      "basis": "Xplor",
+      "checkpoint": "P16.A",
+      "workflow": "W33",
+      "workflow_title": "Apply scope, role and managed-agent restrictions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w33",
+      "e2e_test_id": "e2e/config.agents.access.owner",
+      "local_test_title": "sdk/config.agents.access.owner"
+    },
+    {
+      "id": "config.agents.access.inherited",
+      "basis": "Xplor",
+      "checkpoint": "P16.A",
+      "workflow": "W33",
+      "workflow_title": "Apply scope, role and managed-agent restrictions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w33",
+      "e2e_test_id": "e2e/config.agents.access.inherited",
+      "local_test_title": "sdk/config.agents.access.inherited"
+    },
+    {
+      "id": "config.agents.access.unrelated",
+      "basis": "Xplor",
+      "checkpoint": "P16.A",
+      "workflow": "W33",
+      "workflow_title": "Apply scope, role and managed-agent restrictions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w33",
+      "e2e_test_id": "e2e/config.agents.access.unrelated",
+      "local_test_title": "sdk/config.agents.access.unrelated"
+    },
+    {
+      "id": "config.agents.access.system",
+      "basis": "Xplor",
+      "checkpoint": "P16.A",
+      "workflow": "W33",
+      "workflow_title": "Apply scope, role and managed-agent restrictions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w33",
+      "e2e_test_id": "e2e/config.agents.access.system",
+      "local_test_title": "sdk/config.agents.access.system"
+    },
+    {
+      "id": "config.agents.access.main-always-on",
+      "basis": "Xplor",
+      "checkpoint": "P16.B",
+      "workflow": "W33",
+      "workflow_title": "Apply scope, role and managed-agent restrictions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w33",
+      "e2e_test_id": "e2e/config.agents.access.main-always-on",
+      "local_test_title": "sdk/config.agents.access.main-always-on"
+    },
+    {
+      "id": "config.agents.access.section-feature",
+      "basis": "Xplor",
+      "checkpoint": "P16.B",
+      "workflow": "W33",
+      "workflow_title": "Apply scope, role and managed-agent restrictions",
+      "catalog_anchor": "agent-create-edit-catalog.md#w33",
+      "e2e_test_id": "e2e/config.agents.access.section-feature",
+      "local_test_title": "sdk/config.agents.access.section-feature"
+    }
+  ]
+}

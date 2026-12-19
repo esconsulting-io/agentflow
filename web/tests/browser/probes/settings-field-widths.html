@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" class="acorn-theme">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Settings field width probe</title>
+  </head>
+  <body>
+    <acorn-form layout="horizontal" control-size="md">
+      <form aria-label="Settings width examples" data-acorn-settings-widths>
+        <acorn-form-field label="Start date"><input type="date"></acorn-form-field>
+        <acorn-form-field label="Start time"><input type="time"></acorn-form-field>
+        <acorn-input>
+          <acorn-form-field label="Short code" width="small"><input></acorn-form-field>
+        </acorn-input>
+        <acorn-form-field label="Rich instructions">
+          <acorn-rich-text-editor label="Rich instructions" toolbar="none"></acorn-rich-text-editor>
+        </acorn-form-field>
+      </form>
+    </acorn-form>
+    <script type="module">
+      import { registerForm, registerFormField, registerInput, registerRichTextEditor } from '@esconsulting-io/acorn-ui-elements';
+      import '@esconsulting-io/acorn-ui-elements/styles.css';
+      import '@esconsulting-io/acorn-ui-tokens/themes/syncly.css';
+      import '../../../src/theme.css';
+      import '../../../src/styles.css';
+      registerForm();
+      registerFormField();
+      registerInput();
+      registerRichTextEditor();
+    </script>
+  </body>
+</html>

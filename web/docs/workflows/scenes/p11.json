@@ -1,0 +1,209 @@
+{
+  "scene": "P11",
+  "title": "New or edited prompt block",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p11-prompt-block.spec.ts",
+  "count": 20,
+  "behaviors": [
+    {
+      "id": "config.agents.prompt.edit",
+      "basis": "Xplor",
+      "checkpoint": "P11.E",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.edit",
+      "local_test_title": "sdk/config.agents.prompt.edit"
+    },
+    {
+      "id": "config.agents.prompt.create-fixed",
+      "basis": "Xplor",
+      "checkpoint": "P11.C",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.create-fixed",
+      "local_test_title": "sdk/config.agents.prompt.create-fixed"
+    },
+    {
+      "id": "config.agents.prompt.create-dynamic",
+      "basis": "Xplor",
+      "checkpoint": "P11.C",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.create-dynamic",
+      "local_test_title": "sdk/config.agents.prompt.create-dynamic"
+    },
+    {
+      "id": "config.agents.prompt.dynamic-options",
+      "basis": "Xplor",
+      "checkpoint": "P11.B",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.dynamic-options",
+      "local_test_title": "sdk/config.agents.prompt.dynamic-options"
+    },
+    {
+      "id": "config.agents.prompt.invalid-id",
+      "basis": "Xplor",
+      "checkpoint": "P11.C",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.invalid-id",
+      "local_test_title": "sdk/config.agents.prompt.invalid-id"
+    },
+    {
+      "id": "config.agents.prompt.blank-body",
+      "basis": "Xplor",
+      "checkpoint": "P11.C",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.blank-body",
+      "local_test_title": "sdk/config.agents.prompt.blank-body"
+    },
+    {
+      "id": "config.agents.prompt.cancel-block",
+      "basis": "Xplor",
+      "checkpoint": "P11.D",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.cancel-block",
+      "local_test_title": "sdk/config.agents.prompt.cancel-block"
+    },
+    {
+      "id": "config.agents.prompt.block-id",
+      "basis": "Xplor",
+      "checkpoint": "P11.A",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-id",
+      "local_test_title": "sdk/config.agents.prompt.block-id"
+    },
+    {
+      "id": "config.agents.prompt.block-description",
+      "basis": "Xplor",
+      "checkpoint": "P11.A",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-description",
+      "local_test_title": "sdk/config.agents.prompt.block-description"
+    },
+    {
+      "id": "config.agents.prompt.block-body",
+      "basis": "Xplor",
+      "checkpoint": "P11.A",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-body",
+      "local_test_title": "sdk/config.agents.prompt.block-body"
+    },
+    {
+      "id": "config.agents.prompt.block-type",
+      "basis": "Xplor",
+      "checkpoint": "P11.B",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-type",
+      "local_test_title": "sdk/config.agents.prompt.block-type"
+    },
+    {
+      "id": "config.agents.prompt.block-scope",
+      "basis": "Xplor",
+      "checkpoint": "P11.B",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-scope",
+      "local_test_title": "sdk/config.agents.prompt.block-scope"
+    },
+    {
+      "id": "config.agents.prompt.block-mode",
+      "basis": "Xplor",
+      "checkpoint": "P11.B",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-mode",
+      "local_test_title": "sdk/config.agents.prompt.block-mode"
+    },
+    {
+      "id": "config.agents.prompt.block-create.open",
+      "basis": "Xplor",
+      "checkpoint": "P11.A",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-create.open",
+      "local_test_title": "sdk/config.agents.prompt.block-create.open"
+    },
+    {
+      "id": "config.agents.prompt.block-create.cancel-clean",
+      "basis": "Xplor",
+      "checkpoint": "P11.D",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-create.cancel-clean",
+      "local_test_title": "sdk/config.agents.prompt.block-create.cancel-clean"
+    },
+    {
+      "id": "config.agents.prompt.block-create.keep",
+      "basis": "Xplor",
+      "checkpoint": "P11.D",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-create.keep",
+      "local_test_title": "sdk/config.agents.prompt.block-create.keep"
+    },
+    {
+      "id": "config.agents.prompt.block-create.discard",
+      "basis": "Xplor",
+      "checkpoint": "P11.D",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-create.discard",
+      "local_test_title": "sdk/config.agents.prompt.block-create.discard"
+    },
+    {
+      "id": "config.agents.prompt.block-placement",
+      "basis": "Xplor",
+      "checkpoint": "P11.B",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-placement",
+      "local_test_title": "sdk/config.agents.prompt.block-placement"
+    },
+    {
+      "id": "config.agents.prompt.block-advanced.open",
+      "basis": "Xplor",
+      "checkpoint": "P11.B",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-advanced.open",
+      "local_test_title": "sdk/config.agents.prompt.block-advanced.open"
+    },
+    {
+      "id": "config.agents.prompt.block-inputs",
+      "basis": "Xplor",
+      "checkpoint": "P11.A",
+      "workflow": "W19",
+      "workflow_title": "Create or edit a prompt block",
+      "catalog_anchor": "agent-create-edit-catalog.md#w19",
+      "e2e_test_id": "e2e/config.agents.prompt.block-inputs",
+      "local_test_title": "sdk/config.agents.prompt.block-inputs"
+    }
+  ]
+}

@@ -1,0 +1,359 @@
+{
+  "scene": "P10",
+  "title": "Prompt Builder composition and preview",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p10-prompt-builder.spec.ts",
+  "count": 35,
+  "behaviors": [
+    {
+      "id": "config.agents.prompt.open-back",
+      "basis": "Xplor",
+      "checkpoint": "P10.A",
+      "workflow": "W17",
+      "workflow_title": "Open and return from Prompt Builder",
+      "catalog_anchor": "agent-create-edit-catalog.md#w17",
+      "e2e_test_id": "e2e/config.agents.prompt.open-back",
+      "local_test_title": "sdk/config.agents.prompt.open-back"
+    },
+    {
+      "id": "config.agents.prompt.load-error",
+      "basis": "Xplor",
+      "checkpoint": "P10.A",
+      "workflow": "W17",
+      "workflow_title": "Open and return from Prompt Builder",
+      "catalog_anchor": "agent-create-edit-catalog.md#w17",
+      "e2e_test_id": "e2e/config.agents.prompt.load-error",
+      "local_test_title": "sdk/config.agents.prompt.load-error"
+    },
+    {
+      "id": "config.agents.prompt.return-dirty",
+      "basis": "Xplor",
+      "checkpoint": "P10.A",
+      "workflow": "W17",
+      "workflow_title": "Open and return from Prompt Builder",
+      "catalog_anchor": "agent-create-edit-catalog.md#w17",
+      "e2e_test_id": "e2e/config.agents.prompt.return-dirty",
+      "local_test_title": "sdk/config.agents.prompt.return-dirty"
+    },
+    {
+      "id": "config.agents.prompt.return-saved",
+      "basis": "Xplor",
+      "checkpoint": "P10.A",
+      "workflow": "W17",
+      "workflow_title": "Open and return from Prompt Builder",
+      "catalog_anchor": "agent-create-edit-catalog.md#w17",
+      "e2e_test_id": "e2e/config.agents.prompt.return-saved",
+      "local_test_title": "sdk/config.agents.prompt.return-saved"
+    },
+    {
+      "id": "config.agents.prompt.target-switch",
+      "basis": "Xplor",
+      "checkpoint": "P10.A",
+      "workflow": "W17",
+      "workflow_title": "Open and return from Prompt Builder",
+      "catalog_anchor": "agent-create-edit-catalog.md#w17",
+      "e2e_test_id": "e2e/config.agents.prompt.target-switch",
+      "local_test_title": "sdk/config.agents.prompt.target-switch"
+    },
+    {
+      "id": "config.agents.prompt.return-view",
+      "basis": "Xplor",
+      "checkpoint": "P10.A",
+      "workflow": "W17",
+      "workflow_title": "Open and return from Prompt Builder",
+      "catalog_anchor": "agent-create-edit-catalog.md#w17",
+      "e2e_test_id": "e2e/config.agents.prompt.return-view",
+      "local_test_title": "sdk/config.agents.prompt.return-view"
+    },
+    {
+      "id": "config.agents.prompt.search",
+      "basis": "Xplor",
+      "checkpoint": "P10.B",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.search",
+      "local_test_title": "sdk/config.agents.prompt.search"
+    },
+    {
+      "id": "config.agents.prompt.inspect",
+      "basis": "Xplor",
+      "checkpoint": "P10.B",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.inspect",
+      "local_test_title": "sdk/config.agents.prompt.inspect"
+    },
+    {
+      "id": "config.agents.prompt.include",
+      "basis": "Xplor",
+      "checkpoint": "P10.C",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.include",
+      "local_test_title": "sdk/config.agents.prompt.include"
+    },
+    {
+      "id": "config.agents.prompt.remove",
+      "basis": "Xplor",
+      "checkpoint": "P10.C",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.remove",
+      "local_test_title": "sdk/config.agents.prompt.remove"
+    },
+    {
+      "id": "config.agents.prompt.confirm-remove",
+      "basis": "Xplor",
+      "checkpoint": "P10.C",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.confirm-remove",
+      "local_test_title": "sdk/config.agents.prompt.confirm-remove"
+    },
+    {
+      "id": "config.agents.prompt.cancel-remove",
+      "basis": "Xplor",
+      "checkpoint": "P10.C",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.cancel-remove",
+      "local_test_title": "sdk/config.agents.prompt.cancel-remove"
+    },
+    {
+      "id": "config.agents.prompt.reorder",
+      "basis": "Xplor",
+      "checkpoint": "P10.D",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.reorder",
+      "local_test_title": "sdk/config.agents.prompt.reorder"
+    },
+    {
+      "id": "config.agents.prompt.managed",
+      "basis": "Xplor",
+      "checkpoint": "P10.B",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.managed",
+      "local_test_title": "sdk/config.agents.prompt.managed"
+    },
+    {
+      "id": "config.agents.prompt.duplicate",
+      "basis": "Xplor",
+      "checkpoint": "P10.C",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.duplicate",
+      "local_test_title": "sdk/config.agents.prompt.duplicate"
+    },
+    {
+      "id": "config.agents.prompt.selection-empty",
+      "basis": "Xplor",
+      "checkpoint": "P10.C",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.selection-empty",
+      "local_test_title": "sdk/config.agents.prompt.selection-empty"
+    },
+    {
+      "id": "config.agents.prompt.placement",
+      "basis": "Xplor",
+      "checkpoint": "P10.D",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.placement",
+      "local_test_title": "sdk/config.agents.prompt.placement"
+    },
+    {
+      "id": "config.agents.prompt.drag-start",
+      "basis": "Xplor",
+      "checkpoint": "P10.D",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.drag-start",
+      "local_test_title": "sdk/config.agents.prompt.drag-start"
+    },
+    {
+      "id": "config.agents.prompt.drag-drop",
+      "basis": "Xplor",
+      "checkpoint": "P10.D",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.drag-drop",
+      "local_test_title": "sdk/config.agents.prompt.drag-drop"
+    },
+    {
+      "id": "config.agents.prompt.drag-cancel",
+      "basis": "Xplor",
+      "checkpoint": "P10.D",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.drag-cancel",
+      "local_test_title": "sdk/config.agents.prompt.drag-cancel"
+    },
+    {
+      "id": "config.agents.prompt.detail.close",
+      "basis": "Xplor",
+      "checkpoint": "P10.B",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.detail.close",
+      "local_test_title": "sdk/config.agents.prompt.detail.close"
+    },
+    {
+      "id": "config.agents.prompt.library-uncheck",
+      "basis": "Xplor",
+      "checkpoint": "P10.C",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.library-uncheck",
+      "local_test_title": "sdk/config.agents.prompt.library-uncheck"
+    },
+    {
+      "id": "config.agents.prompt.deselect-all",
+      "basis": "Xplor",
+      "checkpoint": "P10.C",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.deselect-all",
+      "local_test_title": "sdk/config.agents.prompt.deselect-all"
+    },
+    {
+      "id": "config.agents.prompt.search.no-match",
+      "basis": "Xplor",
+      "checkpoint": "P10.B",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.search.no-match",
+      "local_test_title": "sdk/config.agents.prompt.search.no-match"
+    },
+    {
+      "id": "config.agents.prompt.search.clear",
+      "basis": "Xplor",
+      "checkpoint": "P10.B",
+      "workflow": "W18",
+      "workflow_title": "Inspect and compose prompt blocks",
+      "catalog_anchor": "agent-create-edit-catalog.md#w18",
+      "e2e_test_id": "e2e/config.agents.prompt.search.clear",
+      "local_test_title": "sdk/config.agents.prompt.search.clear"
+    },
+    {
+      "id": "config.agents.prompt.preview",
+      "basis": "Xplor",
+      "checkpoint": "P10.E",
+      "workflow": "W20",
+      "workflow_title": "Preview, save or reset the prompt composition",
+      "catalog_anchor": "agent-create-edit-catalog.md#w20",
+      "e2e_test_id": "e2e/config.agents.prompt.preview",
+      "local_test_title": "sdk/config.agents.prompt.preview"
+    },
+    {
+      "id": "config.agents.prompt.preview-error",
+      "basis": "Xplor",
+      "checkpoint": "P10.E",
+      "workflow": "W20",
+      "workflow_title": "Preview, save or reset the prompt composition",
+      "catalog_anchor": "agent-create-edit-catalog.md#w20",
+      "e2e_test_id": "e2e/config.agents.prompt.preview-error",
+      "local_test_title": "sdk/config.agents.prompt.preview-error"
+    },
+    {
+      "id": "config.agents.prompt.save",
+      "basis": "Xplor",
+      "checkpoint": "P10.F",
+      "workflow": "W20",
+      "workflow_title": "Preview, save or reset the prompt composition",
+      "catalog_anchor": "agent-create-edit-catalog.md#w20",
+      "e2e_test_id": "e2e/config.agents.prompt.save",
+      "local_test_title": "sdk/config.agents.prompt.save"
+    },
+    {
+      "id": "config.agents.prompt.save-error",
+      "basis": "Xplor",
+      "checkpoint": "P10.F",
+      "workflow": "W20",
+      "workflow_title": "Preview, save or reset the prompt composition",
+      "catalog_anchor": "agent-create-edit-catalog.md#w20",
+      "e2e_test_id": "e2e/config.agents.prompt.save-error",
+      "local_test_title": "sdk/config.agents.prompt.save-error"
+    },
+    {
+      "id": "config.agents.prompt.busy",
+      "basis": "Xplor",
+      "checkpoint": "P10.F",
+      "workflow": "W20",
+      "workflow_title": "Preview, save or reset the prompt composition",
+      "catalog_anchor": "agent-create-edit-catalog.md#w20",
+      "e2e_test_id": "e2e/config.agents.prompt.busy",
+      "local_test_title": "sdk/config.agents.prompt.busy"
+    },
+    {
+      "id": "config.agents.prompt.save-conflict",
+      "basis": "Xplor",
+      "checkpoint": "P10.F",
+      "workflow": "W20",
+      "workflow_title": "Preview, save or reset the prompt composition",
+      "catalog_anchor": "agent-create-edit-catalog.md#w20",
+      "e2e_test_id": "e2e/config.agents.prompt.save-conflict",
+      "local_test_title": "sdk/config.agents.prompt.save-conflict"
+    },
+    {
+      "id": "config.agents.prompt.save-confirmation-error",
+      "basis": "Xplor",
+      "checkpoint": "P10.F",
+      "workflow": "W20",
+      "workflow_title": "Preview, save or reset the prompt composition",
+      "catalog_anchor": "agent-create-edit-catalog.md#w20",
+      "e2e_test_id": "e2e/config.agents.prompt.save-confirmation-error",
+      "local_test_title": "sdk/config.agents.prompt.save-confirmation-error"
+    },
+    {
+      "id": "config.agents.prompt.host-controls",
+      "basis": "Xplor",
+      "checkpoint": "P10.F",
+      "workflow": "W20",
+      "workflow_title": "Preview, save or reset the prompt composition",
+      "catalog_anchor": "agent-create-edit-catalog.md#w20",
+      "e2e_test_id": "e2e/config.agents.prompt.host-controls",
+      "local_test_title": "sdk/config.agents.prompt.host-controls"
+    },
+    {
+      "id": "config.agents.prompt.preview.local",
+      "basis": "Xplor",
+      "checkpoint": "P10.E",
+      "workflow": "W20",
+      "workflow_title": "Preview, save or reset the prompt composition",
+      "catalog_anchor": "agent-create-edit-catalog.md#w20",
+      "e2e_test_id": "e2e/config.agents.prompt.preview.local",
+      "local_test_title": "sdk/config.agents.prompt.preview.local"
+    },
+    {
+      "id": "config.agents.prompt.preview.stale",
+      "basis": "Correction",
+      "checkpoint": "P10.E",
+      "workflow": "W20",
+      "workflow_title": "Preview, save or reset the prompt composition",
+      "catalog_anchor": "agent-create-edit-catalog.md#w20",
+      "e2e_test_id": "e2e/config.agents.prompt.preview.stale",
+      "local_test_title": "sdk/config.agents.prompt.preview.stale"
+    }
+  ]
+}

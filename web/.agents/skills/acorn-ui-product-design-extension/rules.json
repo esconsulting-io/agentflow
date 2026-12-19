@@ -1,0 +1,490 @@
+{
+  "version": 1,
+  "owner": "agentflow-standalone-app",
+  "rules": [
+    {
+      "id": "standalone/model-picker-includes-reasoning",
+      "summary": "Put reasoning effort in the same Acorn ModelPicker dropdown as model selection whenever the workflow can save an effort for the selected model.",
+      "explanation": "Use one dropdown to select a model and its supported reasoning effort. Show both selections on the closed trigger and in its accessible name. For example, an experiment run lets people pick GPT-5.4 and High effort through the same dropdown. Model-only workflows and models without configurable reasoning omit the effort action.",
+      "source": "SKILL.md#model-and-reasoning-pickers",
+      "priority": "P2",
+      "appliesTo": {
+        "components": [
+          "ModelPicker"
+        ],
+        "regions": [
+          {
+            "facts": {
+              "modelReasoning": "one-picker"
+            }
+          }
+        ]
+      },
+      "enforcement": "agent",
+      "agent": {
+        "check": "Open the picker on a model that offers configurable reasoning. From the same trigger, change the model and then choose an effort supported by the selected model. Verify that the closed trigger visibly names both values and includes both in its accessible name. Apply or save at the workflow's usual boundary and reopen to verify both were retained. A separate reasoning selector beside the picker fails this rule. Switch to a model without configurable reasoning and verify the effort action and incompatible draft value are gone. Exclude model-only workflows, such as embedding selection, when their settings cannot accept a reasoning override."
+      },
+      "feedback": {
+        "title": "Put model and reasoning in one dropdown",
+        "fixType": "Interaction",
+        "recommended": "Use the shared Acorn ModelPicker with model and reasoning choices under one trigger. Show the effort section only for models with configurable reasoning."
+      }
+    },
+    {
+      "id": "standalone/model-chip-inline-in-tables",
+      "summary": "Use inline presentation for AcornModelChip inside table cells to remove its background and padding.",
+      "explanation": "Model chips inside tables use their inline presentation so the pill background and padding do not compete with the table's row and cell treatment. For example, use inline presentation in a DataTable cell that displays a model name. Keep the normal pill presentation in forms and detail views.",
+      "source": "SKILL.md#model-chips-in-tables",
+      "priority": "P2",
+      "appliesTo": {
+        "components": ["ModelChip"],
+        "surfaces": ["table"],
+        "paths": ["src/**/*.vue"],
+        "match": "all"
+      },
+      "enforcement": "lint",
+      "lint": {
+        "tool": "eslint",
+        "rule": "standalone-ui/model-chip-inline-in-tables"
+      }
+    },
+    {
+      "id": "standalone/primary-button-is-last",
+      "summary": "Place the primary button last in a horizontal peer action group.",
+      "source": "SKILL.md#primary-button-position",
+      "priority": "P2",
+      "appliesTo": { "paths": ["src/**/*.vue"] },
+      "enforcement": "lint",
+      "lint": { "tool": "eslint", "rule": "standalone-ui/primary-button-is-last" }
+    },
+    {
+      "id": "standalone/report-card-chart-controls-in-actions",
+      "summary": "Put chart type and measure choices inside the ReportCard header actions menu.",
+      "explanation": "Group chart-wide choices in the header actions menu and keep table-only filters with the table. For example, Topic trends offers Count and Share in the menu beside the native Chart/Table switch.",
+      "source": "SKILL.md#reportcard-header-controls",
+      "priority": "P2",
+      "appliesTo": {
+        "components": ["ReportCard"],
+        "paths": ["src/**/*.vue"],
+        "match": "all"
+      },
+      "enforcement": "lint",
+      "lint": {
+        "tool": "eslint",
+        "rule": "standalone-ui/report-card-chart-controls-in-actions"
+      }
+    },
+    {
+      "id": "standalone/report-card-header-controls-match-height",
+      "summary": "Match the actions menu trigger height to the Chart/Table switch in a ReportCard header.",
+      "explanation": "Keep the Chart/Table switch and the actions menu trigger the same height when they share a ReportCard header. For example, use Acorn Button’s icon-sm size for Daily spend’s ellipsis or sm for a text trigger beside the switch.",
+      "source": "SKILL.md#reportcard-header-controls",
+      "priority": "P2",
+      "appliesTo": {
+        "components": [
+          "ReportCard"
+        ],
+        "paths": [
+          "src/**/*.vue"
+        ],
+        "match": "all"
+      },
+      "enforcement": "lint",
+      "lint": {
+        "tool": "eslint",
+        "rule": "standalone-ui/report-card-menu-uses-small-trigger"
+      }
+    },
+    {
+      "id": "standalone/data-table-lists-use-bounded-previews",
+      "summary": "Show up to two values from a list in a DataTable cell by default. Use a named overflow action to reveal the full list in order.",
+      "explanation": "A short preview keeps rows easy to scan. Use text for names or configuration labels and passive chips when their boundaries help people distinguish short choices. For example, Refund policy consistency shows Run 1 and Run 2, with +1 more opening the complete list.",
+      "source": "SKILL.md#multiple-values-in-one-datatable-cell",
+      "priority": "P2",
+      "appliesTo": {
+        "components": [
+          "DataTable"
+        ],
+        "paths": [
+          "src/components/lab/AgentLabWorkspace.vue"
+        ]
+      },
+      "enforcement": "agent",
+      "agent": {
+        "check": "When a DataTable cell represents a list, inspect desktop and phone widths with fixtures containing zero, one, two and at least three values, including long labels with distinguishing suffixes. Check that the default preview shows up to two items in the source order and that the overflow count equals the items hidden. Inspect plain text or neutral chips in context and confirm full labels remain readable. Exercise the overflow action by keyboard or touch, verify it opens the complete ordered list independently of row activation, and check that dismissal returns focus to the opener."
+      },
+      "feedback": {
+        "title": "Keep table-cell lists easy to scan",
+        "fixType": "Layout",
+        "recommended": "Show up to two items by default. Give hidden items a named overflow action that opens the complete list."
+      }
+    },
+    {
+      "id": "standalone/icons-through-appicon",
+      "summary": "Render icons through AppIcon and the app role map; never inline an SVG or import an icon library in a view.",
+      "source": "SKILL.md#icons",
+      "priority": "P3",
+      "enforcement": "lint",
+      "appliesTo": {
+        "paths": [
+          "src/**/*.vue",
+          "src/**/*.ts"
+        ]
+      },
+      "lint": {
+        "tool": "eslint",
+        "rule": [
+          "vue/no-restricted-html-elements",
+          "no-restricted-imports"
+        ]
+      }
+    },
+    {
+      "id": "standalone/no-inline-presentation-style",
+      "summary": "Do not use static style attributes; they bypass the CSS design gate.",
+      "source": "SKILL.md#native-acorn-styling",
+      "priority": "P2",
+      "enforcement": "lint",
+      "appliesTo": {
+        "paths": [
+          "src/**/*.vue"
+        ]
+      },
+      "lint": {
+        "tool": "eslint",
+        "rule": "vue/no-restricted-static-attribute"
+      }
+    },
+    {
+      "id": "standalone/app-css-geometry-only",
+      "summary": "Limit app CSS to geometry; no app-owned fonts, colors, backgrounds, borders, radii, shadows or outlines.",
+      "source": "SKILL.md#native-acorn-styling",
+      "priority": "P1",
+      "enforcement": "lint",
+      "appliesTo": {
+        "css": true,
+        "paths": [
+          "src/**/*.css",
+          "src/**/*.vue"
+        ]
+      },
+      "lint": {
+        "tool": "stylelint",
+        "rule": [
+          "property-disallowed-list",
+          "declaration-property-value-allowed-list"
+        ]
+      }
+    },
+    {
+      "id": "standalone/no-app-interaction-states",
+      "summary": "Do not style hover, focus, active or checked states in app CSS; Acorn owns them.",
+      "source": "SKILL.md#native-acorn-styling",
+      "priority": "P1",
+      "enforcement": "lint",
+      "appliesTo": {
+        "css": true,
+        "paths": [
+          "src/**/*.css",
+          "src/**/*.vue"
+        ]
+      },
+      "lint": {
+        "tool": "stylelint",
+        "rule": "selector-pseudo-class-disallowed-list"
+      }
+    },
+    {
+      "id": "standalone/no-control-restyling",
+      "summary": "Do not select native controls, shadow parts or ARIA state from app CSS; size the surrounding region instead.",
+      "source": "SKILL.md#native-acorn-styling",
+      "priority": "P1",
+      "enforcement": "lint",
+      "appliesTo": {
+        "css": true,
+        "paths": [
+          "src/**/*.css",
+          "src/**/*.vue"
+        ]
+      },
+      "lint": {
+        "tool": "stylelint",
+        "rule": "selector-disallowed-list"
+      }
+    },
+    {
+      "id": "standalone/approved-palette-only",
+      "summary": "Use no raw hex, named or functional colors in app CSS; color comes from Acorn semantic tokens.",
+      "source": "SKILL.md#native-acorn-styling",
+      "priority": "P1",
+      "enforcement": "lint",
+      "appliesTo": {
+        "css": true,
+        "paths": [
+          "src/**/*.css",
+          "src/**/*.vue"
+        ]
+      },
+      "lint": {
+        "tool": "stylelint",
+        "rule": [
+          "color-no-hex",
+          "color-named",
+          "function-disallowed-list"
+        ]
+      }
+    },
+    {
+      "id": "standalone/spacing-scale-only",
+      "summary": "Use the shared spacing scale (var(--acorn-space-*)) for composition gaps.",
+      "source": "SKILL.md#native-acorn-styling",
+      "priority": "P3",
+      "enforcement": "lint",
+      "appliesTo": {
+        "css": true,
+        "paths": [
+          "src/**/*.css",
+          "src/**/*.vue"
+        ]
+      },
+      "lint": {
+        "tool": "stylelint",
+        "rule": "declaration-property-value-allowed-list"
+      }
+    },
+    {
+      "id": "standalone/controls-explain-themselves",
+      "summary": "Omit visible prose that tells people how to operate UI controls. Make the action clear through control labels, affordances, and feedback.",
+      "explanation": "Remove visible tips about clicking, tapping, hovering, dragging, scrolling, sorting, or which keys to press, including tips tucked into captions and tooltips. Use clear controls and preserve accessible names and keyboard support. Keep copy that explains what a result means, what input is valid, what an action changes, or how to recover from a specific blocked state. For example, a chart can define pass rate and open candidate details from a point without a sentence describing how to select the point.",
+      "source": "https://github.com/esconsulting-io/agentflow-standalone-app/blob/main/.agents/skills/acorn-ui-product-design-extension/SKILL.md#page-descriptions-and-supporting-copy",
+      "priority": "P3",
+      "appliesTo": {
+        "paths": [
+          "src/**/*.vue",
+          "src/**/*.ts"
+        ]
+      },
+      "enforcement": "judge",
+      "feedback": {
+        "title": "Remove instructions for operating controls",
+        "fixType": "Copy",
+        "recommended": "Remove the interaction instructions, preserve any information about the data or task, and make the control’s action clear through its label, affordance, or feedback."
+      },
+      "judge": {
+        "criterion": "Review the exact visible interaction-context for the named region or open tooltip. FAIL any prose that narrates operation of the interface itself, such as click a row, select a point, hover to see details, press Enter, use arrow keys, or click a heading to sort. Fail even if this prose shares a sentence or tooltip with useful content. PASS named actions and control labels, metric definitions, sorting or report state, task-specific requirements, action consequences, and recovery tied to a specific failure, provided they do not also narrate routine control operation. Accessible names and nonvisible assistive descriptions are outside the check. Return unverified when the example does not show the region or supporting copy being assessed.",
+        "requiredText": [
+          "interaction-context"
+        ]
+      }
+    },
+    {
+      "id": "standalone/page-header-copy-earns-its-place",
+      "summary": "Keep page headers concise. For views that inherit the active tenant and scope, the app shell is the source of that context. Add local scope wording only for a consequential difference and place it beside the affected control, action, or result.",
+      "explanation": "The app shell tells people which tenant and scope they are working in. Views that follow that selection can rely on it. For example, a report that covers the selected account can start with its results, while a tenant-wide result shown inside a child account needs a scope label beside the result.",
+      "source": "https://github.com/esconsulting-io/agentflow-standalone-app/blob/main/.agents/skills/acorn-ui-product-design-extension/SKILL.md#page-descriptions-and-supporting-copy",
+      "priority": "P3",
+      "appliesTo": {
+        "components": [
+          "PageContent",
+          "SurfaceHeader",
+          "Collection",
+          "ConfigurationForm"
+        ],
+        "surfaces": [
+          "tabbed",
+          "section-settings",
+          "collection",
+          "detail",
+          "report",
+          "settings"
+        ]
+      },
+      "feedback": {
+        "title": "Remove unnecessary copy under the page title",
+        "fixType": "Copy",
+        "recommended": "Remove page copy and badges that repeat the active tenant or scope. Keep essential page-wide descriptions and label any consequential local scope difference beside the affected work."
+      },
+      "enforcement": "agent",
+      "agent": {
+        "check": "Inspect the default view at desktop and phone widths, including prose, badges and controls between its title and content. Identify the tenant and scope shown by the app shell and check which data or actions the view actually affects. When the view inherits the shell selection, treat that selection as sufficient evidence and flag local labels or pills that repeat it. When a view or an independent setting differs in a way that affects ownership, visibility, edits or interpretation, verify that the difference is named beside the affected control, action or result. Distinguish scope from a separately applied date range, and verify the range when comparing reports. Keep a page description only when it adds essential page-wide purpose or consequences."
+      }
+    },
+    {
+      "id": "standalone/success-feedback-when-needed",
+      "summary": "Let an obvious on-screen result confirm success. Omit persistent copy and badges that merely announce autosave. Give pending, failed, or uncertain operations contextual feedback, and use a brief toast when a successful result is otherwise hard to see.",
+      "explanation": "People need feedback when an operation is still underway or its outcome is unclear. A permanent autosave label adds clutter to a form. For example, a setting can show its value at rest and show a save status or recovery action when an edit needs attention.",
+      "source": "SKILL.md#settings-section-composition",
+      "priority": "P2",
+      "appliesTo": {
+        "components": [
+          "Button",
+          "Checkbox",
+          "Switch",
+          "ResourceAssignment"
+        ],
+        "surfaces": [
+          "collection",
+          "detail",
+          "dialog",
+          "form",
+          "settings",
+          "workspace-assignment"
+        ]
+      },
+      "feedback": {
+        "title": "Show success feedback only when the result needs it",
+        "fixType": "Feedback",
+        "recommended": "Remove standing autosave announcements and repeated success messages. Keep save progress, uncertainty and recovery near the affected work, and use brief confirmation when the result is hard to see."
+      },
+      "enforcement": "agent",
+      "agent": {
+        "check": "Inspect the untouched state, make a change and inspect the pending and settled states. For autosaving settings, flag persistent descriptions, badges or instructions whose only purpose is to announce automatic saving. Check that pending, failed and unconfirmed saves provide feedback and recovery beside the affected work. When a confirmed result is obvious, let it serve as confirmation. If a confirmed result is hard to see and the confirmation is brief, verify that a localized status or toast clearly names what happened."
+      }
+    },
+    {
+      "id": "standalone/forms-use-acorn-and-associated-labels",
+      "summary": "Use AcornForm with its explicit layout and control size around one direct native form. Use the shared ConfigurationForm for typed settings and programmatically associate visible labels with data-entry controls. Show applicable defaults as selected values and enforce required fields through validation. Keep required markers out of labels. When a task names an existing form as a visual reference, verify the rendered pattern in the specified environment and state.",
+      "explanation": "Shared form components give fields and feedback a consistent structure. Rendering the reference also shows how its variants fit together. For example, two settings forms may use the same field component and still differ in grouping or alignment.",
+      "source": "https://github.com/esconsulting-io/agentflow-standalone-app/blob/main/.agents/skills/acorn-ui-product-design-extension/SKILL.md#forms-and-labels",
+      "priority": "P2",
+      "appliesTo": {
+        "components": [
+          "Form",
+          "FormField",
+          "ConfigurationForm",
+          "SettingsPage"
+        ],
+        "surfaces": [
+          "form",
+          "settings"
+        ],
+        "paths": [
+          "src/components/settings/**/*.vue",
+          "src/components/**/*Settings*.vue",
+          "src/components/*/**/*Panel.vue"
+        ]
+      },
+      "feedback": {
+        "title": "Use shared form composition and visible labels",
+        "fixType": "Accessibility"
+      },
+      "enforcement": "agent",
+      "agent": {
+        "check": "Inspect the form source and accessibility tree. Verify one direct native form inside AcornForm with explicit layout and control-size, appropriate AcornFormField or documented composite labeling, and fieldset and legend for related choices. Verify visible labels remain associated during validation and recovery. Confirm an applicable default is shown as the selected value or enforce a required value through validation. Keep “required” and asterisks out of input labels. Check that typed settings reuse ConfigurationForm and the host retains data, permissions and save behavior. When the task names an existing screen or pattern, inspect that reference in the specified environment and relevant state before grading. Compare the rendered forms at comparable viewport widths. Check section framing, row separation, control width and alignment, and narrow-width reflow wherever those are part of the reference. Verify the selected composition and variants. If the requested reference cannot be inspected, mark rendered parity unverified."
+      }
+    },
+    {
+      "id": "standalone/no-required-markers-in-field-labels",
+      "summary": "Use the field name as the label. Keep “required” and asterisks out of input labels.",
+      "explanation": "Use labels to name the field. Show an applicable default as the selected value and validate fields that require an explicit value. For example, label a required name field Name and show an error when it is left blank.",
+      "source": "SKILL.md#forms-and-labels",
+      "priority": "P2",
+      "appliesTo": {
+        "paths": [
+          "src/**/*.vue",
+          "src/**/*.ts"
+        ]
+      },
+      "enforcement": "lint",
+      "lint": {
+        "tool": "eslint",
+        "rule": "standalone-ui/no-required-markers-in-field-labels"
+      },
+      "feedback": {
+        "title": "Remove required markers from field labels",
+        "fixType": "Copy",
+        "recommended": "Use the field name alone. Keep the required behavior in the control or form validation."
+      }
+    },
+    {
+      "id": "standalone/dialog-close-uses-header-icon",
+      "summary": "Give every ordinary task dialog one accessible icon-only Close in the header. Put the task action in the native footer.",
+      "explanation": "Look for Close in the same place when editing or creating. Close and Escape follow the same draft policy, and dismissal returns focus to the opener. Chat Rename’s former footer Cancel duplicated the header Close. A separate confirmation offers its own choices, such as Keep editing and Discard changes.",
+      "source": "SKILL.md#dialog-dismissal",
+      "priority": "P1",
+      "appliesTo": {
+        "paths": [
+          "src/components/CreateDialog.vue"
+        ],
+        "regions": [
+          {
+            "kind": "dialog",
+            "facts": {
+              "dialogPurpose": "edit"
+            }
+          },
+          {
+            "kind": "dialog",
+            "facts": {
+              "dialogPurpose": "create"
+            }
+          }
+        ]
+      },
+      "feedback": {
+        "title": "Use one Close in the dialog header",
+        "fixType": "Layout",
+        "recommended": "Use CreateDialog or the Acorn header Close. Put the task action in the native footer and use one draft-aware dismissal policy for Close and Escape."
+      },
+      "enforcement": "agent",
+      "agent": {
+        "check": "Inspect the rendered header and footer in an ordinary creation or edit dialog selected by the task, including cases where there is no Close in the markup. Require one named icon-only Close at the header inline end. If the task has a submit action, require it in the native footer. A footer Cancel or Close that dismisses the ordinary editor fails even if it is the only dismissal. Check Close and Escape with clean and dirty input and check focus after dismissal. Confirmation and explicit operation cancellation are separate choices. Run standalone-ui/no-task-footer-dismissal on shared task consumers as a source check."
+      }
+    },
+    {
+      "id": "standalone/drawer-task-action-uses-footer",
+      "summary": "Put the action that completes or advances a drawer task in its native footer and give dismissal one icon-only Close in the header.",
+      "explanation": "Users can finish creating, importing or applying even when the drawer body scrolls. Put the main action in the footer of the pane whose fields it submits. Skill Import previously used a footer Cancel as the only dismissal. Existing-record draft editors use the dedicated save bar when that is their save model.",
+      "source": "SKILL.md#drawer-task-actions",
+      "priority": "P1",
+      "appliesTo": {
+        "paths": [
+          "src/components/CreateDrawer.vue"
+        ],
+        "regions": [
+          {
+            "kind": "drawer",
+            "facts": {
+              "actionSurface": "task"
+            }
+          }
+        ]
+      },
+      "feedback": {
+        "title": "Keep drawer completion in the footer",
+        "fixType": "Layout",
+        "recommended": "Use CreateDrawer’s submit API or its footer-actions slot. Put Close in the header and keep the form and validation inside the drawer body."
+      },
+      "enforcement": "agent",
+      "agent": {
+        "check": "For an explicit drawer task with a completion or next-step action, find the button in the owning pane’s native footer outside its body scroller. Require a named icon-only Close in the header and omit a redundant footer dismissal. Scroll the body in a short viewport; Close and the main action must remain reachable. Permit the shared floating save bar for an existing-record drawer draft; read-only and autosave cases do not require a footer. Keep local field actions in the body. Mark unreachable flows unverified."
+      }
+    },
+    {
+      "id": "standalone/collection-actions-use-header-slot",
+      "summary": "Place collection-wide creation and import in the owning collection header action area, including in eligible empty states.",
+      "explanation": "People find Add or Import next to the heading for the items it changes. For example, Add question sits beside Questions, Edit stays with a row, and Save question set commits the parent from its footer. A top-level tabbed catalog may delegate its action to the shared page title.",
+      "source": "SKILL.md#collection-header-actions",
+      "priority": "P2",
+      "appliesTo": {
+        "regions": [
+          {
+            "kind": "collection",
+            "facts": {
+              "acceptsNewItems": "yes"
+            }
+          }
+        ]
+      },
+      "feedback": {
+        "title": "Put Add in the collection header",
+        "fixType": "Composition",
+        "recommended": "Use the Collection primaryAction API or the owning ContentSection actions slot. Preserve a declared PageContent title-actions delegation for the active tab."
+      },
+      "enforcement": "agent",
+      "agent": {
+        "check": "Start from a declared collection that permits addition, including a collection whose action is missing. Inspect ready and permitted empty states. Require a single reachable collection-wide Add, Create or Import in Acorn Collection’s header action API or its ContentSection’s actions slot. Allow explicit delegation to the active PageContent title-actions when the collection header is hidden. A duplicate or body/footer placement fails. Keep row and selection-dependent controls with the table and parent commits in their surface footer. Skip the action requirement in read-only or unauthorized modes."
+      }
+    }
+  ]
+}

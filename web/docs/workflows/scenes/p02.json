@@ -1,0 +1,269 @@
+{
+  "scene": "P02",
+  "title": "Identity, model, reasoning, style and memory",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p02-identity-model.spec.ts",
+  "count": 26,
+  "behaviors": [
+    {
+      "id": "config.agents.configure.specialist-name",
+      "basis": "Xplor",
+      "checkpoint": "P02.A",
+      "workflow": "W05",
+      "workflow_title": "Update identity and presentation",
+      "catalog_anchor": "agent-create-edit-catalog.md#w05",
+      "e2e_test_id": "e2e/config.agents.configure.specialist-name",
+      "local_test_title": "sdk/config.agents.configure.specialist-name"
+    },
+    {
+      "id": "config.agent-settings.save",
+      "basis": "Xplor",
+      "checkpoint": "P02.A",
+      "workflow": "W05",
+      "workflow_title": "Update identity and presentation",
+      "catalog_anchor": "agent-create-edit-catalog.md#w05",
+      "e2e_test_id": "e2e/config.agent-settings.save",
+      "local_test_title": "sdk/config.agent-settings.save"
+    },
+    {
+      "id": "config.agents.configure.icon",
+      "basis": "Xplor",
+      "checkpoint": "P02.A",
+      "workflow": "W05",
+      "workflow_title": "Update identity and presentation",
+      "catalog_anchor": "agent-create-edit-catalog.md#w05",
+      "e2e_test_id": "e2e/config.agents.configure.icon",
+      "local_test_title": "sdk/config.agents.configure.icon"
+    },
+    {
+      "id": "config.agents.configure.display-name",
+      "basis": "Standalone",
+      "checkpoint": "P02.A",
+      "workflow": "W05",
+      "workflow_title": "Update identity and presentation",
+      "catalog_anchor": "agent-create-edit-catalog.md#w05",
+      "e2e_test_id": "e2e/config.agents.configure.display-name",
+      "local_test_title": "sdk/config.agents.configure.display-name"
+    },
+    {
+      "id": "config.agents.configure.identity-validation",
+      "basis": "Xplor",
+      "checkpoint": "P02.A",
+      "workflow": "W05",
+      "workflow_title": "Update identity and presentation",
+      "catalog_anchor": "agent-create-edit-catalog.md#w05",
+      "e2e_test_id": "e2e/config.agents.configure.identity-validation",
+      "local_test_title": "sdk/config.agents.configure.identity-validation"
+    },
+    {
+      "id": "config.agents.configure.main-identity",
+      "basis": "Xplor",
+      "checkpoint": "P02.A",
+      "workflow": "W05",
+      "workflow_title": "Update identity and presentation",
+      "catalog_anchor": "agent-create-edit-catalog.md#w05",
+      "e2e_test_id": "e2e/config.agents.configure.main-identity",
+      "local_test_title": "sdk/config.agents.configure.main-identity"
+    },
+    {
+      "id": "config.agents.configure.model",
+      "basis": "Xplor",
+      "checkpoint": "P02.B",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.model",
+      "local_test_title": "sdk/config.agents.configure.model"
+    },
+    {
+      "id": "config.agents.configure.default-model",
+      "basis": "Standalone",
+      "checkpoint": "P02.C",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.default-model",
+      "local_test_title": "sdk/config.agents.configure.default-model"
+    },
+    {
+      "id": "config.agents.configure.unavailable-model",
+      "basis": "Xplor",
+      "checkpoint": "P02.B",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.unavailable-model",
+      "local_test_title": "sdk/config.agents.configure.unavailable-model"
+    },
+    {
+      "id": "config.agents.configure.catalogue-unavailable",
+      "basis": "Xplor",
+      "checkpoint": "P02.B",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.catalogue-unavailable",
+      "local_test_title": "sdk/config.agents.configure.catalogue-unavailable"
+    },
+    {
+      "id": "config.agents.configure.reasoning",
+      "basis": "Xplor",
+      "checkpoint": "P02.C",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.reasoning",
+      "local_test_title": "sdk/config.agents.configure.reasoning"
+    },
+    {
+      "id": "config.agents.configure.unsupported-reasoning",
+      "basis": "Xplor",
+      "checkpoint": "P02.C",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.unsupported-reasoning",
+      "local_test_title": "sdk/config.agents.configure.unsupported-reasoning"
+    },
+    {
+      "id": "config.agents.configure.model-switch",
+      "basis": "Xplor",
+      "checkpoint": "P02.C",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.model-switch",
+      "local_test_title": "sdk/config.agents.configure.model-switch"
+    },
+    {
+      "id": "config.agents.configure.model-picker.open",
+      "basis": "Xplor",
+      "checkpoint": "P02.B",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.model-picker.open",
+      "local_test_title": "sdk/config.agents.configure.model-picker.open"
+    },
+    {
+      "id": "config.agents.configure.reasoning-default",
+      "basis": "Xplor",
+      "checkpoint": "P02.C",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.reasoning-default",
+      "local_test_title": "sdk/config.agents.configure.reasoning-default"
+    },
+    {
+      "id": "config.agents.configure.model-search",
+      "basis": "Xplor",
+      "checkpoint": "P02.B",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.model-search",
+      "local_test_title": "sdk/config.agents.configure.model-search"
+    },
+    {
+      "id": "config.agents.configure.reasoning-detail-model",
+      "basis": "Xplor",
+      "checkpoint": "P02.C",
+      "workflow": "W06",
+      "workflow_title": "Choose model and reasoning effort",
+      "catalog_anchor": "agent-create-edit-catalog.md#w06",
+      "e2e_test_id": "e2e/config.agents.configure.reasoning-detail-model",
+      "local_test_title": "sdk/config.agents.configure.reasoning-detail-model"
+    },
+    {
+      "id": "config.agents.configure.dispatch-approval",
+      "basis": "Xplor",
+      "checkpoint": "P02.E",
+      "workflow": "W08",
+      "workflow_title": "Update approval, response style and memory",
+      "catalog_anchor": "agent-create-edit-catalog.md#w08",
+      "e2e_test_id": "e2e/config.agents.configure.dispatch-approval",
+      "local_test_title": "sdk/config.agents.configure.dispatch-approval"
+    },
+    {
+      "id": "config.agents.configure.voice",
+      "basis": "Xplor",
+      "checkpoint": "P02.D",
+      "workflow": "W08",
+      "workflow_title": "Update approval, response style and memory",
+      "catalog_anchor": "agent-create-edit-catalog.md#w08",
+      "e2e_test_id": "e2e/config.agents.configure.voice",
+      "local_test_title": "sdk/config.agents.configure.voice"
+    },
+    {
+      "id": "config.agents.configure.style",
+      "basis": "Xplor",
+      "checkpoint": "P02.D",
+      "workflow": "W08",
+      "workflow_title": "Update approval, response style and memory",
+      "catalog_anchor": "agent-create-edit-catalog.md#w08",
+      "e2e_test_id": "e2e/config.agents.configure.style",
+      "local_test_title": "sdk/config.agents.configure.style"
+    },
+    {
+      "id": "config.agents.configure.verbosity",
+      "basis": "Xplor",
+      "checkpoint": "P02.D",
+      "workflow": "W08",
+      "workflow_title": "Update approval, response style and memory",
+      "catalog_anchor": "agent-create-edit-catalog.md#w08",
+      "e2e_test_id": "e2e/config.agents.configure.verbosity",
+      "local_test_title": "sdk/config.agents.configure.verbosity"
+    },
+    {
+      "id": "config.agents.configure.saved-memory",
+      "basis": "Xplor",
+      "checkpoint": "P02.D",
+      "workflow": "W08",
+      "workflow_title": "Update approval, response style and memory",
+      "catalog_anchor": "agent-create-edit-catalog.md#w08",
+      "e2e_test_id": "e2e/config.agents.configure.saved-memory",
+      "local_test_title": "sdk/config.agents.configure.saved-memory"
+    },
+    {
+      "id": "config.agents.configure.past-conversations",
+      "basis": "Xplor",
+      "checkpoint": "P02.D",
+      "workflow": "W08",
+      "workflow_title": "Update approval, response style and memory",
+      "catalog_anchor": "agent-create-edit-catalog.md#w08",
+      "e2e_test_id": "e2e/config.agents.configure.past-conversations",
+      "local_test_title": "sdk/config.agents.configure.past-conversations"
+    },
+    {
+      "id": "config.agents.configure.style-memory.open",
+      "basis": "Xplor",
+      "checkpoint": "P02.D",
+      "workflow": "W08",
+      "workflow_title": "Update approval, response style and memory",
+      "catalog_anchor": "agent-create-edit-catalog.md#w08",
+      "e2e_test_id": "e2e/config.agents.configure.style-memory.open",
+      "local_test_title": "sdk/config.agents.configure.style-memory.open"
+    },
+    {
+      "id": "config.agents.configure.memory-preserve",
+      "basis": "Correction",
+      "checkpoint": "P02.D",
+      "workflow": "W08",
+      "workflow_title": "Update approval, response style and memory",
+      "catalog_anchor": "agent-create-edit-catalog.md#w08",
+      "e2e_test_id": "e2e/config.agents.configure.memory-preserve",
+      "local_test_title": "sdk/config.agents.configure.memory-preserve"
+    },
+    {
+      "id": "config.agents.configure.approval-distinction",
+      "basis": "Xplor",
+      "checkpoint": "P02.E",
+      "workflow": "W08",
+      "workflow_title": "Update approval, response style and memory",
+      "catalog_anchor": "agent-create-edit-catalog.md#w08",
+      "e2e_test_id": "e2e/config.agents.configure.approval-distinction",
+      "local_test_title": "sdk/config.agents.configure.approval-distinction"
+    }
+  ]
+}

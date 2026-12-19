@@ -1,0 +1,52 @@
+{
+  "scope_key": "1111111111111111111111111111111111111111111111111111111111111111",
+  "tenant_name": "meridian",
+  "period_start": "2026-08-01",
+  "observed_at": "2026-08-02T00:00:00Z",
+  "chat_enforcement_enabled": true,
+  "policy_id": "default",
+  "policy_version": 1,
+  "primary_budget": {
+    "settled_usd": 25.0,
+    "settled_usd_exact": "25",
+    "reserved_usd": 0.5,
+    "reserved_usd_exact": "0.5",
+    "authorized_usd": 25.5,
+    "authorized_usd_exact": "25.5",
+    "cap_usd": 100.0,
+    "cap_usd_exact": "100",
+    "remaining_usd": 74.5,
+    "remaining_usd_exact": "74.5",
+    "subject": {
+      "provider": "core",
+      "subject_type": "tenant",
+      "subject_id": "meridian",
+      "display_name": null
+    },
+    "generation": "00000000-0000-4000-8000-000000000001",
+    "policy_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "active_attempts": 1
+  },
+  "user_scope": "tenant_month",
+  "user_budget_enabled": true,
+  "projection_revision": "baseline-revision",
+  "principals": [
+    {
+      "settled_usd": 25.0,
+      "settled_usd_exact": "25",
+      "reserved_usd": 0.5,
+      "reserved_usd_exact": "0.5",
+      "authorized_usd": 25.5,
+      "authorized_usd_exact": "25.5",
+      "cap_usd": 100.0,
+      "cap_usd_exact": "100",
+      "remaining_usd": 74.5,
+      "remaining_usd_exact": "74.5",
+      "principal_id": "maya@example.com",
+      "principal_kind": "human",
+      "limit_enabled": true,
+      "can_update": true
+    }
+  ],
+  "next_cursor": null
+}

@@ -1,0 +1,563 @@
+{
+  "as_of": "2026-11-19",
+  "result": "passed_for_exercised_tenant_product_division_flows",
+  "authorized_profile": {
+    "app": "http://localhost:5216",
+    "api": "https://api-dev.useagentflow.co",
+    "auth0": "agentflow-dev.us.auth0.com",
+    "tenant": "standalone_dev_a",
+    "provider": "standalone"
+  },
+  "runtime": {
+    "source": "/tmp/artifacts-connected-20261119/snapshot",
+    "snapshot": "/tmp/guardrails-connected-20261119/snapshot",
+    "guardrails": [
+      {
+        "path": "src/components/guardrails/GuardrailConfiguration.vue",
+        "sha256": "9fa4903544b802173d6d6ea542b1d79f79939b80009ef1d796c6fa315a14da23"
+      },
+      {
+        "path": "src/components/guardrails/GuardrailDetailsPanel.vue",
+        "sha256": "d3ed4893da554fe8d4067dd2bfa5c99d2115fd0577e19c2d74eb11d43f8a6665"
+      },
+      {
+        "path": "src/components/guardrails/GuardrailsCatalog.vue",
+        "sha256": "9857d96b2390b9826014aaf71ac25194b64282652bccc0d39b2515de1c5561e7"
+      },
+      {
+        "path": "src/components/guardrails/GuardrailsPage.vue",
+        "sha256": "eee100a8a48bfac469b0278308110f85e0a296114c4d4fc4731f40e3030bf04a"
+      },
+      {
+        "path": "src/composables/useGuardrailsWorkspace.ts",
+        "sha256": "c34ddcca8feb3332587a2abceef1afdc1898b1feb4110a472b61ee4f4cea1193"
+      },
+      {
+        "path": "src/lib/demo-guardrails-repository.ts",
+        "sha256": "4cc37077f19ac1fb4b08ad47bdc97eccc052d39b45da11dba3a569387ae5be93"
+      },
+      {
+        "path": "src/lib/guardrail-drafts.ts",
+        "sha256": "8af76ce0a52a5f5d63932c25de4c5cbc6402cd69981393b51b41b7ad62dacba2"
+      },
+      {
+        "path": "src/lib/guardrail-scope.ts",
+        "sha256": "b88430abaf1a2b771e41f92ccdc05eab14e00d187a6551881392e313d6451eec"
+      },
+      {
+        "path": "src/lib/guardrail-tenant-mutations.ts",
+        "sha256": "9d89f8d4765a5f471eafa35e3e1ce1f1c686c037bf5ffce6ac51477bf8d68a85"
+      },
+      {
+        "path": "src/lib/guardrail-validation.ts",
+        "sha256": "63c2093ab859a480dcf2456789f73f2b44231692a36befddae3f78c380cf4b5c"
+      },
+      {
+        "path": "src/lib/guardrails.ts",
+        "sha256": "64ca6c2aae9d8edb66ae7735c0836d059b4d4087cab1aa3f5a0f9fc3d65630fa"
+      },
+      {
+        "path": "src/lib/sdk-guardrails-repository.ts",
+        "sha256": "ababeca172a31381f3862a02b28889f05af55901b87218076112b4114a034e6b"
+      }
+    ],
+    "publicProfile": "localhost:5216 / standalone_dev_a / standalone",
+    "nodeModulesSymlink": true,
+    "startup": "AGENTFLOW_E2E_ALLOW_AUTH0=true AGENTFLOW_E2E_ENVIRONMENT=non-production GUARDRAILS_E2E_ALLOW_WRITES=true pnpm exec vite --config tests/e2e/guardrails-connected-vite.config.ts",
+    "real_worker": true,
+    "fixture_aliases": false,
+    "env_file_loading": false,
+    "auth_state_copied": false,
+    "auth_method": "Existing work-domain Google account through approved Auth0 hosted login and same-app consent; subsequent ordinary existing SSO",
+    "frozen_source_file_count": 308,
+    "frozen_source_manifest_sha256": "6438d0143f61c74363acc3db07054af53adc9d43b1c206ea62cdc514aca37091",
+    "executed_harness": [
+      {
+        "path": "tests/e2e/guardrails-connected-checks.mjs",
+        "sha256": "d6b039f1f75e30c92b8f975a567676393ef37c0402a2513bcd3234eb86c5cffc"
+      },
+      {
+        "path": "tests/e2e/guardrails-connected-guard.ts",
+        "sha256": "dfe2aee3423a87af0b07cfacd5970f42af2ea752c2b8e5cc1febb05b91832d23"
+      },
+      {
+        "path": "tests/e2e/guardrails-connected-vite.config.ts",
+        "sha256": "d4830805910d87cee1925034eeda8416542cc3f671c5aa86069fdad46c9b81c2"
+      }
+    ],
+    "package_json_sha256": "db7b7c319198146538efed2f2b68065d8dc0541394ee3ebc5943acbd1d1c4060",
+    "installed_versions": {
+      "@useagentflow/sdk": "2.2.23",
+      "vue": "3.5.45",
+      "@esconsulting-io/acorn-ui-vue": "0.86.0",
+      "@esconsulting-io/acorn-ui-elements": "0.86.0",
+      "@esconsulting-io/acorn-ui-core": "0.86.0",
+      "@esconsulting-io/acorn-ui-tokens": "0.86.0"
+    },
+    "source_manifest": "guardrails-sdk-qa/guardrails-connected-source-manifest.json"
+  },
+  "scopes": [
+    {
+      "label": "QA Product",
+      "type": "product",
+      "depth": 1
+    },
+    {
+      "label": "Division A",
+      "type": "division",
+      "depth": 2
+    }
+  ],
+  "requests": {
+    "total": 540,
+    "all_status_200": true,
+    "guard_refusals": 0,
+    "proxy_failures": 0,
+    "tenant_mutations": 6,
+    "scoped_mutations": 6,
+    "other_domain_mutations": 0,
+    "grouped": [
+      {
+        "method": "DELETE",
+        "path": "/api/v1/admin/scopes/resource-bindings",
+        "status": 200,
+        "count": 3
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/admin/scopes/effective-config",
+        "status": 200,
+        "count": 81
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/admin/scopes/options",
+        "status": 200,
+        "count": 29
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/admin/scopes/path",
+        "status": 200,
+        "count": 61
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/admin/scopes/providers",
+        "status": 200,
+        "count": 101
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/agent/:id/subagents",
+        "status": 200,
+        "count": 72
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/agents",
+        "status": 200,
+        "count": 12
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/llm/config/model-options",
+        "status": 200,
+        "count": 12
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/settings",
+        "status": 200,
+        "count": 87
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/standalone/access/tenants",
+        "status": 200,
+        "count": 3
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/tenant/guardrails",
+        "status": 200,
+        "count": 25
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/admin/scopes/effective-config",
+        "status": 200,
+        "count": 45
+      },
+      {
+        "method": "PUT",
+        "path": "/api/v1/admin/scopes/resource-bindings",
+        "status": 200,
+        "count": 3
+      },
+      {
+        "method": "PUT",
+        "path": "/api/v1/tenant/guardrails/:id",
+        "status": 200,
+        "count": 6
+      }
+    ]
+  },
+  "mutations": [
+    {
+      "sequence": 1,
+      "flow": "Maximum response length bounded Save",
+      "method": "PUT",
+      "path": "/api/v1/tenant/guardrails/:id",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [
+        "cadence",
+        "config",
+        "enabled",
+        "model",
+        "policy",
+        "replacement_message"
+      ],
+      "independent_readback": {
+        "path": "/api/v1/tenant/guardrails",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 2,
+      "flow": "Maximum response length exact restoration",
+      "method": "PUT",
+      "path": "/api/v1/tenant/guardrails/:id",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [
+        "cadence",
+        "config",
+        "enabled",
+        "model",
+        "policy",
+        "replacement_message"
+      ],
+      "independent_readback": {
+        "path": "/api/v1/tenant/guardrails",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 3,
+      "flow": "Tenant enablement off",
+      "method": "PUT",
+      "path": "/api/v1/tenant/guardrails/:id",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [
+        "cadence",
+        "config",
+        "enabled",
+        "model",
+        "policy",
+        "replacement_message"
+      ],
+      "independent_readback": {
+        "path": "/api/v1/tenant/guardrails",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 4,
+      "flow": "Tenant enablement restoration",
+      "method": "PUT",
+      "path": "/api/v1/tenant/guardrails/:id",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [
+        "cadence",
+        "config",
+        "enabled",
+        "model",
+        "policy",
+        "replacement_message"
+      ],
+      "independent_readback": {
+        "path": "/api/v1/tenant/guardrails",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 5,
+      "flow": "Division availability override",
+      "method": "PUT",
+      "path": "/api/v1/admin/scopes/resource-bindings",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [
+        "provider_id",
+        "scope_type",
+        "scope_id",
+        "resource_type",
+        "resource_id",
+        "binding_action",
+        "binding_document",
+        "path"
+      ],
+      "independent_readback": {
+        "path": "/api/v1/admin/scopes/effective-config",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 6,
+      "flow": "Division Reset",
+      "method": "DELETE",
+      "path": "/api/v1/admin/scopes/resource-bindings",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [],
+      "independent_readback": {
+        "path": "/api/v1/admin/scopes/effective-config",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 7,
+      "flow": "Product availability override",
+      "method": "PUT",
+      "path": "/api/v1/admin/scopes/resource-bindings",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [
+        "provider_id",
+        "scope_type",
+        "scope_id",
+        "resource_type",
+        "resource_id",
+        "binding_action",
+        "binding_document",
+        "path"
+      ],
+      "independent_readback": {
+        "path": "/api/v1/admin/scopes/effective-config",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 8,
+      "flow": "Division overrides inherited product decision",
+      "method": "PUT",
+      "path": "/api/v1/admin/scopes/resource-bindings",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [
+        "provider_id",
+        "scope_type",
+        "scope_id",
+        "resource_type",
+        "resource_id",
+        "binding_action",
+        "binding_document",
+        "path"
+      ],
+      "independent_readback": {
+        "path": "/api/v1/admin/scopes/effective-config",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 9,
+      "flow": "Division Reset to inherited product decision",
+      "method": "DELETE",
+      "path": "/api/v1/admin/scopes/resource-bindings",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [],
+      "independent_readback": {
+        "path": "/api/v1/admin/scopes/effective-config",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 10,
+      "flow": "Product Reset",
+      "method": "DELETE",
+      "path": "/api/v1/admin/scopes/resource-bindings",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [],
+      "independent_readback": {
+        "path": "/api/v1/admin/scopes/effective-config",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 11,
+      "flow": "PII failure-message marker Save",
+      "method": "PUT",
+      "path": "/api/v1/tenant/guardrails/:id",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [
+        "cadence",
+        "config",
+        "enabled",
+        "model",
+        "policy",
+        "replacement_message"
+      ],
+      "independent_readback": {
+        "path": "/api/v1/tenant/guardrails",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    },
+    {
+      "sequence": 12,
+      "flow": "PII failure-message exact restoration",
+      "method": "PUT",
+      "path": "/api/v1/tenant/guardrails/:id",
+      "status": 200,
+      "tenant": "standalone_dev_a",
+      "request_fields": [
+        "cadence",
+        "config",
+        "enabled",
+        "model",
+        "policy",
+        "replacement_message"
+      ],
+      "independent_readback": {
+        "path": "/api/v1/tenant/guardrails",
+        "status": 200,
+        "confirmed_before_next_mutation": true
+      }
+    }
+  ],
+  "restoration": {
+    "tenant": "standalone_dev_a",
+    "writeWindow": true,
+    "baselineRecords": 6,
+    "baselineDigest": "26b3b2a36552ec2bf8fa01ef5695f46c9197b092c29d035a79706651e5289506",
+    "currentDigest": "26b3b2a36552ec2bf8fa01ef5695f46c9197b092c29d035a79706651e5289506",
+    "tenantSettingsRestored": true,
+    "completeCatalogRestored": true,
+    "pendingTenantWrites": [],
+    "pendingScopeWrites": 0,
+    "scopes": [
+      {
+        "keyDigest": "56f4c91a35263df5ddc318df8b95107fcd9d369a5e9f049da88080d39f33bbe9",
+        "provider": "standalone",
+        "depth": 0,
+        "baselineBindings": 0,
+        "currentBindings": 0,
+        "baselineDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "currentDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "restored": true
+      },
+      {
+        "keyDigest": "e013d56a573ed7850ca976d82f1ff03ab9291595ec16784b7af8e31d335761bb",
+        "provider": "standalone",
+        "depth": 1,
+        "baselineBindings": 0,
+        "currentBindings": 0,
+        "baselineDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "currentDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "restored": true
+      },
+      {
+        "keyDigest": "f6fb91c3dae84eebe6e87dbbbeed02dbcdb04638a605d7933e0be2a36ad6aa80",
+        "provider": "standalone",
+        "depth": 2,
+        "baselineBindings": 0,
+        "currentBindings": 0,
+        "baselineDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "currentDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "restored": true
+      }
+    ]
+  },
+  "in_flight_after_last_authenticated_read": 0,
+  "native_checks": {
+    "checks": [
+      "real Guardrails collection is visible",
+      "collection agrees with independent Core row count",
+      "live collection has no demo marker",
+      "tenant enablement controls are present",
+      "native detail panel is visible",
+      "tenant configuration exposes Edit",
+      "PII blank policy shows required error and disables Save",
+      "PII Clear restores original policy; real model picker exposes available and disabled choices",
+      "PII Reset is disabled at defaults, becomes available after a draft edit and restores defaults without Save",
+      "Maximum response length bounded Save persists through reload and normal existing SSO, then original integer restored with native Save",
+      "Minimum validation disables Save; tenant enablement saves confirmed configuration while preserving invalid unsaved draft; Clear restores confirmed config",
+      "real Guardrails collection is visible",
+      "collection agrees with independent Core row count",
+      "live collection has no demo marker",
+      "scoped availability controls are present",
+      "native detail panel is visible",
+      "scoped configuration has no Edit action",
+      "scoped configuration has no Save action",
+      "Product availability override persists, Division A inherits its provenance and false value; division override wins; native division Reset restores inherited product decision",
+      "Product native Reset and fresh Division A read restore original tenant-default availability across both scope depths",
+      "Native Keep editing preserves tenant draft/context; Discard changes moves to real product scope with saved policy and no draft leakage",
+      "Native keyboard Close returns focus to PII row",
+      "PII Save confirms a bounded failure-message change without changing model/policy, and native Save restores original message",
+      "real Guardrails collection is visible",
+      "collection agrees with independent Core row count",
+      "live collection has no demo marker",
+      "tenant enablement controls are present",
+      "no HTTP request remains in flight",
+      "original tenant settings restored by fresh Core read",
+      "complete stable catalog restored, including availability",
+      "no unknown tenant mutation remains",
+      "no unknown scoped mutation remains",
+      "at least one real scoped context was independently read",
+      "all observed Guardrails binding baselines restored"
+    ],
+    "assertionCount": 34
+  },
+  "verification": {
+    "dedicated_guard_units": {
+      "passed": 7,
+      "tests": 7
+    },
+    "focused_sdk_units": {
+      "passed": 15,
+      "tests": 15
+    },
+    "current_full_units": {
+      "passed": 463,
+      "tests": 463,
+      "log": "guardrails-sdk-qa/logs/guardrails-connected-final-units.log"
+    },
+    "source_changes_during_connected_run": false,
+    "all_12_frozen_domain_files_still_match_current_root": true
+  },
+  "cleanup": {
+    "native_signout_observed": true,
+    "owned_tab_closed": true,
+    "owned_server_stopped": true,
+    "port_5216_listener_after_stop": false,
+    "post_signout_and_tab_close_in_flight": 0,
+    "explicit_release_sent_to_main": true,
+    "remaining_pending_or_unknown_writes": 0
+  },
+  "limitations": [
+    "Only this offered authorized tenant/provider and real QA product/division were exercised; no live tenant-B or replacement-actor proof.",
+    "No forced permission revocation, backend rejection, unknown/lost response, malformed wire, unsupported-schema or concurrent-writer conflict. Prior synthetic cases remain separate.",
+    "No model invocation, provider credential provisioning, deployment, Auth0 configuration, dependency or backend code change.",
+    "34 named native checks include repeated catalog checks and observed UI assertions; they are not 34 workflows or blanket live coverage of the70-behavior catalog.",
+    "The snapshot predates unrelated root Skills integration; all12 Guardrails domain files match the current checkout.",
+    "No revision precondition is available in the SDK tenant update; this run does not establish backend conflict atomicity.",
+    "No live screenshots, traces, video, credentials, token/cookie dumps or saved authenticated browser state retained."
+  ]
+}

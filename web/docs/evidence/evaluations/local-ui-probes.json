@@ -1,0 +1,96 @@
+{
+  "screen": "/lab/evals",
+  "scope": "Synthetic preview",
+  "viewport": {
+    "width": 1280,
+    "height": 850
+  },
+  "observations": [
+    {
+      "id": "row-opens-record.record-detail",
+      "action": "Click a noninteractive cell in the row",
+      "target": "getByRole('heading', { name: 'Support onboarding', exact: true })",
+      "state": "visible",
+      "before": false,
+      "after": true,
+      "probe": {
+        "id": "row-opens-record",
+        "version": 1,
+        "facts": {
+          "clickedInteractive": true
+        }
+      }
+    },
+    {
+      "id": "row-opens-record.record-detail-via-keyboard",
+      "action": "Tab to the record's opening control and press Enter",
+      "target": "getByRole('heading', { name: 'Support onboarding', exact: true })",
+      "state": "visible",
+      "before": false,
+      "after": true,
+      "probe": {
+        "id": "row-opens-record",
+        "version": 1,
+        "facts": {
+          "reachedByTab": true,
+          "tabPresses": 20
+        }
+      }
+    },
+    {
+      "id": "destructive-opens-confirmation.confirm-dialog",
+      "action": "Activate the destructive action",
+      "target": "getByRole('dialog', { name: 'Cancel this evaluation run?' })",
+      "state": "visible",
+      "before": false,
+      "after": true,
+      "probe": {
+        "id": "destructive-opens-confirmation",
+        "version": 1
+      }
+    },
+    {
+      "id": "destructive-opens-confirmation.target-record",
+      "action": "Activate the destructive action",
+      "target": "locator('#evaluation-result-title')",
+      "state": "present",
+      "before": true,
+      "after": true,
+      "probe": {
+        "id": "destructive-opens-confirmation",
+        "version": 1
+      }
+    },
+    {
+      "id": "dismiss-returns-focus.launcher",
+      "action": "Press Escape in the open surface",
+      "target": "getByRole('button', { name: 'Cancel run', exact: true })",
+      "state": "focused",
+      "before": false,
+      "after": true,
+      "probe": {
+        "id": "dismiss-returns-focus",
+        "version": 1,
+        "facts": {
+          "dismissedWith": "Escape"
+        }
+      }
+    },
+    {
+      "id": "no-horizontal-overflow.workspace-horizontal-scroll",
+      "action": "Render the surface 390px wide",
+      "target": "locator('.evaluations-workspace')",
+      "state": "present",
+      "before": false,
+      "after": false,
+      "probe": {
+        "id": "no-horizontal-overflow",
+        "version": 1,
+        "facts": {
+          "width": 390
+        }
+      }
+    }
+  ],
+  "text": []
+}

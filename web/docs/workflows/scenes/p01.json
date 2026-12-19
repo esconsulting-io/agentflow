@@ -1,0 +1,109 @@
+{
+  "scene": "P01",
+  "title": "New agent dialog and retired URL compatibility",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p01-create-workspace.spec.ts",
+  "count": 10,
+  "behaviors": [
+    {
+      "id": "config.agents.create.modal",
+      "basis": "Xplor",
+      "checkpoint": "P01.A",
+      "workflow": "W01",
+      "workflow_title": "Open or cancel agent creation",
+      "catalog_anchor": "agent-create-edit-catalog.md#w01",
+      "e2e_test_id": "e2e/config.agents.create.modal",
+      "local_test_title": "sdk/config.agents.create.modal"
+    },
+    {
+      "id": "config.agents.create.cancel",
+      "basis": "Xplor",
+      "checkpoint": "P01.A",
+      "workflow": "W01",
+      "workflow_title": "Open or cancel agent creation",
+      "catalog_anchor": "agent-create-edit-catalog.md#w01",
+      "e2e_test_id": "e2e/config.agents.create.cancel",
+      "local_test_title": "sdk/config.agents.create.cancel"
+    },
+    {
+      "id": "config.agents.create.open.denied",
+      "basis": "Xplor",
+      "checkpoint": "P01.A",
+      "workflow": "W01",
+      "workflow_title": "Open or cancel agent creation",
+      "catalog_anchor": "agent-create-edit-catalog.md#w01",
+      "e2e_test_id": "e2e/config.agents.create.open.denied",
+      "local_test_title": "sdk/config.agents.create.open.denied"
+    },
+    {
+      "id": "config.agents.create.reopen",
+      "basis": "Xplor",
+      "checkpoint": "P01.A",
+      "workflow": "W01",
+      "workflow_title": "Open or cancel agent creation",
+      "catalog_anchor": "agent-create-edit-catalog.md#w01",
+      "e2e_test_id": "e2e/config.agents.create.reopen",
+      "local_test_title": "sdk/config.agents.create.reopen"
+    },
+    {
+      "id": "config.agents.create.invalid-name",
+      "basis": "Xplor",
+      "checkpoint": "P01.B",
+      "workflow": "W02",
+      "workflow_title": "Initialize and validate a new agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w02",
+      "e2e_test_id": "e2e/config.agents.create.invalid-name",
+      "local_test_title": "sdk/config.agents.create.invalid-name"
+    },
+    {
+      "id": "config.agents.create.invalid-description",
+      "basis": "Xplor",
+      "checkpoint": "P01.B",
+      "workflow": "W02",
+      "workflow_title": "Initialize and validate a new agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w02",
+      "e2e_test_id": "e2e/config.agents.create.invalid-description",
+      "local_test_title": "sdk/config.agents.create.invalid-description"
+    },
+    {
+      "id": "config.agents.create.defaults",
+      "basis": "Xplor",
+      "checkpoint": "P01.B",
+      "workflow": "W02",
+      "workflow_title": "Initialize and validate a new agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w02",
+      "e2e_test_id": "e2e/config.agents.create.defaults",
+      "local_test_title": "sdk/config.agents.create.defaults"
+    },
+    {
+      "id": "config.agents.create.no-model",
+      "basis": "Xplor",
+      "checkpoint": "P01.B",
+      "workflow": "W02",
+      "workflow_title": "Initialize and validate a new agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w02",
+      "e2e_test_id": "e2e/config.agents.create.no-model",
+      "local_test_title": "sdk/config.agents.create.no-model"
+    },
+    {
+      "id": "config.agents.create.guardrail-defaults",
+      "basis": "Xplor",
+      "checkpoint": "P01.E",
+      "workflow": "W02",
+      "workflow_title": "Initialize and validate a new agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w02",
+      "e2e_test_id": "e2e/config.agents.create.guardrail-defaults",
+      "local_test_title": "sdk/config.agents.create.guardrail-defaults"
+    },
+    {
+      "id": "config.agents.create.default-resolution",
+      "basis": "Xplor",
+      "checkpoint": "P01.B",
+      "workflow": "W02",
+      "workflow_title": "Initialize and validate a new agent",
+      "catalog_anchor": "agent-create-edit-catalog.md#w02",
+      "e2e_test_id": "e2e/config.agents.create.default-resolution",
+      "local_test_title": "sdk/config.agents.create.default-resolution"
+    }
+  ]
+}

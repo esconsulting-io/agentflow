@@ -1,0 +1,138 @@
+[
+  {
+    "id": "i-01",
+    "name": "Slack",
+    "description": "Messaging and workspace search",
+    "installation": "Installed",
+    "credentials": "Organization · Saved",
+    "connection": "Passed"
+  },
+  {
+    "id": "i-02",
+    "name": "Gmail",
+    "description": "Email search and sending",
+    "installation": "Installed",
+    "credentials": "User · Saved",
+    "connection": "Passed"
+  },
+  {
+    "id": "i-03",
+    "name": "Google Calendar",
+    "description": "Calendar and event tools",
+    "installation": "Installed",
+    "credentials": "User · Saved",
+    "connection": "Not tested"
+  },
+  {
+    "id": "i-04",
+    "name": "HubSpot",
+    "description": "Customer records and CRM",
+    "installation": "Installed",
+    "credentials": "Organization · Missing",
+    "connection": "Not tested"
+  },
+  {
+    "id": "i-05",
+    "name": "Zendesk",
+    "description": "Support tickets and customer history",
+    "installation": "Installed",
+    "credentials": "Organization · Saved",
+    "connection": "Failed"
+  },
+  {
+    "id": "i-06",
+    "name": "Microsoft Teams",
+    "description": "Team messaging and collaboration",
+    "installation": "Not installed",
+    "credentials": "None",
+    "connection": "Not tested"
+  },
+  {
+    "id": "perplexity",
+    "name": "Perplexity",
+    "description": "Web search and research",
+    "installation": "Built in",
+    "credentials": "Platform key",
+    "connection": "Not tested",
+    "integrationInfo": {
+      "id": "perplexity",
+      "kind": "first_party",
+      "display_name": "Perplexity",
+      "description": "Web search and research",
+      "category": "web_search",
+      "auth_scheme": "bearer_token",
+      "credential_mode": "external_api_key",
+      "fields": [
+        {
+          "id": "api_key",
+          "label": "API key",
+          "secret": true,
+          "required": true,
+          "default": null
+        }
+      ],
+      "availability": {
+        "configured": true,
+        "state": "available",
+        "source": "platform"
+      },
+      "configured": true,
+      "source": "platform",
+      "field_status": [
+        {
+          "id": "api_key",
+          "configured": false,
+          "source": "platform"
+        }
+      ],
+      "status": "configured",
+      "operation_count": 0,
+      "testable": true,
+      "unlocks_tools": []
+    }
+  },
+  {
+    "id": "openweather",
+    "name": "OpenWeather",
+    "description": "Current weather and forecasts",
+    "installation": "Built in",
+    "credentials": "Platform key",
+    "connection": "Not tested",
+    "integrationInfo": {
+      "id": "openweather",
+      "kind": "first_party",
+      "display_name": "OpenWeather",
+      "description": "Current weather and forecasts",
+      "category": "weather",
+      "auth_scheme": "api_key",
+      "credential_mode": "external_api_key",
+      "fields": [
+        {
+          "id": "api_key",
+          "label": "API key",
+          "secret": true,
+          "required": true,
+          "default": null
+        }
+      ],
+      "availability": {
+        "configured": true,
+        "state": "available",
+        "source": "platform"
+      },
+      "configured": true,
+      "source": "platform",
+      "field_status": [
+        {
+          "id": "api_key",
+          "configured": false,
+          "source": "platform"
+        }
+      ],
+      "status": "configured",
+      "operation_count": 0,
+      "testable": true,
+      "unlocks_tools": []
+    }
+  }
+]

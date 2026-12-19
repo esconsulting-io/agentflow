@@ -1,0 +1,26 @@
+:is(th, td, col)[data-responsive-column-hidden]:not(:has([data-responsive-column-required])) { display: none !important; }
+
+table[data-responsive-table-compact],
+table[data-responsive-table-measuring] {
+  min-inline-size: 0 !important;
+}
+
+table[data-responsive-table-measuring] {
+  inline-size: min-content !important;
+  table-layout: auto !important;
+}
+
+table[data-responsive-table-compact][data-acorn-workbook-grid] { inline-size: 100% !important; }
+
+[data-responsive-column-details] {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+[data-responsive-table-control] {
+  position: sticky;
+  inset-inline-start: 0;
+}
+
+[data-responsive-table-control][hidden] { display: none; }

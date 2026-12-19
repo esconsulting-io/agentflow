@@ -1,0 +1,77 @@
+import type { Attempt, Metric } from "../../../lib/evaluations/contracts";
+
+export const judgedAccuracyDefinition = "Judged accuracy is the share of scored attempts that passed.";
+export const taskSuccessDefinition = "Task success is the share of all planned attempts that passed.";
+
+export function unrecordedAnswerLabel(status: Attempt["status"]) {
+  return status === "pending" || status === "running" ? "Waiting for the candidate answer." : "No answer was recorded.";
+}
+
+export const readable = (value: string) => value.replace(/(^|[_-])(\w)/g, (_, gap: string, char: string) => (gap ? " " : "") + (gap ? char : char.toUpperCase()));
+export function candidateNameWithoutReasoning(label: string, reasoning?: string) {
+  const suffix = ` · ${reasoning}`;
+  return reasoning && label.endsWith(suffix) ? label.slice(0, -suffix.length) : label;
+}
+export function candidateIdentity(label: string, effort?: string) {
+  const suffix = effort ? ` · ${effort}` : "";
+  const hasEffort = Boolean(suffix && label.toLowerCase().endsWith(suffix.toLowerCase()));
+  return {
+    name: hasEffort ? label : label + suffix,
+    modelLabel: hasEffort ? label.slice(0, -suffix.length) : label,
+    effort,
+  };
+}
+export function percent(metric: Metric | undefined) {
+  if (!metric || metric.value === null) return null;
+  return metric.unit === "ratio" ? metric.value * 100 : metric.value;
+}
+export function metricLabel(metric?: Metric) {
+  if (!metric || metric.value === null) return "Unavailable";
+  const { value, unit, status } = metric;
+  const label = unit.startsWith("usd") ? value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 }) :
+    unit.startsWith("seconds") ? `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} s` :
+    ["ratio", "percent"].includes(unit) ? `${percent(metric)!.toLocaleString(undefined, { maximumFractionDigits: 1 })}%` :
+    value.toLocaleString();
+  return status === "partial" ? `${label} (partial)` : label;
+}
+
+const usd = (maximumFractionDigits: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits });
+export function formatUsd(value: number | null | undefined) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  if (value !== 0 && Math.abs(value) < 0.01) {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumSignificantDigits: 2 }).format(value);
+  }
+  return usd(2).format(value);
+}
+export function formatSeconds(value: number | null | undefined) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  if (value >= 3600) return `${Math.floor(value / 3600)} h ${Math.round(value % 3600 / 60)} min`;
+  if (value >= 90) return `${Math.round(value / 60)} min`;
+  return `${value.toLocaleString(undefined, { maximumFractionDigits: value < 10 ? 1 : 0 })} s`;
+}
+export function formatDuration(value: number | null | undefined) {
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) return "—";
+  const seconds = Math.round(value);
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  if (seconds < 172800) return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
+  return `${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h`;
+}
+export function formatRemaining(value: number) {
+  if (value < 60) return "Under 1 min";
+  if (value < 3600) return `~${Math.round(value / 60)} min`;
+  return `~${Math.floor(value / 3600)}h ${Math.round(value % 3600 / 60)}m`;
+}
+export function formatBudgetUsd(value: number) {
+  return new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+}
+export function formatCount(value: number | null | undefined, digits = 0) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  return value.toLocaleString(undefined, { maximumFractionDigits: digits });
+}
+export function formatRatio(value: number | null | undefined, digits = 1) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  return `${(value * 100).toLocaleString(undefined, { maximumFractionDigits: digits })}%`;
+}
+export const outcomeLabels = { pass: "Passed", fail: "Failed", error: "Error", unjudged: "Not judged", pending: "Pending", running: "Running" } as const;
+export const outcomeOrder = ["pass", "fail", "error", "unjudged", "running"] as const;

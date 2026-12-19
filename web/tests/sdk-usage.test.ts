@@ -1,0 +1,33 @@
+import{test}from'node:test';import assert from'node:assert/strict';
+import { fixtureSession } from "./fixtures/workspace-session.ts";
+import{createSdkUsageRepository,retireSdkUsageSession}from'../src/lib/sdk-usage-repository.ts';
+import{sdkUsageApi}from'./fixtures/sdk-usage-api.ts';
+const signal=()=>new AbortController().signal;
+function setup(base:import('./fixtures/cost-api').CostFixtureBase='P',clock?:()=>number){const wire=sdkUsageApi(base),repository=createSdkUsageRepository({client:wire.original,context:wire.context,fetch:wire.fetcher,clock});return{wire,repository};}
+test('Usage SDK reads actual wire metrics, preserves missing optional data, and sends all four ranges',async()=>{const{wire,repository}=setup();assert.equal((await repository.host(signal())).canManageTenant,true);for(const range of ['7d','30d','90d','all']as const){assert.equal((await repository.metrics(range,signal())).range,range);}const raw=wire.records.metrics['30d']as unknown as Record<string,unknown>;delete raw.by_day;assert.equal((await repository.metrics('30d',signal())).coverage.by_day,false);assert.deepEqual(wire.calls.filter(c=>c.path.endsWith('/metrics')).map(c=>c.url.searchParams.get('range')),['7d','30d','90d','all','30d']);await repository.tools!(signal());assert.equal(wire.calls.find(c=>c.path==='/api/v1/tools')!.url.searchParams.get('include_unavailable'),'true');assert.ok(wire.calls.filter(c=>c.path.endsWith('/metrics')||c.path==='/api/v1/tools').every(c=>c.method==='GET'));});
+test('Usage scoped cache verifies authority before reuse and expires at 60 seconds with canonical ancestry',async()=>{let now=0;const{wire,repository}=setup('XI',()=>now);await repository.host(signal());await repository.metrics('30d',signal());now=59999;await repository.metrics('30d',signal());assert.equal(wire.calls.filter(c=>c.path.endsWith('/metrics')).length,1);assert.ok(wire.calls.filter(c=>c.path==='/api/v1/settings').length>=3);now=60000;await repository.metrics('30d',signal());assert.equal(wire.calls.filter(c=>c.path.endsWith('/metrics')).length,2);const headers=wire.calls.find(c=>c.path.endsWith('/metrics'))!.headers;assert.deepEqual(JSON.parse(headers.get('x-agentflow-scope-path')!),wire.context.path!.path.map(r=>({provider:r.provider,scopeType:r.scope_type,scopeId:r.scope_id})));await repository.tools!(signal());assert.equal(wire.calls.find(c=>c.path==='/api/v1/tools')!.url.searchParams.get('include_unavailable'),null);});
+test('Usage cache cannot return a previous actor result or an unverified admin result',async()=>{const{wire,repository}=setup('XI');await repository.host(signal());await repository.metrics('30d',signal());const events:unknown[]=[];repository.subscribeHost!(host=>events.push(host));wire.control.token='cost-owner-b';await assert.rejects(repository.metrics('30d',signal()),/access changed/);assert.equal((await repository.metrics('30d',signal())).totals.requests,77);wire.identities.get('cost-owner-b')!.admin=false;await assert.rejects(repository.metrics('30d',signal()));assert.equal((events.at(-1)as {canManageTenant:boolean}).canManageTenant,false);assert.equal(wire.calls.filter(c=>c.path.endsWith('/metrics')).length,2);});
+test('Usage ignores late old-owner metrics and clears retired sessions',async()=>{const{wire,repository}=setup();await repository.host(signal());let release!:()=>void,started!:()=>void;const begin=new Promise<void>(r=>started=r),gate=new Promise<void>(r=>release=r);wire.setBefore(async path=>{if(path.endsWith('/metrics')){started();await gate;}});const pending=repository.metrics('30d',signal());await begin;wire.control.token='cost-owner-b';await repository.host(signal());release();await assert.rejects(pending,/changed/);wire.setBefore(async()=>{});assert.equal((await repository.metrics('30d',signal())).totals.requests,77);retireSdkUsageSession(wire.original);await assert.rejects(repository.metrics('30d',signal()));});
+test('Usage capability and authentication failures publish removal; malformed measurements remain retryable errors',async()=>{for(const status of [401,403,404,501]){const{wire,repository}=setup();await repository.host(signal());let event:import('../src/lib/usage').UsageHost|undefined;repository.subscribeHost!(host=>event=host);wire.failures.set('/api/v1/admin/usage/metrics',status);await assert.rejects(repository.metrics('30d',signal()));assert.ok(event);if(status===401)assert.equal(event.state,'session-expired');else if(status===403)assert.equal(event.canManageTenant,false);else assert.equal(event.metricsAvailable,false);}const{wire,repository}=setup();await repository.host(signal());wire.records.metrics['30d'].totals.requests=NaN;await assert.rejects(repository.metrics('30d',signal()));wire.records.metrics['30d'].totals.requests=0;assert.equal((await repository.metrics('30d',signal())).totals.requests,0);});
+test('Usage requests interactive sign-in when silent authentication requires login',async()=>{
+ const wire=sdkUsageApi();
+ let expired=false;
+ const client=fixtureSession({
+  endpoint:wire.original.endpoint,
+  strategy:{
+   headers:async()=>{
+    if(expired)throw Object.assign(new Error('Login required'),{error:'login_required'});
+    return wire.original.auth.headers();
+   },
+  }
+  });
+ const repository=createSdkUsageRepository({client,context:wire.context,fetch:wire.fetcher});
+ assert.equal((await repository.host(signal())).state,'ready');
+ expired=true;
+ let access:import('../src/lib/usage').UsageHost|undefined;
+ repository.subscribeHost!(host=>access=host);
+ await assert.rejects(repository.metrics('30d',signal()),/Login required/);
+ assert.equal(access?.state,'session-expired');
+ assert.equal((await repository.host(signal())).state,'session-expired');
+});
+test('Usage selected tenant is server-verified and inherited transport scope is removed for package views',async()=>{const wire=sdkUsageApi();const client=fixtureSession({endpoint:wire.original.endpoint,strategy:wire.original.auth,extra_headers:{'x-agentflow-tenant':'cost-tenant-b','X-AgentFlow-Scope-Id':'old'} });const repository=createSdkUsageRepository({client,context:wire.context,fetch:wire.fetcher});assert.equal((await repository.host(signal())).canManageTenant,true);assert.equal((await repository.metrics('30d',signal())).totals.requests,77);const call=wire.calls.find(c=>c.path.endsWith('/metrics'))!;assert.equal(call.headers.get('x-agentflow-tenant'),'cost-tenant-b');assert.equal(call.headers.has('x-agentflow-scope-id'),false);wire.setTransform((path,value)=>path==='/api/v1/settings'?{...(value as object),tenant_name:'wrong-tenant'}:value);assert.equal((await repository.host(signal())).state,'verification-error');});

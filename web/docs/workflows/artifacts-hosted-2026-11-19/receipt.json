@@ -1,0 +1,342 @@
+{
+  "deployed_source": "4b2b0f840b465e8f31e6e0f65c123ee6d9856441",
+  "pr": "https://github.com/esconsulting-io/agentflow-standalone-app/pull/86",
+  "base_source": "52d2c1d0e2c837a6a0e4baec0ade5ca7655b012d",
+  "worker": "agentflow-standalone-app-es-dev",
+  "deployment": {
+    "id": "f81c4acd-023f-4d6b-beb0-eddb8c20b3cf",
+    "source": "wrangler",
+    "strategy": "percentage",
+    "author_email": "andy@esconsulting.io",
+    "annotations": {
+      "workers/message": "Artifacts dev release 4b2b0f840b465e8f31e6e0f65c123ee6d9856441; PR 86",
+      "workers/triggered_by": "deployment"
+    },
+    "versions": [
+      {
+        "version_id": "c242ef98-8619-4ed8-9953-574b97858793",
+        "percentage": 100
+      }
+    ],
+    "created_on": "2026-11-19T15:40:37.771984Z"
+  },
+  "config": {
+    "worker": "agentflow-standalone-app-es-dev",
+    "route": [
+      {
+        "pattern": "standalone-dev.useagentflow.co",
+        "custom_domain": true
+      }
+    ],
+    "vars_preserved": [
+      "AGENTFLOW_API_URL",
+      "AGENTFLOW_SCOPES",
+      "AGENTFLOW_TENANT_SWITCHING",
+      "APP_NAME",
+      "APP_PREVIEW_MODE",
+      "APP_SLUG",
+      "AUTH0_AUDIENCE",
+      "AUTH0_CLIENT_ID",
+      "AUTH0_DOMAIN",
+      "AUTH_CALLBACK_PATH",
+      "AUTH_LOGOUT_PATH",
+      "AUTH_PROVIDER",
+      "AUTH_REQUIRED"
+    ],
+    "compatibility_date": "2026-10-28",
+    "compatibility_flags": [
+      "enable_request_signal",
+      "request_signal_passthrough"
+    ]
+  },
+  "runtime_variables_preserved_after_deploy": true,
+  "build": {
+    "client_asset_count": 43,
+    "worker_sha256": "4be8ddda3baaea624b2a508af9d645d3be3bee04f9d76f8b2989e054e5ff3452",
+    "generated_config_sha256": "dbde386eacb352b0d9ec5c7784edc7e4a908a441754f5a83b4944ba5ebb2ce96",
+    "hosted_assets": [
+      {
+        "path": "assets/AgentsWorkspace-Caxala04.js",
+        "status": 200,
+        "sha256": "b1b462ae83d441316be96eda01fef22ff6f487236d49758bd3507add2765d006"
+      },
+      {
+        "path": "assets/AgentsWorkspace-tiB6SBiP.css",
+        "status": 200,
+        "sha256": "8ca320c5b499a74a1bdf94c881fac248096bab83cdabcec9bb45f25a880fec69"
+      },
+      {
+        "path": "assets/LiveAgentsEntry-BaoFWKzw.css",
+        "status": 200,
+        "sha256": "d79100b1cad39eebef1c7fbccc4911596603be4e0431df1ce8bf0fbef66ebdd1"
+      },
+      {
+        "path": "assets/LiveAgentsEntry-CuDjUzUQ.js",
+        "status": 200,
+        "sha256": "76899e1e3f6446b9fb32e8f40d4d85973c87f88a09d2f490400ab5a3a77f5078"
+      },
+      {
+        "path": "assets/StandaloneWorkspaceEntry-CSOQCJgv.js",
+        "status": 200,
+        "sha256": "0ab5cbae0c9496c0ac64e64883c966597c876b9a8618a620cf3d100e49c17854"
+      },
+      {
+        "path": "assets/StandaloneWorkspaceEntry-DPvq0al_.css",
+        "status": 200,
+        "sha256": "b23e0fa1bfc2ad1e82dfe3aaec3d3190607a4b97c56698ae3341e7effaf099fa"
+      },
+      {
+        "path": "assets/access-BAEBZ6u3.js",
+        "status": 200,
+        "sha256": "aee5d49a3fc41d223f548f446627fd34050f94abcdcfdefafc529b62d11766b0"
+      },
+      {
+        "path": "assets/chart-engine-Bqo0kP13.js",
+        "status": 200,
+        "sha256": "c44577de6e52392e559fa002586984da74fcae6e90d5a148509e10612b083cb2"
+      },
+      {
+        "path": "assets/dist-CLABMJ_k.js",
+        "status": 200,
+        "sha256": "71d72529cdcba1cb5809d61ac9c1834ea4c26a04eec946bf3d278656894367ca"
+      },
+      {
+        "path": "assets/index-B46IgFlw.js",
+        "status": 200,
+        "sha256": "abca718786fa556129e24f38da20a1b27d10bba3d053dfe039b8413c24d65954"
+      },
+      {
+        "path": "assets/index-DJNcCwNe.css",
+        "status": 200,
+        "sha256": "17af383bb905394e7b78f226ac6470d9778e55c0f93fcc21646008a15bcecbfe"
+      },
+      {
+        "path": "assets/pdf-engine-DgUnGNd4.js",
+        "status": 200,
+        "sha256": "b2f575761bdab48a5c1fa6d1a900cc9646bf63448a5a2fd4dc9a4e919c379a5f"
+      },
+      {
+        "path": "assets/quill-89vhUa9F.js",
+        "status": 200,
+        "sha256": "0accf2f23e97fcfa69255896568b0d373d526667b58a4bba008606ce54683883"
+      },
+      {
+        "path": "assets/resources-nQIoSY7G.js",
+        "status": 200,
+        "sha256": "c428224ec3b3e15e4762a5d15b24375293c23926a61c258112f4d52cfffa6d99"
+      },
+      {
+        "path": "assets/resources-nUMG1gty.css",
+        "status": 200,
+        "sha256": "03aa960c48fc150c133ea04194a8095a8b040bf1c31bb5b4e90e44a3ee5ab1dc"
+      },
+      {
+        "path": "assets/rolldown-runtime-XKyaHtl9.js",
+        "status": 200,
+        "sha256": "548d1dbf321e7d2ae804fcc158b588706a7c52f8ca175de1490c6ccb4dbe55b7"
+      },
+      {
+        "path": "assets/styles-CcWB1rT4.css",
+        "status": 200,
+        "sha256": "d12b77103e54f238644af5addff59da8af2171090b2385d1e94e1d458eaad81c"
+      }
+    ]
+  },
+  "local_browser": {
+    "passed": 1707,
+    "failed": 0,
+    "skipped": 0,
+    "shards": [
+      {
+        "shard": 1,
+        "passed": 217,
+        "log_sha256": "df3d735d4c1b2504b569c21bed3f26501cce9e35004c026bdac2e94b80828c19"
+      },
+      {
+        "shard": 2,
+        "passed": 244,
+        "log_sha256": "776b993f217d79ec2433fb9dede88e76b56bc0c45aca2bfab8132dcc058faced"
+      },
+      {
+        "shard": 3,
+        "passed": 219,
+        "log_sha256": "23d54812cdae6a54e32b528f4e46f28169c32d6b3d44e0336f3126e73f158add"
+      },
+      {
+        "shard": 4,
+        "passed": 178,
+        "log_sha256": "2820a167241332eca1442a89ab8376cb52d5a4611a94703e1ed1b1c199c2b0af"
+      },
+      {
+        "shard": 5,
+        "passed": 216,
+        "log_sha256": "332ab72f94ec7cf07c258499bb225faa398291f531cafd1762d9b83f25eb7c33"
+      },
+      {
+        "shard": 6,
+        "passed": 214,
+        "log_sha256": "c167b286b00c6cfdeba3225be67fe9656524d7eac09ea4d789d3a397b6bb1635"
+      },
+      {
+        "shard": 7,
+        "passed": 210,
+        "log_sha256": "6abe6bf7d7969fe468bd30ce9756a2aa2366d4bf524db56379d60297da2413d3"
+      },
+      {
+        "shard": 8,
+        "passed": 209,
+        "log_sha256": "08d9b87ad48370cda3834a80fa7b7adf8650f3cbaee8f5ff5ec0871d947a89c8"
+      }
+    ]
+  },
+  "other_local_checks": {
+    "focused_artifacts": 94,
+    "unit_tests": 634,
+    "production_and_dev_build": "pass",
+    "eslint_stylelint": "pass",
+    "lint_consumers": 2,
+    "scene_coverage": "P01-P17 pass"
+  },
+  "hosted_browser": {
+    "source": "4b2b0f840b465e8f31e6e0f65c123ee6d9856441",
+    "worker_version": "c242ef98-8619-4ed8-9953-574b97858793",
+    "started_at": "2026-11-19T15:41:22.780Z",
+    "completed_at": "2026-11-19T15:48:24.805Z",
+    "origin": "https://standalone-dev.useagentflow.co",
+    "context": {
+      "tenant": "standalone_dev_a",
+      "provider": "standalone",
+      "scopeType": "tenant"
+    },
+    "oracle": {
+      "label": "Artifacts hosted QA 4b2b0f8",
+      "title": "Hosted project status",
+      "summary": "Hosted save verified: Harbor rollout is on track.",
+      "available": false,
+      "sourceText": "Hosted renderer source verified",
+      "id": "567ee57b-5c55-4383-a5c2-4e57bc98cc1e",
+      "typeName": "custom_artifact_567ee57b5c554383a5c24e57bc98cc1e"
+    },
+    "observed_flow": [
+      "existing Auth0 SSO and exact Artifacts deep-link re-entry",
+      "real Chat artifact generation",
+      "native generated preview",
+      "invalid JSON blocks draft save",
+      "source and representative example edits",
+      "dirty Close and Keep retain edits",
+      "saved draft independent close/reopen readback",
+      "finalize and return to exact original context",
+      "independent MainAgent membership read before and after",
+      "availability cancel then off/on/off with independent readbacks",
+      "availability false persists after reload",
+      "agent teaching prompt includes durable type and edited example",
+      "query and focus restoration",
+      "390px saved preview without document overflow",
+      "dirty intake navigation guard across 1440/390 resizes",
+      "preserved Usage metrics and Tools catalog read-only smoke"
+    ],
+    "saved_state_acceptance": [
+      "one exact saved type in real catalog",
+      "server availability after re-entry",
+      "saved example is rendered",
+      "saved source and example survived",
+      "teaching prompt uses durable type name",
+      "teaching prompt uses edited example",
+      "query survives details",
+      "focus returns to saved type"
+    ],
+    "membership": {
+      "before": [
+        "View Artifacts connected QA complete 2026-11-19 details",
+        "View Email details",
+        "View Plan details",
+        "View HTML Canvas details",
+        "View Magazine details",
+        "View Model Council details",
+        "View Model Election details",
+        "View Motion Canvas details",
+        "View Podcast Episode details",
+        "View Report details",
+        "View Query Result details"
+      ],
+      "after": [
+        "View Artifacts connected QA complete 2026-11-19 details",
+        "View Artifacts hosted QA 4b2b0f8 details",
+        "View Email details",
+        "View Plan details",
+        "View HTML Canvas details",
+        "View Magazine details",
+        "View Model Council details",
+        "View Model Election details",
+        "View Motion Canvas details",
+        "View Podcast Episode details",
+        "View Report details",
+        "View Query Result details"
+      ],
+      "final_after_unavailable": [
+        "View Artifacts connected QA complete 2026-11-19 details",
+        "View Artifacts hosted QA 4b2b0f8 details",
+        "View Email details",
+        "View Plan details",
+        "View HTML Canvas details",
+        "View Magazine details",
+        "View Model Council details",
+        "View Model Election details",
+        "View Motion Canvas details",
+        "View Podcast Episode details",
+        "View Report details",
+        "View Query Result details"
+      ],
+      "prior_all_preserved": true,
+      "exact_restore": false
+    },
+    "narrow": {
+      "height": 844,
+      "overflow": false,
+      "scrollWidth": 390,
+      "width": 390
+    },
+    "resize_checks": [
+      {
+        "buttonVisible": true,
+        "height": 844,
+        "overflow": false,
+        "width": 1440
+      },
+      {
+        "buttonVisible": true,
+        "height": 844,
+        "overflow": false,
+        "width": 390
+      },
+      {
+        "buttonVisible": true,
+        "height": 844,
+        "overflow": false,
+        "width": 1440
+      },
+      {
+        "buttonVisible": true,
+        "height": 844,
+        "overflow": false,
+        "width": 390
+      }
+    ],
+    "resize_observer_log_count": 0,
+    "browser_error_log_count": 0,
+    "pending_outcomes": 0,
+    "retained_state": "One new QA artifact type, unavailable, and its MainAgent membership remain. Prior QA types and assignments are preserved. No global sign-out.",
+    "limits": [
+      "Hosted happy-path tenant-level flow; adversarial/nested-scope matrix covered locally, not all replayed live.",
+      "Native browser UI readbacks; no authentication state export or request interception.",
+      "The existing Chat transcript exposes the artifact marker text alongside its functional draft card."
+    ],
+    "own_tabs_closed": true,
+    "shared_sso_preserved": true
+  },
+  "open_checks": [
+    "GitHub Actions budget prevents jobs from starting; protected main unmerged.",
+    "Hosted Bugspray rule selection, revision provenance, trace and verdict unavailable."
+  ],
+  "post_deploy_changes": "Receipt documentation and read-only acceptance helper only; deployed application source remains 4b2b0f8."
+}

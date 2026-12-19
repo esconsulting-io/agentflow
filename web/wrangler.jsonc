@@ -1,0 +1,49 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "agentflow-standalone-app",
+  "main": "./src/worker.ts",
+  "compatibility_date": "2026-10-28",
+  "compatibility_flags": ["enable_request_signal", "request_signal_passthrough"],
+  "workers_dev": true,
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+  "vars": {
+    "APP_NAME": "AgentFlow",
+    "APP_SLUG": "agentflow-standalone-app",
+    "APP_PREVIEW_MODE": "true"
+  },
+  "env": {
+    "es-dev": {
+      "name": "agentflow-standalone-app-es-dev",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [
+        {
+          "pattern": "standalone-dev.useagentflow.co",
+          "custom_domain": true
+        }
+      ],
+      "vars": {
+        "APP_NAME": "AgentFlow",
+        "APP_SLUG": "agentflow-standalone-app",
+        "APP_PREVIEW_MODE": "false",
+        "AUTH_PROVIDER": "auth0",
+        "AUTH_REQUIRED": "true",
+        "AUTH_CALLBACK_PATH": "/auth/callback",
+        "AUTH_LOGOUT_PATH": "/auth/logout",
+        "AUTH0_DOMAIN": "agentflow-dev.us.auth0.com",
+        "AUTH0_AUDIENCE": "https://api.useagentflow.co",
+        "AGENTFLOW_SCOPES": "agentflow:admin",
+        "AGENTFLOW_TENANT_SWITCHING": "true"
+      }
+    }
+  },
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/.well-known/agentflow-cli.json"]
+  }
+}

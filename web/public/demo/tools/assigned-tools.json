@@ -1,0 +1,4 @@
+[
+  { "id": "t-01", "name": "Search knowledge", "description": "Find relevant content in connected knowledge bases.", "enabled": "Enabled", "group": "Knowledge" },
+  { "id": "t-02", "name": "Search web", "description": "Search the web for current information.", "enabled": "Enabled", "group": "General" }
+]

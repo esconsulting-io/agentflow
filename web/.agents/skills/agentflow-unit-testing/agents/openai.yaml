@@ -1,0 +1,3 @@
+interface:
+  display_name: "AgentFlow Unit Testing"
+  short_description: "Project unit test practices for AgentFlow workflows"

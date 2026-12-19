@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "allowJs": true,
+    "erasableSyntaxOnly": true,
+    "paths": { "/*": ["./*"], "vue": ["./node_modules/vue"] }
+  },
+  "include": ["tests", "scripts", "playwright*.ts", "src/env.d.ts"]
+}

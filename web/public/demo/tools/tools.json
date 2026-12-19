@@ -1,0 +1,58 @@
+[
+  {
+    "id": "t-01",
+    "name": "Search knowledge",
+    "description": "Find relevant content in connected knowledge bases.",
+    "enabled": "Enabled",
+    "group": "Knowledge"
+  },
+  {
+    "id": "t-02",
+    "name": "Search web",
+    "description": "Search the web for current information.",
+    "enabled": "Enabled",
+    "group": "General"
+  },
+  {
+    "id": "t-03",
+    "name": "Read web page",
+    "description": "Retrieve the content of a web page.",
+    "enabled": "Enabled",
+    "group": "General"
+  },
+  {
+    "id": "t-04",
+    "name": "Send email",
+    "description": "Send an email using a connected provider.",
+    "enabled": "Enabled",
+    "group": "Communication"
+  },
+  {
+    "id": "t-05",
+    "name": "Create support ticket",
+    "description": "Create a ticket in the connected help desk.",
+    "enabled": "Disabled",
+    "group": "Communication"
+  },
+  {
+    "id": "t-06",
+    "name": "Fetch customer",
+    "description": "Look up a customer by email address or ID.",
+    "enabled": "Enabled",
+    "group": "Customer data"
+  },
+  {
+    "id": "t-07",
+    "name": "Update customer",
+    "description": "Update a customer record in the connected CRM.",
+    "enabled": "Disabled",
+    "group": "Customer data"
+  },
+  {
+    "id": "t-08",
+    "name": "Summarize document",
+    "description": "Produce a summary of a selected document.",
+    "enabled": "Enabled",
+    "group": "Knowledge"
+  }
+]

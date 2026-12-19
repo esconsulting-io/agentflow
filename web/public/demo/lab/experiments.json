@@ -1,0 +1,132 @@
+[
+  {
+    "id": "onboarding",
+    "title": "A clearer onboarding answer",
+    "type": "Compare agents",
+    "candidates": [
+      "Support guide",
+      "Product specialist"
+    ],
+    "updated": "2026-11-09T14:20:00Z",
+    "turns": [
+      {
+        "prompt": "A new teammate has joined our workspace. What should they do first?",
+        "lanes": [
+          {
+            "name": "Support guide",
+            "content": "Start with an invitation from your workspace administrator. Once you sign in, check that you can see the correct product and team.\n\nThen open the getting-started guide and complete the short setup checklist. If your workspace is missing, ask your administrator to check the invitation.",
+            "feedback": "Positive"
+          },
+          {
+            "name": "Product specialist",
+            "content": "Here are the first three steps:\n\n1. Accept your workspace invitation.\n2. Choose the product and team you will work with.\n3. Complete the onboarding checklist in the help center.\n\nYou can ask your administrator for access if any step is unavailable.",
+            "feedback": "None"
+          }
+        ]
+      },
+      {
+        "prompt": "Can you make that a short checklist?",
+        "lanes": [
+          {
+            "name": "Support guide",
+            "content": "• Accept your invitation and sign in.\n• Check your product and team.\n• Finish the getting-started checklist.\n• Ask an administrator if access is missing.",
+            "feedback": "None"
+          },
+          {
+            "name": "Product specialist",
+            "content": "□ Accept invitation\n□ Select product and team\n□ Complete setup checklist",
+            "feedback": "Positive"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "concise-summary",
+    "title": "Shorter project summaries",
+    "type": "Compare configurations",
+    "candidates": [
+      "Project assistant · Baseline",
+      "Project assistant · Concise"
+    ],
+    "updated": "2026-11-09T12:45:00Z",
+    "turns": [
+      {
+        "prompt": "Summarize this week: onboarding shipped, reporting is in review, and export work is blocked on the API.",
+        "lanes": [
+          {
+            "name": "Project assistant · Baseline",
+            "content": "The team shipped the onboarding work this week. Reporting has moved into review and is waiting for feedback. Export work remains blocked while the API dependency is resolved.\n\nThe next priorities are to finish reporting review and confirm an owner and timeline for the export dependency.",
+            "feedback": "None"
+          },
+          {
+            "name": "Project assistant · Concise",
+            "content": "Shipped: onboarding.\nIn review: reporting.\nBlocked: exports, waiting on the API.\n\nNext: finish reporting review and resolve the API dependency.",
+            "feedback": "Positive"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "refund-consistency",
+    "title": "Refund policy consistency",
+    "type": "Check consistency",
+    "candidates": [
+      "Support guide · Run 1",
+      "Support guide · Run 2",
+      "Support guide · Run 3"
+    ],
+    "updated": "2026-11-08T16:10:00Z",
+    "turns": [
+      {
+        "prompt": "Can I receive a refund after the trial ends?",
+        "lanes": [
+          {
+            "name": "Support guide · Run 1",
+            "content": "Refund eligibility depends on the terms of your plan. Check the billing policy or contact the billing team with your account details so they can confirm your options.",
+            "feedback": "Positive"
+          },
+          {
+            "name": "Support guide · Run 2",
+            "content": "Please check your plan’s billing policy. The billing team can review your account and confirm whether a refund is available after your trial.",
+            "feedback": "None"
+          },
+          {
+            "name": "Support guide · Run 3",
+            "content": "Refunds are reviewed under your plan’s terms. Contact billing with the charge date and account email for an eligibility check.",
+            "feedback": "None"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "handoff",
+    "title": "A better specialist handoff",
+    "type": "Compare agents",
+    "candidates": [
+      "Support guide",
+      "Technical specialist"
+    ],
+    "updated": "2026-11-07T18:30:00Z",
+    "turns": [
+      {
+        "prompt": "Our webhook deliveries are returning 401. What should we check?",
+        "lanes": [
+          {
+            "name": "Support guide",
+            "content": "Check that the endpoint expects the same authentication method as the webhook configuration. Confirm the credential has not expired, then inspect a recent delivery for the response details.",
+            "feedback": "None"
+          },
+          {
+            "name": "Technical specialist",
+            "content": "",
+            "feedback": "None",
+            "error": "This response could not be completed. The other saved response is still available."
+          }
+        ]
+      }
+    ]
+  }
+]

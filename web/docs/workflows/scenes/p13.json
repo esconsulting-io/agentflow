@@ -1,0 +1,129 @@
+{
+  "scene": "P13",
+  "title": "Assigned resource detail overlays",
+  "source": "docs/workflows/agent-create-edit-prototype-map.md#5-behavior-to-checkpoint-index",
+  "spec": "tests/browser/agent-create-edit/p13-resource-details.spec.ts",
+  "count": 12,
+  "behaviors": [
+    {
+      "id": "config.agents.resources.open-detail",
+      "basis": "Xplor",
+      "checkpoint": "P13.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.open-detail",
+      "local_test_title": "sdk/config.agents.resources.open-detail"
+    },
+    {
+      "id": "config.agents.resources.detail-error",
+      "basis": "Xplor",
+      "checkpoint": "P13.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.detail-error",
+      "local_test_title": "sdk/config.agents.resources.detail-error"
+    },
+    {
+      "id": "config.agents.resources.detail.close",
+      "basis": "Correction",
+      "checkpoint": "P13.A",
+      "workflow": "W21",
+      "workflow_title": "Open assigned resources, a chooser or resource details",
+      "catalog_anchor": "agent-create-edit-catalog.md#w21",
+      "e2e_test_id": "e2e/config.agents.resources.detail.close",
+      "local_test_title": "sdk/config.agents.resources.detail.close"
+    },
+    {
+      "id": "config.agents.resources.skill.file-select",
+      "basis": "Xplor",
+      "checkpoint": "P13.B",
+      "workflow": "W37",
+      "workflow_title": "Inspect assigned resource details and nested views",
+      "catalog_anchor": "agent-create-edit-catalog.md#w37",
+      "e2e_test_id": "e2e/config.agents.resources.skill.file-select",
+      "local_test_title": "sdk/config.agents.resources.skill.file-select"
+    },
+    {
+      "id": "config.agents.resources.skill.file-switch",
+      "basis": "Xplor",
+      "checkpoint": "P13.B",
+      "workflow": "W37",
+      "workflow_title": "Inspect assigned resource details and nested views",
+      "catalog_anchor": "agent-create-edit-catalog.md#w37",
+      "e2e_test_id": "e2e/config.agents.resources.skill.file-switch",
+      "local_test_title": "sdk/config.agents.resources.skill.file-switch"
+    },
+    {
+      "id": "config.agents.resources.skill.file-error",
+      "basis": "Xplor",
+      "checkpoint": "P13.B",
+      "workflow": "W37",
+      "workflow_title": "Inspect assigned resource details and nested views",
+      "catalog_anchor": "agent-create-edit-catalog.md#w37",
+      "e2e_test_id": "e2e/config.agents.resources.skill.file-error",
+      "local_test_title": "sdk/config.agents.resources.skill.file-error"
+    },
+    {
+      "id": "config.agents.resources.artifact.preview",
+      "basis": "Xplor",
+      "checkpoint": "P13.C",
+      "workflow": "W37",
+      "workflow_title": "Inspect assigned resource details and nested views",
+      "catalog_anchor": "agent-create-edit-catalog.md#w37",
+      "e2e_test_id": "e2e/config.agents.resources.artifact.preview",
+      "local_test_title": "sdk/config.agents.resources.artifact.preview"
+    },
+    {
+      "id": "config.agents.resources.knowledge.overview",
+      "basis": "Xplor",
+      "checkpoint": "P13.D",
+      "workflow": "W37",
+      "workflow_title": "Inspect assigned resource details and nested views",
+      "catalog_anchor": "agent-create-edit-catalog.md#w37",
+      "e2e_test_id": "e2e/config.agents.resources.knowledge.overview",
+      "local_test_title": "sdk/config.agents.resources.knowledge.overview"
+    },
+    {
+      "id": "config.agents.resources.knowledge.files",
+      "basis": "Xplor",
+      "checkpoint": "P13.D",
+      "workflow": "W37",
+      "workflow_title": "Inspect assigned resource details and nested views",
+      "catalog_anchor": "agent-create-edit-catalog.md#w37",
+      "e2e_test_id": "e2e/config.agents.resources.knowledge.files",
+      "local_test_title": "sdk/config.agents.resources.knowledge.files"
+    },
+    {
+      "id": "config.agents.resources.knowledge.content",
+      "basis": "Xplor",
+      "checkpoint": "P13.D",
+      "workflow": "W37",
+      "workflow_title": "Inspect assigned resource details and nested views",
+      "catalog_anchor": "agent-create-edit-catalog.md#w37",
+      "e2e_test_id": "e2e/config.agents.resources.knowledge.content",
+      "local_test_title": "sdk/config.agents.resources.knowledge.content"
+    },
+    {
+      "id": "config.agents.resources.knowledge.search",
+      "basis": "Xplor",
+      "checkpoint": "P13.D",
+      "workflow": "W37",
+      "workflow_title": "Inspect assigned resource details and nested views",
+      "catalog_anchor": "agent-create-edit-catalog.md#w37",
+      "e2e_test_id": "e2e/config.agents.resources.knowledge.search",
+      "local_test_title": "sdk/config.agents.resources.knowledge.search"
+    },
+    {
+      "id": "config.agents.resources.guardrail.inspect",
+      "basis": "Xplor",
+      "checkpoint": "P13.E",
+      "workflow": "W37",
+      "workflow_title": "Inspect assigned resource details and nested views",
+      "catalog_anchor": "agent-create-edit-catalog.md#w37",
+      "e2e_test_id": "e2e/config.agents.resources.guardrail.inspect",
+      "local_test_title": "sdk/config.agents.resources.guardrail.inspect"
+    }
+  ]
+}

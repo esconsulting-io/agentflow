@@ -1,0 +1,156 @@
+[
+  {
+    "label": "Juniper plots",
+    "mdx_source": "@surface juniper-plots catalog=basic\n@root\n<Column id=\"root\">\n<LineChart id=\"trend\" rows=\"{{/rows}}\" title=\"Trend\" />\n<BarChart id=\"bars\" rows=\"{{/rows}}\" title=\"Sales\" />\n<DonutChart id=\"share\" rows=\"{{/rows}}\" title=\"Share\" />\n<HeatmapChart id=\"heat\" title=\"Intensity\" rows=\"{{/rows}}\" series='[{\"key\":\"value\",\"label\":\"Sales\"}]' />\n<WaterfallChart id=\"changes\" title=\"Change\" rows=\"{{/rows}}\" label_key=\"label\" value_key=\"value\" baseline=\"10\" baseline_label=\"Start\" total_label=\"Total\" />\n<BeeswarmChart id=\"distribution\" rows=\"{{/rows}}\" title=\"Distribution\" label_key=\"label\" value_key=\"value\" />\n<ScatterChart id=\"points\" title=\"Time\" rows=\"{{/points}}\" series='[{\"key\":\"y\",\"label\":\"Hours\"}]' />\n<BubbleChart id=\"scale\" title=\"Size\" rows=\"{{/bubbles}}\" size_key=\"weight\" series='[{\"key\":\"y\",\"label\":\"Hours\"}]' />\n</Column>",
+    "example_data": {
+      "rows": [
+        {
+          "label": "North",
+          "value": 30
+        },
+        {
+          "label": "South",
+          "value": 55
+        }
+      ],
+      "points": [
+        {
+          "label": 2,
+          "y": 5
+        },
+        {
+          "label": 3,
+          "y": 1
+        }
+      ],
+      "bubbles": [
+        {
+          "label": 2,
+          "y": 5,
+          "weight": 2
+        },
+        {
+          "label": 7,
+          "y": 3,
+          "weight": 3
+        }
+      ]
+    }
+  },
+  {
+    "label": "Saffron schedule",
+    "mdx_source": "@surface saffron-schedule catalog=basic\n@root\n<Column id=\"root\">\n<Timeline id=\"history\" label=\"Milestones\" rows=\"{{/milestones}}\" />\n<Calendar id=\"schedule\" label=\"Launch schedule\" rows=\"{{/events}}\" date=\"2027-04-10\" view=\"month\" />\n<Kanban id=\"board\" label=\"Delivery\" columns='[{\"id\":\"todo\",\"title\":\"Planned\"},{\"id\":\"done\",\"title\":\"Shipped\"}]' rows=\"{{/tasks}}\" />\n<Diagram id=\"diagram\" label=\"Process\" graph=\"{{/graph}}\" />\n</Column>",
+    "example_data": {
+      "milestones": [
+        {
+          "id": "start",
+          "title": "Design kickoff",
+          "date": "April 10"
+        }
+      ],
+      "events": [
+        {
+          "id": "one",
+          "title": "Design review",
+          "start": "2027-04-10T12:00:00Z",
+          "end": "2027-04-10T13:00:00Z"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "task",
+          "column": "todo",
+          "title": "Publish notes",
+          "owner": "Jo"
+        }
+      ],
+      "graph": {
+        "nodes": [
+          {
+            "id": "plan",
+            "label": "Plan"
+          },
+          {
+            "id": "ship",
+            "label": "Ship"
+          }
+        ],
+        "edges": [
+          {
+            "id": "launch",
+            "source": "plan",
+            "target": "ship",
+            "label": "Ready"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "label": "Indigo forecast",
+    "mdx_source": "@surface indigo-forecast catalog=basic\n@root\n<Column id=\"root\">\n<Tabs id=\"views\" label=\"Overview\">\n<Tab id=\"summary\" title=\"Summary\">\n<Filter id=\"filter\" label=\"Find region\" rows=\"{{/rows}}\" field=\"label\" kind=\"search\">\n<Metric id=\"sum\" label=\"Total\" rows=\"{{/rows}}\" aggregate=\"sum\" field=\"value\" format=\"number\" />\n<Table id=\"table\" caption=\"Regions\" rows=\"{{/rows}}\" columns='[{\"key\":\"label\",\"label\":\"Region\"},{\"key\":\"value\",\"label\":\"Units\"}]' />\n</Filter>\n</Tab>\n<Tab id=\"targets\" title=\"Targets\"><Threshold id=\"slider\" label=\"Sales target\" rows=\"{{/rows}}\" min=\"0\" max=\"100\" initial=\"50\" step=\"1\" /></Tab>\n</Tabs>\n<Steps id=\"steps\" label=\"Workflow\"><Step id=\"inspect\" title=\"Inspect\"><Status id=\"status\" label=\"Ready\" tone=\"positive\" /></Step><Step id=\"complete\" title=\"Complete\"><Progress id=\"progress\" label=\"Completion\" value=\"0.8\" /></Step></Steps>\n<Accordion id=\"details\" title=\"Notes\"><Link id=\"link\" label=\"Reference\" href=\"https://example.org\" /></Accordion>\n</Column>",
+    "example_data": {
+      "rows": [
+        {
+          "label": "North",
+          "value": 30
+        },
+        {
+          "label": "South",
+          "value": 55
+        }
+      ]
+    }
+  },
+  {
+    "label": "Cobalt controls",
+    "mdx_source": "@surface cobalt-controls catalog=basic\n@root\n<Column id=\"root\">\n<Field id=\"contact\"><TextInput id=\"subject\" label=\"Subject\" bind=\"/subject\" /><TextArea id=\"body\" label=\"Body\" bind=\"/body\" /></Field>\n<Dropdown id=\"choice\" label=\"Priority\" bind=\"/priority\" options=\"{{/choices}}\" save=\"change\" />\n<RadioGroup id=\"level\" label=\"Level\" bind=\"/level\" options=\"{{/choices}}\" />\n<SegmentedControl id=\"tier\" label=\"Tier\" bind=\"/tier\" options=\"{{/choices}}\" />\n<Checkbox id=\"checked\" label=\"Selected\" bind=\"/selected\" />\n<Toggle id=\"enabled\" label=\"Enabled\" bind=\"/enabled\" />\n<InlineState id=\"notice\" title=\"Status\" message=\"Available\" />\n<Empty id=\"empty\" title=\"Nothing pending\" />\n<Banner id=\"banner\" title=\"Announcement\" message=\"Review before saving\" />\n<Tooltip id=\"tip\" content=\"More information\">Info</Tooltip>\n<Icon id=\"symbol\" name=\"check\" label=\"Confirmed\" />\n<CodeBlock id=\"code\" code=\"{{/body}}\" showCopy=\"true\" />\n</Column>",
+    "example_data": {
+      "subject": "Release",
+      "body": "Ship today",
+      "priority": "high",
+      "level": "low",
+      "tier": "high",
+      "selected": false,
+      "enabled": true,
+      "choices": [
+        {
+          "value": "high",
+          "label": "High"
+        },
+        {
+          "value": "low",
+          "label": "Low"
+        }
+      ]
+    }
+  },
+  {
+    "label": "Coral review",
+    "mdx_source": "@surface coral-review catalog=basic\n@root\n<Column id=\"root\">\n<Row id=\"head\"><Badge id=\"badge\" label=\"Open\" /><Pill id=\"pill\" label=\"Review\" /></Row>\n<Card id=\"brief\" title=\"Brief\"><Text id=\"heading\" variant=\"h2\">{{/project}}</Text><Markdown id=\"md\">**Next steps**</Markdown><Divider id=\"line\" /><List id=\"items\" items=\"{{/items}}\" /></Card>\n<Grid id=\"grid\" columns=\"2\"><MetricTile id=\"count\" label=\"Count\" value=\"2\"/><Button id=\"copy\" label=\"Copy name\" action=\"copy\" value=\"{{/project}}\" /></Grid>\n<Form id=\"review\" title=\"Approval\"><Input id=\"reviewer\" type=\"text\" label=\"Reviewer\" required=\"true\" /></Form>\n<Map id=\"places\" markers=\"{{/markers}}\" />\n<Ticket id=\"ticket\" title=\"Entry\" />\n<Slot id=\"slot\" />\n</Column>",
+    "example_data": {
+      "project": "Mercury",
+      "items": [
+        "Review",
+        "Deliver"
+      ],
+      "markers": [
+        {
+          "lat": 35,
+          "lng": -78,
+          "label": "Raleigh"
+        }
+      ]
+    }
+  },
+  {
+    "label": "Quartz response",
+    "mdx_source": "@surface quartz-response catalog=basic\n@root\n<Column id=\"root\">\n<Text id=\"answer\">{{/reply}}</Text><Button id=\"generate\" label=\"Analyze\" call=\"/artifacts/{artifact_id}/call-agent\" input=\"{{/request}}\" result=\"{{/reply}}\" />\n</Column>",
+    "example_data": {
+      "request": {
+        "question": "What is 18 plus 24? Write the numerical answer as a string."
+      },
+      "reply": "Pending"
+    }
+  }
+]

@@ -1,0 +1,25 @@
+.cost-workspace { --acorn-metric-value-font-size:var(--acorn-heading-xl-font-size); min-inline-size:0;inline-size:100%; }
+.cost-pagination { display:flex;align-items:center;flex-wrap:wrap;gap:var(--acorn-space-sm); }
+.cost-budget-actions { display:flex;flex-wrap:wrap;gap:var(--acorn-space-sm); }
+.cost-cap-layout { display:flex;align-items:start;justify-content:space-between;gap:var(--acorn-space-md); }
+.cost-cap-layout > acorn-stack { flex:1; }
+.cost-monthly-use-tile { inline-size:min(100%,22rem); }
+.cost-monthly-use-graph { display:grid;justify-items:center;text-align:center;inline-size:4.5rem; }
+.cost-monthly-use-donut { --acorn-chart-height:3rem;--acorn-chart-aspect-ratio:auto;inline-size:3rem; }
+.cost-range-metrics { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:var(--acorn-space-lg); }
+.cost-overview-sections { display:grid;grid-template-columns:minmax(0,1fr);gap:var(--acorn-space-xl); }
+.cost-peer-cards {
+ display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));
+ align-items:stretch;
+ gap:var(--acorn-space-lg);
+}
+.cost-user-dialog[data-acorn-dialog-content] { inline-size:58rem;max-inline-size:calc(100dvw - 32px); }
+.cost-user-budget-dialog[data-acorn-dialog-content] { inline-size:36rem;max-inline-size:calc(100dvw - 32px); }
+.cost-user-budget-dialog > header { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center; }
+.cost-user-cap-task { text-align:start; white-space:normal; min-inline-size:16rem; }
+.cost-user-dialog > header { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center; }
+.cost-breakdown-charts { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--acorn-space-lg); }
+@media (max-width:960px) { .cost-breakdown-charts { grid-template-columns:minmax(0,1fr); } }
+
+.cost-account-identity{white-space:nowrap;}

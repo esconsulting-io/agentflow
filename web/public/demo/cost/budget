@@ -1,0 +1,47 @@
+{
+  "tenant_cap_usd": 40,
+  "tenant_cap_usd_exact": "40",
+  "monthly_budget_usd": 40,
+  "effective_monthly_budget_usd": 40,
+  "period_resets_at": "2026-05-01T00:00:00.000Z",
+  "enforcement_mode": "hard_stop",
+  "reservation_usd": 3,
+  "admission_strategy": "synthetic",
+  "user_budget_enabled": true,
+  "policy_id": "synthetic-policy",
+  "policy_version": 2,
+  "policy_lock_version": 4,
+  "policy_digest": "synthetic-digest",
+  "counter_rules": {},
+  "available_counter_rule_types": [],
+  "primary_budget": {
+    "subject": {
+      "provider": "standalone",
+      "subject_type": "tenant",
+      "subject_id": "cost-tenant-a",
+      "display_name": null
+    },
+    "effective_cap_usd": 40,
+    "effective_cap_usd_exact": "40",
+    "recorded_monthly_cost_usd": 18.125,
+    "recorded_monthly_cost_usd_exact": "18.125",
+    "authorized_monthly_cost_usd": 25.125,
+    "authorized_monthly_cost_usd_exact": "25.125",
+    "committed_cost_usd": 18.125,
+    "committed_cost_usd_exact": "18.125",
+    "unsettled_reserved_usd": 3,
+    "unsettled_reserved_usd_exact": "3",
+    "outstanding_granted_usd": 2,
+    "outstanding_granted_usd_exact": "2",
+    "retained_recovery_usd": 2,
+    "retained_recovery_usd_exact": "2",
+    "remaining_usd": 14.875,
+    "remaining_usd_exact": "14.875",
+    "percent_used": 62.81250000000001,
+    "over_limit": false,
+    "source": {
+      "kind": "policy_template"
+    },
+    "enforceable": true
+  }
+}

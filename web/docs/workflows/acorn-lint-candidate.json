@@ -1,0 +1,12 @@
+{
+  "kind": "published-registry-package",
+  "name": "@esconsulting-io/acorn-ui-lint",
+  "version": "0.87.98",
+  "integrity": "sha512-RzIKMafQ7INmCzGoaR1dwgsgFt/BytpZ3yxZSfzLa0fXTQkhT6ll8Pe0edAubrX7bdTKC+RCpdxVlVLrQP/U9g==",
+  "payloadIntegrity": "sha512-vD9Cxo4DkiWzp4KTF4ZTx0jLjqhFkN/yyCLYYHWq503qLTQeJBGFtEgDYi5aeVhdWImJL5bOpfAbxpfuzzP6oA==",
+  "acornRevision": "651eb3a12917ef451a9c3f4ebce5475c2537a96a",
+  "registry": "https://npm.pkg.github.com",
+  "releaseChannel": "stable",
+  "releaseWorkflow": "https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/50379351171",
+  "runtimePolicy": "Lint shares the exact coordinated version used by the runtime packages."
+}

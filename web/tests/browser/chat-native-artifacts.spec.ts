@@ -1,0 +1,356 @@
+import { expect, test, type Page } from '@playwright/test';
+import { savedChatId, sdkChatApi } from '../fixtures/sdk-chat-api';
+import { connectLiveChat } from './chat-live-fixture';
+
+const html = '<!doctype html><html><body><h1>Retention review</h1></body></html>';
+const turn = { round: 1, speaker: 'Risk reviewer', model: 'Review model', argument: 'Keep the conservative estimate.' };
+const artifacts = [
+  { type: 'python_execution_result', title: 'Python analysis', content: {
+    status: 'success', code: 'print(42)', stdout: '42', result: { count: 42 }, execution_time: 0.24,
+  } },
+  { type: 'draft_plan', title: 'Retention plan', content: {
+    version: 1, steps: [{ id: 'step_1', content: 'Review renewal dates', status: 'in_progress' }],
+  } },
+  { type: 'draft_task', title: 'Follow-up task', content: {
+    name: 'Send the renewal summary', description: 'Include dates and owners.', dueAt: '2026-12-02T15:00:00Z',
+    assignees: [{ userId: 'nora', name: 'Nora Kim' }],
+  } },
+  { type: 'draft_linear_issue', title: 'Linear draft', content: {
+    title: 'Add renewal filters', description: 'Filter by due date.', team: { id: 'growth', name: 'Growth' }, priority: 'high',
+  } },
+  { type: 'tasks_table', title: 'Follow-up tasks', content: {
+    tasks: [{ uuid: 'task-one', name: 'Confirm the renewal date', priority: 'high' }],
+  } },
+  { type: 'tasks_table', title: 'Linked tasks', content: { taskUuids: ['linked-task'] } },
+  { type: 'automation', title: 'Weekly digest', content: {
+    name: 'Weekly digest', status: 'ACTIVE', triggerText: 'Every Monday', steps: [{ label: 'Prepare the renewal digest' }],
+  } },
+  { type: 'model_council', title: 'Council review', content: {
+    question: 'Which estimate should we use?', orchestration_mode: 'round_robin', phase: 'complete',
+    turns: [turn], synthesis: 'Use the lower estimate.', judgment_type: ['consolidated_recommendation'],
+  } },
+  { type: 'model_election', title: 'Estimate ballot', content: {
+    question: 'Which estimate should we use?', phase: 'complete', ballot_type: 'single_choice', turns: [turn],
+    votes: [{ speaker: turn.speaker, model: turn.model, vote: 'Conservative' }],
+    tally: { options: [{ option: 'Conservative', votes: 1 }], winners: ['Conservative'] },
+  } },
+  { type: 'magazine', title: 'Renewal magazine', content: { html } },
+  { type: 'html_canvas', title: 'Renewal canvas', content: { html } },
+  { type: 'motion_html_canvas', title: 'Motion summary', content: { html, aspect_ratio: '9:16', duration_seconds: 3 } },
+  { type: 'podcast_episode', title: 'Renewal podcast', content: {
+    script: [{ speaker_name: 'Nora', text: 'Here is the renewal outlook.' }],
+    hosts: ['Nora'], audio_file_id: 'renewal-audio', audio_filename: 'renewal.wav', duration_seconds: 1,
+  } },
+];
+
+function fixture(selected = artifacts) {
+  const wire = sdkChatApi();
+  const markers = selected.map(({ title, type, content }, index) => {
+    const id = 'saved-artifact-' + index;
+    wire.artifacts.set(id, {
+      id, conversation_id: savedChatId, artifact_type: type, content: { title, ...content }, state: {},
+    });
+    return `<artifact-marker type="${type}" id="${id}" title="${title}" stream_status="completed" />`;
+  });
+  wire.messages.set(savedChatId, [
+    { id: 'request', role: 'user', content: 'Review the upcoming renewals.' },
+    { id: 'reply', role: 'assistant', content: 'Here is the renewal review.\n' + markers.join('\n') },
+  ]);
+  return wire;
+}
+
+function opener(page: Page, title: string) {
+  return page.getByRole('button', { name: 'Open ' + title, exact: true });
+}
+
+function companion(page: Page) {
+  return page.locator('acorn-panel').filter({
+    has: page.getByRole('button', { name: 'Close artifact', exact: true }),
+  }).filter({ visible: true }).last();
+}
+
+test('a later reference opens the ready artifact after an earlier failed occurrence', async ({ context, page }) => {
+  const wire = sdkChatApi();
+  const id = 'art_renewal_forecast';
+  const title = 'Renewal forecast';
+  const marker = (state: string) => `<artifact-marker type="report" id="${id}" title="${title}" stream_status="${state}" />`;
+  wire.messages.get(savedChatId)!.push(
+    { id: 'failed-forecast', role: 'assistant', content: 'The first attempt failed. ' + marker('error') },
+    { id: 'retry-forecast', role: 'user', content: 'Try the forecast again.' },
+    { id: 'ready-forecast', role: 'assistant', content: 'Here is the updated forecast. ' + marker('complete') },
+  );
+  wire.artifacts.set(id, { id, conversation_id: savedChatId, artifact_type: 'report',
+    content: { title, content: 'Renewals are on track for the pilot.' } });
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const cards = opener(page, title);
+    await expect(cards).toHaveCount(2);
+    await expect(cards.first()).toBeDisabled();
+    const ready = cards.last();
+    await ready.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(ready).toBeFocused();
+    await expect(ready).toHaveCSS('outline-style', 'solid');
+    await ready.press('Enter');
+    await expect(companion(page).getByText('Renewals are on track for the pilot.', { exact: true })).toBeVisible();
+  } finally {
+    await close();
+  }
+});
+
+test('artifact rows open the canvas and a wide result can expand and collapse', async ({ context, page }, info) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const wire = fixture(artifacts.slice(0, 2));
+  const reply = wire.messages.get(savedChatId)![1]!;
+  reply.content += '\n<artifact-marker type="report" id="renewal-report" title="Renewal report" stream_status="failed" />';
+  reply.content += '\n<artifact-marker type="report" id="stopped-forecast" title="Stopped forecast" stream_status="cancelled" />';
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const unavailable = page.locator('acorn-artifact-result-item').filter({ has: opener(page, 'Renewal report') });
+    await expect(unavailable.locator('acorn-badge')).toHaveText('Unavailable');
+    await expect(opener(page, 'Renewal report')).toBeDisabled();
+    const stopped = opener(page, 'Stopped forecast');
+    await expect(stopped).toBeDisabled();
+    await expect(page.locator('acorn-artifact-result-item').filter({ has: stopped }).locator('acorn-badge')).toHaveText('Unavailable');
+    const open = opener(page, 'Python analysis');
+    const row = page.getByRole('group', { name: 'Python analysis', exact: true }).filter({ has: open }).last();
+    await expect(open).toHaveAttribute('aria-pressed', 'false');
+    await expect(row).toHaveCSS('width', '600px');
+    await expect(row).toHaveCSS('padding', '8px 16px');
+    await page.mouse.move(0, 0);
+    const restingFill = await row.evaluate(card => getComputedStyle(card).backgroundColor);
+    await open.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(open).toBeFocused();
+    await expect(open).toHaveCSS('outline-style', 'solid');
+    await expect(open).toHaveCSS('outline-width', '2px');
+    await expect(row).toHaveCSS('outline-style', 'none');
+    await expect(row).not.toHaveCSS('background-color', restingFill);
+    await open.hover();
+    const hoverFill = await row.evaluate(card => getComputedStyle(card).backgroundColor);
+    await page.mouse.down();
+    await expect(row).not.toHaveCSS('background-color', hoverFill);
+    await expect(open).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await page.mouse.up();
+    const panel = companion(page);
+    const panelHeading = panel.getByRole('heading', { name: 'Python analysis', exact: true, level: 3 });
+    await expect(panelHeading).toBeFocused();
+    await expect(open).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.move(0, 0);
+    await expect(row).not.toHaveCSS('background-color', restingFill);
+    const other = page.getByRole('group', { name: 'Retention plan', exact: true })
+      .filter({ has: opener(page, 'Retention plan') }).last();
+    await expect(other).toHaveCSS('background-color', restingFill);
+    await panel.getByRole('button', { name: 'Close artifact', exact: true }).click();
+    await row.click({ position: { x: 4, y: 4 } });
+    await expect(panelHeading).toBeFocused();
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible();
+    const firstRow = (await row.boundingBox())!;
+    const nextRow = (await page.getByRole('group', { name: 'Retention plan', exact: true })
+      .filter({ has: opener(page, 'Retention plan') }).last().boundingBox())!;
+    expect(nextRow.y - (firstRow.y + firstRow.height)).toBeLessThanOrEqual(16);
+    const split = panel.locator('..');
+    const arrangement = split.locator('.arrangement').first();
+    await expect.poll(() => arrangement.evaluate(node => node.getAnimations().length)).toBe(0);
+    const defaultWidth = (await panel.boundingBox())!.width;
+    expect(defaultWidth).toBeLessThanOrEqual(641);
+    await expect(split.locator(':scope > [slot="primary"] acorn-conversation-inbox')).toBeVisible();
+    await expect.poll(async () => (await panel.boundingBox())?.y).toBe((await split.boundingBox())?.y);
+    await page.screenshot({ path: info.outputPath('chat-artifact-split.png') });
+
+    await arrangement.evaluate(node => {
+      node.addEventListener('transitionrun', event => {
+        const transition = event as TransitionEvent;
+        if (transition.target === node && transition.propertyName === 'grid-template-columns') {
+          node.setAttribute('data-test-artifact-expand-duration', getComputedStyle(node).transitionDuration);
+        }
+      });
+    });
+    await panel.getByRole('button', { name: 'Expand artifact panel', exact: true }).press('Enter');
+    await expect(arrangement).toHaveAttribute('data-test-artifact-expand-duration', '0.3s');
+    await expect.poll(async () => (await panel.boundingBox())!.width).toBeGreaterThan(defaultWidth + 100);
+    await panel.getByRole('button', { name: 'Collapse artifact panel', exact: true }).press('Enter');
+    await expect.poll(async () => (await panel.boundingBox())!.width).toBeCloseTo(defaultWidth, 0);
+
+    await page.setViewportSize({ width: 681, height: 900 });
+    await expect.poll(async () => Math.round((await split.boundingBox())!.width)).toBe(681);
+    await expect(split).toHaveAttribute('view', 'split');
+    await expect(panel.getByRole('button', { name: 'Expand artifact panel', exact: true })).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(panel.getByRole('button', { name: 'Expand artifact panel', exact: true })).toBeHidden();
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeHidden();
+    await page.getByRole('link', { name: 'Skip to content' }).press('Enter');
+    await expect(panelHeading).toBeFocused();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await page.screenshot({ path: info.outputPath('chat-artifact-narrow.png') });
+    await panel.getByRole('button', { name: 'Close artifact', exact: true }).press('Enter');
+    await expect(open).toBeFocused();
+    await expect(open).toHaveAttribute('aria-pressed', 'false');
+    await expect(open).toHaveCSS('outline-style', 'solid');
+    expect((await row.boundingBox())!.width).toBeLessThanOrEqual(390);
+    await page.emulateMedia({ forcedColors: 'active' });
+    await expect(open).toHaveCSS('outline-style', 'solid');
+    const forcedBackground = await open.evaluate(element => getComputedStyle(element).backgroundColor);
+    await expect(open).toHaveCSS('border-top-color', forcedBackground);
+  } finally {
+    await close();
+  }
+});
+
+test('saved media previews render inline and other saved artifacts open native panel bodies', async ({ context, page }, testInfo) => {
+  const wire = fixture();
+  const original = wire.fetcher;
+  let audioReads = 0;
+  wire.fetcher = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.pathname.endsWith('/attachments/renewal-audio/download') && url.searchParams.get('artifact_id') === 'saved-artifact-12') {
+      if (++audioReads === 1) return Response.json({ detail: 'Audio temporarily unavailable' }, { status: 503 });
+      const wav = Buffer.alloc(16044);
+      wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+      wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28);
+      wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36);
+      wav.writeUInt32LE(wav.length - 44, 40);
+      return new Response(wav, { headers: { 'Content-Type': 'audio/wav' } });
+    }
+    if (url.pathname.endsWith('/podcast-episode/voices')) {
+      return Response.json({ voices: [{ id: 'ara', label: 'Ara', description: 'Warm' }, { id: 'rex', label: 'Rex', description: 'Clear' }] });
+    }
+    return original(input, init);
+  };
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    for (const [title, text] of [
+      ['Python analysis', '42'],
+      ['Retention plan', 'Review renewal dates'],
+      ['Follow-up task', 'Send the renewal summary'],
+      ['Linear draft', 'Add renewal filters'],
+      ['Follow-up tasks', 'Confirm the renewal date'],
+      ['Linked tasks', 'Linked task details require the Syncly task service.'],
+      ['Weekly digest', 'Prepare the renewal digest'],
+      ['Council review', 'Use the lower estimate.'],
+      ['Estimate ballot', 'Winner: Conservative'],
+    ]) {
+      await opener(page, title!).click();
+      const body = companion(page);
+      await expect(body.getByText(text!, { exact: true }).filter({ visible: true }).first()).toBeVisible();
+      if (title === 'Follow-up task') await expect(body.getByRole('button', { name: 'Create task', exact: true })).toBeDisabled();
+      if (title === 'Linear draft') await expect(body.getByRole('button', { name: 'Create issue', exact: true })).toBeHidden();
+      await page.getByRole('button', { name: 'Close artifact', exact: true }).click();
+      await expect(opener(page, title!)).toBeFocused();
+    }
+    const transcript = page.getByRole('list', { name: 'Conversation messages', exact: true });
+    const revealPreview = (title: string) => transcript.locator('[data-acorn-chat-inline-media]')
+      .filter({ has: page.getByText(title, { exact: true }) })
+      .scrollIntoViewIfNeeded();
+    for (const [title, type] of [['Renewal magazine', 'magazine'], ['Renewal canvas', 'html_canvas'], ['Motion summary', 'motion_html_canvas']]) {
+      await revealPreview(title!);
+      const preview = transcript.locator(`article[data-media-kind="${type}"]`);
+      await expect(preview.locator('iframe').first()).toBeVisible();
+      if (type === 'html_canvas') {
+        await page.screenshot({ path: testInfo.outputPath('native-canvas-inline.png') });
+        const expand = preview.getByRole('button', { name: 'Expand HTML canvas', exact: true });
+        await expand.press('Space');
+        const closeCanvas = page.getByRole('button', { name: 'Close HTML canvas', exact: true });
+        await expect(closeCanvas).toBeVisible();
+        await closeCanvas.press('Escape');
+        await expect(expand).toBeFocused();
+      }
+    }
+    await revealPreview('Renewal podcast');
+    const podcast = transcript.locator('article[data-media-kind="podcast_episode"]');
+    await expect(podcast.locator('audio')).toHaveAttribute('src', /^blob:/);
+    await expect(podcast.getByRole('button', { name: 'Download MP3', exact: true })).toBeEnabled();
+    expect(audioReads).toBe(2);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await podcast.scrollIntoViewIfNeeded();
+    await expect(podcast).toBeInViewport();
+    await expect(companion(page)).toBeHidden();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath('native-podcast-narrow.png') });
+    expect(errors).toEqual([]);
+    expect(wire.calls.some(call => call.path === '/api/v1/artifacts/types')).toBe(false);
+  } finally {
+    await close();
+  }
+});
+
+test('an inline preview retries its own read and retires on conversation switch', async ({ context, page }) => {
+  const wire = fixture(artifacts.filter(artifact => artifact.type === 'html_canvas'));
+  const fetcher = wire.fetcher;
+  let blocked = true;
+  wire.fetcher = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (blocked && url.pathname.endsWith('/artifacts/saved-artifact-0')) {
+      return Promise.resolve(Response.json({ detail: 'Preview temporarily unavailable' }, { status: 503 }));
+    }
+    return fetcher(input, init);
+  };
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const transcript = page.getByRole('list', { name: 'Conversation messages', exact: true });
+    const previewCard = transcript.locator('[data-acorn-chat-inline-media]');
+    const error = transcript.getByRole('alert').filter({ hasText: 'Couldn’t load this preview.' });
+    await previewCard.scrollIntoViewIfNeeded();
+    await expect(error).toBeVisible();
+    blocked = false;
+    await transcript.getByRole('button', { name: 'Try again', exact: true }).press('Enter');
+    const preview = transcript.locator('article[data-media-kind="html_canvas"]');
+    await expect(preview.locator('iframe').first()).toBeVisible();
+    await expect(error).toBeHidden();
+    await expect(companion(page)).toBeHidden();
+
+    await page.getByRole('button', { name: 'New conversation', exact: true }).first().click();
+    await expect(preview).toBeHidden();
+    wire.artifacts.get('saved-artifact-0')!.content = { title: 'Renewal canvas', html: '<h1>Updated renewal review</h1>' };
+    await page.getByRole('list', { name: 'Conversations', exact: true }).getByRole('button', { name: 'Saved conversation', exact: true }).click();
+    await previewCard.scrollIntoViewIfNeeded();
+    const frame = preview.locator('iframe').first();
+    await expect(frame).toBeVisible();
+    await expect(frame).toHaveAttribute('srcdoc', /Updated renewal review/);
+  } finally {
+    await close();
+  }
+});
+
+test('plan editing sends a scoped step operation and reopening shows the saved plan', async ({ context, page }) => {
+  const wire = fixture(artifacts.filter(artifact => artifact.type === 'draft_plan'));
+  const original = wire.fetcher;
+  const writes: unknown[] = [];
+  wire.fetcher = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (init?.method === 'PATCH' && url.pathname.endsWith('/artifacts/saved-artifact-0/content')) {
+      const value = wire.artifacts.get('saved-artifact-0')!;
+      const prior = value.content as { version: number; steps: Record<string, unknown>[] };
+      const body = JSON.parse(String(init.body));
+      writes.push(body);
+      value.content = {
+        ...prior, version: prior.version + 1,
+        steps: [...prior.steps, { id: 'step_2', content: body.ops[0].stepContent, status: 'pending' }],
+      };
+      return Response.json(value);
+    }
+    return original(input, init);
+  };
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const open = opener(page, 'Retention plan');
+    await open.click();
+    await companion(page).getByRole('button', { name: 'Add step', exact: true }).click();
+    const step = companion(page).getByRole('textbox', { name: 'New plan step' });
+    await step.fill('Check the renewal owner');
+    await step.press('Enter');
+    await expect(companion(page).getByText('Check the renewal owner', { exact: true })).toBeVisible();
+    await expect.poll(() => writes).toEqual([{ ops: [{ operation: 'add_step', stepContent: 'Check the renewal owner' }] }]);
+    await page.getByRole('button', { name: 'Close artifact', exact: true }).click();
+    await open.click();
+    await expect(companion(page).getByText('Check the renewal owner', { exact: true })).toBeVisible();
+  } finally {
+    await close();
+  }
+});

@@ -1,0 +1,225 @@
+{
+  "host": {
+    "state": "ready",
+    "canManageTenant": true,
+    "canUpdate": true,
+    "canSearch": true,
+    "canSetEnabled": true,
+    "canDelete": true,
+    "canCreate": true
+  },
+  "mention_types": [
+    {
+      "id": "mt-account-demo",
+      "key": "account",
+      "label": "Account",
+      "description": "Find customer records.",
+      "trigger": "@",
+      "provider_key": "crm",
+      "icon": "building",
+      "icon_color": "blue",
+      "is_enabled": true,
+      "is_system": true,
+      "locked": true
+    },
+    {
+      "id": "mt-contact-demo",
+      "key": "contact",
+      "label": "Contact",
+      "description": "Find people at a customer account.",
+      "trigger": "@",
+      "provider_key": "crm",
+      "icon": "user",
+      "icon_color": "blue",
+      "is_enabled": true,
+      "is_system": true,
+      "locked": true
+    },
+    {
+      "id": "mt-priority-demo",
+      "key": "priority",
+      "label": "Priority",
+      "description": "Choose the urgency of a support case.",
+      "trigger": "#",
+      "provider_key": "static",
+      "icon": "keyword-tag",
+      "icon_color": "gray",
+      "is_enabled": true,
+      "is_system": false,
+      "locked": false
+    },
+    {
+      "id": "mt-case-demo",
+      "key": "support_case",
+      "label": "Support case",
+      "description": "Find a current support issue.",
+      "trigger": "/",
+      "provider_key": "support",
+      "icon": "task",
+      "icon_color": "green",
+      "is_enabled": false,
+      "is_system": false,
+      "locked": false
+    }
+  ],
+  "providers": [
+    {
+      "key": "crm",
+      "label": "Customer records",
+      "generic_search_available": true,
+      "generic_hydration_available": false,
+      "config_schema": {
+        "properties": {}
+      }
+    },
+    {
+      "key": "static",
+      "label": "Manual choices",
+      "generic_search_available": true,
+      "generic_hydration_available": true,
+      "config_schema": {
+        "properties": {}
+      }
+    },
+    {
+      "key": "support",
+      "label": "Support desk",
+      "generic_search_available": false,
+      "generic_hydration_available": false,
+      "config_schema": {
+        "properties": {
+          "object_slug": {
+            "type": "string",
+            "description": "The saved source object."
+          }
+        },
+        "required": [
+          "object_slug"
+        ]
+      }
+    }
+  ],
+  "details": {
+    "mt-account-demo": {
+      "id": "mt-account-demo",
+      "key": "account",
+      "label": "Account",
+      "description": "Find customer records.",
+      "trigger": "@",
+      "provider_key": "crm",
+      "icon": "building",
+      "icon_color": "blue",
+      "is_enabled": true,
+      "is_system": true,
+      "locked": true,
+      "origin": "system",
+      "source_config": {},
+      "display_config": {},
+      "drawer_config": {
+        "kind": "none"
+      },
+      "hover_config": {},
+      "enrichment_config": {},
+      "ref_config": {}
+    },
+    "mt-contact-demo": {
+      "id": "mt-contact-demo",
+      "key": "contact",
+      "label": "Contact",
+      "description": "Find people at a customer account.",
+      "trigger": "@",
+      "provider_key": "crm",
+      "icon": "user",
+      "icon_color": "blue",
+      "is_enabled": true,
+      "is_system": true,
+      "locked": true,
+      "origin": "system",
+      "source_config": {},
+      "display_config": {},
+      "drawer_config": {
+        "kind": "none"
+      },
+      "hover_config": {},
+      "enrichment_config": {},
+      "ref_config": {}
+    },
+    "mt-priority-demo": {
+      "id": "mt-priority-demo",
+      "key": "priority",
+      "label": "Priority",
+      "description": "Choose the urgency of a support case.",
+      "trigger": "#",
+      "provider_key": "static",
+      "icon": "keyword-tag",
+      "icon_color": "gray",
+      "is_enabled": true,
+      "is_system": false,
+      "locked": false,
+      "origin": "user",
+      "source_config": {
+        "options": [
+          {
+            "id": "low",
+            "name": "Low"
+          },
+          {
+            "id": "high",
+            "name": "High",
+            "subtitle": "Act today"
+          }
+        ]
+      },
+      "display_config": {},
+      "drawer_config": {
+        "kind": "none"
+      },
+      "hover_config": {},
+      "enrichment_config": {},
+      "ref_config": {}
+    },
+    "mt-case-demo": {
+      "id": "mt-case-demo",
+      "key": "support_case",
+      "label": "Support case",
+      "description": "Find a current support issue.",
+      "trigger": "/",
+      "provider_key": "support",
+      "icon": "task",
+      "icon_color": "green",
+      "is_enabled": false,
+      "is_system": false,
+      "locked": false,
+      "origin": "user",
+      "source_config": {},
+      "display_config": {},
+      "drawer_config": {
+        "kind": "none"
+      },
+      "hover_config": {},
+      "enrichment_config": {},
+      "ref_config": {}
+    }
+  },
+  "search_options": {
+    "mt-account-demo": [
+      {
+        "id": "account-acme-preview",
+        "name": "Acme Health",
+        "subtitle": "Example customer record"
+      },
+      {
+        "id": "account-northstar-preview",
+        "name": "Northstar Services",
+        "subtitle": "Example customer record"
+      }
+    ],
+    "mt-contact-demo": [
+      {
+        "id": "contact-ada-preview",
+        "name": "Ada Morgan",
+        "subtitle": "Example contact"
+      }
+    ]
+  }
+}
