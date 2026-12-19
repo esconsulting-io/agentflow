@@ -441,7 +441,7 @@ async def manager_output(tree: ManagerTree) -> str:
 
 async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tree, monkeypatch):
     """Stop reaches the subtree and progress reports the conversation, not its completed earlier turn."""
-    from framework.batch import subtree_cancellation
+    from framework.conversations import sub_agent_messaging_service
     from tools.internal.background_sub_agents import get_agent_progress
 
     tree = manager_tree
@@ -452,10 +452,10 @@ async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tre
     )
     try:
         # Hold only post-commit dispatch so the pending projection is deterministic.
-        dispatch = subtree_cancellation.schedule_subtree_cancellation
+        dispatch = sub_agent_messaging_service.schedule_subtree_cancellation
         dispatches = []
         monkeypatch.setattr(
-            subtree_cancellation,
+            sub_agent_messaging_service,
             "schedule_subtree_cancellation",
             lambda *args, **kwargs: dispatches.append(lambda: dispatch(*args, **kwargs)),
         )
@@ -465,8 +465,8 @@ async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tre
             pending = await get_agent_progress(tree.manager_job, runtime=parent_control_runtime(tree.state))
         assert pending["status"] == "cancellation_requested"
         assert pending["confirmed"] is False
-        for resume in dispatches:
-            resume()
+        (resume,) = dispatches
+        resume()
 
         async def settled() -> bool:
             children = await child_jobs(tree)
