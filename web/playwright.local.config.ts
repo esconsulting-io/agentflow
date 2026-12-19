@@ -2,6 +2,8 @@ import { defineConfig } from "@playwright/test";
 import base from "./playwright.config";
 import { localOrigin } from "./tests/browser/local-origin";
 
+delete process.env.PLAYWRIGHT_NO_COPY_PROMPT;
+
 export default defineConfig({
   ...base,
   testDir: "./tests/browser",
