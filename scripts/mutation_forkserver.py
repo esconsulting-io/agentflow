@@ -121,16 +121,21 @@ def _reset_interpreter(environment: dict[str, str], argv: list[str]) -> None:
     """Give this fork what a new interpreter running ``python *argv`` here would not share with another process."""
     os.environ.clear()
     os.environ.update(environment)
-    entry = {"-c": "", "-m": os.getcwd()}.get(argv[0]) or str(Path(argv[0]).resolve().parent)
+    entry = {"-c": "", "-m": os.getcwd()}.get(argv[0])
+    if entry is None:
+        entry = str(Path(argv[0]).resolve().parent)
     pythonpath = [path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep) if path]
     sys.path[:] = [entry, *pythonpath, *_BASE_PATH]
     sys.pycache_prefix = os.environ.get("PYTHONPYCACHEPREFIX") or None
     sys.path_importer_cache.clear()
     importlib.invalidate_caches()
     tempfile.tempdir = None
+    _reseed()
+
+
+def _reseed() -> None:
     random.seed()
-    numpy_random = sys.modules.get("numpy.random")
-    if numpy_random is not None:
+    if (numpy_random := sys.modules.get("numpy.random")) is not None:
         numpy_random.seed()
 
 

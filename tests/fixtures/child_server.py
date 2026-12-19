@@ -3,7 +3,7 @@
 Run as ``python tests/fixtures/child_server.py <checkout> <directory> <owner pid>``. It reads the third-party modules
 to import from ``<directory>/preload.json``, imports them, listens on ``<directory>/socket`` and serves until the
 process ``<owner pid>`` (the pytest run) is gone. ``scripts/mutation_forkserver.py`` does the same for the mutation
-gate; this server reuses how it runs a command and exits.
+gate; this server reuses how it preloads modules, resets the interpreter, runs a command and exits.
 
 One connection is one child. The client sends a JSON request with the child's stdin, stdout and stderr attached, and
 gets ``{"pid"}`` and, when the child has exited, ``{"status"}`` with ``Popen.returncode`` semantics. While the child
@@ -29,14 +29,12 @@ import importlib
 import json
 import os
 from pathlib import Path
-import random
 import runpy
 import select
 import shutil
 import signal
 import socket
 import sys
-import tempfile
 import threading
 import traceback
 
@@ -44,16 +42,9 @@ _ROOT = Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(_ROOT / "scripts"))  # mutation_forkserver removes this entry again
 sys.path.remove(str(Path(__file__).resolve().parent))
 
-from cold_import_worker import (  # noqa: E402 - loaded by mutation_forkserver
-    _is_first_party,
-    _loaded_from_checkout,
-    first_party_tops,
-    fork_safe_preloads,
-)
-from mutation_forkserver import _exit, _pytest_plugin_tops, _run_command  # noqa: E402
+from cold_import_worker import _is_first_party, first_party_tops  # noqa: E402 - loaded by mutation_forkserver
+from mutation_forkserver import _exit, _preload, _reseed, _reset_interpreter, _run_command  # noqa: E402
 
-_BASE_PATH = list(sys.path)
-_OWN_MODULES = frozenset({"__main__", "__mp_main__", "cold_import_worker", "mutation_forkserver"})
 _MAX_REQUEST = 1 << 20
 _MAX_WARM = 8
 
@@ -104,24 +95,7 @@ def _send(connection: socket.socket, message: dict) -> None:
 def _become(request: dict) -> None:
     """Give this fork the working directory, environment, search path and random state of the requested process."""
     os.chdir(request["cwd"])
-    os.environ.clear()
-    os.environ.update(request["env"])
-    argv = request["argv"]
-    entry = {"-c": "", "-m": os.getcwd()}.get(argv[0])
-    if entry is None:
-        entry = str(Path(argv[0]).resolve().parent)
-    pythonpath = [path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep) if path]
-    sys.path[:] = [entry, *pythonpath, *_BASE_PATH]
-    sys.pycache_prefix = os.environ.get("PYTHONPYCACHEPREFIX") or None
-    sys.path_importer_cache.clear()
-    importlib.invalidate_caches()
-    tempfile.tempdir = None
-
-
-def _reseed() -> None:
-    random.seed()
-    if (numpy_random := sys.modules.get("numpy.random")) is not None:
-        numpy_random.seed()
+    _reset_interpreter(request["env"], request["argv"])
 
 
 class _Children:
@@ -446,40 +420,19 @@ class _Server:
                     self.children.obey(ready)
 
 
-def _preload(names: list[str]) -> None:
-    plugin_tops = _pytest_plugin_tops() | {"pytest", "_pytest"}
-    tops = first_party_tops(_ROOT)
-    for name in fork_safe_preloads(names):
-        if name.partition(".")[0] in plugin_tops or _is_first_party(name, tops) or name in sys.modules:
-            continue
-        # Whatever fails here the child imports itself, if it needs it.
-        with contextlib.suppress(BaseException):
-            importlib.import_module(name)
-    prefix = Path(sys.prefix).resolve()
-    leaked = sorted(
-        name
-        for name, module in sys.modules.items()
-        if module is not None
-        and name not in _OWN_MODULES
-        and (_is_first_party(name, tops) or _loaded_from_checkout(module, _ROOT, prefix))
-    )
-    if leaked:
-        raise RuntimeError(f"Preloading third-party modules imported first-party modules: {leaked[:10]}")
-    threads = [thread.name for thread in threading.enumerate() if thread is not threading.main_thread()]
-    if threads:
-        raise RuntimeError(f"Preloading third-party modules started threads every fork would copy: {threads}")
-    # Children collect garbage without walking, and so copying, every object they inherited.
-    gc.collect()
-    gc.freeze()
-
-
 def main() -> None:
     directory, owner = Path(sys.argv[2]), os.pidfd_open(int(sys.argv[3]))
     server = os.getpid()
     gc.set_threshold(20_000, 10, 10)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
-        _preload(json.loads((directory / "preload.json").read_text()))
+        # The pytest process sent all it had loaded. A child is an application process: it has no pytest either.
+        not_shared = {"pytest", "_pytest", *first_party_tops(_ROOT)}
+        names = json.loads((directory / "preload.json").read_text())
+        names = [name for name in names if name.partition(".")[0] not in not_shared]
+        loaded = _preload({"modules": names, "environ": {}}, _ROOT)
+        if "error" in loaded:
+            raise RuntimeError(loaded["error"])
     except BaseException:
         (directory / "failed").touch()  # whoever waits for the socket reports this process's log
         raise
