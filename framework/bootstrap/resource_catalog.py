@@ -1,6 +1,7 @@
 """Set-based convergence of bundled resources; tenant choices stay authoritative."""
 
 from dataclasses import dataclass
+import hashlib
 import json
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -70,6 +71,52 @@ async def _upsert_defaults(
                 event="bootstrap.resource_default.name_conflict",
             )
     return accepted
+
+
+async def _sync_skill_files(session: AsyncSession, skill_ids: set[str], files: dict[tuple[str, str], str]) -> None:
+    """Make ``skill_files`` of ``skill_ids`` exactly ``files``, keyed by ``(skill id, path)``.
+
+    Bundled files total megabytes and rarely change, so the stored contents are compared by digest and only the
+    files that differ are sent.
+    """
+    digests = json.dumps(
+        [
+            {"skill_id": skill_id, "path": path, "digest": hashlib.sha256(content.encode()).hexdigest()}
+            for (skill_id, path), content in files.items()
+        ]
+    )
+    await session.execute(
+        text("""
+            DELETE FROM skill_files f WHERE f.skill_id = ANY(CAST(:ids AS uuid[]))
+            AND NOT EXISTS (
+                SELECT 1 FROM jsonb_to_recordset(CAST(:files AS jsonb)) AS desired(skill_id uuid, path text)
+                WHERE desired.skill_id = f.skill_id AND desired.path = f.path)
+        """),
+        {"ids": list(skill_ids), "files": digests},
+    )
+    differing = await session.execute(
+        text("""
+            SELECT desired.skill_id::text, desired.path
+            FROM jsonb_to_recordset(CAST(:files AS jsonb)) AS desired(skill_id uuid, path text, digest text)
+            LEFT JOIN skill_files f ON f.skill_id = desired.skill_id AND f.path = desired.path
+            WHERE encode(sha256(convert_to(f.content, 'UTF8')), 'hex') IS DISTINCT FROM desired.digest
+        """),
+        {"files": digests},
+    )
+    changed = [
+        {"skill_id": skill_id, "path": path, "content": files[skill_id, path]} for skill_id, path in differing.tuples()
+    ]
+    for offset in range(0, len(changed), _BATCH_SIZE):
+        await session.execute(
+            text("""
+                INSERT INTO skill_files (skill_id, path, content)
+                SELECT skill_id, path, content FROM jsonb_to_recordset(CAST(:files AS jsonb))
+                    AS desired(skill_id uuid, path text, content text)
+                ON CONFLICT (skill_id, path) DO UPDATE SET content = EXCLUDED.content
+                WHERE skill_files.content IS DISTINCT FROM EXCLUDED.content
+            """),
+            {"files": json.dumps(changed[offset : offset + _BATCH_SIZE])},
+        )
 
 
 def _stored_skill(default: SkillDefault, rendered_overrides: dict[str, RenderedSkill]) -> RenderedSkill:
@@ -156,34 +203,14 @@ async def _sync_resource_defaults(
         await acquire_locks(session, ["catalog:resources"])
         skill_ids = await _upsert_defaults(session, "skills", skill_rows, {"available"})
         artifact_ids = await _upsert_defaults(session, "artifacts", artifact_rows, {"available"})
-        files = [
-            {"skill_id": default.id, "path": path, "content": content}
+        files = {
+            (default.id, path): content
             for default in skills
             if default.id in skill_ids
             for path, content in _stored_skill(default, rendered_overrides).files.items()
-        ]
+        }
         if skill_ids:
-            await session.execute(
-                text("""
-                    DELETE FROM skill_files f WHERE f.skill_id = ANY(CAST(:ids AS uuid[]))
-                    AND NOT EXISTS (
-                        SELECT 1 FROM jsonb_to_recordset(CAST(:files AS jsonb))
-                            AS desired(skill_id uuid, path text, content text)
-                        WHERE desired.skill_id = f.skill_id AND desired.path = f.path)
-                """),
-                {"ids": list(skill_ids), "files": json.dumps(files)},
-            )
-        for offset in range(0, len(files), _BATCH_SIZE):
-            await session.execute(
-                text("""
-                    INSERT INTO skill_files (skill_id, path, content)
-                    SELECT skill_id, path, content FROM jsonb_to_recordset(CAST(:files AS jsonb))
-                        AS desired(skill_id uuid, path text, content text)
-                    ON CONFLICT (skill_id, path) DO UPDATE SET content = EXCLUDED.content
-                    WHERE skill_files.content IS DISTINCT FROM EXCLUDED.content
-                """),
-                {"files": json.dumps(files[offset : offset + _BATCH_SIZE])},
-            )
+            await _sync_skill_files(session, skill_ids, files)
         await session.commit()
     return (
         [default for default in skills if default.id in skill_ids],

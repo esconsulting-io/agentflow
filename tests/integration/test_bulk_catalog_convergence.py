@@ -301,7 +301,7 @@ async def test_bulk_resources_are_bounded_unchanged_and_preserve_collisions(proc
                 skills[:count],
                 artifacts[:count],
             )
-            assert len(statements) == 4 + 3 * math.ceil(count / 256)
+            assert len(statements) == 5 + 3 * math.ceil(count / 256)
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE skills SET available = false WHERE id = :id"), {"id": skills[0].id})
             await session.execute(
@@ -361,6 +361,43 @@ async def test_bulk_resources_are_bounded_unchanged_and_preserve_collisions(proc
             )
             await session.execute(text("DELETE FROM artifacts WHERE name LIKE 'bulk-artifact-%'"))
             await session.commit()
+
+
+async def test_drifted_skill_files_are_repaired_and_only_they_are_sent(processing_tenant):
+    """Bundled files total megabytes, so a sync that finds them unchanged must not send their contents again."""
+    db = await get_database()
+    files = {"kept.md": "Kept body", "edited.md": "Edited body – ünïcode ✓", "deleted.md": "Deleted body"}
+    skill = build_skill_default(id=str(uuid4()), name="file-drift", description="Skill", body="Body", files=files)
+    sent: list[str] = []
+
+    def record(_conn, _cursor, _statement, params, _context, _many):
+        sent.append(repr(params))
+
+    async def synced_files() -> tuple[dict[str, str], set[str]]:
+        sent.clear()
+        event.listen(db.engine.sync_engine, "before_cursor_execute", record)
+        try:
+            await sync_resource_defaults(db, [skill], [], {})
+        finally:
+            event.remove(db.engine.sync_engine, "before_cursor_execute", record)
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                text("SELECT path, content FROM skill_files WHERE skill_id = :id"), {"id": skill.id}
+            )
+            stored = dict(rows.tuples().all())
+        return stored, {path for path in files if any(files[path].split(" ")[0] + " body" in values for values in sent)}
+
+    assert await synced_files() == (files, set(files))
+    assert await synced_files() == (files, set())
+    async with db.async_session_factory() as session:
+        for statement in (
+            "UPDATE skill_files SET content = 'Drifted' WHERE skill_id = :id AND path = 'edited.md'",
+            "DELETE FROM skill_files WHERE skill_id = :id AND path = 'deleted.md'",
+            "INSERT INTO skill_files (skill_id, path, content) VALUES (:id, 'extra.md', 'Extra')",
+        ):
+            await session.execute(text(statement), {"id": skill.id})
+        await session.commit()
+    assert await synced_files() == (files, {"edited.md", "deleted.md"})
 
 
 async def test_concurrent_same_name_tenant_create_skips_only_the_colliding_default(processing_tenant):
