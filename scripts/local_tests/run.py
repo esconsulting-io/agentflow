@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import pickle
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,9 @@ MARKERS = "not real_api and not live and not performance and not release_history
 REDIS_PORT_BASE = 6400
 # A worker takes about this long to start, so a shorter share of the tests is not worth one.
 SECONDS_PER_WORKER = 5
+# Without a result for this long, the failures so far are listed.
+QUIET_SECONDS = 5
+MOST_HUNG = 3
 DATABASE_SERVER = "postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres"
 # Each xdist worker moves these to its own server (scripts/ci_worker_isolation.py); one process uses the first.
 DATABASE_ENV = {
@@ -140,7 +144,8 @@ def expected_seconds(paths: list[str], deselect: set[str]) -> float:
     """What the tests in ``paths`` took before. A path with no record counts as one worker's share."""
     from scripts.local_tests.progress import recorded_seconds
 
-    recorded = {nodeid: seconds for nodeid, seconds in recorded_seconds().items() if nodeid not in deselect}
+    ci, local = recorded_seconds()
+    recorded = {nodeid: seconds for nodeid, seconds in (ci | local).items() if nodeid not in deselect}
     modules: Counter[str] = Counter()
     for nodeid, seconds in recorded.items():
         modules[nodeid.partition("::")[0]] += seconds
@@ -246,16 +251,31 @@ class Session:
 
 
 class Report:
-    """Failures as they happen, one progress line, and the totals."""
+    """Failures as they happen, one progress line, and the totals.
 
-    def __init__(self, sessions: list[Session], started: float) -> None:
+    While nothing finishes, the failures so far and what the run waits for. ``most_hung``: give up after so many tests
+    that hit their time limit, because an edit that makes three hang often makes the rest hang too.
+    """
+
+    def __init__(
+        self, sessions: list[Session], started: float, *, terminal: bool = False, most_hung: int | None = None
+    ) -> None:
         self.sessions = sessions
         self.started = started
         self.first_test: float | None = None
-        self.terminal = sys.stdout.isatty()
+        self.terminal = terminal
         self.printed = 0.0
         self.failures: list[str] = []
         self.interrupted = False
+        self.most_hung = most_hung
+        self.hung: set[str] = set()
+        self.running: dict[str, float] = {}
+        self.last_result = time.monotonic()
+        self.summarized = 0
+
+    @property
+    def gives_up(self) -> bool:
+        return self.most_hung is not None and len(self.hung) >= self.most_hung
 
     def say(self, text: str = "") -> None:
         print(("\r\033[K" if self.terminal else "") + text, flush=True)
@@ -267,12 +287,22 @@ class Report:
         if event["event"] == "error":
             self.fail(event["id"], "could not be collected", event["detail"])
             return
+        if event["event"] == "start":
+            self.running[event["id"]] = time.monotonic()
+            return
         if self.first_test is None:
             self.first_test = time.monotonic() - self.started
+        self.last_result = time.monotonic()
         name, outcome = event["id"], event["outcome"]
+        if event["when"] == "teardown":
+            self.running.pop(name, None)
         session.seconds[name] = session.seconds.get(name, 0.0) + event["seconds"]
         if outcome == "failed":
-            self.fail(name, f"failed in {event['when']}", event["detail"])
+            hung = "from pytest-timeout" in event["detail"]
+            if hung:  # in the call, while cleaning up, or both
+                self.hung.add(event["id"])
+            what = f"hung: stopped after {event['seconds']:.0f} s" if hung else "failed"
+            self.fail(name, f"{what} in {event['when']}", event["detail"])
             session.outcomes[name] = "failed"
         elif event["when"] == "call" or outcome != "passed":
             session.outcomes.setdefault(name, outcome)
@@ -284,6 +314,12 @@ class Report:
 
     def progress(self) -> None:
         now = time.monotonic()
+        if len(self.failures) > self.summarized and self.running and now - self.last_result > QUIET_SECONDS:
+            self.summarized = len(self.failures)
+            self.list_failures("Failed so far")
+            self.say("Still running:")
+            for name, since in self.running.items():
+                self.say(f"  {name} ({now - since:.0f} s)")
         if now - self.printed < (0.2 if self.terminal else 15):
             return
         self.printed = now
@@ -297,6 +333,11 @@ class Report:
             print(f"\r\033[K{line}", end="", flush=True)
         else:
             print(line, flush=True)
+
+    def list_failures(self, title: str) -> None:
+        self.say(f"\n{title}:")
+        for name in self.failures:
+            self.say(f"  {name}")
 
     def finish(self, *, asked: bool) -> int:
         """Print the totals and return the exit code. ``asked``: the caller named tests or passed pytest arguments."""
@@ -320,16 +361,17 @@ class Report:
             for seconds, name in slowest[:5]:
                 self.say(f"  {seconds:6.1f} s  {name}")
         if self.failures:
-            self.say("\nFailed:")
-            for name in self.failures:
-                self.say(f"  {name}")
+            self.list_failures("Failed")
         if asked and not outcomes and code == 0:
             self.say("\nNo test matches what you asked for. Check the test names and the -k expression.")
             return 5
         parts = [f"{outcomes.count(kind)} {kind}" for kind in ("passed", "failed", "skipped", "xfailed")]
         summary = ", ".join(part for part in parts if not part.startswith("0 ")) or "No tests ran"
         first = f" (first test after {self.first_test:.1f} s)" if self.first_test is not None else ""
-        if self.interrupted:
+        if self.gives_up and self.interrupted:
+            left = sum(session.collected or 0 for session in self.sessions) - len(outcomes)
+            self.say(f"\nStopped early because {len(self.hung)} tests hung. {left} tests did not run.")
+        elif self.interrupted:
             summary = f"Interrupted: {summary}"
         self.say(f"\n{summary} in {time.monotonic() - self.started:.1f} s{first}")
         return code
@@ -357,6 +399,7 @@ def main() -> int:
     parser.add_argument("--tier", choices=("all", "unit"), default="all")
     parser.add_argument("--workers", type=int, required=True)
     parser.add_argument("--state", type=Path, help="directory kept between runs; also keeps the databases")
+    parser.add_argument("--terminal", action="store_true", help="a person watches: keep one progress line")
     parser.add_argument("--started", type=float, default=0.0, help="seconds already spent before this process")
     parser.add_argument("pytest", nargs="*", help="after --: tests to run instead, and other pytest arguments")
     options = parser.parse_args()
@@ -364,7 +407,7 @@ def main() -> int:
     directory = Path(tempfile.mkdtemp(prefix="local-tests-"))
     state = options.state or directory
     state.mkdir(parents=True, exist_ok=True)
-    os.environ["AGENTFLOW_TEST_DURATIONS"] = str(state / "durations.json")
+    os.environ["AGENTFLOW_TEST_DURATIONS"] = str(state / "passed-seconds.json")
 
     named = [argument for argument in options.pytest if (ROOT / argument.split("::")[0]).exists()]
     options.pytest = [argument for argument in options.pytest if argument not in named]
@@ -422,6 +465,8 @@ def main() -> int:
     common = {"OPENAI_API_KEY": "dummy-openai-key-for-testing", "OMP_NUM_THREADS": "1", "PYTHONPATH": python_path}
     for name in ("DATABASE_URL", *DATABASE_ENV):
         os.environ.pop(name, None)
+    if options.change:
+        common["AGENTFLOW_TEST_SHORT_LIMITS"] = "1"
     if deselect:
         common["AGENTFLOW_TEST_DESELECT"] = str(directory / "deselect.json")
         (directory / "deselect.json").write_text(json.dumps(sorted(deselect)))
@@ -442,7 +487,7 @@ def main() -> int:
                 )
         session.start(environment, options.pytest)
 
-    report = Report(sessions, started)
+    report = Report(sessions, started, terminal=options.terminal, most_hung=MOST_HUNG if options.change else None)
     with contextlib.suppress(KeyboardInterrupt):
         while any(session.exit_code is None for session in sessions):
             for session in sessions:
@@ -450,6 +495,9 @@ def main() -> int:
                 for event in session.read():
                     report.take(session, event)
             report.progress()
+            if report.gives_up:
+                # As if the user had interrupted the run. ``server.py`` gave it a process group of its own.
+                os.killpg(os.getpgrp(), signal.SIGINT)
             time.sleep(0.05)
     for session in sessions:
         for event in session.read():
@@ -466,7 +514,9 @@ def main() -> int:
     durations = Path(os.environ["AGENTFLOW_TEST_DURATIONS"])
     merged = json.loads(durations.read_text()) if durations.exists() else {}
     for session in sessions:
-        merged.update({name: round(value, 2) for name, value in session.seconds.items()})
+        # A failed test may have hung, which says nothing about how long it takes.
+        passed = {name: value for name, value in session.seconds.items() if session.outcomes.get(name) == "passed"}
+        merged.update({name: round(value, 2) for name, value in passed.items()})
     durations.write_text(json.dumps(merged))
     code = report.finish(asked=bool(named or options.pytest))
     if code == 0:

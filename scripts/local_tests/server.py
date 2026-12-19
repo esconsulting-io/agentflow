@@ -5,7 +5,10 @@ This server imports them once and forks each test run from that state. It holds 
 sees the current source. ``scripts/mutation_forkserver.py`` explains what a forked child shares with its server.
 
     python server.py serve SOCKET ROOT MODULES     # MODULES caches the list of packages to import
-    python server.py run SOCKET ARGUMENT...        # fork ``python ARGUMENT...`` on this terminal; exit as it does
+    python server.py run SOCKET ARGUMENT...        # fork ``python ARGUMENT...``; exit as it does
+
+The run stops when the standard input of ``run`` ends. ``host.py`` holds the other end, so a run cannot outlive it,
+however it died.
 """
 
 from __future__ import annotations
@@ -38,6 +41,11 @@ def _run_client(path: str, argv: list[str]) -> int:
 
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, interrupt)
+        sources: list[socket.socket | int] = [connection, 0]
+        while connection not in (ready := select.select(sources, [], [])[0]):
+            if ready and not os.read(0, 1024):
+                sources.remove(0)
+                interrupt()
         status = connection.recv(16)
     return int(status) if status else 1
 
@@ -109,9 +117,11 @@ def _serve(path: str, root: Path, modules: Path) -> None:
         raise SystemExit(loaded["error"])
     print(f"Preloaded {loaded}", flush=True)
     with socket.socket(socket.AF_UNIX) as server:
-        Path(path).unlink(missing_ok=True)
-        server.bind(path)
+        starting = Path(f"{path}.new")
+        starting.unlink(missing_ok=True)
+        server.bind(str(starting))
         server.listen()
+        starting.replace(path)  # whoever sees the socket can connect to it
         while True:
             connection, _ = server.accept()
             with connection:

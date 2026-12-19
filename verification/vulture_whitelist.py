@@ -26,7 +26,9 @@ DYNAMIC = (
     _.pytest_make_collect_report,  # pytest tells scripts/local_tests/recorder.py that a test module loads
     _.pytest_runtest_protocol,  # pytest tells scripts/local_tests/recorder.py when a test starts and ends
     _.record_child,  # the .pth file that scripts/local_tests/recorder.py installs calls it in child processes
+    _.pytest_runtest_call,  # pytest lets scripts/local_tests/progress.py limit how long a test function may take
     _.pytest_runtest_logreport,  # pytest reports worker phase duration to preflight_pytest
+    _.pytest_runtest_logstart,  # pytest tells scripts/local_tests/progress.py which test starts
     _.pytest_runtest_makereport,  # pytest passes each setup, call and teardown report to mutation_probe
     _.pytest_runtestloop,  # pytest signals the start of test execution to mutation_probe
     _.pytest_sessionfinish,  # pytest flushes preflight_pytest counters on each worker

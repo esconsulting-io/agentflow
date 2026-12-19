@@ -1,4 +1,4 @@
-"""Decisions ``make test-changed`` makes before it starts pytest (``scripts/local_tests/run.py``)."""
+"""What ``make test-changed`` decides, reports and stops (``scripts/local_tests``), apart from picking the tests."""
 
 from __future__ import annotations
 
@@ -7,14 +7,18 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
+from types import SimpleNamespace
 import zipfile
 
 import pytest
 
-from scripts.local_tests import host, kept_databases, run
+from scripts.local_tests import host, kept_databases, progress, run
 
 
 @pytest.fixture
@@ -266,3 +270,144 @@ def test_busy_cores_come_from_the_work_done_between_two_samples(
     monkeypatch.setattr(host, "LOAD_SAMPLE_SECONDS", 0)
     monkeypatch.setattr(host.os, "cpu_count", lambda: 12)
     assert host.busy_cores() == busy
+
+
+@pytest.mark.parametrize(("usual", "allowed"), [(0.0, 30), (5.0, 30), (14.0, 70), (90.0, 300)])
+def test_a_test_may_take_several_times_its_usual_duration(usual: float, allowed: float) -> None:
+    assert progress.limit(usual) == allowed
+
+
+def test_only_a_test_function_over_its_limit_is_cut_off(tmp_path: Path) -> None:
+    (tmp_path / "conftest.py").write_text(
+        "from scripts.local_tests import progress\n"
+        "progress.SHORTEST_LIMIT = 1\nprogress.IDLE_SECONDS = 0.8\nprogress.CLEANUP_LIMIT = 0.5\n"
+    )
+    (tmp_path / "test_it.py").write_text(
+        "import threading, time, pytest\n"
+        "@pytest.fixture\ndef database():\n    time.sleep(1.5)\n"
+        "@pytest.fixture\ndef stuck():\n    yield\n    threading.Event().wait()\n"
+        "def test_slow_setup(database):\n    pass\n"
+        "@pytest.mark.timeout(60)\ndef test_own_limit():\n    time.sleep(1.5)\n"
+        "def test_hangs(stuck):\n    threading.Event().wait()\n"
+        "def test_usually_slow():\n    time.sleep(1.5)\n"
+    )
+    (tmp_path / "seconds.json").write_text('{"test_it.py::test_usually_slow": 10.0}')
+    environment = {
+        "PYTHONPATH": str(Path(run.ROOT)),
+        "AGENTFLOW_TEST_EVENTS": str(tmp_path / "events"),
+        "AGENTFLOW_TEST_DURATIONS": str(tmp_path / "seconds.json"),
+        "AGENTFLOW_TEST_SHORT_LIMITS": "1",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    }
+    command = [sys.executable, "-m", "pytest", "--timeout=300", "-p", "pytest_timeout"]
+    command += ["-p", "scripts.local_tests.progress", "test_it.py"]
+    subprocess.run(command, cwd=tmp_path, env=os.environ | environment, capture_output=True, check=False, timeout=60)
+    events = [json.loads(line) for line in (tmp_path / "events").read_text().splitlines()]
+    failed = [(event["id"], event["when"]) for event in events if event.get("outcome") == "failed"]
+    assert failed == [("test_it.py::test_hangs", "call"), ("test_it.py::test_hangs", "teardown")]
+    assert sum(event.get("outcome") == "passed" and event["when"] == "call" for event in events) == 3
+
+
+def test_a_test_over_its_limit_is_stopped_once_it_waits_or_after_the_limit_of_ci(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopped, timers, handlers = [], [], []
+    clock = SimpleNamespace(monotonic=lambda: now)
+    alarm = SimpleNamespace(
+        SIGALRM=0,
+        ITIMER_REAL=0,
+        getsignal=lambda _: lambda *_: stopped.append(now),
+        signal=lambda _, handler: handlers.append(handler),
+        setitimer=lambda _, seconds: timers.append(seconds),
+    )
+    monkeypatch.setattr(progress, "signal", alarm)
+    monkeypatch.setattr(progress, "time", clock)
+    monkeypatch.setattr(progress, "cpu_seconds", lambda _: used)
+
+    def ring(at: float, cpu: float) -> None:
+        nonlocal now, used
+        now, used = at, cpu
+        handlers[0](0, None)
+
+    now, used = 0.0, 0.0
+    progress._ShortLimits.spare_while_busy(50)
+    assert timers == [40]
+    for at, cpu in ((40.0, 3.0), (50.0, 4.5), (60.0, 5.6)):  # computes, though slowly
+        ring(at, cpu)
+    assert (stopped, timers) == ([], [40, 10, 10, 10])
+    ring(70.0, 6.5)
+    ring(300.0, 100.0)
+    assert stopped == [70.0, 300.0]
+
+
+def test_a_test_computes_while_a_process_it_started_does() -> None:
+    script = "import time\nwhile time.process_time() < 0.5: pass\nprint('done', flush=True)\ninput()"
+    before = progress.cpu_seconds(os.getpid())
+    with subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        assert child.stdout and child.stdout.readline() == b"done\n"
+        assert progress.cpu_seconds(os.getpid()) - before >= 0.4
+
+
+def phase(test: str, outcome: str, detail: str = "", when: str = "call") -> dict[str, object]:
+    return {"event": "phase", "id": test, "when": when, "outcome": outcome, "seconds": 30.0, "detail": detail}
+
+
+def test_failures_are_listed_while_another_test_is_stuck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session = run.Session("unit", [], 1, tmp_path)
+    report = run.Report([session], started=0.0)
+    monkeypatch.setattr(run, "QUIET_SECONDS", 3600)
+    for event in (
+        {"event": "start", "id": "stuck"},
+        phase("broken", "failed"),
+        phase("broken", "passed", "", "teardown"),
+    ):
+        report.take(session, event)
+    report.progress()
+    assert "Failed so far" not in capsys.readouterr().out
+    monkeypatch.setattr(run, "QUIET_SECONDS", 0)
+    report.progress()
+    report.progress()
+    printed = capsys.readouterr().out
+    assert printed.count("Failed so far:\n  broken\nStill running:\n  stuck (") == 1
+
+
+def test_the_run_gives_up_after_several_tests_hung(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    session = run.Session("unit", [], 1, tmp_path, exit_code=2, collected=10)
+    report = run.Report([session], started=0.0, most_hung=2)
+    report.take(session, phase("broken", "failed", "assert 1 == 2"))
+    report.take(session, phase("first", "failed", "Timeout (>30.0s) from pytest-timeout."))
+    report.take(session, phase("first", "failed", "Timeout (>30.0s) from pytest-timeout.", when="teardown"))
+    assert not report.gives_up
+    report.take(session, phase("second", "failed", "Timeout (>30.0s) from pytest-timeout."))
+    assert report.gives_up
+    report.interrupted = True
+    assert report.finish(asked=False) == 1
+    assert "Stopped early because 2 tests hung. 7 tests did not run." in capsys.readouterr().out
+
+
+def test_a_run_ends_when_the_command_that_started_it_is_gone(tmp_path: Path) -> None:
+    (tmp_path / "modules.json").write_text('{"environ": {}, "modules": []}')
+    (tmp_path / "long.py").write_text(
+        "import time\ntry:\n    print('started', flush=True)\n    time.sleep(600)\n"
+        "except KeyboardInterrupt:\n    print('cleaned up', flush=True)\n"
+    )
+    path = Path(tempfile.mkdtemp()) / "socket"  # tmp_path can be too long for a socket
+    script = [sys.executable, str(run.ROOT / "scripts/local_tests/server.py")]
+    serve = [*script, "serve", str(path), str(run.ROOT), str(tmp_path / "modules.json")]
+    with subprocess.Popen(serve, stdout=subprocess.PIPE, text=True) as server:
+        try:
+            while not path.exists():
+                assert server.poll() is None
+                time.sleep(0.01)
+            command = [*script, "run", str(path), str(tmp_path / "long.py")]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
+                assert client.stdin and client.stdout
+                assert client.stdout.readline() == "started\n"
+                client.stdin.close()  # what the operating system does when host.py dies
+                assert client.stdout.readline() == "cleaned up\n"
+                client.wait(timeout=60)
+        finally:
+            server.kill()
+            shutil.rmtree(path.parent)

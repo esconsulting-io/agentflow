@@ -236,6 +236,7 @@ class Project:
         command = (
             f"touch /tmp/used; {STOP_RUN}; running=$(cat /tmp/server.pid 2>/dev/null); "
             f'if [ -n "$running" ] && kill -0 $running 2>/dev/null; then test -S {path} && exit; kill $running; fi; '
+            f"rm -f {path}; "  # left by a server of this version that a server of another one replaced
             f"setsid python scripts/local_tests/server.py serve {path} /app {modules} >/tmp/server.log 2>&1 & "
             "echo $! >/tmp/server.pid; "
             f"while ! test -S {path}; do kill -0 $! 2>/dev/null || {{ cat /tmp/server.log; exit 1; }}; sleep 0.1; done"
@@ -385,20 +386,31 @@ def main() -> int:
         container = project.start()
         project.copy_source(container)
         socket = project.serve()
-        terminal = sys.stdin.isatty() and sys.stdout.isatty()
+        terminal = sys.stdout.isatty()
 
         def run(what: list[str]) -> int:
-            command = ["docker", "exec", *(["-it"] if terminal else []), project.runner]
+            command = ["docker", "exec", "-i", project.runner]
             command += ["python", "-S", "scripts/local_tests/server.py", "run", socket, "scripts/local_tests/run.py"]
-            command += [*what, "--tier", options.tier, "--workers", str(workers), "--state", STATE]
+            command += [
+                *what,
+                *(["--terminal"] if terminal else []),
+                "--tier",
+                options.tier,
+                "--workers",
+                str(workers),
+                "--state",
+                STATE,
+            ]
             command += ["--started", f"{time.monotonic() - started:.2f}", "--", *options.pytest]
-            with subprocess.Popen(command, start_new_session=not terminal) as client:
+            # The run stops when this pipe closes: on an interrupt here, and by itself when this process dies. The new
+            # session keeps Ctrl-C and a closed terminal from ending Docker's client before the run has cleaned up.
+            with subprocess.Popen(command, stdin=subprocess.PIPE, start_new_session=True) as client:
+                assert client.stdin
                 while True:
                     try:
                         return client.wait()
                     except KeyboardInterrupt:
-                        # Without a terminal, Docker does not pass the interrupt on. The run drops its databases.
-                        subprocess.run(["docker", "exec", project.runner, "sh", "-c", STOP_RUN], check=False)
+                        client.stdin.close()
 
         if options.all:
             return run(["--all"])

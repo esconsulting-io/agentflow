@@ -3,15 +3,25 @@
 The xdist controller writes one JSON line per event to ``AGENTFLOW_TEST_EVENTS``. Workers order what they collected by
 recorded duration: what earlier local runs measured, else CI's record. They drop the tests that ``run.py`` listed in
 the file ``AGENTFLOW_TEST_DESELECT`` names.
+
+With ``AGENTFLOW_TEST_SHORT_LIMITS`` a test that waits for something an edit broke fails after ``limit()``, not after
+the five minutes of CI. Only the test function counts: fixtures may build a database first. A test that still computes
+keeps the five minutes, because on a busy machine a healthy one can take more than ten times as long as on CI.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+import contextlib
 import json
 import os
 from pathlib import Path
+import signal
+import time
+from types import FrameType
 
 import pytest
+import pytest_timeout
 
 from scripts.ci_test_sharding import (
     SERIAL_DURATIONS_PATH,
@@ -24,16 +34,47 @@ from scripts.ci_test_sharding import (
 DURATIONS_ENV = "AGENTFLOW_TEST_DURATIONS"
 DESELECT_ENV = "AGENTFLOW_TEST_DESELECT"
 EVENTS_ENV = "AGENTFLOW_TEST_EVENTS"
+SHORT_LIMITS_ENV = "AGENTFLOW_TEST_SHORT_LIMITS"
+# Seconds.
+SHORTEST_LIMIT = 30
+LIMIT_FACTOR = 5
+CI_LIMIT = 300
+# For cleaning up after a test that hit its limit, which can hang for the same reason.
+CLEANUP_LIMIT = 30
+# A test waits when it and the processes it started used less than this share of one CPU for this many seconds.
+IDLE_SHARE = 0.1
+IDLE_SECONDS = 10
 
 
-def recorded_seconds() -> dict[str, float]:
-    seconds: dict[str, float] = {}
+def recorded_seconds() -> tuple[dict[str, float], dict[str, float]]:
+    """What CI and earlier local runs measured. CI's record lists only the slower tests."""
+    ci: dict[str, float] = {}
     for path in (SERIAL_DURATIONS_PATH, UNIT_DURATIONS_PATH):
-        seconds.update(RecordedDurations.load(path).seconds)
+        ci.update(RecordedDurations.load(path).seconds)
     local = Path(os.environ[DURATIONS_ENV])
-    if local.exists():
-        seconds.update(json.loads(local.read_text()))
-    return seconds
+    return ci, json.loads(local.read_text()) if local.exists() else {}
+
+
+def limit(seconds: float) -> float:
+    """How long a test may take that usually takes ``seconds``, unless it still computes."""
+    return min(CI_LIMIT, max(SHORTEST_LIMIT, LIMIT_FACTOR * seconds))
+
+
+def cpu_seconds(process: int) -> float:
+    """What a process, its descendants and the children it waited for have used so far."""
+    parents: dict[int, int] = {}
+    used: dict[int, int] = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):  # it ended
+            fields = stat.read_text().rpartition(")")[2].split()
+            parents[int(stat.parent.name)] = int(fields[1])
+            used[int(stat.parent.name)] = sum(map(int, fields[11:15]))
+    total, pending = 0, [process]
+    while pending:
+        current = pending.pop()
+        total += used.get(current, 0)
+        pending += [child for child, parent in parents.items() if parent == current]
+    return total / os.sysconf("SC_CLK_TCK")
 
 
 @pytest.hookimpl(trylast=True)
@@ -46,7 +87,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     by_id = {item.nodeid: item for item in items}
     if len(by_id) != len(items):
         return
-    durations = RecordedDurations(default_seconds=0.0, seconds=recorded_seconds())
+    ci, local = recorded_seconds()
+    if SHORT_LIMITS_ENV in os.environ and config.getoption("timeout") == CI_LIMIT:
+        limits = {name: limit(max(ci.get(name, 0.0), local.get(name, 0.0))) for name in by_id}
+        config.pluginmanager.register(_ShortLimits(limits), "local-test-limits")
+    durations = RecordedDurations(default_seconds=0.0, seconds=ci | local)
     ordered = front_load_slow_tests(
         nodeids=list(by_id),
         durations=durations,
@@ -54,6 +99,50 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         shared_modules=modules_with_shared_fixtures(items),
     )
     items[:] = [by_id[nodeid] for nodeid in ordered]
+
+
+class _ShortLimits:
+    def __init__(self, limits: dict[str, float]) -> None:
+        self.limits = limits
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_call(self, item: pytest.Item) -> Iterator[None]:
+        if item.get_closest_marker("timeout"):
+            yield
+            return
+        self.restart(item, self.limits[item.nodeid])
+        self.spare_while_busy(self.limits[item.nodeid])
+        outcome = yield
+        failed = outcome.excinfo  # type: ignore[attr-defined]
+        self.restart(item, CLEANUP_LIMIT if failed and "from pytest-timeout" in str(failed[1]) else CI_LIMIT)
+
+    @staticmethod
+    def spare_while_busy(seconds: float) -> None:
+        """Let the timer that ``restart()`` set fire only when the test waits, or has used up CI's limit."""
+        fail = signal.getsignal(signal.SIGALRM)
+        assert callable(fail), "pytest-timeout uses its signal method in these containers"
+        started = time.monotonic()
+        before: float | None = None
+
+        def check(number: int, frame: FrameType | None) -> None:
+            nonlocal before
+            used = cpu_seconds(os.getpid())
+            waits = before is not None and used - before < IDLE_SHARE * IDLE_SECONDS
+            before = used
+            if waits or time.monotonic() - started >= CI_LIMIT:
+                fail(number, frame)
+            else:
+                signal.setitimer(signal.ITIMER_REAL, IDLE_SECONDS)
+
+        signal.signal(signal.SIGALRM, check)
+        signal.setitimer(signal.ITIMER_REAL, seconds - IDLE_SECONDS)
+
+    @staticmethod
+    def restart(item: pytest.Item, seconds: float) -> None:
+        hook = item.config.hook
+        hook.pytest_timeout_cancel_timer(item=item)
+        settings = pytest_timeout.get_env_settings(item.config)._replace(timeout=seconds)
+        hook.pytest_timeout_set_timer(item=item, settings=settings)
 
 
 class _Events:
@@ -80,6 +169,9 @@ class _Events:
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         if report.failed:
             self.write(event="error", id=report.nodeid, detail=report.longreprtext)
+
+    def pytest_runtest_logstart(self, nodeid: str) -> None:
+        self.write(event="start", id=nodeid)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         detail = report.longreprtext if report.failed else ""
