@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 import json
@@ -109,6 +109,9 @@ class RecordedDurations:
             modules=payload.get("modules", {}),
         )
 
+    def total(self, nodeids: Iterable[str]) -> float:
+        return sum(self.seconds.get(nodeid, self.default_seconds) for nodeid in nodeids)
+
 
 def balanced_shard_assignments(
     *,
@@ -159,6 +162,9 @@ def unit_module_assignments(
 
 
 SLOW_TEST_SECONDS = 1.0
+# The most recorded time in one block of tests that share module fixtures: long enough to rarely repeat a fixture, short
+# enough to even out the workers.
+MODULE_BLOCK_SECONDS = 30.0
 
 
 def worksteal_slice_sizes(*, item_count: int, worker_count: int) -> list[int]:
@@ -177,8 +183,37 @@ def worksteal_slice_sizes(*, item_count: int, worker_count: int) -> list[int]:
     return sizes
 
 
+def _slow_blocks(
+    *, nodeids: list[str], durations: RecordedDurations, shared_modules: Set[str], slow_seconds: float
+) -> list[list[str]]:
+    """The slow tests, each alone or in a block of consecutive tests from a module in ``shared_modules``."""
+
+    blocks: list[list[str]] = []
+    modules: dict[str, list[str]] = {}
+    for nodeid in nodeids:
+        module = nodeid.split("::", 1)[0]
+        if module in shared_modules:
+            modules.setdefault(module, []).append(nodeid)
+        elif durations.seconds.get(nodeid, 0.0) >= slow_seconds:
+            blocks.append([nodeid])
+    for tests in modules.values():
+        if all(durations.seconds.get(nodeid, 0.0) < slow_seconds for nodeid in tests):
+            continue
+        blocks.append([])
+        for nodeid in tests:
+            if blocks[-1] and durations.total([*blocks[-1], nodeid]) > MODULE_BLOCK_SECONDS:
+                blocks.append([])
+            blocks[-1].append(nodeid)
+    return blocks
+
+
 def front_load_slow_tests(
-    *, nodeids: list[str], durations: RecordedDurations, worker_count: int, slow_seconds: float = SLOW_TEST_SECONDS
+    *,
+    nodeids: list[str],
+    durations: RecordedDurations,
+    worker_count: int,
+    slow_seconds: float = SLOW_TEST_SECONDS,
+    shared_modules: Set[str] = frozenset(),
 ) -> list[str]:
     """Reorder ``nodeids`` so every worksteal worker starts its slice with its share of the slow tests.
 
@@ -187,31 +222,56 @@ def front_load_slow_tests(
     runs. Here the tests recorded at ``slow_seconds`` or more go to the slices longest first, each to the
     slice with the least slow time so far, at the front of that slice. Every other test keeps its
     collection order. The order depends only on the inputs, so every worker collects the same sequence.
+
+    Every worker that enters a module of ``shared_modules`` builds that module's fixtures again. Such a module
+    with a slow test moves in blocks of consecutive tests, not test by test.
     """
 
     if worker_count < 2 or len(nodeids) < worker_count:
         return list(nodeids)
-    slow = sorted(
-        (nodeid for nodeid in nodeids if durations.seconds.get(nodeid, 0.0) >= slow_seconds),
-        key=lambda nodeid: (-durations.seconds[nodeid], nodeid),
+    blocks = _slow_blocks(
+        nodeids=nodeids, durations=durations, shared_modules=shared_modules, slow_seconds=slow_seconds
     )
-    if not slow:
+    if not blocks:
         return list(nodeids)
     sizes = worksteal_slice_sizes(item_count=len(nodeids), worker_count=worker_count)
     loads = [0.0] * worker_count
     slices: list[list[str]] = [[] for _ in range(worker_count)]
-    for nodeid in slow:
-        open_slices = [index for index in range(worker_count) if len(slices[index]) < sizes[index]]
-        index = min(open_slices, key=lambda candidate: (loads[candidate], candidate))
-        slices[index].append(nodeid)
-        loads[index] += durations.seconds[nodeid]
-    slow_ids = set(slow)
-    rest = iter(nodeid for nodeid in nodeids if nodeid not in slow_ids)
+    for block in sorted(blocks, key=lambda tests: (-durations.total(tests), tests[0])):
+        remaining = block
+        while remaining:
+            room = [size - len(tests) for size, tests in zip(sizes, slices, strict=True)]
+            # A block that fits in no slice is cut at the end of the emptiest one.
+            length = min(len(remaining), max(room))
+            index = min(
+                (candidate for candidate in range(worker_count) if room[candidate] >= length),
+                key=lambda candidate: (loads[candidate], candidate),
+            )
+            slices[index].extend(remaining[:length])
+            loads[index] += durations.total(remaining[:length])
+            remaining = remaining[length:]
+    placed_ids = {nodeid for tests in slices for nodeid in tests}
+    rest = iter(nodeid for nodeid in nodeids if nodeid not in placed_ids)
     ordered: list[str] = []
     for index, slow_in_slice in enumerate(slices):
         ordered.extend(slow_in_slice)
         ordered.extend(next(rest) for _ in range(sizes[index] - len(slow_in_slice)))
     return ordered
+
+
+def modules_with_shared_fixtures(items: Iterable[pytest.Item]) -> frozenset[str]:
+    """The test modules where a test uses a module-scoped or class-scoped fixture from the test tree."""
+
+    return frozenset(
+        item.nodeid.split("::", 1)[0]
+        for item in items
+        if isinstance(item, pytest.Function)
+        and any(
+            definition.scope in {"module", "class", "package"} and definition.baseid
+            for definitions in item._fixtureinfo.name2fixturedefs.values()
+            for definition in definitions
+        )
+    )
 
 
 def _xdist_worker_count() -> int:
@@ -466,6 +526,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
                     nodeids=[item.nodeid for item in selected],
                     durations=durations,
                     worker_count=_xdist_worker_count(),
+                    shared_modules=modules_with_shared_fixtures(selected),
                 )
             ]
     selected_ids = {id(item) for item in selected}

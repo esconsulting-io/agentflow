@@ -237,6 +237,44 @@ def test_every_worksteal_worker_starts_with_its_share_of_the_slow_tests() -> Non
     assert [nodeid for nodeid in ordered if nodeid not in slow] == [nodeid for nodeid in nodeids if nodeid not in slow]
 
 
+def test_a_module_with_shared_fixtures_and_a_slow_test_stays_on_one_worker() -> None:
+    shared = [f"tests/integration/test_shared.py::test_{index}" for index in range(8)]
+    plain = [f"tests/integration/test_plain.py::test_{index}" for index in range(52)]
+    durations = RecordedDurations(
+        default_seconds=0.1, seconds=dict.fromkeys(shared[:5], 2.0) | dict.fromkeys(plain[:3], 4.0)
+    )
+
+    ordered = front_load_slow_tests(
+        nodeids=[*plain, *shared],
+        durations=durations,
+        worker_count=4,
+        shared_modules=frozenset({"tests/integration/test_shared.py"}),
+    )
+    slices = _first_worksteal_slices(ordered, 4)
+
+    assert sorted(ordered) == sorted([*plain, *shared])
+    assert slices[0][:8] == shared
+    assert [chunk[0] for chunk in slices[1:]] == plain[:3]
+
+
+def test_a_long_module_with_shared_fixtures_is_spread_in_blocks() -> None:
+    shared = [f"tests/integration/test_shared.py::test_{index}" for index in range(36)]
+    plain = [f"tests/integration/test_plain.py::test_{index}" for index in range(24)]
+    durations = RecordedDurations(default_seconds=0.1, seconds=dict.fromkeys(shared, 5.0))
+
+    ordered = front_load_slow_tests(
+        nodeids=[*shared, *plain],
+        durations=durations,
+        worker_count=3,
+        shared_modules=frozenset({"tests/integration/test_shared.py"}),
+    )
+    slices = _first_worksteal_slices(ordered, 3)
+
+    blocks = [chunk[start : start + 6] for chunk in slices for start in (0, 6)]
+    assert sorted(blocks) == sorted(shared[start : start + 6] for start in range(0, 36, 6))
+    assert sorted(ordered) == sorted([*shared, *plain])
+
+
 def test_front_loading_changes_nothing_without_several_workers_or_slow_tests() -> None:
     nodeids = [f"tests/unit/test_a.py::test_{index}" for index in range(20)]
     slow = RecordedDurations(default_seconds=0.01, seconds={nodeids[-1]: 30.0})

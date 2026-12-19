@@ -18,6 +18,7 @@ from scripts.ci_test_sharding import (
     UNIT_DURATIONS_PATH,
     RecordedDurations,
     front_load_slow_tests,
+    modules_with_shared_fixtures,
 )
 
 DURATIONS_ENV = "AGENTFLOW_TEST_DURATIONS"
@@ -46,7 +47,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if len(by_id) != len(items):
         return
     durations = RecordedDurations(default_seconds=0.0, seconds=recorded_seconds())
-    ordered = front_load_slow_tests(nodeids=list(by_id), durations=durations, worker_count=workers)
+    ordered = front_load_slow_tests(
+        nodeids=list(by_id),
+        durations=durations,
+        worker_count=workers,
+        shared_modules=modules_with_shared_fixtures(items),
+    )
     items[:] = [by_id[nodeid] for nodeid in ordered]
 
 
