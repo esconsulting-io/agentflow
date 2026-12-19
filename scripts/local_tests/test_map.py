@@ -33,7 +33,7 @@ CREATE TABLE entered (path TEXT, name TEXT, count INTEGER, tests BLOB, PRIMARY K
 CREATE TABLE file (id INTEGER PRIMARY KEY, path TEXT UNIQUE, module TEXT, blob TEXT);
 CREATE TABLE code (
     id INTEGER PRIMARY KEY, file INTEGER, owner TEXT, last TEXT, is_function INTEGER, declares_class INTEGER,
-    binds TEXT, bases TEXT
+    binds TEXT, bases TEXT, digest TEXT
 );
 CREATE TABLE name (id INTEGER PRIMARY KEY, name TEXT UNIQUE);
 CREATE TABLE uses (name INTEGER, code INTEGER, PRIMARY KEY (name, code)) WITHOUT ROWID;
@@ -41,6 +41,7 @@ CREATE TABLE import (base TEXT, name TEXT, file INTEGER, bound TEXT, PRIMARY KEY
     WITHOUT ROWID;
 CREATE TABLE word (word TEXT, file INTEGER, owner TEXT, PRIMARY KEY (word, file, owner)) WITHOUT ROWID;
 CREATE TABLE recorded (path TEXT PRIMARY KEY, blob TEXT, functions TEXT) WITHOUT ROWID;
+CREATE TABLE recorded_test (path TEXT, owner TEXT, code TEXT, PRIMARY KEY (path, owner)) WITHOUT ROWID;
 CREATE TABLE model (name TEXT, file INTEGER, owner TEXT, PRIMARY KEY (name, file, owner)) WITHOUT ROWID;
 CREATE INDEX code_file ON code (file);
 CREATE INDEX code_last ON code (last) WHERE is_function;
@@ -86,10 +87,12 @@ def put_file(database: sqlite3.Connection, path: str, blob: str, file: File, tab
     for code in file.code:
         binds = json.dumps(sorted(code.binds))
         bases = json.dumps(sorted(code.uses)) if code.declares_class else None
-        row = (identity, code.owner, code.owner.rpartition(".")[2], code.is_function, code.declares_class, binds, bases)
+        last = code.owner.rpartition(".")[2]
+        digest = code.digest[:16]
+        row = (identity, code.owner, last, code.is_function, code.declares_class, binds, bases, digest)
         inserted = database.execute(
-            "INSERT INTO code (file, owner, last, is_function, declares_class, binds, bases) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO code (file, owner, last, is_function, declares_class, binds, bases, digest) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             row,
         ).lastrowid
         database.executemany("INSERT OR IGNORE INTO name (name) VALUES (?)", ((name,) for name in code.uses))
@@ -130,6 +133,23 @@ def sync(database: sqlite3.Connection, root: Path = ROOT) -> None:
     for path, (blob, file) in changed.items():
         put_file(database, path, blob, file, tables)
     database.commit()
+
+
+def function_of(test: str) -> tuple[str, str]:
+    """The path and the qualified name of the function that a pytest name stands for."""
+    path, _, name = test.partition("::")
+    return path, name.partition("[")[0].replace("::", ".")
+
+
+def code_of_tests(database: sqlite3.Connection) -> dict[tuple[str, str], str]:
+    """Each test function in the tree, by path and qualified name: a digest of its body, signature and decorators."""
+    digests: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for path, owner, digest in database.execute(
+        "SELECT path, owner, digest FROM code JOIN file ON file.id = code.file "
+        "WHERE path GLOB 'tests/*' AND last GLOB 'test_*' ORDER BY digest"
+    ):
+        digests[(path, owner)].append(digest)
+    return {test: " ".join(found) for test, found in digests.items()}
 
 
 @dataclass
@@ -205,14 +225,11 @@ def build(output: Path, directory: Path, root: Path = ROOT) -> None:
         "INSERT INTO recorded SELECT path, blob, coalesce((SELECT json_group_array(owner) FROM code "
         "WHERE code.file = file.id AND is_function), '[]') FROM file"
     )
-    failed = defaultdict(set)
-    for test in recording.failed:
-        path, _, name = test.partition("::")
-        failed[path].add(name.partition("[")[0].replace("::", "."))
-    for path, tests in failed.items():
-        (functions,) = database.execute("SELECT functions FROM recorded WHERE path = ?", (path,)).fetchone()
-        kept = json.dumps(sorted(set(json.loads(functions)) - tests))
-        database.execute("UPDATE recorded SET functions = ? WHERE path = ?", (kept, path))
+    failed = {function_of(test) for test in recording.failed}
+    database.executemany(
+        "INSERT INTO recorded_test VALUES (?, ?, ?)",
+        ((*test, code) for test, code in code_of_tests(database).items() if test not in failed),
+    )
     database.execute(f"PRAGMA user_version = {VERSION}")
     database.commit()
     database.execute("VACUUM")

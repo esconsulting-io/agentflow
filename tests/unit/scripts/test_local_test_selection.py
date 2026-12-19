@@ -12,6 +12,7 @@ import pytest
 from scripts.local_tests import selection, test_map
 
 PRICES = "framework/prices.py"
+OTHER = "tests/unit/test_other.py"
 CART = "framework/cart.py"
 FILES = {
     "framework/__init__.py": "",
@@ -42,7 +43,7 @@ FILES = {
         for name in ("total", "label", "table", "first", "cost", "room", "small", "load", "rates")
     ),
     "tests/unit/test_sql.py": "def test_sql():\n    run('SELECT 1 FROM orders')\n",
-    "tests/unit/test_other.py": "def test_other():\n    pass\n",
+    OTHER: "def test_other():\n    pass\n",
 }
 SHOP = "tests/unit/test_shop.py::test_"
 ENTERED = {
@@ -148,16 +149,36 @@ def test_what_the_map_does_not_know_is_selected_by_imports(root: Path) -> None:
     assert (choice.modules, choice.deselect) == (["tests/unit/test_new.py", "tests/unit/test_sql.py"], set())
 
 
-def test_a_test_that_failed_while_recording_is_selected_by_imports(root: Path) -> None:
-    names = [f"{SHOP}{name}" for name in ENTERED] + [f"tests/unit/test_other.py::test_other[{n}]" for n in range(20)]
-    (root / "tests/unit/test_shop.py").write_text("import framework.cart\n" + FILES["tests/unit/test_shop.py"])
-    commit(root)
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param("def test_other", "def test_names():\n    pass\ndef test_other", id="added"),
+        pytest.param("def test_other():\n    pass", "def test_other():\n    scan()", id="changed body"),
+        pytest.param("def test_other", "@parametrize(1)\ndef test_other", id="changed parameters"),
+    ],
+)
+def test_a_test_newer_than_the_map_runs_for_any_edit(root: Path, old: str, new: str) -> None:
+    # The edit is only a comment, and the test imports nothing. It may still read every source file.
+    (root / OTHER).write_text(FILES[OTHER].replace(old, new))
+    choice = choose(root, {PRICES: FILES[PRICES] + "# a comment\n"})
+    recorded = {f"{OTHER}::test_other[{number}]" for number in range(20)}
+    assert choice.modules == [OTHER]
+    assert choice.deselect == (recorded if "test_names" in new else set())
+    assert "1 test functions the map cannot judge, in 1 modules" in choice.explanation[-1]
+
+
+def test_a_test_that_failed_while_recording_runs_for_any_edit(root: Path) -> None:
+    names = [f"{SHOP}{name}" for name in ENTERED] + [f"{OTHER}::test_other[{n}]" for n in range(20)]
     record(root.parent, dict.fromkeys(names, []), failed=[f"{SHOP}room"])
     test_map.build(root.parent / "map.sqlite", root.parent / "recordings", root)
     choice = choose(root, {CART: FILES[CART].replace("return 1", "return 2")})
     assert choice.modules == ["tests/unit/test_shop.py"]
-    assert f"{SHOP}room" not in choice.deselect
-    assert f"{SHOP}total" in choice.deselect
+    assert choice.deselect == {f"{SHOP}{name}" for name in ENTERED if name != "room"}
+
+
+def test_nothing_changed_selects_nothing(root: Path) -> None:
+    (root / OTHER).write_text("def test_names():\n    pass\n")
+    assert choose(root, {}).modules == []
 
 
 @pytest.mark.parametrize(

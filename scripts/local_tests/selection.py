@@ -9,11 +9,15 @@
 - A migration changed: the tests that entered code using the tables it names.
 
 Code that more than a quarter of all tests enter, such as logging, cannot tell tests apart. A change there selects
-the tests that name it; ``--all`` runs the rest. The map knows nothing about new tests and new files, so for those
+the tests that name it; ``--all`` runs the rest. The map knows nothing about new files, so for those
 ``scripts/changed_tests.py`` adds the tests that import them.
 
-Known limit: what a change does only through the database is invisible. An agent's definition, for example, reaches
-many tests as a row of the synced catalog.
+A test that was added or changed after the recording always runs. Its imports do not show that an edit cannot reach it:
+it may read source files, where even a comment can matter, or get code through a fixture.
+
+Known limits: a recorded test that reaches other code since the recording, because product code changed, is picked by
+what it entered then. What a change does only through the database is invisible: an agent's definition, for example,
+reaches many tests as a row of the synced catalog.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ import sqlite3
 from scripts.changed_tests import related_tests, with_parents
 from scripts.local_tests.code_facts import Code, File, read_path
 from scripts.local_tests.recorder import READ
-from scripts.local_tests.test_map import ROOT, VERSION, blobs, sync, unpack
+from scripts.local_tests.test_map import ROOT, VERSION, blobs, code_of_tests, function_of, sync, unpack
 
 SHARED = 0.25
 # Past either limit the map describes another program, and tests are picked by imports instead.
@@ -367,7 +371,8 @@ class Choice:
 
 def _check(database: sqlite3.Connection, now: float, root: Path) -> str:
     """Describe the map, or raise ``Unusable``."""
-    if database.execute("PRAGMA user_version").fetchone()[0] != VERSION:
+    recorded_tests = database.execute("SELECT 1 FROM sqlite_master WHERE name = 'recorded_test'").fetchone()
+    if database.execute("PRAGMA user_version").fetchone()[0] != VERSION or not recorded_tests:
         raise Unusable("it was made for another version of this command")
     commit, recorded = database.execute("SELECT commit_id, recorded FROM about").fetchone()
     hours = max(0, (now - recorded) / 3600)
@@ -397,25 +402,14 @@ def choose(path: Path, change: dict[str, tuple[str | None, str | None]], now: fl
             if base:
                 targets.update((base, f"{base}.{name}") if name else (base,))
         imports = {module: with_parents(targets) for module, targets in imports.items()}
-        # Tests that the recording did not have.
-        recorded = {
-            file: set(json.loads(functions))
-            for file, functions in database.execute("SELECT path, functions FROM recorded")
-        }
-        current: dict[str, set[str]] = {}
-        for file, owner in database.execute(
-            "SELECT path, owner FROM code JOIN file ON file.id = code.file WHERE is_function AND last GLOB 'test_*'"
-        ):
-            current.setdefault(file, set()).add(owner)
-        new_tests = {file for file, tests in current.items() if tests - recorded.get(file, set())}
+        then = {(file, owner): code for file, owner, code in database.execute("SELECT * FROM recorded_test")}
+        unrecorded = {test for test, code in code_of_tests(database).items() if then.get(test) != code}
     whole = {file for file in change if _is_test_module(file) and (root / file).exists()}
     by_import = (
         set(related_tests(sorted(selection.unknown), root, imports=imports)) - whole if selection.unknown else set()
     )
     whole |= by_import
-    with_new = (
-        new_tests.intersection(related_tests(sorted(change), root, imports=imports)) - whole if new_tests else set()
-    )
+    with_new = {file for file, _ in unrecorded if _is_test_module(file)} - whole if change else set()
     entered = {module for module, tests in names.items() if any(tests.values()) and (root / module).exists()}
     modules = sorted(whole | entered | with_new)
     deselect = {
@@ -423,9 +417,11 @@ def choose(path: Path, change: dict[str, tuple[str | None, str | None]], now: fl
         for module in modules
         if module not in whole
         for name, picked in names.get(module, {}).items()
-        if not picked
+        if not picked and function_of(name) not in unrecorded
     }
-    count = sum(len(names.get(module, {})) for module in modules) - len(deselect)
+    count = sum(
+        len(names.get(module, {})) if module in whole else sum(names.get(module, {}).values()) for module in modules
+    )
     lines = [
         about,
         f"Files changed: {len(change)}. Selected from the map: {count} of {sum(map(len, names.values()))} tests.",
@@ -441,7 +437,8 @@ def choose(path: Path, change: dict[str, tuple[str | None, str | None]], now: fl
         )
     if with_new:
         lines.append(
-            f"  tests the map lacks (new, or failed when recorded) in {len(with_new)} modules that import changed code"
+            f"  and {sum(file in with_new for file, _ in unrecorded)} test functions the map cannot judge, in "
+            f"{len(with_new)} modules: added or changed since it was recorded, or failed then"
         )
     if selection.shared:
         lines.append(f"Too many tests use this to pick by it: {_some(sorted(selection.shared))}")
