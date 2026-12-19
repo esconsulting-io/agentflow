@@ -27,20 +27,14 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
-      # One decision for both shards and the aggregate. Independent timeouts could leave half a report.
-      tests_covered: ${{ steps.receipt.outputs.covered }}
       code: ${{ steps.diff.outputs.code }}
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .github/actions
-            scripts
-            ci
+          sparse-checkout: .github/actions
       - id: diff
         uses: ./.github/actions/code-changed
         with:
@@ -50,16 +44,6 @@ jobs:
             docs-site/*
             .cursor/*
             web/*
-
-      - id: receipt
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.diff.outputs.code != 'false'
-        uses: ./.github/actions/preflight-receipt
-        with:
-          origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
-          checks: |
-            test / unit
-            test / integration
-            test
 
   security:
     needs: changes
@@ -524,27 +508,19 @@ jobs:
     permissions:
       contents: read
     env:
-      TESTS_COVERED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.changes.outputs.tests_covered == 'true' }}
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
       # One worker per core. Fork pull requests get a 4-core GitHub runner.
       WORKERS: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '8' || '4' }}
 
     steps:
-      - name: Summarize covered shard
-        if: env.TESTS_COVERED == 'true'
-        run: echo "Bugspray covered this shard. See the changes job for the receipt and author." >> "$GITHUB_STEP_SUMMARY"
-
       - uses: actions/checkout@v6
-        if: env.TESTS_COVERED != 'true'
         with:
           persist-credentials: false
 
       - uses: ./.github/actions/test-environment
-        if: env.TESTS_COVERED != 'true'
 
       - name: Run unit and component tests across ${{ env.WORKERS }} workers
-        if: env.TESTS_COVERED != 'true'
         env:
           CI_TEST_SHARD: unit
           # C30 gate: unit and component runs must ignore a configured database. Port 1 refuses, so any
@@ -564,7 +540,7 @@ jobs:
           echo "Unit and component tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload unit reports
-        if: always() && env.TESTS_COVERED != 'true'
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports-unit
@@ -585,24 +561,17 @@ jobs:
     permissions:
       contents: read
     env:
-      TESTS_COVERED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.changes.outputs.tests_covered == 'true' }}
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
       # About one worker per core, leaving room for PostgreSQL. Fork pull requests get a 4-core GitHub runner.
       WORKERS: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '28' || '4' }}
       REDIS_PORT_BASE: '6400'
     steps:
-      - name: Summarize covered shard
-        if: env.TESTS_COVERED == 'true'
-        run: echo "Bugspray covered this shard. See the changes job for the receipt and author." >> "$GITHUB_STEP_SUMMARY"
-
       - uses: actions/checkout@v6
-        if: env.TESTS_COVERED != 'true'
         with:
           persist-credentials: false
 
       - name: Start PostgreSQL and Redis
-        if: env.TESTS_COVERED != 'true'
         # Containers started as steps rather than services, so PostgreSQL can take server flags: room for every
         # worker's pools, its data on tmpfs, and no durability work for databases dropped at the end of the run.
         # Tests open thousands of connections. One SCRAM iteration keeps password checks without the hashing cost; it
@@ -624,13 +593,11 @@ jobs:
           exit 1
 
       - uses: ./.github/actions/test-environment
-        if: env.TESTS_COVERED != 'true'
         with:
           restartable-redis: 'true'
           redis-service-container: redis
 
       - name: Start one redis-server per worker
-        if: env.TESTS_COVERED != 'true'
         # tests/conftest.py also offsets the budget Redis database by the worker number, hence --databases.
         run: |
           # The test-environment action copies only redis-server out of the redis container; the checks need redis-cli.
@@ -647,7 +614,6 @@ jobs:
           done
 
       - name: Run database tests across ${{ env.WORKERS }} workers
-        if: env.TESTS_COVERED != 'true'
         env:
           # Locates the server only: the controller migrates one template, every worker clones its own database.
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
@@ -672,11 +638,11 @@ jobs:
           echo "Database tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
 
       - name: PostgreSQL log
-        if: failure() && env.TESTS_COVERED != 'true'
+        if: failure()
         run: docker logs postgres 2>&1 | tail -200
 
       - name: Upload reports
-        if: always() && env.TESTS_COVERED != 'true'
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports-integration
@@ -760,28 +726,19 @@ jobs:
       contents: read
       # Posts the merged report on same-repository pull requests (fork tokens stay read-only).
       pull-requests: write
-    env:
-      TESTS_COVERED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.changes.outputs.tests_covered == 'true' }}
     steps:
-      - name: Summarize covered tests
-        if: env.TESTS_COVERED == 'true'
-        run: echo "Bugspray covered both test shards and test. No reports to merge or coverage to upload." >> "$GITHUB_STEP_SUMMARY"
-
       - uses: actions/checkout@v6
-        if: env.TESTS_COVERED != 'true'
         with:
           persist-credentials: false
           # Diff coverage compares the pull request merge commit with its first parent (the base).
           fetch-depth: 2
 
       - name: Set up Python
-        if: env.TESTS_COVERED != 'true'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Download shard reports
-        if: env.TESTS_COVERED != 'true'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -789,7 +746,6 @@ jobs:
           path: test-reports/shards
 
       - name: Merge shard reports
-        if: env.TESTS_COVERED != 'true'
         id: merge-reports
         continue-on-error: true
         shell: bash
@@ -817,7 +773,7 @@ jobs:
       # coverage problems never fail the test job.
       - name: Combine shard coverage
         id: coverage
-        if: always() && github.event_name == 'pull_request' && env.TESTS_COVERED != 'true'
+        if: always() && github.event_name == 'pull_request'
         continue-on-error: true
         shell: bash
         run: |
@@ -845,7 +801,7 @@ jobs:
 
       # C30: changed-line coverage, reported in the job summary. Warning-only until the campaign sets a floor.
       - name: Report diff coverage
-        if: always() && steps.coverage.outcome == 'success' && env.TESTS_COVERED != 'true'
+        if: always() && steps.coverage.outcome == 'success'
         continue-on-error: true
         shell: bash
         run: |
@@ -856,7 +812,7 @@ jobs:
           cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage for Bugspray merge risk
-        if: always() && steps.coverage.outcome == 'success' && env.TESTS_COVERED != 'true'
+        if: always() && steps.coverage.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
@@ -866,7 +822,7 @@ jobs:
           retention-days: 7
 
       - name: Publish test summary
-        if: always() && env.TESTS_COVERED != 'true'
+        if: always()
         run: |
           python <<'PY'
           import os
@@ -1032,7 +988,7 @@ jobs:
           PY
 
       - name: Upload test reports
-        if: always() && env.TESTS_COVERED != 'true'
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports
@@ -1043,7 +999,7 @@ jobs:
           retention-days: 14
 
       - name: Post test report comment on PR
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && env.TESTS_COVERED != 'true'
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         # The comment is a convenience copy of the job summary; a GitHub API failure (rate limit, outage) must never
         # turn the required `test` check red.
         continue-on-error: true
@@ -1101,7 +1057,7 @@ jobs:
             }
 
       - name: Enforce blocking shard results
-        if: always() && (env.TESTS_COVERED != 'true' || needs.test-unit.result != 'success' || needs.test-integration.result != 'success')
+        if: always()
         env:
           UNIT_RESULT: ${{ needs.test-unit.result }}
           INTEGRATION_RESULT: ${{ needs.test-integration.result }}

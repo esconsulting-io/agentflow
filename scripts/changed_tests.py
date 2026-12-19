@@ -12,6 +12,7 @@ import both.
     python scripts/changed_tests.py                    # against the merge base with origin/main
     python scripts/changed_tests.py --base origin/x    # against another ref
     python scripts/changed_tests.py --tier unit        # only tests/unit and tests/component (no services)
+    python scripts/changed_tests.py --tier database    # everything else
 """
 
 from __future__ import annotations
@@ -129,11 +130,16 @@ def related_tests(changed: list[str], root: Path = ROOT) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="origin/main", help="ref to diff against (merge base); default origin/main")
-    parser.add_argument("--tier", choices=("all", "unit"), default="all", help="unit: only tests/unit, tests/component")
+    parser.add_argument(
+        "--tier",
+        choices=("all", "unit", "database"),
+        default="all",
+        help="unit: only tests/unit and tests/component; database: every other test",
+    )
     args = parser.parse_args(argv)
     tests = related_tests(changed_files(args.base))
-    if args.tier == "unit":
-        tests = [path for path in tests if path.startswith(SERVICE_FREE_ROOTS)]
+    if args.tier != "all":
+        tests = [path for path in tests if path.startswith(SERVICE_FREE_ROOTS) == (args.tier == "unit")]
     print("\n".join(tests))
     return 0
 

@@ -25,7 +25,23 @@
   },
   "framework.extensions.AuthPrincipal": {
    "kind": "class",
-   "params": []
+   "params": [
+    "provider:keyword_only",
+    "issuer:keyword_only",
+    "subject:keyword_only",
+    "principal_type:keyword_only?",
+    "tenant_name:keyword_only?",
+    "tenant_id:keyword_only?",
+    "user_id:keyword_only?",
+    "email:keyword_only?",
+    "display_name:keyword_only?",
+    "scopes:keyword_only?",
+    "claims:keyword_only?",
+    "metadata:keyword_only?",
+    "asserted_scope:keyword_only?",
+    "public_metadata_keys:keyword_only?",
+    "runtime_metadata_keys:keyword_only?"
+   ]
   },
   "framework.extensions.AuthProvider": {
    "kind": "class",

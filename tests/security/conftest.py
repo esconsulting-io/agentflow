@@ -16,7 +16,6 @@ from collections.abc import AsyncIterator
 import contextlib
 from contextvars import ContextVar
 import os
-from urllib.parse import urlparse
 import uuid
 
 from httpx import ASGITransport, AsyncClient
@@ -25,34 +24,6 @@ import pytest_asyncio
 
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
-
-
-def _sync_postgres_env_from_database_url() -> None:
-    """Populate ``POSTGRES_*`` env vars from ``DATABASE_URL`` when missing.
-
-    ``TenantProvisioner`` reads ``POSTGRES_USER`` / ``POSTGRES_PASSWORD`` /
-    ``POSTGRES_HOST`` / ``POSTGRES_PORT`` directly from env. In CI (and common
-    explicit local invocations) only ``DATABASE_URL`` is set; the provisioner then falls back
-    to the built-in defaults (``postgres`` / empty password) and auth fails
-    against the ``agentflow`` service user. This helper derives the missing
-    env vars from ``DATABASE_URL`` once, at test-module import time, so the
-    fixture doesn't need to teach every call site about connection strings.
-    """
-    url = os.getenv("DATABASE_URL")
-    if not url:
-        return
-    parsed = urlparse(url.replace("postgresql+asyncpg://", "postgresql://"))
-    if parsed.username and "POSTGRES_USER" not in os.environ:
-        os.environ["POSTGRES_USER"] = parsed.username
-    if parsed.password and "POSTGRES_PASSWORD" not in os.environ:
-        os.environ["POSTGRES_PASSWORD"] = parsed.password
-    if parsed.hostname and "POSTGRES_HOST" not in os.environ:
-        os.environ["POSTGRES_HOST"] = parsed.hostname
-    if parsed.port and "POSTGRES_PORT" not in os.environ:
-        os.environ["POSTGRES_PORT"] = str(parsed.port)
-
-
-_sync_postgres_env_from_database_url()
 
 
 # A stable random prefix per test run keeps the two provisioned tenants

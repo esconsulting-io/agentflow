@@ -130,6 +130,9 @@ COST = {
     "wheel": Allocation(2, 8),
     "secrets": Allocation(1, 2),
 }
+# ``--local`` has the whole machine, so CPU and memory alone would let test groups overlap past this.
+PYTEST_WORKERS = 4
+HOST_TESTS = ("collect", "release-history")
 REQUIRES = {
     "package-install": ("package-build",),
     "package-runtime": ("package-install",),
@@ -138,6 +141,14 @@ REQUIRES = {
     "diff-coverage": ("unit", "integration"),
     "shards": ("diff-coverage",),
 }
+
+
+def without(name, checks):
+    """The checks that neither are ``name`` nor need its results."""
+    dropped = {name}
+    while more := {key for key, needs in REQUIRES.items() if key not in dropped and dropped.intersection(needs)}:
+        dropped |= more
+    return [check for check in checks if check["name"] not in dropped]
 
 
 def group(check):
@@ -174,11 +185,15 @@ def run_group(key, checks, allocation, root, output, identity, setup, cancelled,
             with log.open("wb") as stream:
                 try:
                     label = f"{name}/{key}" if "suites" in check else name
-                    with span("check", label, cpus=allocation.cpus, gib=allocation.gib):
+                    with span("check", label, cpus=allocation.cpus, gib=allocation.gib) as fields:
                         for required in REQUIRES.get(name, ()):
                             if required not in rows or rows[required]["exit_code"]:
                                 raise ValueError(f"Blocked by missing or failed {required}")
-                        code = local.execute(check, stream)
+                        before = local.cpu_seconds
+                        try:
+                            code = local.execute(check, stream)
+                        finally:
+                            fields["host_cpu_seconds"] = round(local.cpu_seconds - before, 3)
                 except (OSError, subprocess.CalledProcessError, ValueError) as exc:
                     stream.write(f"{exc}\n".encode())
                     code = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else 1
@@ -201,7 +216,13 @@ def run_group(key, checks, allocation, root, output, identity, setup, cancelled,
     return key, rows, local.versions
 
 
-def schedule(checks, root, output, identity, setup, budget, *, fast=False):
+def pytest_workers(key, allocation, lanes):
+    if key == "linux":
+        return allocation.workers
+    return int(key in lanes or key == "host-tests")
+
+
+def schedule(checks, root, output, identity, setup, budget, *, fast=False, local=False):
     serial = os.getenv("PREFLIGHT_SERIAL") == "1"
     lanes = preflight_suites.partition(checks, budget, serial)
     pending = {}
@@ -210,6 +231,8 @@ def schedule(checks, root, output, identity, setup, budget, *, fast=False):
             key = group(check)
             if fast and key == "host" and check["ci_job"] == "security":
                 key = "security"
+            if local and check["name"] in HOST_TESTS:
+                key = "host-tests"
             pending.setdefault(key, []).append(check)
     costs = COST.copy()
     if fast:
@@ -223,7 +246,13 @@ def schedule(checks, root, output, identity, setup, budget, *, fast=False):
         # Schema drift needs no pytest workers. Match the wheel probe's
         # CARGO_BUILD_JOBS so BuildKit can reuse its SugarBun build stage.
         costs["linux"] = COST["wheel"]
+    if local:
+        costs["host-tests"] = COST["host"]
     pending.update(lanes)
+    if local and "linux" in pending:
+        # The longest group. It would otherwise wait behind every smaller one.
+        pending = {"linux": pending.pop("linux"), **pending}
+    testing = {}
     parts = {}
     running = {}
     completed = {}
@@ -238,15 +267,19 @@ def schedule(checks, root, output, identity, setup, budget, *, fast=False):
                     allocation = Allocation(min(cost.cpus, budget.cpus), min(cost.gib, budget.gib))
                     if allocation.cpus > cpu or allocation.gib > memory or (serial and running):
                         continue
+                    workers = pytest_workers(key, allocation, lanes)
+                    if local and workers and sum(testing.values()) + workers > PYTEST_WORKERS:
+                        continue
                     future = pool.submit(
                         run_group, key, pending.pop(key), allocation, root, output, identity, setup, cancelled, image
                     )
                     running[future] = allocation
+                    testing[future] = workers
                     cpu -= allocation.cpus
                     memory -= allocation.gib
                 done, _ = wait(running, return_when=FIRST_COMPLETED)
                 for future in done:
-                    del running[future]
+                    del running[future], testing[future]
                     key, rows, versions = future.result()
                     for name, row in rows.items():
                         completed[name] = row, versions
@@ -300,7 +333,8 @@ def job_results(jobs, results, output):
         }
 
 
-def run(source: Path, root: Path, output: Path, full: bool, fast: bool = False) -> int:
+def run(source: Path, root: Path, output: Path, mode: str) -> int:
+    full, fast, local = (mode == name for name in ("full", "fast", "local"))
     with span("checkout"):
         identity = checkout(source, root)
     raw = (root / MANIFEST).read_bytes()
@@ -315,9 +349,14 @@ def run(source: Path, root: Path, output: Path, full: bool, fast: bool = False) 
     paths = git(root, "diff", "--name-only", "-z", BASE, "HEAD").split("\0")[:-1]
     with span("selection"):
         jobs = fast_jobs(root, manifest) if fast else {}
-        checks = (
-            [step for steps in jobs.values() for step in steps] if fast else list(selected(root, manifest, paths, full))
-        )
+        if fast:
+            checks = [step for steps in jobs.values() for step in steps]
+        else:
+            checks = list(selected(root, manifest, paths, full or local))
+        if local:
+            everything, checks = checks, without("integration", checks)
+            left = ", ".join(check["name"] for check in everything if check not in checks)
+            print(f"Left to hosted CI: {left}", flush=True)
     if not checks:
         raise ValueError("No checks selected")
     result = dict(
@@ -329,8 +368,10 @@ def run(source: Path, root: Path, output: Path, full: bool, fast: bool = False) 
         uv_lock_sha256=sha256((root / "uv.lock").read_bytes()).hexdigest(),
         coverage=None,
     )
-    with capacity(exclusive=fast) as budget:
-        results, result["versions"] = schedule(checks, root, output, identity, manifest["setup"], budget, fast=fast)
+    with capacity(exclusive=fast or local) as budget:
+        results, result["versions"] = schedule(
+            checks, root, output, identity, manifest["setup"], budget, fast=fast, local=local
+        )
     if fast:
         results = list(job_results(jobs, results, output))
     result["checks"] = results
@@ -363,6 +404,7 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--fast", action="store_true")
     mode.add_argument("--full", action="store_true")
+    mode.add_argument("--local", action="store_true", help="every PR check except those that need the database tests")
     args = parser.parse_args()
     source = Path.cwd()
     output = source / ".preflight"
@@ -373,10 +415,11 @@ def main() -> int:
         except BlockingIOError:
             print("Preflight is already running in this checkout.", file=sys.stderr)
             return 1
-        return run_locked(source, output, args.full, args.fast)
+        mode = next((name for name in ("full", "fast", "local") if getattr(args, name)), "changed")
+        return run_locked(source, output, mode)
 
 
-def run_locked(source, output, full, fast=False):
+def run_locked(source, output, mode):
     for filename in ("result.json", "lcov.info", "result.tmp", "spans.jsonl"):
         (output / filename).unlink(missing_ok=True)
     if (output / "suites").exists():
@@ -384,7 +427,7 @@ def run_locked(source, output, full, fast=False):
     try:
         directory = TemporaryDirectory(prefix="agentflow-")
         try:
-            return run(source, Path(directory.name) / "merge", output, full, fast)
+            return run(source, Path(directory.name) / "merge", output, mode)
         finally:
             with span("teardown", "checkout"):
                 directory.cleanup()

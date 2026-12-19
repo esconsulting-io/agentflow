@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -340,6 +341,42 @@ def test_tiers_respect_memory_cpu_and_serial_override(runner, monkeypatch):
     assert plan(checks["unit"]) == (4, 1)
 
 
+def test_local_never_exceeds_four_pytest_workers(runner, monkeypatch, tmp_path):
+    from threading import Lock
+
+    lock, active, peaks, order = Lock(), {}, [], []
+
+    def run_group(key, checks, allocation, *_):
+        workers = {"linux": allocation.workers, "host": 0}.get(key, 1)
+        with lock:
+            order.append(key)
+            active[key] = workers
+            peaks.append(sum(active.values()))
+        time.sleep(0.05)
+        with lock:
+            del active[key]
+        row = {"exit_code": 0, "start": 0, "end": 1}
+        return key, {check["name"]: row for check in checks}, {"postgres": None, "redis": None}
+
+    monkeypatch.delenv("PREFLIGHT_SERIAL", raising=False)
+    monkeypatch.setattr(runner, "run_group", run_group)
+    monkeypatch.setattr(runner.preflight_suites, "combine", lambda check, *_: {"name": check["name"]})
+    suites = {"name": "other-suites", "runner": "linux", "ci_job": "suites", "suites": ["a", "b", "c", "d"]}
+    checks = [
+        {"name": "lock", "ci_job": "lint"},
+        {"name": "collect", "ci_job": "collect"},
+        {"name": "release-history", "ci_job": "security"},
+        suites,
+        {"name": "unit", "runner": "linux", "ci_job": "unit"},
+    ]
+    rows, _ = runner.schedule(checks, tmp_path, tmp_path, {}, [], runner.Allocation(11, 54), local=True)
+
+    assert len(rows) == len(checks)
+    assert order[0] == "linux"
+    assert {"registered-0", "registered-1", "registered-tenant", "host-tests"} <= set(order)
+    assert max(peaks) == 4
+
+
 def test_replayed_partition_cannot_supply_missing_results(tmp_path):
     from scripts.preflight_partitions import verify
 
@@ -459,6 +496,48 @@ def test_registered_partition_matches_registry_without_paid_suite(runner, full):
                 assert all(not check["stack"] for check in lane)
     assert expected
     assert sorted(dispatched) == sorted(expected)
+
+
+def test_local_runs_every_pr_check_except_those_that_need_database_tests(diverged_repo):
+    manifest = diverged_repo / "ci/checks.toml"
+    manifest.write_text(
+        manifest.read_text().replace('scope = "always"', 'scope = "elsewhere"')
+        + """
+[scope.elsewhere]
+include = ["untouched/**"]
+
+[changed]
+name = "changed"
+scope = "always"
+mode = "changed"
+command = "exit 1"
+"""
+        + "".join(
+            f'''
+[[checks]]
+name = "{name}"
+scope = "always"
+mode = "full"
+command = "{command}"
+'''
+            for name, command in (
+                ("integration", "exit 1"),
+                ("diff-coverage", "exit 1"),
+                ("shards", "exit 1"),
+                ("migration-lock", "true"),
+            )
+        )
+    )
+    git(diverged_repo, "commit", "-qam", "Configure the test jobs")
+    process = subprocess.run(
+        [sys.executable, str(RUNNER), "--local"], cwd=diverged_repo, capture_output=True, text=True
+    )
+    assert process.returncode == 0, process.stderr
+    assert "Left to hosted CI: integration, diff-coverage, shards\n" in process.stdout
+    result = json.loads((diverged_repo / ".preflight/result.json").read_text())
+    assert [row["name"] for row in result["checks"]] == ["lock", "migration-lock"]
+    # Only a complete run may claim to be one, and unit coverage alone is not the pull request's coverage.
+    assert (result["full"], result["passed"], result["coverage"]) == (False, True, None)
 
 
 @pytest.mark.parametrize("code", [0, 7])

@@ -12,9 +12,10 @@ import signal
 import socket
 import subprocess
 from threading import Event, Lock
+import time
 from typing import BinaryIO
 
-from preflight_capacity import Allocation
+from preflight_capacity import Allocation, ceiling
 from preflight_trace import span
 
 BASH = ["bash", "-eo", "pipefail", "-c"]
@@ -96,6 +97,8 @@ class LocalRun(ExitStack):
         self.started = False
         self.status = {}
         self.plans = {}
+        # User and system time of finished host commands. Containers and image builds are not their children.
+        self.cpu_seconds = 0.0
         self.log: BinaryIO
 
     def __exit__(self, *args):
@@ -134,18 +137,20 @@ class LocalRun(ExitStack):
             stderr=subprocess.STDOUT,
             start_new_session=True,
         ) as process:
-            while True:
-                try:
-                    process.wait(timeout=0.2)
-                    break
-                except subprocess.TimeoutExpired:
-                    if self.cancelled.is_set() and not cleanup:
-                        os.killpg(process.pid, signal.SIGTERM)
-                        try:
-                            process.wait(timeout=10)
-                        except subprocess.TimeoutExpired:
-                            os.killpg(process.pid, signal.SIGKILL)
-                        raise InterruptedError("Preflight cancelled") from None
+            while process.returncode is None:
+                pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+                if pid:
+                    process.returncode = os.waitstatus_to_exitcode(status)
+                    self.cpu_seconds += usage.ru_utime + usage.ru_stime
+                elif self.cancelled.is_set() and not cleanup:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    raise InterruptedError("Preflight cancelled")
+                else:
+                    time.sleep(0.05)
             if check and process.returncode:
                 raise subprocess.CalledProcessError(process.returncode, args)
             return process.returncode
@@ -365,6 +370,7 @@ class LocalRun(ExitStack):
         if name == "shards":
             env.update(self.status)
         if name == "mutations":
+            env["WORKERS"] = str(ceiling("PREFLIGHT_MUTATIONS_WORKERS", self.allocation.workers))
             total = check["shards"]
             command = command.replace("${{ matrix.shard_number }}", "all").replace(
                 "${{ strategy.job-total }}", str(total)

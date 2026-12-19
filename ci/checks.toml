@@ -716,11 +716,6 @@ ci_step = "actions/checkout@v6"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "changes"
-ci_step = "./.github/actions/preflight-receipt"
-
-[[setup]]
-workflow = "ci.yml"
-ci_job = "changes"
 ci_step = "./.github/actions/code-changed"
 
 [[setup]]
@@ -868,11 +863,6 @@ ci_step = "Create a throwaway interpreter for the install check"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "test-unit"
-ci_step = "Summarize covered shard"
-
-[[setup]]
-workflow = "ci.yml"
-ci_job = "test-unit"
 ci_step = "actions/checkout@v6"
 
 [[setup]]
@@ -884,11 +874,6 @@ ci_step = "./.github/actions/test-environment"
 workflow = "ci.yml"
 ci_job = "test-unit"
 ci_step = "Upload unit reports"
-
-[[setup]]
-workflow = "ci.yml"
-ci_job = "test-integration"
-ci_step = "Summarize covered shard"
 
 [[setup]]
 workflow = "ci.yml"
@@ -1278,7 +1263,3 @@ workflow = "stack-e2e.yml"
 ci_job = "stack-e2e"
 ci_step = "Upload the Bugspray result"
 
-[[setup]]
-workflow = "ci.yml"
-ci_job = "test"
-ci_step = "Summarize covered tests"

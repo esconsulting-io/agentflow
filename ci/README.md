@@ -5,6 +5,15 @@ Fetch the base and tags first (`git fetch origin main --tags`). Commit all chang
 to run all PR checks, including both test jobs, the mutation matrix, checkout budget, quickstart
 and the registered suites. The script accepts `--full` directly. Make consumes long options itself.
 
+Run `make preflight-local` to run every PR check regardless of changed paths, except `integration` and the
+two checks that need its results, `diff-coverage` and `shards`. Hosted CI runs those three. The command
+waits for exclusive use of the local preflight budget, like fast mode. At most four pytest workers run at
+once across all groups, and the database group starts first. Its result has `full: false`.
+
+No receipt may cover `test`, `test / unit` or `test / integration`. The required `test` check fails when
+either test job fails, and it combines the coverage of both. Lint rejects the three names in
+`eligibleChecks` and in any `preflight-receipt` lookup.
+
 Run `make preflight-fast` for a Bugspray receipt. The `[fast]` tables map each eligible workflow
 and job ID to the exact check name requested by its receipt action. This mode runs every manifest
 step for those jobs regardless of changed paths. In `.preflight/result.json`, each job reports
@@ -58,10 +67,10 @@ otherwise eight plus four per worker. One process is the minimum. Three GiB of t
 are kept outside the runner for services. The result records the effective workers and partitions.
 
 Use `PREFLIGHT_INTEGRATION_WORKERS=1 make preflight FULL=1` for a serial database run
-without an xdist controller. `PREFLIGHT_UNIT_WORKERS` and `PREFLIGHT_CHANGED_WORKERS`
-independently lower the other limits. Set `PREFLIGHT_INTEGRATION_PARTITIONS` or
+without an xdist controller. `PREFLIGHT_UNIT_WORKERS`, `PREFLIGHT_CHANGED_WORKERS`
+and `PREFLIGHT_MUTATIONS_WORKERS` independently lower the other limits. Set `PREFLIGHT_INTEGRATION_PARTITIONS` or
 `PREFLIGHT_UNIT_PARTITIONS` to a positive integer to reproduce a particular split.
-Changed mode runs its selected files once. A worker crash fails the check without restarting.
+Changed mode runs its selected files once, in one pytest session for unit tests and one for database tests. A worker crash fails the check without restarting.
 These settings are local only.
 
 ## Optional timing benchmark
@@ -114,6 +123,8 @@ Do not interpret partial runs as passing schedules.
   same check's setup, reporting and teardown. The Linux environment build appears
   once as setup. Commands that internally build and test (such as first chat)
   remain intact. Worker counts describe configured concurrency, not utilization.
+  `host_cpu_seconds` on a check span is the user and system time of its host commands. It leaves out
+  containers and image builds, which are not their child processes.
 * `pytest` sums worker seconds for setup, call and teardown across the main Linux
   pytest jobs. It lists the 15 most expensive modules and fixture setups by
   cumulative duration. Fixture times are included in setup. Neither these totals

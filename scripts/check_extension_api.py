@@ -31,6 +31,8 @@ import re
 import sys
 from typing import Any
 
+from pydantic import BaseModel
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -89,6 +91,9 @@ def describe(obj: Any) -> dict[str, Any]:
         return {"kind": "module"}
     if inspect.isclass(obj):
         entry: dict[str, Any] = {"kind": "class"}
+        # A model with a forward reference shows an empty constructor until its first use completes it.
+        if issubclass(obj, BaseModel) and not obj.__pydantic_complete__:
+            obj.model_rebuild()
         # Dataclass/pydantic constructors are part of the contract; plain classes report their __init__.
         params = _params(obj)
         if params is not None:

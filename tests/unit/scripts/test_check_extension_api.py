@@ -1,6 +1,19 @@
+from __future__ import annotations
+
 from pathlib import Path
 
+from pydantic import BaseModel
+
 from scripts import check_extension_api as api
+
+
+class _Principal(BaseModel):
+    subject: str
+    scope: _Scope | None = None
+
+
+class _Scope(BaseModel):
+    name: str
 
 
 def _sym(kind: str, *params: str) -> dict[str, object]:
@@ -76,6 +89,10 @@ def test_public_roots_may_not_import_private_modules_or_names() -> None:
         (6, "framework.extensions.core._hidden"),
         (7, "framework._private.thing"),
     ]
+
+
+def test_model_with_a_forward_reference_reports_its_real_constructor() -> None:
+    assert api.describe(_Principal) == {"kind": "class", "params": ["subject:keyword_only", "scope:keyword_only?"]}
 
 
 def test_repository_surface_matches_snapshot() -> None:

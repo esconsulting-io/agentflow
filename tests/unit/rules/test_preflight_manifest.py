@@ -1,5 +1,6 @@
 """Exercise the lint command on small workflow and manifest pairs."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -137,3 +138,36 @@ def test_code_scope_must_match_the_workflow_non_code_globs(manifest_repo, capsys
     assert main(manifest_repo, ("ci.yml",)) == (0 if ok else 1)
     err = "" if ok else "ci.yml / changes: non-code globs ['*.md', 'web/*'] differ from scope 'code' ['*.md']\n"
     assert capsys.readouterr().err == err
+
+
+@pytest.mark.parametrize("check", ["test", "test / unit", "test / integration"])
+@pytest.mark.parametrize("place", ["policy", "workflow"])
+def test_no_receipt_may_cover_the_hosted_test_jobs(manifest_repo, capsys, place, check):
+    policy = manifest_repo / ".bugspray/preflight.json"
+    policy.parent.mkdir()
+    eligible = ["lint", check] if place == "policy" else ["lint"]
+    policy.write_text(json.dumps({"eligibleChecks": eligible}))
+    # A workflow the manifest does not track can request a receipt too.
+    requested = ["lint", check] if place == "workflow" else ["lint"]
+    (manifest_repo / ".github/workflows/other.yml").write_text(
+        """on: push
+jobs:
+  changes:
+    steps:
+      - uses: ./.github/actions/preflight-receipt
+        with:
+          checks: |
+"""
+        + "".join(f"            {name}\n" for name in requested)
+    )
+    assert main(manifest_repo, ("ci.yml",)) == 1
+    (error,) = capsys.readouterr().err.splitlines()
+    expected = ".bugspray/preflight.json:" if place == "policy" else ".github/workflows/other.yml / changes:"
+    assert error.startswith(expected) and repr(check) in error
+
+
+def test_receipts_may_cover_other_checks(manifest_repo):
+    policy = manifest_repo / ".bugspray/preflight.json"
+    policy.parent.mkdir()
+    policy.write_text('{"eligibleChecks": ["lint", "test / mutation gate 1"]}')
+    assert main(manifest_repo, ("ci.yml",)) == 0

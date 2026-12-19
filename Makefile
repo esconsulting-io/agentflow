@@ -30,6 +30,7 @@ DOCTOR_BASE_URL ?= http://localhost:8001
 SHARD ?= 1/1
 BASE ?= origin/main
 TIER ?= all
+TEST_REDIS_URLS := REDIS_URL BUDGET_TEST_REDIS_URL PROVIDER_ACCOUNTING_TEST_REDIS_URL
 # Sandbox assets, pinned and placed as .github/actions/test-environment provisions them in CI.
 PYODIDE_DIR := $(HOME)/.cache/agentflow-pyodide/assets
 
@@ -47,8 +48,12 @@ help: ## Show this help message
 
 .PHONY: preflight
 PREFLIGHT_SCRIPT ?= scripts/preflight.py
-preflight: ## Check the merged tree against origin/main (FULL=1 runs all PR checks)
+preflight: ## Check the merged tree against origin/main (FULL=1 runs all PR checks, integration included)
 	@uv run --no-project --python 3.11 python "$(PREFLIGHT_SCRIPT)" $(if $(filter 1,$(FULL)),--full)
+
+.PHONY: preflight-local
+preflight-local: ## Run every PR check on the merged tree except the integration tests, which hosted CI runs
+	@uv run --no-project --python 3.11 python "$(PREFLIGHT_SCRIPT)" --local
 
 .PHONY: preflight-fast
 preflight-fast: ## Run all receipt-eligible jobs on the merged tree
@@ -167,10 +172,20 @@ test-db: ## Run CI database-security shard SHARD=i/N (default 1/1: the whole tie
 	$(UV_RUN) bash scripts/run_ci_tests.sh $(ARGS)
 
 test-changed: ## Run tests related to files changed vs BASE (default origin/main); TIER=unit skips database tests
-	@tests="$$($(PYTHON_BIN) scripts/changed_tests.py --base "$(BASE)" --tier "$(TIER)")" || exit $$?; \
-	if [ -z "$$tests" ]; then echo "No tests relate to the files changed against $(BASE)."; exit 0; fi; \
-	echo "$$tests" | sed 's/^/  /'; \
-	$(UV_RUN) pytest $$tests -m "not real_api and not live and not performance" --no-cov $(ARGS)
+	@# One session per tier, as in CI: unit tests assume no configured service, and database tests configure them.
+	@status=0; selected=; ran=; \
+	for tier in $(if $(filter unit,$(TIER)),unit,unit database); do \
+		tests="$$($(PYTHON_BIN) scripts/changed_tests.py --base "$(BASE)" --tier "$$tier")" || exit $$?; \
+		[ -n "$$tests" ] || continue; \
+		selected=1; echo "$$tests" | sed 's/^/  /'; \
+		services=; [ "$$tier" = database ] || services="env -u DATABASE_URL $(addprefix -u ,$(TEST_REDIS_URLS))"; \
+		$$services $(UV_RUN) pytest $$tests -m "not real_api and not live and not performance" --no-cov $(ARGS); \
+		code=$$?; \
+		if [ $$code -ne 5 ]; then ran=1; [ $$code -eq 0 ] || status=$$code; fi; \
+	done; \
+	if [ -z "$$selected" ]; then echo "No tests relate to the files changed against $(BASE)."; exit 0; fi; \
+	[ -n "$$ran" ] || exit 5; \
+	exit $$status
 
 test-env: ## Provision the sandbox test assets CI uses (Pyodide, semantic model) and check SugarBun; safe to re-run
 	@$(PYTHON_BIN) -c "from framework.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready as ready; \

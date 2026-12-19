@@ -1,6 +1,7 @@
 """Fail lint if the PR workflows and ci/checks.toml disagree."""
 
 from collections.abc import Iterator
+import json
 from pathlib import Path
 import re
 import sys
@@ -21,6 +22,9 @@ WORKFLOWS = (
 # The manifest scope equal to each workflow's code-changed `non-code` globs: preflight skips what CI skips.
 CHANGE_SCOPES = {"ci.yml": "code", "quickstart-e2e.yml": "quickstart"}
 CODE_CHANGED = "./.github/actions/code-changed"
+# The required `test` check fails when either test job fails. A receipt for any of the three would let a pull request
+# merge without hosted database tests, or leave diff coverage with half of its data.
+HOSTED_ONLY = {"test", "test / unit", "test / integration"}
 
 
 def normalized(command: str) -> str:
@@ -68,6 +72,30 @@ def workflow_steps(root: Path, filename: str) -> Iterator[tuple[str, str, dict]]
         for step in spec.get("steps", []):
             name = step.get("name") or step.get("uses") or step.get("id") or step["run"].strip()
             yield job, name, step
+
+
+def receipt_problems(root: Path) -> list[str]:
+    """Places that let a receipt stand in for a check that must run on hosted CI."""
+    errors = []
+    policy = root / ".bugspray/preflight.json"
+    if policy.exists():
+        for name in sorted(HOSTED_ONLY.intersection(json.loads(policy.read_text())["eligibleChecks"])):
+            errors.append(f".bugspray/preflight.json: {name!r} must run on hosted CI, remove it from eligibleChecks")
+    # Every workflow and local action, not only those in the manifest: a lookup anywhere can skip a job.
+    for path in sorted((root / ".github").rglob("*.y*ml")):
+        document = read_yaml(path)
+        owners = document.get("jobs") or {"action": document.get("runs") or {}}
+        for job, spec in owners.items():
+            for step in spec.get("steps", []):
+                if "preflight-receipt" not in step.get("uses", ""):
+                    continue
+                for name in (line.strip() for line in step["with"]["checks"].splitlines()):
+                    if name in HOSTED_ONLY or "${{" in name:
+                        errors.append(
+                            f"{path.relative_to(root)} / {job}: a receipt lookup may not request {name!r}, "
+                            "name only checks that a receipt may cover"
+                        )
+    return errors
 
 
 def problems(root: Path, manifest: dict, workflows: tuple[str, ...]) -> list[str]:
@@ -129,7 +157,7 @@ def problems(root: Path, manifest: dict, workflows: tuple[str, ...]) -> list[str
 def main(root: Path = Path("."), workflows: tuple[str, ...] = WORKFLOWS) -> int:
     try:
         manifest = tomllib.loads((root / "ci/checks.toml").read_text())
-        errors = problems(root, manifest, workflows)
+        errors = problems(root, manifest, workflows) + receipt_problems(root)
     except (OSError, KeyError, ValueError, yaml.YAMLError) as exc:
         print(f"Cannot check preflight manifest: {exc}", file=sys.stderr)
         return 1
