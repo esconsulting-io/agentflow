@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Set
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 import json
+import math
 import os
 from pathlib import Path, PurePath
 import re
@@ -111,6 +112,30 @@ class RecordedDurations:
 
     def total(self, nodeids: Iterable[str]) -> float:
         return sum(self.seconds.get(nodeid, self.default_seconds) for nodeid in nodeids)
+
+    def for_collected(self, nodeids: Iterable[str]) -> RecordedDurations:
+        """Estimate renamed tests, so that a slow one does not count as fast until the next recording.
+
+        When tests of a module have a record but were not collected, the module's collected tests without a record
+        probably replaced them, and share their time equally. Every process must compute the same estimates, whatever
+        its hash seed: workers collect in this order, and shards that disagree can leave a test on none of them.
+        """
+
+        collected = set(nodeids)
+        new: dict[str, list[str]] = {}
+        for nodeid in sorted(collected - self.seconds.keys()):
+            new.setdefault(nodeid.split("::", 1)[0], []).append(nodeid)
+        gone: dict[str, list[float]] = {}
+        for nodeid, seconds in self.seconds.items():
+            if nodeid not in collected:
+                gone.setdefault(nodeid.split("::", 1)[0], []).append(seconds)
+        estimates = {
+            nodeid: max(self.default_seconds, math.fsum(gone[module]) / len(tests))
+            for module, tests in new.items()
+            if module in gone
+            for nodeid in tests
+        }
+        return replace(self, seconds={**self.seconds, **estimates})
 
 
 def balanced_shard_assignments(
@@ -491,7 +516,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         plan = _serial_plan(config, shard_config)
         module_shards = {item: plan.shard_for_module(item.nodeid.split("::", 1)[0]) for item in candidates}
         # Every shard collects the split modules, so each computes the same per-test placement.
-        durations = RecordedDurations.load(SERIAL_DURATIONS_PATH)
+        durations = RecordedDurations.load(SERIAL_DURATIONS_PATH).for_collected(item.nodeid for item in candidates)
         split_shards = balanced_shard_assignments(
             nodeids=(item.nodeid for item in candidates if module_shards[item] is None),
             durations=durations,
@@ -507,7 +532,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         ]
     else:
         candidates = [item for item in items if is_parallel_test_path(item_paths[item])]
-        durations = RecordedDurations.load(UNIT_DURATIONS_PATH)
+        durations = RecordedDurations.load(UNIT_DURATIONS_PATH).for_collected(item.nodeid for item in candidates)
         module_shards = unit_module_assignments(
             nodeids=(item.nodeid for item in candidates),
             durations=durations,

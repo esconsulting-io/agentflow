@@ -237,6 +237,34 @@ def test_every_worksteal_worker_starts_with_its_share_of_the_slow_tests() -> Non
     assert [nodeid for nodeid in ordered if nodeid not in slow] == [nodeid for nodeid in nodeids if nodeid not in slow]
 
 
+def test_renamed_slow_tests_start_first_before_they_are_recorded_again() -> None:
+    # 2246552cf merged the sandbox tests under new names. They counted as fast, ran last, and left 14 workers idle.
+    plain = [f"tests/integration/test_plain.py::test_{index}" for index in range(40)]
+    renamed = [f"tests/integration/test_sandbox.py::test_new_{index}" for index in range(2)]
+    kept = "tests/integration/test_sandbox.py::test_kept"
+    recorded = RecordedDurations(
+        default_seconds=0.1,
+        seconds={
+            "tests/integration/test_sandbox.py::test_old": 18.0,
+            "tests/integration/test_sandbox.py::test_older": 12.0,
+            "tests/integration/test_removed.py::test_old": 50.0,
+            kept: 3.0,
+            plain[7]: 9.0,
+        },
+    )
+    nodeids = [*plain, kept, *renamed]
+
+    durations = recorded.for_collected(nodeids)
+    ordered = front_load_slow_tests(nodeids=nodeids, durations=durations, worker_count=4)
+
+    assert {nodeid: durations.total([nodeid]) for nodeid in (*renamed, kept, plain[0])} == {
+        **dict.fromkeys(renamed, 15.0),
+        kept: 3.0,
+        plain[0]: 0.1,
+    }
+    assert [chunk[0] for chunk in _first_worksteal_slices(ordered, 4)] == [*renamed, plain[7], kept]
+
+
 def test_a_module_with_shared_fixtures_and_a_slow_test_stays_on_one_worker() -> None:
     shared = [f"tests/integration/test_shared.py::test_{index}" for index in range(8)]
     plain = [f"tests/integration/test_plain.py::test_{index}" for index in range(52)]
@@ -359,6 +387,51 @@ def test_serial_shard_assignment_is_identical_in_separate_processes() -> None:
 
     assert json.loads(runs[0]) == json.loads(runs[1])
     assert json.loads(runs[0]) == balanced_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=16)
+
+
+def test_plans_with_renamed_tests_are_identical_in_separate_processes() -> None:
+    # Every shard and every xdist worker plans for itself. Shards that disagree can leave a test on none of them. The
+    # modules lost the same uneven times in another order, so a sum that depends on order breaks their ties by rounding.
+    lost = [round(1 + index * 0.7 % 9, 1) for index in range(40)]
+    modules = [f"tests/integration/test_module_{module}.py" for module in range(12)]
+    recorded = {
+        f"{module}::test_old_{index}": lost[(index * 7 + offset) % len(lost)]
+        for offset, module in enumerate(modules)
+        for index in range(len(lost))
+    }
+    nodeids = [f"{module}::test_new_{index}" for module in modules for index in range(20)]
+    program = (
+        "import json, sys\n"
+        "from scripts.ci_test_sharding import (\n"
+        "    RecordedDurations, balanced_shard_assignments, front_load_slow_tests, unit_module_assignments)\n"
+        "nodeids, seconds = json.load(sys.stdin)\n"
+        "durations = RecordedDurations(default_seconds=0.2, seconds=seconds).for_collected(nodeids)\n"
+        "print(json.dumps({\n"
+        "    'estimates': {nodeid: durations.seconds[nodeid] for nodeid in nodeids},\n"
+        "    'serial': balanced_shard_assignments(nodeids=nodeids, durations=durations, shard_total=4),\n"
+        "    'unit': unit_module_assignments(nodeids=nodeids, durations=durations, shard_total=4),\n"
+        "    'order': front_load_slow_tests(nodeids=nodeids, durations=durations, worker_count=15),\n"
+        "}))\n"
+    )
+
+    plans = [
+        json.loads(
+            subprocess.run(
+                [sys.executable, "-c", program],
+                input=json.dumps([nodeids, recorded]),
+                capture_output=True,
+                text=True,
+                check=True,
+                cwd=ROOT_DIR,
+                env={"PYTHONHASHSEED": str(seed), "PYTHONPATH": str(ROOT_DIR)},
+            ).stdout
+        )
+        for seed in range(5)
+    ]
+
+    for part in ("estimates", "serial", "unit", "order"):
+        assert all(plan[part] == plans[0][part] for plan in plans), part
+    assert set(plans[0]["serial"]) == set(nodeids)
 
 
 def test_serial_plan_keeps_modules_whole_and_splits_only_modules_heavier_than_half_a_share() -> None:
