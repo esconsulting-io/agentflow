@@ -277,7 +277,8 @@ def schedule(checks, root, output, identity, setup, budget, *, fast=False, local
                     testing[future] = workers
                     cpu -= allocation.cpus
                     memory -= allocation.gib
-                done, _ = wait(running, return_when=FIRST_COMPLETED)
+                # A signal that lands just before this blocks is only noted. Wake up so Python can raise it.
+                done, _ = wait(running, timeout=1, return_when=FIRST_COMPLETED)
                 for future in done:
                     del running[future], testing[future]
                     key, rows, versions = future.result()
