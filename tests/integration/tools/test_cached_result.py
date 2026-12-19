@@ -44,6 +44,7 @@ from framework.first_party.builtins.cached_result import get_cached_result
 from framework.model_requests.message_seq import strip_seq_keys
 from framework.observability.usage_context import get_agent_id
 from framework.tool_results.result_bounding import (
+    STORED_RESULT_MAX_CHARS,
     count_tool_message_tokens,
     dumps_tool_message,
     fit_tool_messages_to_model,
@@ -136,8 +137,7 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
     tool_name = "fixture_cached_query"
     config = result_summarizers._CacheConfig(lambda value: {"total": value["total"]}, "records")
     monkeypatch.setitem(result_summarizers._REGISTRY, tool_name, config)
-    # About 16 pages for 4,000 rows: every page reads and fits the whole stored result again.
-    runtime = _runtime(conversation_id, budget_tokens=32_000)
+    runtime = _runtime(conversation_id, budget_tokens=4_000)
     legacy = {"records": [{"index": 0, "company": "Acme"}], "fields": ["index", "company"], "total": 1}
     cache = get_result_cache()
     encoded, size = _encode_payload(legacy)
@@ -172,14 +172,16 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
         return authenticated_principal_fixture(user_id=owner, tenant_name=get_tenant_id(), email="result@example.test")
 
     app.dependency_overrides[conversations.get_current_principal] = principal
+    # Longer than a stored tool message may be, so every reader has to go back to the complete value.
     payload = {
         "records": [
             {"index": i, "company": f"O'Brien & Søn №{i}", "amount": i * 1000, "missing": None, "note": "n" * 150}
-            for i in range(4_000)
+            for i in range(1_700)
         ],
         "fields": ["index", "company", "amount", "missing", "note"],
-        "total": 4_000,
+        "total": 1_700,
     }
+    assert len(json.dumps(payload["records"])) > STORED_RESULT_MAX_CHARS
     handle = {
         "cache_id": cache_id,
         "tool_name": tool_name,
@@ -242,8 +244,9 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
         rows = []
         offset = 0
         pages = 0
+        wide_runtime = _runtime(conversation_id, budget_tokens=20_000)
         while offset is not None:
-            page = await get_cached_result(cache_id, path="records", offset=offset, runtime=runtime)
+            page = await get_cached_result(cache_id, path="records", offset=offset, runtime=wide_runtime)
             rows.extend(page["items"])
             offset = page["next_offset"]
             pages += 1
@@ -272,15 +275,15 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
                     assert (await client.get(url)).status_code == 404
             csv_bytes, _, _ = await _build_from_cache(cache_id, conversation_id, "csv", runtime=runtime)
             csv_rows = list(csv.reader(io.StringIO(csv_bytes.decode("utf-8"))))
-            assert csv_rows[0] == payload["fields"] and len(csv_rows) == 4_001
+            assert csv_rows[0] == payload["fields"] and len(csv_rows) == 1_701
             assert csv_rows[1][:4] == ["0", "O'Brien & Søn №0", "0", ""]
-            assert csv_rows[-1][:4] == ["3999", "O'Brien & Søn №3999", "3999000", ""]
+            assert csv_rows[-1][:4] == ["1699", "O'Brien & Søn №1699", "1699000", ""]
             xlsx_bytes, _, _ = await _build_from_cache(cache_id, conversation_id, "xlsx", runtime=runtime)
             book = load_workbook(io.BytesIO(xlsx_bytes))
             sheet = book.active
-            assert sheet is not None and sheet.max_row == 4_001
+            assert sheet is not None and sheet.max_row == 1_701
             assert [cell.value for cell in sheet[2]][:4] == [0, "O'Brien & Søn №0", 0, None]
-            assert [cell.value for cell in sheet[4_001]][:4] == [3999, "O'Brien & Søn №3999", 3999000, None]
+            assert [cell.value for cell in sheet[1_701]][:4] == [1699, "O'Brien & Søn №1699", 1699000, None]
             book.close()
             monkeypatch.delitem(result_summarizers._REGISTRY, tool_name)
             assert (await client.get(url + "/items")).status_code == 404
@@ -641,10 +644,10 @@ async def test_call_id_resolves_to_tool_response_output_data():
 
 @pytest.mark.asyncio
 async def test_oversized_value_pages_back_completely_for_every_source_class(report_catalog):
-    long_text = "".join(f"line {index}: " + "x" * 40 + "\n" for index in range(1_500))
+    long_text = "".join(f"line {index}: " + "x" * 40 + "\n" for index in range(400))
     rows = [{"id": f"row_{index}", "note": "y" * 60} for index in range(150)]
-    fields = {str(uuid.UUID(int=index + 1)): index for index in range(1_000)}
-    short_items = [10] * 5_000
+    fields = {str(uuid.UUID(int=index + 1)): index for index in range(200)}
+    short_items = [10] * 1_700
     payload = {**fields, "content": long_text, "rows": rows, "short_items": short_items, "status": "ok"}
     budget_tokens = 2_000
     base_ts = utc_now_aware()
@@ -746,6 +749,8 @@ async def test_oversized_value_pages_back_completely_for_every_source_class(repo
                 )
             assert [row for page in row_pages for row in page["items"]] == rows
             assert all(_page_tokens(page) <= budget_tokens for page in row_pages)
+
+            assert all(len(pages) >= 3 for pages in (object_pages, short_pages, text_pages, row_pages))
 
             limited = await get_cached_result(source_id, path="rows", offset=10, limit=3, runtime=runtime)
             assert limited["items"] == rows[10:13]

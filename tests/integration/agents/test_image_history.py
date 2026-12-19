@@ -703,10 +703,11 @@ def _noise_png(width: int, height: int, seed: int) -> bytes:
 
 
 def _screenshot_png(index: int) -> bytes:
-    image = Image.new("RGB", (2400, 1600), (245, 245, 245))
+    """Wider than a provider accepts; its height proves nothing more and would only cost encoding time."""
+    image = Image.new("RGB", (2400, 100), (245, 245, 245))
     draw = ImageDraw.Draw(image)
-    draw.rectangle((100, 100 + index * 40, 2300, 160 + index * 40), fill=(30, 90, 200))
-    draw.text((120, 1400), f"Screenshot {index}", fill=(0, 0, 0))
+    draw.rectangle((100 + index * 40, 10, 160 + index * 40, 40), fill=(30, 90, 200))
+    draw.text((120, 60), f"Screenshot {index}", fill=(0, 0, 0))
     buffer = io.BytesIO()
     image.save(buffer, "PNG")
     return buffer.getvalue()
