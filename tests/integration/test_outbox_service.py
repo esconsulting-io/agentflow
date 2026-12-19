@@ -541,6 +541,7 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
 
     def retain_durable_row(coro, **_kwargs):
         coro.close()
+        return asyncio.create_task(asyncio.sleep(0))
 
     monkeypatch.setattr(outbox_service, "fire_and_forget", retain_durable_row)
     if kind == "snapshot":

@@ -135,6 +135,17 @@ class RootTurnLease:
     response_outcomes: dict[str, tuple[str, dict[str, Any] | None]] = dataclass_field(default_factory=dict)
     response_stream_finished: bool = False
     preserved_for_recovery: bool = False
+    # Committed conversation saves of this turn whose background apply is still running.
+    applying_saves: set[asyncio.Task[None]] = dataclass_field(default_factory=set)
+
+    def track_save(self, task: asyncio.Task[None]) -> None:
+        self.applying_saves.add(task)
+        task.add_done_callback(self.applying_saves.discard)
+
+    async def finish_saves(self) -> None:
+        """Wait for the saves already being applied, without cancelling them when the waiter is cancelled."""
+        if self.applying_saves:
+            await asyncio.wait(self.applying_saves)
 
     def check(self) -> None:
         if self.preserved_for_recovery:

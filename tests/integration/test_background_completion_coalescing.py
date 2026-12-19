@@ -7,27 +7,40 @@ Only the provider SDK is substituted.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import dataclass
 from datetime import timedelta
 import os
 import re
 from types import SimpleNamespace
+from typing import Any
 from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
+from framework import conversation_part_store, outbox_service
+from framework.agents import root_agent_follow_up_service
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.batch import async_job_recovery, background_follow_up, background_follow_up_jobs, job_store
 from framework.chat_runs.agent_chat_runtime import start_conversation_run
 from framework.conversation_management.conversation_service import ConversationService
 from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import get_database
-from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.database.outbox_contract import (
+    HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
+    HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+)
 from framework.execution.background_errors import BackgroundTurnDeferred
+from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.execution_contract import (
+    HANDLER_COMPLETE_EXECUTION_PART,
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+)
 from framework.llm.providers import litellm_transport
 from framework.outbox_service import enqueue_outbox
+from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import (
     CompletionIntent,
@@ -39,6 +52,11 @@ from tests.integration.test_background_completion_follow_up_recovery import poll
 from tests.integration.test_chat_turn_admission import _post, chat  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+# The protected saves a root turn applies in the background. Its streamed text is applied before the turn continues.
+BACKGROUND_SAVES = sorted(
+    [HANDLER_COMPLETE_EXECUTION_PART, HANDLER_RECORD_AGENT_REASONING_SEGMENT, HANDLER_RECORD_LLM_REQUEST_SNAPSHOT]
+)
 
 
 async def queue_follow_up(state: CompletionIntent, payload: dict) -> str:
@@ -473,6 +491,172 @@ async def test_yielded_background_turn_settles_its_run_without_failure(completio
     assert len(state.provider_calls) == 1
     assert (settled.status, settled.error_info) == ("cancelled", None)
     assert await unconsumed(state) == {seed.seq}
+
+
+@dataclass
+class HeldYield:
+    """A yielded background turn whose transcript saves could not land before it began to settle."""
+
+    foreground_run_id: str
+    root_call_id: str
+    settled_status: str
+    held: list[str]
+    unsaved: list[tuple[str, str]]
+
+
+async def yield_with_held_saves(
+    state: CompletionIntent,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    before_release: Callable[[str], Awaitable[None]] | None = None,
+) -> HeldYield:
+    """Run a background turn that yields while every transcript save it committed is still unapplied.
+
+    The saves stay held until the yield reaches settlement. A settlement that does not wait for them finishes first,
+    so the saves then meet a settled run on every execution.
+    """
+    await assign_calculator(state.agent_id)
+    state.calculator_calls = {1}
+    state.calculator_preamble = ("Multiplying first.", "Let me calculate.")
+
+    foreground: list[str] = []
+
+    async def admit_human() -> None:
+        foreground.append(await start_foreground_run(state, "held_save_human"))
+
+    state.on_call[1] = admit_human
+    yielded, released, settled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    settling = False
+    held: list[str] = []
+    fire_and_forget = outbox_service.fire_and_forget
+    settle_after = root_agent_follow_up_service._RunSettlement.settle_after
+    settle_run = root_agent_follow_up_service.settle_conversation_run
+
+    async def apply_when_released(apply: Coroutine[Any, Any, None]) -> None:
+        await yielded.wait()
+        if settling:
+            await settled.wait()
+        await released.wait()
+        await apply
+
+    def schedule_apply(apply, *, description):
+        handler = next((name for name in BACKGROUND_SAVES if description == f"outbox.apply_inline[{name}]"), None)
+        if handler is not None and not yielded.is_set():
+            held.append(handler)
+            apply = apply_when_released(apply)
+        return fire_and_forget(apply, description=description)
+
+    async def observe_yield(settlement, exc):
+        yielded.set()
+        await settle_after(settlement, exc)
+
+    async def observe_settlement(**kwargs):
+        nonlocal settling
+        settling = True
+        try:
+            return await settle_run(**kwargs)
+        finally:
+            settled.set()
+
+    monkeypatch.setattr(outbox_service, "fire_and_forget", schedule_apply)
+    monkeypatch.setattr(root_agent_follow_up_service._RunSettlement, "settle_after", observe_yield)
+    monkeypatch.setattr(root_agent_follow_up_service, "settle_conversation_run", observe_settlement)
+
+    root_call_id = f"agent_bg_follow_up_{uuid4().hex}"
+    seed_id = f"msg_bg_yield_{uuid4().hex}"
+
+    async def release_saves() -> None:
+        await yielded.wait()
+        if before_release is not None:
+            run = await ConversationService.get_run_by_root_call_id(root_call_id)
+            await before_release(run.id)
+        released.set()
+
+    with bound_scope_partition(state.partition):
+        with detached_root_turn():
+            release = asyncio.create_task(release_saves())
+        with pytest.raises(BackgroundTurnDeferred):
+            await trigger_agent_follow_up(
+                conversation_id=state.cid,
+                prompt="A background result is ready.",
+                seed_part_id=seed_id,
+                trigger_type="background_sub_agent",
+                trigger_display="Background sub-agent completed",
+                call_id_prefix="agent_bg_follow_up",
+                root_call_id=root_call_id,
+                background=True,
+                receipt=True,
+            )
+        await release
+        run = await ConversationService.get_run_by_root_call_id(root_call_id)
+    await drain_background_tasks(timeout=10)
+    async with (await get_database()).async_session_factory() as session:
+        unsaved = (
+            await session.execute(
+                sa.text("SELECT handler, state FROM persistence_outbox WHERE payload->'writer'->>'run_id'=:id"),
+                {"id": run.id},
+            )
+        ).all()
+    return HeldYield(foreground[0], root_call_id, run.status, sorted(held), sorted(tuple(row) for row in unsaved))
+
+
+async def test_a_yield_keeps_the_saves_it_committed_before_the_foreground_turn_reads_them(
+    completion_intent, monkeypatch
+):
+    """Fails if a yield settles its run while a tool result, reasoning or request snapshot save is still unapplied."""
+    state = completion_intent
+
+    turn = await yield_with_held_saves(state, monkeypatch)
+
+    assert turn.held == BACKGROUND_SAVES
+    assert turn.unsaved == []
+    assert turn.settled_status == "cancelled"
+    with bound_scope_partition(state.partition):
+        parts = await ConversationService.get_conversation_parts(state.cid, root_call_id=turn.root_call_id)
+    assert sorted(part.part_type for part in parts) == [
+        "agent_reasoning",
+        "agent_text",
+        "tool_request",
+        "tool_response",
+        "user",
+    ]
+    assert all(part.error_info is None for part in parts)
+
+    result = await run_human_turn(state, turn.foreground_run_id)
+    assert result.error is None and not result.skipped
+    outputs = [
+        item["output"] for item in state.provider_calls[1]["input"] if item.get("type") == "function_call_output"
+    ]
+    assert outputs.count('"Result: 42"') == 1
+
+
+@pytest.mark.parametrize("ended_by", ["person_stop", "lost_lease"])
+async def test_a_yield_does_not_save_for_a_stopped_run_or_a_lost_lease(completion_intent, monkeypatch, ended_by):
+    """Fails if a yield's held saves land after a person cancelled the run or another owner took its lease."""
+    state = completion_intent
+
+    async def end_ownership(run_id: str) -> None:
+        if ended_by == "person_stop":
+            stopped = await ConversationService.finalize_run(run_id, status="cancelled")
+            assert stopped is not None and stopped.status == "cancelled"
+            return
+        async with (await get_database()).async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE conversation_root_turn_leases SET owner_id=gen_random_uuid(), generation=generation+1 "
+                    "WHERE conversation_id=:id"
+                ),
+                {"id": state.cid},
+            )
+            await session.commit()
+
+    turn = await yield_with_held_saves(state, monkeypatch, before_release=end_ownership)
+
+    assert turn.held == BACKGROUND_SAVES
+    assert turn.unsaved == [(handler, "terminal") for handler in BACKGROUND_SAVES]
+    with bound_scope_partition(state.partition):
+        parts = await ConversationService.get_conversation_parts(state.cid, root_call_id=turn.root_call_id)
+    assert sorted(part.part_type for part in parts) == ["agent_text", "tool_request", "user"]
 
 
 async def test_a_yielded_logical_goal_turn_retries_with_a_new_run_and_one_budget_entry(completion_intent):

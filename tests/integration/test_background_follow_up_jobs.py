@@ -167,6 +167,7 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
 
     def drop_dispatch(coro, **_kwargs):
         coro.close()
+        return asyncio.create_task(asyncio.sleep(0))
 
     monkeypatch.setattr(outbox_service, "fire_and_forget", drop_dispatch)
     payload = {

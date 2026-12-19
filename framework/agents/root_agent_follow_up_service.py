@@ -26,7 +26,11 @@ from framework.conversation_management.conversation_service import (
 from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, CONVERSATION_RUN_TERMINAL_STATUSES
 from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.database.connection import resolved_tenant_name
-from framework.database.job_control.root_turn_authority import RootTurnLease, check_current_root_turn
+from framework.database.job_control.root_turn_authority import (
+    RootTurnLease,
+    check_current_root_turn,
+    current_root_turn,
+)
 from framework.database.migration_models import EXECUTION_KIND_KEY
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.background_turn_priority import background_turn_priority
@@ -135,7 +139,8 @@ async def trigger_agent_follow_up(
     child-notice receipt: a duplicate seed reruns only while it is unconsumed,
     and a rerun delivers exactly the saved seed. ``after_turn`` runs after a
     successful, non-skipped turn, still under the lease and before settlement.
-    A yielded turn settles its run as cancelled without an error.
+    A yielded turn finishes the conversation saves it already committed, then
+    settles its run as cancelled without an error.
     """
     if capacity is not None and not background:
         raise ValueError("Follow-up capacity applies only to background turns")
@@ -263,8 +268,14 @@ class _RunSettlement:
 
     async def settle_after(self, exc: BaseException) -> None:
         if isinstance(exc, BackgroundTurnDeferred):
-            # A yield is not a failure; its durable job runs the turn again.
-            await self.settle(status="cancelled", error_info=None)
+            # A yield is not a failure; its durable job runs the turn again. A cancelled run rejects every
+            # save still being applied, so the ones this turn committed finish first, under its lease.
+            lease = current_root_turn()
+            try:
+                if lease is not None:
+                    await lease.finish_saves()
+            finally:
+                await self.settle(status="cancelled", error_info=None)
         elif isinstance(exc, Exception):
             await self.settle(status="failed", error_info=error_payload_from_exception(exc))
         else:

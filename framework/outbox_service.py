@@ -20,6 +20,7 @@ import uuid
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
+from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
 from framework.database.outbox_contract import (
     HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
@@ -505,10 +506,14 @@ def schedule_outbox_apply(outbox_id: str, handler_name: str, payload: JsonObject
     # ``fire_and_forget`` task inherits the current tenant / request
     # context (Python 3.11+ ``asyncio.create_task`` copies
     # contextvars), so the apply runs under the right tenant DB.
-    return fire_and_forget(
+    task = fire_and_forget(
         _apply_with_claim(outbox_id, handler_name, payload),
         description=f"outbox.apply_inline[{handler_name}]",
     )
+    lease = current_root_turn()
+    if lease is not None and _protected_target(handler_name, payload) is not None:
+        lease.track_save(task)
+    return task
 
 
 async def enqueue_outbox_and_apply(handler_name: str, payload: JsonObject) -> str:

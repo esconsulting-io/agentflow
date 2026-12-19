@@ -395,6 +395,8 @@ class CompletionIntent:
     replies: list[str] = field(default_factory=list)
     # 1-based provider call numbers that answer with a calculator call instead of text.
     calculator_calls: set[int] = field(default_factory=set)
+    # (reasoning, text) each calculator call streams before the tool call.
+    calculator_preamble: tuple[str, str] | None = None
     # Awaited when the given 1-based provider call starts.
     on_call: dict[int, Callable[[], Awaitable[None]]] = field(default_factory=dict)
 
@@ -634,6 +636,12 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
             )
             yield SimpleNamespace(type="response.created", response=response)
             if number in state.calculator_calls:
+                if state.calculator_preamble is not None:
+                    reasoning, text = state.calculator_preamble
+                    yield SimpleNamespace(
+                        type="response.reasoning_summary_text.delta", output_index=0, summary_index=0, delta=reasoning
+                    )
+                    yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta=text)
                 item_id, call_id = f"fc_{uuid.uuid4().hex}", f"call_{uuid.uuid4().hex}"
                 item = {"type": "function_call", "call_id": call_id, "id": item_id, "name": "calculator"}
                 yield SimpleNamespace(
