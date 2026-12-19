@@ -53,6 +53,20 @@ runs:
       shell: bash
       run: uv sync --locked
 
+    # A fresh checkout and environment have no bytecode, and every pytest worker would compile the same files at the
+    # same moment. One pass over all cores takes 4 to 5 s; it runs in the background because the next steps mostly wait
+    # for downloads. Nothing depends on it: Python compiles whatever is missing. The last step reports how it ended.
+    - name: Compile bytecode in the background
+      shell: bash
+      run: |
+        compile_bytecode() {
+          local start=$SECONDS status=0
+          .venv/bin/python -m compileall -q -j 0 .venv/lib \
+            agents app artifacts config connection_providers framework migrations tools || status=$?
+          echo "Bytecode compile ended with status $status after $((SECONDS - start)) s" > "$RUNNER_TEMP/bytecode.result"
+        }
+        compile_bytecode > "$RUNNER_TEMP/bytecode.log" 2>&1 &
+
     # Tests restrict network access to loopback, so provision this fixed asset before pytest.
     - name: Prefetch fixed tokenizer
       shell: bash
@@ -94,3 +108,9 @@ runs:
       shell: bash
       if: inputs.semantic-model == 'true' && steps.semantic-cache.outputs.cache-hit != 'true'
       run: uv run python scripts/prefetch_semantic_model.py
+
+    - name: Report the background bytecode compile
+      shell: bash
+      run: |
+        cat "$RUNNER_TEMP/bytecode.log" || true
+        cat "$RUNNER_TEMP/bytecode.result" 2>/dev/null || echo "The bytecode compile is still running; the job does not wait"
