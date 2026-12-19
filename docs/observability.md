@@ -28,8 +28,10 @@ the job sets `AGENTFLOW_FIRST_PARTY_MODULES=framework.first_party.model_council`
 
 A signal is emitted only when its switch is on and the backend provides it. Datadog keeps its own switches on top:
 metrics (DogStatsD) and traces need `DD_TRACE_ENABLED=true`, and LLM spans need a truthy `DD_LLMOBS_ENABLED`. So an
-existing Datadog deployment behaves exactly as before. When Datadog is requested but the extra is missing, startup
-logs `observability.backend_unavailable` once and every signal is a no-op.
+existing Datadog deployment behaves exactly as before. With neither set, Core does not import `ddtrace`, which costs
+about 0.7 s of CPU per process; log records still name the spans of a `ddtrace` that `ddtrace-run` loaded. When Datadog
+is requested but the extra is missing, startup logs `observability.backend_unavailable` once and every signal is a
+no-op.
 
 ## Interfaces
 

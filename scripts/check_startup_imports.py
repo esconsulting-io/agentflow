@@ -71,12 +71,15 @@ def _child(root: Path) -> None:
     from agents import register_agent_implementations
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.extensions.loader import load_configured_extensions
+    from framework.observability.enhanced_logger import get_logger
     from framework.tools.discovery import import_tool_modules
 
     register_agent_implementations()
     load_configured_extensions()
     import_tool_modules()
     load_artifact_defaults()
+    # Every process writes a log line, and the first one selects the observability backend.
+    get_logger().warning("Startup finished")
 
     loaded = {
         name.partition(".")[0]

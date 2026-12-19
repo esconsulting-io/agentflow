@@ -69,6 +69,20 @@ def test_datadog_metrics_and_traces_need_its_own_switch():
     assert (backend.name, backend.metrics, backend.tracer) == ("datadog", None, None)
 
 
+def test_logs_name_the_span_of_a_tracer_datadog_was_not_asked_for():
+    """``ddtrace-run`` without DD_TRACE_ENABLED traces on its own defaults; its spans still reach the log records."""
+    from ddtrace.trace import tracer
+
+    correlate = observability_backend().log_correlation
+    assert correlate is not None
+    assert correlate() == {}
+
+    with tracer.trace("request") as span:
+        fields = correlate()
+
+    assert (fields["dd.trace_id"], fields["dd.span_id"]) == (str(span.trace_id), str(span.span_id))
+
+
 def test_switch_values_are_exact(monkeypatch):
     monkeypatch.setenv("AGENTFLOW_TRACING_ENABLED", "sometimes")
 

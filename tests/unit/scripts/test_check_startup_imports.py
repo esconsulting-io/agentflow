@@ -17,8 +17,11 @@ def _checkout(root: Path, *, tool_module: str) -> Path:
     _write(root, "scripts/__init__.py")
     shutil.copy(_REPOSITORY_ROOT / "scripts" / "cold_import_worker.py", root / "scripts" / "cold_import_worker.py")
     _write(root, "agents/__init__.py", "def register_agent_implementations():\n    pass\n")
-    for package in ("framework", "framework/artifacts", "framework/extensions", "framework/tools", "tools"):
-        _write(root, f"{package}/__init__.py")
+    for package in ("artifacts", "extensions", "observability", "tools"):
+        _write(root, f"framework/{package}/__init__.py")
+    _write(root, "framework/__init__.py")
+    _write(root, "tools/__init__.py")
+    _write(root, "framework/observability/enhanced_logger.py", "from logging import getLogger as get_logger\n")
     _write(root, "framework/artifacts/defaults.py", "def load_artifact_defaults():\n    pass\n")
     _write(root, "framework/extensions/loader.py", "def load_configured_extensions():\n    pass\n")
     _write(root, "framework/tools/discovery.py", "def import_tool_modules():\n    from tools import forecast\n")

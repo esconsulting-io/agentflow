@@ -32,6 +32,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 import importlib
+import sys
 import threading
 from typing import Any, Protocol
 
@@ -121,20 +122,32 @@ def signal_enabled(signal: Signal) -> bool:
     return raw not in _FALSE
 
 
+def _correlation_once_traced() -> dict[str, str]:
+    """Log correlation while nothing has imported ``ddtrace``: without its tracer there is no span to name."""
+    if not hasattr(sys.modules.get("ddtrace.trace"), "tracer"):
+        return {}
+    return importlib.import_module("framework.observability.datadog_backend").current_span_fields()
+
+
 def _datadog_factory() -> ObservabilityBackend:
+    switches = {signal: signal_enabled(signal) for signal in Signal}
+    if not _datadog_requested():
+        # Only log correlation can be on, for spans of a ``ddtrace`` that something else (``ddtrace-run``) loaded.
+        # Importing it here would cost every process about 0.7 s of CPU at its first log line, to find no span.
+        return ObservabilityBackend(
+            name="datadog", log_correlation=_correlation_once_traced if switches[Signal.LOG_CORRELATION] else None
+        )
     try:
         # By module path, not ``from framework.observability import``: that form reads the package attribute and would
         # ignore a missing extra once any caller had imported the module. The vendor backend loads only when selected.
         datadog_backend = importlib.import_module("framework.observability.datadog_backend")
     except ImportError as error:
-        # A note only when Datadog was asked for, so the lifespan warns about a missing extra, not about a choice.
-        notes = (f"datadog extra not installed ({error.name})",) if _datadog_requested() else ()
-        return ObservabilityBackend(name="none", notes=notes)
+        return ObservabilityBackend(name="none", notes=(f"datadog extra not installed ({error.name})",))
     return datadog_backend.build_backend(
-        metrics=signal_enabled(Signal.METRICS),
-        traces=signal_enabled(Signal.TRACES),
-        log_correlation=signal_enabled(Signal.LOG_CORRELATION),
-        llm_traces=signal_enabled(Signal.LLM_TRACES),
+        metrics=switches[Signal.METRICS],
+        traces=switches[Signal.TRACES],
+        log_correlation=switches[Signal.LOG_CORRELATION],
+        llm_traces=switches[Signal.LLM_TRACES],
     )
 
 

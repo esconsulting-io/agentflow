@@ -51,7 +51,7 @@ class _DdTracer:
         return cast("Span | None", _dd_tracer.current_span())
 
 
-def _log_correlation() -> dict[str, str]:
+def current_span_fields() -> dict[str, str]:
     span = _dd_tracer.current_span()
     if not span:
         return {}
@@ -110,7 +110,7 @@ def build_backend(*, metrics: bool, traces: bool, log_correlation: bool, llm_tra
         name="datadog",
         metrics=sink,
         tracer=tracer,
-        log_correlation=_log_correlation if log_correlation else None,
+        log_correlation=current_span_fields if log_correlation else None,
         llm_observability=llmobs,
         start=(lambda: _enable_llm_observability(loaded_llmobs)) if loaded_llmobs is not None else None,
         notes=tuple(notes),
