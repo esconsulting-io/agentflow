@@ -34,6 +34,7 @@ from framework.first_party.brand.website import (
     WebsiteSuggestion,
 )
 from framework.integrations import web_search as web_search_selection
+from framework.security import url_safety
 from framework.settings.tenant_config_service import invalidate_tenant_cache
 from framework.settings.tenant_web_search import _SINGLETON_ID as CONFIG_SINGLETON
 from framework.utils.async_tasks import drain_background_tasks
@@ -55,6 +56,12 @@ async def _reset_brand_state(requires_database):
     yield
     await _wipe_state()
     invalidate_tenant_cache(TENANT)
+
+
+@pytest.fixture
+def public_website(monkeypatch):
+    """Every website host resolves to a public address, so saving a URL needs no DNS server."""
+    monkeypatch.setattr(url_safety, "resolve_public_addresses", AsyncMock(return_value=("93.184.216.34",)))
 
 
 async def _wipe_state() -> None:
@@ -231,7 +238,7 @@ async def test_put_rejects_out_of_range_design_tokens(admin_client):
 # ---------------------------------------------------------------------------
 
 
-async def test_brand_assets_partial_update(admin_client):
+async def test_brand_assets_partial_update(admin_client, public_website):
     async with admin_client as client:
         # Set logo only, website stays NULL.
         resp = await client.put(
@@ -405,7 +412,7 @@ async def test_regenerate_requires_website_url(admin_client):
     assert resp.status_code == 409
 
 
-async def test_regenerate_overwrites_profile(admin_client):
+async def test_regenerate_overwrites_profile(admin_client, public_website):
     """Regenerate persists the LLM suggestion and re-renders the skill."""
     suggestion = WebsiteSuggestion(
         profile=BrandSuggestion(

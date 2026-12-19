@@ -526,6 +526,9 @@ def pytest_configure(config):
         return
 
     from framework.database.nested_leases import set_nested_lease_policy
+    from tests.fixtures.network_guard import NetworkGuard
+
+    config.pluginmanager.register(NetworkGuard(), "network-guard")
 
     # QRY-2: record every nested lease; ``_no_new_nested_leases`` fails a test that takes one outside the baseline.
     # ``AGENTFLOW_TEST_NESTED_LEASES=raise`` raises at the site instead, which helps when tracing one down.
