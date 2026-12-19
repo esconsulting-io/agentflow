@@ -42,7 +42,8 @@ async def prepare_spreadsheet(content: dict) -> dict:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+            # OpenBLAS reserves address space per core: on 16 cores that alone reaches the worker's memory limit.
+            env={"PATH": os.defpath, "LANG": "C.UTF-8", "OPENBLAS_NUM_THREADS": "1"},
         )
         try:
             stdout, _stderr = await asyncio.wait_for(
