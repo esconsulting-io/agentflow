@@ -45,12 +45,15 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 
 class _Events:
+    # Without xdist this runs in the tests' own process, where one may have replaced json.dumps.
+    encode = staticmethod(json.JSONEncoder().encode)
+
     def __init__(self, path: str) -> None:
         self.stream = open(path, "a", buffering=1)  # noqa: SIM115 - open for the whole session
         self.collected = False
 
     def write(self, **event: object) -> None:
-        self.stream.write(json.dumps(event) + "\n")
+        self.stream.write(self.encode(event) + "\n")
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_xdist_node_collection_finished(self, ids: list[str]) -> None:

@@ -332,8 +332,11 @@ class Report:
             # 5: no test matched the markers or the -k expression.
             if session.exit_code not in (0, 5):
                 code = 1
-                if not self.failures and not self.interrupted:
-                    self.say(f"\nThe {session.name} session stopped with exit code {session.exit_code}:")
+                # 1: tests failed, and every other one ran. Anything else, or a gap, means the session broke off.
+                missing = (session.collected or 0) - len(session.outcomes)
+                if (session.exit_code != 1 or missing or not self.failures) and not self.interrupted:
+                    self.say(f"\nThe {session.name} session stopped early with exit code {session.exit_code}.")
+                    self.say(f"{missing} of its {session.collected or 0} tests did not run. The end of its log:")
                     self.say("\n".join(session.log.read_text(errors="replace").splitlines()[-40:]))
         slowest = sorted(
             ((seconds, name) for session in self.sessions for name, seconds in session.seconds.items()), reverse=True

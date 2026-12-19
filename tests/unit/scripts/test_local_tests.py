@@ -79,6 +79,23 @@ def test_a_request_that_matches_no_test_fails(
     assert ("No test matches what you asked for" in capsys.readouterr().out) is asked
 
 
+def test_a_session_that_broke_off_is_reported_beside_failures_of_another(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    database = run.Session("database", [], 1, tmp_path, exit_code=1, collected=1, outcomes={"a": "failed"})
+    unit = run.Session("unit", [], 1, tmp_path, exit_code=3, collected=10, outcomes={"b": "passed"})
+    database.log.write_text("")
+    unit.log.write_text("INTERNALERROR> AssertionError")
+    report = run.Report([database, unit], started=0.0)
+    report.failures.append("a")
+    assert report.finish(asked=False) == 1
+    printed = capsys.readouterr().out
+    assert "The unit session stopped early with exit code 3" in printed
+    assert "9 of its 10 tests did not run" in printed
+    assert "INTERNALERROR> AssertionError" in printed
+    assert "The database session stopped" not in printed
+
+
 def test_a_change_that_affects_no_test_succeeds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
