@@ -265,7 +265,8 @@ def _artifact_module_loaded_from(name: str, path: Path) -> bool:
     origin = getattr(spec, "origin", None) or getattr(module, "__file__", None)
     if origin is None:
         return False
-    return Path(origin).resolve() == path.resolve()
+    # The same spelling is the same file; resolving symlinks costs a stat per path component on every scan.
+    return origin == str(path) or Path(origin).resolve() == path.resolve()
 
 
 def _import_artifact_module(name: str, path: Path) -> None:
