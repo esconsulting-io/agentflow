@@ -260,20 +260,20 @@ async def test_catalog_notification_expires_only_bound_user_and_rejects_pre_noti
         assert expired.status == other.status == "active"
         assert other.tool_projection_refreshed_at is not None
         assert (await McpService.get_server(server.id)).last_catalog is None
-        with pytest.raises(McpServiceError, match="credential changed before its user tool projection was stored"):
+        with pytest.raises(McpServiceError, match="changed its tools before the user tool projection was stored"):
             await McpService.replace_user_tool_access(
                 server_id=server.id,
                 user_id=users[0],
                 credential_grant_id=expired.oauth_grant_id,
                 discovery=discovery,
-                expected_credential_updated_at=untouched.updated_at,
+                observed_credential=untouched,
             )
         await McpService.replace_user_tool_access(
             server_id=server.id,
             user_id=users[0],
             credential_grant_id=expired.oauth_grant_id,
             discovery=discovery,
-            expected_credential_updated_at=expired.updated_at,
+            observed_credential=expired,
         )
         fresh = await McpService.get_runtime_credential(server_id=server.id, credential_scope="user", user_id=users[0])
         assert fresh.tool_projection_refreshed_at is not None

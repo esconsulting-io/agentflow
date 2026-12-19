@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
+from framework.database.mcp_tool_access import UNSETTLED_MARKER_STEP
 from framework.mcp_contract import (
     validate_uuid_string,
 )
@@ -54,9 +55,18 @@ async def invalidate_notified_catalog(
         if auth_type is None:
             return
         if auth_type == "oauth":
+            # ``updated_at`` stays: it fences refreshes against changes of the credential itself and older refreshes.
+            # A list that is already unsettled keeps its limit; every other list is suspended now.
             await scoped.execute(
                 sa.text("""
-                    UPDATE mcp_credentials SET tool_projection_refreshed_at = NULL, updated_at = :notified_at
+                    UPDATE mcp_credentials SET
+                        tool_projection_refreshed_at = CASE
+                            WHEN tool_projection_refresh_after < tool_projection_refreshed_at
+                            THEN tool_projection_refreshed_at END,
+                        tool_projection_refresh_after = CASE
+                            WHEN tool_projection_refresh_after < tool_projection_refreshed_at
+                            THEN tool_projection_refresh_after - CAST(:marker_step AS interval)
+                            ELSE CAST(:notified_at AS timestamptz) END
                     WHERE id = :credential_id AND server_id = :server_id
                       AND auth_type = 'oauth' AND credential_scope = 'user'
                 """),
@@ -64,6 +74,7 @@ async def invalidate_notified_catalog(
                     "credential_id": _require_uuid(credential_id, field_name="credential_id"),
                     "server_id": server_id,
                     "notified_at": utc_now_aware(),
+                    "marker_step": UNSETTLED_MARKER_STEP,
                 },
             )
         else:

@@ -15,11 +15,13 @@ if TYPE_CHECKING:
 from sqlalchemy import text
 
 from framework.catalog.tool_reads import ToolCatalogReader
+from framework.database.mcp_tool_access import TOOL_ACCESS_IS_CURRENT, UNSETTLED_TOOL_ACCESS_SECONDS
 from framework.database.proposed_assignments import assignment_text
 from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.tool_data import ToolData
 from framework.plugins.contributed_resources import contributed_resources
 from framework.tool_catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 
 
@@ -154,23 +156,25 @@ async def _load_active_agent_tool_rows(
     parameters: dict[str, Any] = {"agent_ids": requested_ids}
     if mcp_runtime is not None:
         parameters.update(
-            mcp_user_id=mcp_runtime.identity.user_id, projection_max_stale=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+            mcp_user_id=mcp_runtime.identity.user_id,
+            access_checked_at=utc_now_aware(),
+            projection_max_stale=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS,
+            unsettled_access_seconds=UNSETTLED_TOOL_ACCESS_SECONDS,
         )
         authorization_column = f"""
             , CASE WHEN row_number() OVER (PARTITION BY a.id ORDER BY t.name) = 1 THEN (
                 SELECT COALESCE(jsonb_agg(jsonb_build_array(
-                    s.id, s.updated_at, s.available, c.id, c.updated_at, c.status,
-                    c.oauth_grant_id, c.tool_projection_refreshed_at,
-                    c.tool_projection_refreshed_at > statement_timestamp()
-                        - make_interval(secs => :projection_max_stale)
-                ) ORDER BY s.id, c.id), '[]'::jsonb)
+                    s.id, s.updated_at, s.available, credential.id, credential.updated_at, credential.status,
+                    credential.oauth_grant_id, credential.tool_projection_refreshed_at,
+                    {TOOL_ACCESS_IS_CURRENT}
+                ) ORDER BY s.id, credential.id), '[]'::jsonb)
                 FROM mcp_servers s
-                LEFT JOIN mcp_credentials c ON c.server_id = s.id AND (
-                    c.credential_scope = 'tenant' OR
-                    (c.credential_scope = 'user' AND c.user_id = CAST(:mcp_user_id AS text)))
+                LEFT JOIN mcp_credentials credential ON credential.server_id = s.id AND (
+                    credential.credential_scope = 'tenant' OR
+                    (credential.credential_scope = 'user' AND credential.user_id = CAST(:mcp_user_id AS text)))
                 WHERE ({_EFFECTIVE_SERVER_ASSIGNMENT})
             ) END AS mcp_authorization_generation
-        """  # noqa: S608  # QRY-5[module-constant]: only the module constant _EFFECTIVE_SERVER_ASSIGNMENT is interpolated; values bound
+        """  # noqa: S608  # QRY-5[module-constant]: only the module constants TOOL_ACCESS_IS_CURRENT and _EFFECTIVE_SERVER_ASSIGNMENT are interpolated; values bound
     catalog_columns = (
         """
             , t.created_at AS tool_created_at, t.updated_at AS tool_updated_at,

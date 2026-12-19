@@ -60,6 +60,15 @@ remote I/O. Modern resources use SDK snake-case DTO attributes; persisted raw re
 retain canonical camel-case wire keys through `by_alias=True` serialization. Full raw
 media remains available to cached retrieval and the existing native-image replay rail.
 
+For an OAuth server a notification suspends the notified user's tools until a refresh
+stores a new list. A refresh that was answering a notification is stored even when another
+one arrives while it runs; the newer notification stays pending and the list is usable for
+at most `UNSETTLED_TOOL_ACCESS_SECONDS` (75 seconds, fixed). Every reader applies that limit,
+so it also holds when no worker runs. A poll interval longer than the limit leaves the tools
+suspended until the next poll. A changed credential, another stored refresh, or a changed
+server configuration still refuses the result. `framework/database/mcp_tool_access.py`
+describes the stored states.
+
 Model projection preserves the stored wrapper, protocol keys and list positions so named
 and ordinal truncation selectors retrieve the intended source. Duplicate fallback text
 points to structured content; binary values become same-key descriptive stubs, with pixels

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 import json
 from typing import Any, cast
 import uuid
@@ -19,6 +19,12 @@ from framework.catalog.reserved_parameters import reject_reserved_tool_parameter
 from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.credential_binding import secret_associated_data
 from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
+from framework.database.mcp_tool_access import (
+    TOOL_ACCESS_IS_CURRENT,
+    UNSETTLED_MARKER_STEP,
+    UNSETTLED_TOOL_ACCESS_SECONDS,
+    answers_notification,
+)
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.mcp import initial_assignment
 from framework.mcp.client import McpDiscoveryResult, StreamableHttpMcpClient
@@ -296,11 +302,10 @@ class McpService(ImportedCatalogStore):
             raise McpServiceError("user_id must be a non-empty unpadded string")
 
         server_ids = sorted({_require_uuid(config.server_id, field_name="server_id") for _name, config in imported})
-        projection_valid_after = utc_now_aware() - timedelta(seconds=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS)
 
         async def fetch(read_session: AsyncSession) -> set[str]:
             result = await read_session.execute(
-                sa.text("""
+                sa.text(f"""
                     SELECT
                         CAST(server.id AS text) AS server_id,
                         server.auth_type,
@@ -314,18 +319,20 @@ class McpService(ImportedCatalogStore):
                      AND credential.credential_scope = 'user'
                      AND credential.user_id = CAST(:user_id AS text)
                      AND credential.status = 'active'
-                     AND credential.tool_projection_refreshed_at > :projection_valid_after
+                     AND {TOOL_ACCESS_IS_CURRENT}
                     LEFT JOIN mcp_user_tool_access AS access
                       ON access.server_id = server.id
                      AND access.user_id = CAST(:user_id AS text)
                      AND access.credential_grant_id = credential.oauth_grant_id
                     WHERE server.id = ANY(CAST(:server_ids AS uuid[]))
                       AND server.available
-                """),
+                """),  # noqa: S608  # QRY-5[module-constant]: only the module constant TOOL_ACCESS_IS_CURRENT is interpolated; values bound
                 {
                     "server_ids": server_ids,
                     "user_id": user_id,
-                    "projection_valid_after": projection_valid_after,
+                    "access_checked_at": utc_now_aware(),
+                    "projection_max_stale": MCP_TOOL_PROJECTION_MAX_STALE_SECONDS,
+                    "unsettled_access_seconds": UNSETTLED_TOOL_ACCESS_SECONDS,
                 },
             )
             server_auth: dict[str, str] = {}
@@ -364,7 +371,7 @@ class McpService(ImportedCatalogStore):
         """Load one grant's fresh name/digest pairs once for an executing turn."""
         async with _mcp_session(session) as db_session:
             rows = await db_session.execute(
-                sa.text("""
+                sa.text(f"""
                     SELECT access.remote_tool_name, access.tool_digest
                     FROM mcp_user_tool_access access JOIN mcp_credentials credential
                       ON credential.server_id = access.server_id AND credential.user_id = access.user_id
@@ -372,13 +379,15 @@ class McpService(ImportedCatalogStore):
                     WHERE access.server_id = CAST(:server_id AS uuid) AND access.user_id = :user_id
                       AND access.credential_grant_id = CAST(:grant_id AS uuid)
                       AND credential.credential_scope = 'user' AND credential.auth_type = 'oauth'
-                      AND credential.status = 'active' AND credential.tool_projection_refreshed_at > :valid_after
-                """),
+                      AND credential.status = 'active' AND {TOOL_ACCESS_IS_CURRENT}
+                """),  # noqa: S608  # QRY-5[module-constant]: only the module constant TOOL_ACCESS_IS_CURRENT is interpolated; values bound
                 {
                     "server_id": _require_uuid(server_id, field_name="server_id"),
                     "user_id": user_id,
                     "grant_id": _require_uuid(credential_grant_id, field_name="credential_grant_id"),
-                    "valid_after": utc_now_aware() - timedelta(seconds=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS),
+                    "access_checked_at": utc_now_aware(),
+                    "projection_max_stale": MCP_TOOL_PROJECTION_MAX_STALE_SECONDS,
+                    "unsettled_access_seconds": UNSETTLED_TOOL_ACCESS_SECONDS,
                 },
             )
             return frozenset((row.remote_tool_name, row.tool_digest) for row in rows)
@@ -408,9 +417,14 @@ class McpService(ImportedCatalogStore):
         credential_grant_id: str,
         discovery: McpDiscoveryResult,
         session: AsyncSession | None = None,
-        expected_credential_updated_at: datetime | None = None,
+        observed_credential: McpCredentialRecord | None = None,
     ) -> None:
-        """Atomically replace one user's observed OAuth MCP tool catalog."""
+        """Atomically replace one user's observed OAuth MCP tool catalog.
+
+        ``observed_credential`` is the credential as the refresh read it before discovery. A credential change or
+        another stored refresh since then refuses this one. So does a notification, unless this refresh was already
+        answering one: then the list is stored unsettled, see ``framework.database.mcp_tool_access``.
+        """
         server_uuid = _require_uuid(server_id, field_name="server_id")
         if not isinstance(user_id, str) or not user_id or user_id != user_id.strip():
             raise McpServiceError("user_id must be a non-empty unpadded string")
@@ -431,7 +445,7 @@ class McpService(ImportedCatalogStore):
         async def replace(write_session: AsyncSession) -> None:
             credential = await write_session.execute(
                 sa.text("""
-                    SELECT id
+                    SELECT updated_at, tool_projection_refreshed_at, tool_projection_refresh_after
                     FROM mcp_credentials
                     WHERE server_id = :server_id
                       AND credential_scope = 'user'
@@ -439,19 +453,29 @@ class McpService(ImportedCatalogStore):
                       AND auth_type = 'oauth'
                       AND status IN ('active', 'pending_projection')
                       AND oauth_grant_id = CAST(:credential_grant_id AS uuid)
-                      AND (CAST(:expected_credential_updated_at AS timestamptz) IS NULL
-                           OR updated_at = CAST(:expected_credential_updated_at AS timestamptz))
-                    FOR SHARE
+                    FOR UPDATE
                 """),
                 {
                     "server_id": server_uuid,
                     "user_id": user_id,
                     "credential_grant_id": _require_uuid(credential_grant_id, field_name="credential_grant_id"),
-                    "expected_credential_updated_at": expected_credential_updated_at,
                 },
             )
-            if credential.first() is None:
+            stored = credential.first()
+            if stored is None or (
+                observed_credential is not None and stored.updated_at != observed_credential.updated_at
+            ):
                 raise McpServiceError("OAuth credential changed before its user tool projection was stored")
+            next_refresh_after = refresh_after
+            if observed_credential is not None and (
+                stored.tool_projection_refreshed_at,
+                stored.tool_projection_refresh_after,
+            ) != (observed_credential.tool_projection_refreshed_at, observed_credential.tool_projection_refresh_after):
+                if not answers_notification(
+                    observed_credential.tool_projection_refreshed_at, observed_credential.tool_projection_refresh_after
+                ):
+                    raise McpServiceError("MCP server changed its tools before the user tool projection was stored")
+                next_refresh_after = discovered_at - UNSETTLED_MARKER_STEP
             await write_session.execute(
                 sa.text("""
                     DELETE FROM mcp_user_tool_access
@@ -491,7 +515,8 @@ class McpService(ImportedCatalogStore):
                 sa.text("""
                     UPDATE mcp_credentials
                     SET tool_projection_refreshed_at = :discovered_at,
-                        tool_projection_refresh_after = :refresh_after
+                        tool_projection_refresh_after = :refresh_after,
+                        updated_at = :discovered_at
                     WHERE server_id = :server_id
                       AND credential_scope = 'user'
                       AND user_id = :user_id
@@ -502,7 +527,7 @@ class McpService(ImportedCatalogStore):
                     "server_id": server_uuid,
                     "user_id": user_id,
                     "discovered_at": discovered_at,
-                    "refresh_after": refresh_after,
+                    "refresh_after": next_refresh_after,
                     "credential_grant_id": credential_grant_id,
                 },
             )
@@ -548,7 +573,7 @@ class McpService(ImportedCatalogStore):
                 credential_grant_id=credential_grant_id,
                 discovery=discovery,
                 session=write_session,
-                expected_credential_updated_at=credential.updated_at,
+                observed_credential=credential,
             )
 
         async with _mcp_session(session, write=True) as db_session:
@@ -1434,7 +1459,8 @@ class McpService(ImportedCatalogStore):
             resolved_server_ids = [_require_uuid(server_id, field_name="server_ids") for server_id in server_ids]
             if not resolved_server_ids:
                 return []
-        threshold = utc_now_aware() - timedelta(seconds=stale_after_seconds)
+        now = utc_now_aware()
+        threshold = now - timedelta(seconds=stale_after_seconds)
 
         async def fetch(read_session: AsyncSession) -> list[McpCredentialRecord]:
             predicates = [
@@ -1445,11 +1471,11 @@ class McpService(ImportedCatalogStore):
                 "server.available",
                 "(credential.tool_projection_refreshed_at IS NULL "
                 "OR (credential.tool_projection_refresh_after IS NOT NULL "
-                "AND credential.tool_projection_refresh_after <= now()) "
+                "AND credential.tool_projection_refresh_after <= :now) "
                 "OR (credential.tool_projection_refresh_after IS NULL "
                 "AND credential.tool_projection_refreshed_at <= :threshold))",
             ]
-            params: dict[str, Any] = {"threshold": threshold, "limit": limit}
+            params: dict[str, Any] = {"now": now, "threshold": threshold, "limit": limit}
             if user_id is not None:
                 predicates.append("credential.user_id = :user_id")
                 params["user_id"] = user_id
@@ -1466,7 +1492,7 @@ class McpService(ImportedCatalogStore):
                     ORDER BY credential.tool_projection_refreshed_at ASC NULLS FIRST,
                              credential.updated_at ASC
                     LIMIT :limit
-                    """  # noqa: S608  # QRY-5[literal-fragment]: `predicates` is a fixed list of literal credential filters; the threshold binds as :threshold
+                    """  # noqa: S608  # QRY-5[literal-fragment]: `predicates` is a fixed list of literal credential filters; the times bind as :now and :threshold
                 ),
                 params,
             )

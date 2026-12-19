@@ -84,7 +84,7 @@ async def test_user_projection_refresh_merges_catalog_and_projection_in_one_tran
         assert kwargs["session"] is session
         assert kwargs["user_id"] == "user-a"
         assert kwargs["credential_grant_id"] == "grant-a"
-        assert kwargs["expected_credential_updated_at"] == credential.updated_at
+        assert kwargs["observed_credential"] is credential
         calls.append("replace")
 
     async def _import_catalog_tools(**kwargs):  # noqa: ANN003, ANN202

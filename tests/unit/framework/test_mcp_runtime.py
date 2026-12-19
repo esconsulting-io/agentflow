@@ -1752,7 +1752,7 @@ async def test_mcp_projection_replacement_rejects_superseded_oauth_grant() -> No
 
         async def execute(self, statement, params):  # noqa: ANN001
             self.executions += 1
-            assert "FOR SHARE" in str(statement)
+            assert "FOR UPDATE" in str(statement)
             assert params["credential_grant_id"] == stale_grant_id
             return _Result()
 

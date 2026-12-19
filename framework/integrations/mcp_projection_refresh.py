@@ -100,7 +100,7 @@ async def refresh_user_projection(
             credential_grant_id=current.oauth_grant_id,
             discovery=discovery,
             session=db_session,
-            expected_credential_updated_at=current.updated_at,
+            observed_credential=current,
         )
 
     provisioned = await _provision_new_neutral_definitions(server=server, actor_user_id=current.user_id)
