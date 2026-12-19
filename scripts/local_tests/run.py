@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 import contextlib
 from dataclasses import dataclass, field
 import json
@@ -27,6 +27,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVICE_FREE_ROOTS = ("tests/unit", "tests/component")
+# The file that tells the workers of ``budget.py`` to start no more tests.
+TIME_IS_UP = "time-is-up"
 NOT_TESTS = {"__pycache__", "fixtures", "utils"}
 MARKERS = "not real_api and not live and not performance and not release_history"
 REDIS_PORT_BASE = 6400
@@ -85,15 +87,43 @@ def _text(path: Path) -> str | None:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
 
 
-def choose_from_map(test_map: Path, change: Path) -> tuple[list[str], set[str], list[str]] | str:
-    """Test modules, the tests in them to leave out, and lines that explain the choice; or why the map is no use."""
+def choose_from_map(test_map: Path, change: Path) -> Any:
+    """A ``selection.Choice``, or why the map is no use."""
     from scripts.local_tests.selection import Unusable, choose
 
     try:
-        choice = choose(test_map, read_change(change), time.time())
+        return choose(test_map, read_change(change), time.time())
     except Unusable as error:
         return str(error)
-    return choice.modules, choice.deselect, choice.explanation
+
+
+def plan_budget(
+    tiers: list[list[str]], choice: Any, edited: list[str], limit: float, directory: Path
+) -> tuple[float, list[float]]:
+    """The expected seconds of work in all tests, and in each tier's tests that start before ``limit``.
+
+    Writes the plan for the workers when the work exceeds ``limit``. ``choice``: a ``selection.Choice``, or None.
+    """
+    from scripts.local_tests import budget
+    from scripts.local_tests.progress import recorded_seconds
+
+    ci, local = recorded_seconds()
+    known = ci | local
+    paths = {path for tier in tiers for path in tier}
+    tests = choice.tests if choice else [test for test in known if budget.module_of(test) in paths]
+    seconds = {test: known.get(test, budget.UNRECORDED_SECONDS) for test in tests if budget.module_of(test) in paths}
+    # A module with no known test counts as one worker's share.
+    seconds |= dict.fromkeys(paths - {budget.module_of(test) for test in seconds}, float(SECONDS_PER_WORKER))
+    plan = budget.Plan(
+        edited=[path for path in edited if path in paths],
+        early=budget.cheapest_per_reason(choice.reasons if choice else [], known),
+    )
+    started = set(seconds)
+    if sum(seconds.values()) > limit:
+        plan.save(directory)
+        started = budget.seconds_until(limit, plan, seconds)
+    by_tier = [sum(seconds[test] for test in started if budget.module_of(test) in tier) for tier in map(set, tiers)]
+    return sum(seconds.values()), by_tier
 
 
 def affected_modules(changed: list[str], cache: Path) -> list[str]:
@@ -198,6 +228,8 @@ class Session:
     pid: int = 0
     exit_code: int | None = None
     collected: int | None = None
+    # How many of those are in edited test files, which run however long it takes.
+    edited: int = 0
     position: int = 0
     seconds: dict[str, float] = field(default_factory=dict)
     outcomes: dict[str, str] = field(default_factory=dict)
@@ -268,6 +300,8 @@ class Report:
         self.failures: list[str] = []
         self.interrupted = False
         self.most_hung = most_hung
+        self.first_start: float | None = None
+        self.time_is_up = False
         self.hung: set[str] = set()
         self.running: dict[str, float] = {}
         self.last_result = time.monotonic()
@@ -282,13 +316,14 @@ class Report:
 
     def take(self, session: Session, event: dict[str, Any]) -> None:
         if event["event"] == "collected":
-            session.collected = event["count"]
+            session.collected, session.edited = event["count"], event["edited"]
             return
         if event["event"] == "error":
             self.fail(event["id"], "could not be collected", event["detail"])
             return
         if event["event"] == "start":
             self.running[event["id"]] = time.monotonic()
+            self.first_start = self.first_start or time.monotonic()
             return
         if self.first_test is None:
             self.first_test = time.monotonic() - self.started
@@ -334,6 +369,27 @@ class Report:
         else:
             print(line, flush=True)
 
+    @property
+    def not_run(self) -> int:
+        """How many tests were left out because the time was up."""
+        if not self.time_is_up or self.interrupted:
+            return 0
+        return sum((session.collected or 0) - len(session.outcomes) for session in self.sessions)
+
+    def incomplete(self, edited: Collection[str]) -> tuple[str, bool]:
+        """The last line of a run that left tests out, and whether every test in an edited test file ran."""
+        ran = sum(len(session.outcomes) for session in self.sessions)
+        result = f"{len(self.failures)} failed" if self.failures else "none failed"
+        line = (
+            f"INCOMPLETE: {ran:,} of {ran + self.not_run:,} affected tests ran, {result}. "
+            f"{self.not_run:,} were not run; hosted CI runs them. Run them here with ALL_AFFECTED=1."
+        )
+        own = sum(name.partition("::")[0] in edited for session in self.sessions for name in session.outcomes)
+        left = sum(session.edited for session in self.sessions) - own
+        if left:
+            line = f"INCOMPLETE: {left} tests in test files you edited did not run. {line.removeprefix('INCOMPLETE: ')}"
+        return line, not left
+
     def list_failures(self, title: str) -> None:
         self.say(f"\n{title}:")
         for name in self.failures:
@@ -349,7 +405,8 @@ class Report:
                 code = 1
                 # 1: tests failed, and every other one ran. Anything else, or a gap, means the session broke off.
                 missing = (session.collected or 0) - len(session.outcomes)
-                if (session.exit_code != 1 or missing or not self.failures) and not self.interrupted:
+                broke_off = session.exit_code != 1 or (missing and not self.time_is_up) or not self.failures
+                if broke_off and not self.interrupted:
                     self.say(f"\nThe {session.name} session stopped early with exit code {session.exit_code}.")
                     self.say(f"{missing} of its {session.collected or 0} tests did not run. The end of its log:")
                     self.say("\n".join(session.log.read_text(errors="replace").splitlines()[-40:]))
@@ -373,6 +430,8 @@ class Report:
             self.say(f"\nStopped early because {len(self.hung)} tests hung. {left} tests did not run.")
         elif self.interrupted:
             summary = f"Interrupted: {summary}"
+        elif self.not_run:
+            summary = f"Of the tests that ran: {summary}"
         self.say(f"\n{summary} in {time.monotonic() - self.started:.1f} s{first}")
         return code
 
@@ -400,6 +459,7 @@ def main() -> int:
     parser.add_argument("--workers", type=int, required=True)
     parser.add_argument("--state", type=Path, help="directory kept between runs; also keeps the databases")
     parser.add_argument("--terminal", action="store_true", help="a person watches: keep one progress line")
+    parser.add_argument("--budget", type=float, default=0, help="with --change: minutes of tests to run; 0: all")
     parser.add_argument("--started", type=float, default=0.0, help="seconds already spent before this process")
     parser.add_argument("pytest", nargs="*", help="after --: tests to run instead, and other pytest arguments")
     options = parser.parse_args()
@@ -409,6 +469,7 @@ def main() -> int:
     state.mkdir(parents=True, exist_ok=True)
     os.environ["AGENTFLOW_TEST_DURATIONS"] = str(state / "passed-seconds.json")
 
+    choice: Any = None
     named = [argument for argument in options.pytest if (ROOT / argument.split("::")[0]).exists()]
     options.pytest = [argument for argument in options.pytest if argument not in named]
     deselect: set[str] = set()
@@ -427,9 +488,10 @@ def main() -> int:
         if options.map:
             chosen = in_child(choose_from_map, options.map, options.change)
         if chosen and not isinstance(chosen, str):
-            modules, deselect, explanation = chosen
-            paths = in_tier(modules)
-            print("\n".join(explanation))
+            choice = chosen
+            deselect = choice.deselect
+            paths = in_tier(choice.modules)
+            print("\n".join(choice.explanation))
         else:
             if chosen and options.map_unchecked:
                 from scripts.local_tests.host import MAP_REFUSED
@@ -455,7 +517,21 @@ def main() -> int:
         print("Nothing to run: no test is known to use the changed files. Add ALL=1 to run every test.")
         shutil.rmtree(directory)
         return 0
-    seconds = in_child(lambda: [expected_seconds(selected, deselect) for _, selected in tiers])
+    edited: list[str] = []
+    budget = options.budget * 60 if options.change and not named else 0
+    if budget:
+        edited = list(read_change(options.change))
+        limit = budget * options.workers
+        expected, seconds = in_child(plan_budget, [paths for _, paths in tiers], choice, edited, limit, directory)
+        if expected <= limit:
+            budget = 0
+        else:
+            print(
+                f"These tests would take about {math.ceil(expected / options.workers / 60)} minutes here. Running the "
+                f"ones closest to your change for {options.budget:g} minutes; ALL_AFFECTED=1 runs them all."
+            )
+    else:
+        seconds = in_child(lambda: [expected_seconds(selected, deselect) for _, selected in tiers])
     workers = split_workers(options.workers, seconds)
     sessions = [
         Session(name, selected, count, directory) for (name, selected), count in zip(tiers, workers, strict=True)
@@ -467,6 +543,8 @@ def main() -> int:
         os.environ.pop(name, None)
     if options.change:
         common["AGENTFLOW_TEST_SHORT_LIMITS"] = "1"
+    if budget:
+        common["AGENTFLOW_TEST_BUDGET"] = str(directory)
     if deselect:
         common["AGENTFLOW_TEST_DESELECT"] = str(directory / "deselect.json")
         (directory / "deselect.json").write_text(json.dumps(sorted(deselect)))
@@ -494,6 +572,14 @@ def main() -> int:
                 session.poll()
                 for event in session.read():
                     report.take(session, event)
+            if (
+                budget
+                and not report.time_is_up
+                and report.first_start
+                and time.monotonic() - report.first_start > budget
+            ):
+                (directory / TIME_IS_UP).touch()
+                report.time_is_up = True
             report.progress()
             if report.gives_up:
                 # As if the user had interrupted the run. ``server.py`` gave it a process group of its own.
@@ -519,10 +605,16 @@ def main() -> int:
         merged.update({name: round(value, 2) for name, value in passed.items()})
     durations.write_text(json.dumps(merged))
     code = report.finish(asked=bool(named or options.pytest))
+    incomplete = None
+    if report.not_run:
+        incomplete, edited_ran = report.incomplete(edited)
+        code = code if edited_ran else 1
     if code == 0:
         shutil.rmtree(directory)
     elif not report.interrupted:
         print(f"Full pytest logs in the container: {directory}")
+    if incomplete:
+        print(incomplete, flush=True)
     return code
 
 

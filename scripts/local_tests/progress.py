@@ -30,11 +30,14 @@ from scripts.ci_test_sharding import (
     front_load_slow_tests,
     modules_with_shared_fixtures,
 )
+from scripts.local_tests import budget
 
 DURATIONS_ENV = "AGENTFLOW_TEST_DURATIONS"
 DESELECT_ENV = "AGENTFLOW_TEST_DESELECT"
 EVENTS_ENV = "AGENTFLOW_TEST_EVENTS"
 SHORT_LIMITS_ENV = "AGENTFLOW_TEST_SHORT_LIMITS"
+# The directory with the plan of budget.py, when there is more to run than there is time.
+BUDGET_ENV = "AGENTFLOW_TEST_BUDGET"
 # Seconds.
 SHORTEST_LIMIT = 30
 LIMIT_FACTOR = 5
@@ -91,6 +94,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if SHORT_LIMITS_ENV in os.environ and config.getoption("timeout") == CI_LIMIT:
         limits = {name: limit(max(ci.get(name, 0.0), local.get(name, 0.0))) for name in by_id}
         config.pluginmanager.register(_ShortLimits(limits), "local-test-limits")
+    if directory := os.environ.get(BUDGET_ENV):
+        plan = budget.Plan.load(Path(directory))
+        config.pluginmanager.register(budget.StopInTime(plan, Path(directory)), "local-test-budget")
+        shared = modules_with_shared_fixtures(items)
+        items[:] = [by_id[test] for test in budget.in_turn(list(by_id), plan, ci | local, workers, shared)]
+        return
     durations = RecordedDurations(default_seconds=0.0, seconds=ci | local)
     ordered = front_load_slow_tests(
         nodeids=list(by_id),
@@ -156,15 +165,21 @@ class _Events:
     def write(self, **event: object) -> None:
         self.stream.write(self.encode(event) + "\n")
 
+    def write_collected(self, ids: list[str]) -> None:
+        directory = os.environ.get(BUDGET_ENV)
+        edited = budget.Plan.load(Path(directory)).edited if directory else ()
+        in_edited = sum(budget.module_of(test) in edited for test in ids)
+        self.write(event="collected", count=len(ids), edited=in_edited)
+
     @pytest.hookimpl(optionalhook=True)
     def pytest_xdist_node_collection_finished(self, ids: list[str]) -> None:
         if not self.collected:
             self.collected = True
-            self.write(event="collected", count=len(ids))
+            self.write_collected(ids)
 
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         # A run in one process. The xdist controller collects nothing and does not get here.
-        self.write(event="collected", count=len(session.items))
+        self.write_collected([item.nodeid for item in session.items])
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         if report.failed:

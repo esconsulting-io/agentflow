@@ -6,7 +6,9 @@ alwaysApply: false
 ---
 # Testing & Operations
 
-Before every PR push, run `make test-changed` and fix any failures. Hosted CI runs every check after the push.
+Before every PR push, run `make test-changed` and fix any failures. It stops after 2 minutes of tests; a run that ends
+with `INCOMPLETE` counts if nothing failed, so do not wait for the rest. Hosted CI runs every test after the push and
+must be green before a merge.
 Follow the [verification skill](../../.agents/skills/agentflow-code-change-verification/SKILL.md) for the full policy.
 
 ## Test Directory Structure
@@ -258,7 +260,7 @@ make clean                # Clean containers/volumes
 make test                 # Core tests
 make test-quick           # Quick feedback
 make test-db SHARD=i/N    # One CI database-security shard (DATABASE_URL + REDIS_URL); no SHARD = whole tier
-make test-changed         # Tests your changes affect, in warm containers (needs only Docker); ALL=1 runs every test
+make test-changed         # Tests your changes affect, for 2 minutes at most (needs only Docker); BUDGET=minutes changes that
 make test-env             # Check SugarBun; provision Pyodide assets and the semantic model as CI does
 make test-ci              # CI-safe tests
 make test-ci-local        # CI test command without uv --locked wrapper

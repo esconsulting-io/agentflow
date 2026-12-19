@@ -11,8 +11,11 @@ Before **every PR push**, including the first, run the [pre-commit lint](../../.
 and `make test-changed`, which runs the unit and integration tests your changes affect. If a test fails, fix the cause
 and rerun until it passes. If blocked, report the failing test and leave the branch unpushed.
 
-Then push and let hosted CI run every check. It takes a few minutes, less than a local
-preflight. Watch the checks on the latest commit and fix what your change broke.
+`make test-changed` stops after 2 minutes of tests. When that leaves some out, its last line starts with `INCOMPLETE`
+and says how many. Such a run is enough to push if nothing failed. Report it as incomplete, never as "all tests pass".
+
+Then push and let hosted CI run every check, including the tests left out. It takes a few minutes, less than a local
+preflight. Watch the checks on the latest commit and fix what your change broke. They must be green before a merge.
 
 `make preflight` is optional. Use it to reproduce a CI failure or to check without pushing.
 

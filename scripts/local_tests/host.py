@@ -49,6 +49,8 @@ STATE = "/var/local-tests"  # in the container, kept between runs
 MAP_ARTIFACT = "test-map"
 MAP_CHECK_SECONDS = 15 * 60
 MAP_KEPT_SECONDS = 2 * 86400
+# How long the affected tests may run before the rest is left to hosted CI.
+BUDGET_MINUTES = 2
 # run.py's exit code for a map it cannot use, when the host has not just asked for a newer one.
 MAP_REFUSED = 76
 # Interrupts the client of a run whose host process is gone. The pattern does not match the shell that runs it.
@@ -368,6 +370,12 @@ def changed_files(base: str) -> dict[str, str | None]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--all", action="store_true", help="run every test instead of the affected ones")
+    parser.add_argument(
+        "--budget",
+        type=float,
+        default=BUDGET_MINUTES,
+        help="minutes of tests to run, closest to the change first, when all would take longer; 0: no limit",
+    )
     parser.add_argument("--base", default="origin/main", help="the change is everything since this ref")
     parser.add_argument("--tier", choices=("all", "unit"), default="all", help="unit: no database tests")
     parser.add_argument("pytest", nargs="*", help="after --: tests to run instead, and other pytest arguments")
@@ -415,9 +423,10 @@ def main() -> int:
         if options.all:
             return run(["--all"])
         change = changed_files(options.base)
-        code = run(project.copy_choice_inputs(change))
+        limit = ["--budget", str(options.budget)]
+        code = run([*limit, *project.copy_choice_inputs(change)])
         if code == MAP_REFUSED:
-            code = run(project.copy_choice_inputs(change, check_now=True))
+            code = run([*limit, *project.copy_choice_inputs(change, check_now=True)])
         return code
 
 

@@ -98,7 +98,10 @@ Add or change tests for any behavior you change.
   with many workers each. Pass pytest flags with `ARGS="--collect-only -q"`.
 - **While you work:** `make test-changed` runs the unit and integration tests your changes affect. It needs only
   Docker: it starts PostgreSQL and Redis, starts fewer workers when the machine is busy, and stays warm between runs.
-  `make test-changed ALL=1` runs every test. To run particular tests, name them:
+  It runs for at most 2 minutes of tests: first the test files you edited, then a few tests of everything you changed,
+  then the rest, quickest first. If tests are left, its last line starts with `INCOMPLETE` and says how many. That is
+  enough to push if nothing failed: hosted CI runs every test and must be green before a merge. `BUDGET=5` allows
+  5 minutes, `ALL_AFFECTED=1` runs all affected tests, and `ALL=1` runs every test. To run particular tests, name them:
   `make test-changed ARGS="tests/integration/test_agent_archived_at.py -k restorable"`. The first run builds an image.
   It picks tests with a map of which tests use which code, recorded hourly on `main` and downloaded with `gh`
   (sign in once with `gh auth login`). Without a usable map it says so and picks by imports, which selects far more.

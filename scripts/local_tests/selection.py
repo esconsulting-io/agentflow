@@ -70,6 +70,8 @@ _PLAIN_BASES = {
 class Selection:
     # Why, and the tests it adds, as a bit set. Each test counts under the first reason that selects it.
     reasons: list[tuple[str, int]] = field(default_factory=list)
+    # The same reasons with all of their tests.
+    affected: dict[str, int] = field(default_factory=dict)
     tests: int = 0
     # Functions that too many tests enter to tell them apart.
     shared: set[str] = field(default_factory=set)
@@ -79,6 +81,8 @@ class Selection:
     wired: set[str] = field(default_factory=set)
 
     def add(self, tests: int, reason: str) -> None:
+        if tests:
+            self.affected[reason] = self.affected.get(reason, 0) | tests
         if new := tests & ~self.tests:
             self.tests |= new
             self.reasons.append((reason, new))
@@ -548,6 +552,9 @@ class Choice:
     deselect: set[str]
     count: int
     explanation: list[str]
+    # The recorded tests among them, and those behind each reason.
+    tests: list[str]
+    reasons: list[list[str]]
 
 
 def _check(database: sqlite3.Connection, now: float, root: Path) -> str:
@@ -573,7 +580,9 @@ def choose(path: Path, change: dict[str, tuple[str | None, str | None]], now: fl
         sync(database, root)
         selection = Selector(database, change, root).select()
         names: dict[str, dict[str, bool]] = {}
+        recorded_names = []
         for index, name, module in database.execute("SELECT id, name, module FROM test"):
+            recorded_names.append((index, name))
             names.setdefault(module, {})[name] = bool(selection.tests >> index & 1)
         imports: dict[str, set[str]] = {}
         for module, base, name in database.execute(
@@ -627,7 +636,12 @@ def choose(path: Path, change: dict[str, tuple[str | None, str | None]], now: fl
         )
     if selection.shared:
         lines.append(f"Too many tests use this to pick by it: {_some(sorted(selection.shared))}")
-    return Choice(modules, deselect, count, lines)
+    tests = [name for module in modules for name in names.get(module, {}) if name not in deselect]
+    by_index = {index: name for index, name in recorded_names if selection.tests >> index & 1}
+    affected = [
+        [name for index, name in by_index.items() if tests >> index & 1] for tests in selection.affected.values()
+    ]
+    return Choice(modules, deselect, count, lines, tests, affected)
 
 
 def _some(items: list[str]) -> str:

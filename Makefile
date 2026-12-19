@@ -178,8 +178,8 @@ test-db: ## Run CI database-security shard SHARD=i/N (default 1/1: the whole tie
 	PROVIDER_ACCOUNTING_TEST_REDIS_URL="$${PROVIDER_ACCOUNTING_TEST_REDIS_URL:-$${REDIS_URL:-}}" \
 	$(UV_RUN) bash scripts/run_ci_tests.sh $(ARGS)
 
-test-changed: ## Run the tests your changes affect in warm containers (needs only Docker); ALL=1 runs every test
-	@python3 scripts/local_tests/host.py $(if $(ALL),--all) --base "$(BASE)" $(if $(TIER),--tier $(TIER)) -- $(ARGS)
+test-changed: ## Run the tests your changes affect in warm containers, for 2 minutes at most (BUDGET=minutes); ALL_AFFECTED=1 runs all of those, ALL=1 every test
+	@python3 scripts/local_tests/host.py $(if $(ALL),--all) $(if $(ALL_AFFECTED),--budget 0,$(if $(BUDGET),--budget $(BUDGET))) --base "$(BASE)" $(if $(TIER),--tier $(TIER)) -- $(ARGS)
 
 test-env: ## Provision the sandbox test assets CI uses (Pyodide, semantic model) and check SugarBun; safe to re-run
 	@$(PYTHON_BIN) -c "from framework.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready as ready; \

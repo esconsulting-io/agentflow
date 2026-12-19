@@ -30,7 +30,8 @@ uv run pytest tests/unit/scripts/eval tests/unit/scripts/test_eval_utils.py test
 # One CI integration shard, exactly as CI runs it (needs DATABASE_URL and REDIS_URL).
 make test-db SHARD=2/4
 
-# The tests your changes affect, unit and integration, with nothing to set up but Docker. ALL=1 runs every test.
+# The tests your changes affect, unit and integration, with nothing to set up but Docker. It stops after 2 minutes of
+# tests and then says INCOMPLETE and how many are left to hosted CI. If nothing failed, that is enough to push.
 make test-changed
 
 # CI gate: skip-policy check plus the repository CI pytest expression.

@@ -85,7 +85,9 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 
 ## Common Commands
 
-Before every PR push, run `make test-changed` and fix any failures. Hosted CI runs every check after the push.
+Before every PR push, run `make test-changed` and fix any failures. It stops after 2 minutes of tests; a run that ends
+with `INCOMPLETE` counts if nothing failed, so do not wait for the rest. Hosted CI runs every test after the push and
+must be green before a merge.
 Follow the [verification skill](.agents/skills/agentflow-code-change-verification/SKILL.md) for the full policy.
 ```bash
 # Database
