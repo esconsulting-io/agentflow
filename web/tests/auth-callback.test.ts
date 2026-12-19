@@ -33,7 +33,7 @@ test("callback shares the sign-in client and coalesces initialization without re
     await gate;
     return { appState: { returnTo: "/?view=all#settings" } };
   } };
-  const session = createAuthSession(() => { constructed += 1; return sdk; });
+  const session = createAuthSession(() => { constructed += 1; return sdk; }, () => { throw new Error("Auth0 sign-in must not use the OIDC client"); });
   await session.signIn(config, { origin, pathname: "/", search: "", hash: "" });
   const complete = createCallbackHandler(session.getClient);
   const first = complete(config, url, origin);

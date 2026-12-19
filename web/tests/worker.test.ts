@@ -25,6 +25,57 @@ test('CLI discovery uses public environment settings and preserves the standalon
   assert.equal((await worker.fetch(request('/.well-known/agentflow-cli.json', { method: 'POST' }), live)).status, 405);
 });
 
+const oidc = {
+  APP_PREVIEW_MODE: 'false', AUTH_PROVIDER: 'oidc', AGENTFLOW_API_URL: live.AGENTFLOW_API_URL,
+  OIDC_ISSUER: 'https://sso.example.com/realms/acme', OIDC_CLIENT_ID: 'agentflow-web', OIDC_PROVIDER: 'keycloak',
+};
+
+test('an OIDC provider reaches the browser and the CLI with its issuer, and the audience stays optional', async () => {
+  const read = async (extra = {}) => (await worker.fetch(request('/api/runtime-config'), { ...oidc, ...extra })).json();
+  const config = await read();
+  assert.equal(config.mode, 'live');assert.equal(isRuntimeConfig(config), true);
+  assert.equal(config.auth.provider, 'oidc');
+  assert.deepEqual(config.auth.oidc, { issuer: oidc.OIDC_ISSUER, clientId: 'agentflow-web', audience: null, provider: 'keycloak' });
+  const discovery = await worker.fetch(request('/.well-known/agentflow-cli.json'), { ...oidc, OIDC_AUDIENCE: 'agentflow-api', AGENTFLOW_SCOPES: 'offline_access' });
+  assert.deepEqual((await discovery.json()).auth,
+    { provider: 'oidc', issuer: oidc.OIDC_ISSUER, client_id: 'agentflow-web', audience: 'agentflow-api', scopes: ['offline_access'] });
+  assert.equal('oidc' in (await (await worker.fetch(request('/api/runtime-config'), live)).json()).auth, false);
+});
+
+test('live mode needs a complete OIDC provider with an https issuer, or http on a loopback host', async () => {
+  const mode = async (extra: Record<string, string | undefined>) => {
+    const config = await (await worker.fetch(request('/api/runtime-config'), { ...oidc, ...extra })).json();
+    assert.equal(isRuntimeConfig(config), true);return config.mode;
+  };
+  for (const OIDC_ISSUER of ['https://login.example.com/', 'http://127.0.0.1:8080/realms/acme', 'http://localhost:8080']) assert.equal(await mode({ OIDC_ISSUER }), 'live', OIDC_ISSUER);
+  for (const extra of [{ OIDC_ISSUER: undefined }, { OIDC_CLIENT_ID: '' }, { OIDC_PROVIDER: undefined }, { OIDC_PROVIDER: 'Key Cloak' },
+    { AUTH_PROVIDER: 'auth0' }, { AUTH_PROVIDER: undefined }, { OIDC_ISSUER: 'sso.example.com' }, { OIDC_ISSUER: 'http://sso.example.com' },
+    { OIDC_ISSUER: 'http://127.0.0.1.example.com' }, { OIDC_ISSUER: 'https://user:secret@sso.example.com' },
+    { OIDC_ISSUER: 'https://sso.example.com/?realm=acme' }, { OIDC_ISSUER: 'https://sso.example.com/#acme' }]) {
+    assert.equal(await mode(extra), 'setup_required', JSON.stringify(extra));
+  }
+});
+
+test('AUTH0_* and OIDC_* settings together stop every route and name the variables, even when one is empty', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  for (const path of ['/api/runtime-config', '/.well-known/agentflow-cli.json', '/api/agentflow/api/v1/agents']) {
+    const response = await worker.fetch(request(path, { headers: authorized }), { ...oidc, AUTH0_DOMAIN: '' });
+    assert.equal(response.status, 500, path);
+    const { error, detail } = await response.json();
+    assert.equal(error, 'auth_settings_conflict');
+    assert.match(detail, /^AUTH0_DOMAIN and OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_PROVIDER are both set\./);
+    assert.equal(log.mock.calls.at(-1)?.arguments[0], detail);
+  }
+  const unused = await worker.fetch(request('/api/runtime-config'), { ...oidc, AUTH0_CLIENT_SECRET: 'unused' } as Parameters<typeof worker.fetch>[1]);
+  assert.equal(unused.status, 500);
+  assert.doesNotMatch(await unused.text(), /unused/);
+});
+
+test('an unrelated OIDC_* variable such as a Kubernetes service port does not stop an Auth0 site', async () => {
+  const response = await worker.fetch(request('/api/runtime-config'), { ...live, OIDC_PORT: 'tcp://10.0.0.1:8080' } as Parameters<typeof worker.fetch>[1]);
+  assert.equal((await response.json()).mode, 'live');
+});
+
 test('the claim namespace reaches the browser in one form and an invalid one blocks live mode',async()=>{
   const read=async(value?:string)=>(await worker.fetch(request('/api/runtime-config'),{...live,AUTH_CLAIM_NAMESPACE:value})).json();
   for(const value of ['https://tokens.example.com','https://tokens.example.com/']){

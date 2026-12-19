@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import worker, { type Env } from "../src/worker.ts";
+import worker, { authConflict, type Env } from "../src/worker.ts";
 import { staticAssets } from "./static-assets.ts";
 
 export interface NodeEnv extends Env {
@@ -60,6 +60,8 @@ async function send(result: Response, request: IncomingMessage, response: Server
 
 export function createNodeServer(env: NodeEnv, clientDirectory: string) {
   const origin = publicOrigin(env.APP_ORIGIN);
+  const conflict = authConflict(env);
+  if (conflict) throw new Error(conflict);
   const serveAsset = staticAssets(clientDirectory);
 
   async function handle(request: IncomingMessage, response: ServerResponse) {

@@ -1,14 +1,14 @@
 import type { Agent } from "./responses/agents.ts";
 import type { ConversationInfo, ConversationMessagePage, Message } from "./responses/conversations.ts";
 import type { ConversationCountsResponse as ConversationCounts } from "@es-agentflow/sdk";
-import type { Auth0Client } from "@auth0/auth0-spa-js";
+import type { SignInClient } from "./sign-in-client.ts";
 import type { ScopeAdmin, StandaloneAccess } from "./standalone-access.ts";
 import type { WorkspaceSession } from "./core-session.ts";
 
 export type { RuntimeConfig } from "./runtime-config";
 
 export interface AuthenticatedWorkspace {
-  auth0: Auth0Client | null;
+  signInClient: SignInClient | null;
   agentflow: WorkspaceSession;
   /** Stable authenticated owner for unresolved operations across tenant-client changes. */
   operationSession?: WorkspaceSession;

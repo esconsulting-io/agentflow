@@ -41,5 +41,5 @@ export function createLocalWorkspace(config: RuntimeConfig, origin: string): Aut
     throw new Error("Local mode requires a loopback origin");
   }
   const agentflow = workspaceSession(`${origin}${config.agentflow.proxyPath}`, createLocalAuthStrategy());
-  return { auth0: null, agentflow, tenantMode: "single", displayName: "Local developer", email: null, scopes: null };
+  return { signInClient: null, agentflow, tenantMode: "single", displayName: "Local developer", email: null, scopes: null };
 }

@@ -47,6 +47,7 @@
     "@esconsulting-io/acorn-ui-vue": "0.87.98",
     "fflate": "0.8.3",
     "mammoth": "1.13.0",
+    "openid-client": "6.8.9",
     "papaparse": "5.5.3",
     "vue": "3.5.45",
     "zod": "4.6.7"

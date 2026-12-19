@@ -149,3 +149,8 @@ test("the Node server refuses to start with an APP_ORIGIN that is not an origin"
     assert.throws(() => createNodeServer({ APP_ORIGIN }, "unused"), /APP_ORIGIN must be an http\(s\) origin/);
   }
 });
+
+test("the Node server does not start with both AUTH0_* and OIDC_* settings", () => {
+  assert.throws(() => createNodeServer({ AUTH0_DOMAIN: "login.example.com", OIDC_ISSUER: "https://sso.example.com" }, "unused"),
+    /AUTH0_DOMAIN and OIDC_ISSUER are both set/);
+});

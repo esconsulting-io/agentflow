@@ -11,7 +11,7 @@ import {scopedCoreSession} from './scoped-core-session.ts';
 import type {WorkspaceSession} from './core-session.ts';
 import { validateScopePath } from "./scoped-sdk.ts";
 
-import { auth0PrincipalId } from "./agents/grant.ts";
+import { principalId } from "./agents/grant.ts";
 import { createSwrCache } from "./query-cache.ts";
 
 export interface WorkspaceContext { provider: ScopeProvider; path: ScopePath | null; singleTenant?: boolean; localDevelopment?: boolean }
@@ -105,7 +105,7 @@ export function createSdkScopeDirectory(client: WorkspaceSession, fetcher?: type
       clearCaches();
       return null;
     }
-    const principal = auth0PrincipalId(bearer) ?? bearer;
+    const principal = principalId(bearer, client.auth.principalProvider) ?? bearer;
     const tenant = new Headers(client.transport.extra_headers).get("x-agentflow-tenant") ?? "__default__";
     return JSON.stringify([tenant, principal]);
   }

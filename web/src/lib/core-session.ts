@@ -1,13 +1,15 @@
 import { createClient, type AuthStrategy } from "@es-agentflow/sdk";
 import { readResponseError } from "./read-recovery.ts";
 
+export type WorkspaceAuth = AuthStrategy & { principalProvider?: string };
+
 export interface WorkspaceSession {
   endpoint: string;
-  auth: AuthStrategy;
+  auth: WorkspaceAuth;
   transport: { extra_headers: Record<string, string>; timeout: number };
 }
 
-export function workspaceSession(endpoint: string, auth: AuthStrategy, extra_headers: Record<string, string> = {}, timeout = 30): WorkspaceSession {
+export function workspaceSession(endpoint: string, auth: WorkspaceAuth, extra_headers: Record<string, string> = {}, timeout = 30): WorkspaceSession {
   return { endpoint, auth, transport: { extra_headers: { ...extra_headers }, timeout } };
 }
 

@@ -1,3 +1,5 @@
+import { isLoopbackHttp } from "../runtime-config.ts";
+
 // P16 · What an access token grants, read the way Core reads it. Kept apart from ./access.ts so that
 // the sign-in path (src/lib/auth.ts) does not load the SDK before it has to.
 //
@@ -24,19 +26,18 @@ export function accessTokenClaims(accessToken: string | null | undefined): Recor
   return claims as Record<string, unknown>;
 }
 
-/** Match Core's Auth0 human subject format for ownership checks after an authenticated request. */
-export function auth0PrincipalId(accessToken: string): string | undefined {
+export function principalId(accessToken: string, provider: string | undefined): string | undefined {
   const claims = accessTokenClaims(accessToken);
-  if (!claims) return undefined;
+  if (!claims || !provider) return undefined;
   const { iss, sub, gty } = claims;
-  if (typeof iss !== "string" || !iss.startsWith("https://") ||
+  if (typeof iss !== "string" || !(iss.startsWith("https://") || isLoopbackHttp(iss)) ||
       typeof sub !== "string" || !sub || sub !== sub.trim() ||
       gty === "client-credentials" || sub.endsWith("@clients")) return undefined;
   const segment = (value: string) => {
     const binary = Array.from(new TextEncoder().encode(value), byte => String.fromCharCode(byte)).join("");
     return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
   };
-  return `afp:v1:human:${segment("auth0")}:${segment(iss.replace(/\/+$/, ""))}:${segment(sub)}`;
+  return `afp:v1:human:${segment(provider)}:${segment(iss.replace(/\/+$/, ""))}:${segment(sub)}`;
 }
 
 /**

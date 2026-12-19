@@ -7,7 +7,7 @@ import {
 import { parseConversationTopicOverview } from "./responses/topics.ts";
 import { parseLlmAdminConfigurationList, parseLlmAdminModelOptions } from "./responses/models.ts";
 import { parseTenantSettingsResponse } from "./responses/settings.ts";
-import { auth0PrincipalId, isTenantAdminScope, tokenGrants } from "./agents/grant.ts";
+import { principalId, isTenantAdminScope, tokenGrants } from "./agents/grant.ts";
 import { coreSession, type WorkspaceSession } from "./core-session.ts";
 import { reservedTopicId, TaggingModelConflict, TopicsAccessError, TopicsRequestError, type TaggingModel, type TopicsRepository } from "./conversation-topics.ts";
 import { tenantHeader } from "./standalone-access.ts";
@@ -41,7 +41,7 @@ export function createSdkTopicsRepository(client: WorkspaceSession, verifiedTena
       return response;
     });
     const identity = parseTenantSettingsResponse((await getSettingsApiV1SettingsGet(request())).data);
-    const user = identity.user_id ?? auth0PrincipalId(token);
+    const user = identity.user_id ?? principalId(token, client.auth.principalProvider);
     const current = JSON.stringify([identity.tenant_name, user]);
     if (!identity.tenant_name || !user || (tenant && tenant !== identity.tenant_name) || (principal && principal !== current)) {
       throw new TopicsAccessError();

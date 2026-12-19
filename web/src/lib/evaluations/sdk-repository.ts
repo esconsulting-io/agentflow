@@ -27,7 +27,7 @@ import {
 } from "@es-agentflow/sdk";
 import { workspaceSession, type WorkspaceSession } from "../core-session.ts";
 import { scopedCoreSession } from "../scoped-core-session.ts";
-import { auth0PrincipalId } from "../agents/grant.ts";
+import { principalId } from "../agents/grant.ts";
 import { artifactText, nativeChatArtifactTypes } from "../chat-artifact-data.ts";
 import { chatObject, chatShowsReasoning } from "../chat-configuration.ts";
 import { createSwrCache } from "../query-cache.ts";
@@ -386,7 +386,7 @@ export function createSdkEvaluationsRepository(options: {
     const sdkFor = (shared: AbortSignal) => buildSdk(headers, AbortSignal.any([lifetime.signal, shared]));
     const facts = record((await getSettingsApiV1SettingsGet(sdk.request())).data);
     const tenantName = text(facts.tenant_name);
-    const userId = text(facts.user_id ?? auth0PrincipalId(bearer[1]));
+    const userId = text(facts.user_id ?? principalId(bearer[1], options.client.auth.principalProvider));
     const next = JSON.stringify([tenantName, userId]);
     if (tenant !== null && tenant !== tenantName) {
       retire();

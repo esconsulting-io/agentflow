@@ -1,6 +1,6 @@
 import { createClient, getAnalyticsApiV1ConversationTopicsAnalyticsGet } from "@es-agentflow/sdk";
 import type { WorkspaceSession } from "./core-session.ts";
-import { accessTokenClaims, auth0PrincipalId } from "./agents/grant.ts";
+import { accessTokenClaims, principalId } from "./agents/grant.ts";
 import { isTenantKey, tenantHeader } from "./standalone-access.ts";
 import { createSwrCache } from "./query-cache.ts";
 import {
@@ -49,7 +49,7 @@ export function createSdkTopicAnalyticsRepository({
         throw new TopicAnalyticsError("denied");
       }
 
-      const principal = auth0PrincipalId(bearer[1]) ?? bearer[1];
+      const principal = principalId(bearer[1], client.auth.principalProvider) ?? bearer[1];
       cache.setOwner(JSON.stringify([selectedTenant, principal]));
       const cacheKey = `${bounds.start}:${bounds.end}`;
       return cache.read(cacheKey, signal, async shared => {

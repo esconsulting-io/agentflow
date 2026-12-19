@@ -9,7 +9,7 @@ import {
   getConversationContextUsageDetailApiV1ConversationsConversationIdContextUsageCallIdGet,
 } from "@es-agentflow/sdk";
 import { isLocalSession } from "./local-session.ts";
-import { auth0PrincipalId, tokenGrants } from "./agents/grant.ts";
+import { principalId, tokenGrants } from "./agents/grant.ts";
 import { explorerIdentifier } from "./admin-explorer-route.ts";
 import { scopeSelectionHeaders } from "./scoped-sdk.ts";
 import {
@@ -72,7 +72,7 @@ export function createSdkAdminExplorer(options: {
     const identity = explorerObject((await getSettingsApiV1SettingsGet({client:sdk,signal:combined})).data);
     combined.throwIfAborted();
     const { tenant_name: returnedTenant, user_id: preferenceOwner } = identity;
-    const user = preferenceOwner === null && token ? auth0PrincipalId(token) : preferenceOwner;
+    const user = preferenceOwner === null && token ? principalId(token, client.auth.principalProvider) : preferenceOwner;
     if (typeof returnedTenant !== "string" || !returnedTenant || typeof user !== "string" || !user ||
       tenant !== null && returnedTenant !== tenant ||
       session && (session.tenant !== returnedTenant || session.user !== user)) {

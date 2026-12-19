@@ -12,6 +12,7 @@ const config: RuntimeConfig = {
   agentflow: { enabled: true, proxyPath: "/api/agentflow", scopes: ["agentflow:admin", "email"] },
 };
 const origin = "https://app.example.com";
+const noOidc = (): never => { throw new Error("Auth0 sign-in must not use the OIDC client"); };
 
 test("Agent Configuration and Lab authentication preserves supported entry and record URLs", () => {
   for (const route of [
@@ -35,7 +36,7 @@ test('Model Access authentication returns to the shipped tenant-global route wit
 });
 test('an explicit standalone organization hint belongs to one sign-in transaction and never becomes a fixed client authority',async()=>{
   const created:Auth0ClientOptions[]=[],redirects:RedirectLoginOptions[]=[];
-  const session=createAuthSession(options=>{created.push(options);return{loginWithRedirect:async(options:RedirectLoginOptions={})=>{redirects.push(options);}};});
+  const session=createAuthSession(options=>{created.push(options);return{loginWithRedirect:async(options:RedirectLoginOptions={})=>{redirects.push(options);}};},noOidc);
   const location={origin,pathname:'/configuration/model-access',search:'?organization=org_UycKSn38VpyYxpmU&tenant=standalone_dev_a',hash:'#providers'};
   await session.signIn({...config,agentflow:{...config.agentflow,tenantMode:'standalone'}},location);
   assert.equal(redirects[0].authorizationParams?.organization,'org_UycKSn38VpyYxpmU');assert.equal(created[0].authorizationParams?.organization,undefined);assert.equal(redirects[0].appState.returnTo,location.pathname+location.search+location.hash);
@@ -79,7 +80,7 @@ test("sign-in reuses a persistently cached shared client and preserves safe app 
   const session = createAuthSession((options) => {
     created.push(options);
     return { loginWithRedirect: async (options: RedirectLoginOptions = {}) => { redirects.push(options); } };
-  });
+  }, noOidc);
   const location = { origin, pathname: "/", search: "?view=all", hash: "#settings" };
   await session.signIn(config, location);
   await session.signIn(config, { ...location, pathname: "/auth/callback", search: "?code=not-preserved", hash: "" });
@@ -94,13 +95,13 @@ test("sign-in reuses a persistently cached shared client and preserves safe app 
 });
 
 test("invalid auth setup cannot create a redirect client", async () => {
-  const session = createAuthSession(() => { throw new Error("Client must not be constructed"); });
+  const session = createAuthSession(() => { throw new Error("Client must not be constructed"); }, noOidc);
   await assert.rejects(session.signIn({ ...config, auth: { ...config.auth,
     auth0: { ...config.auth.auth0, audience: null } } }, { origin, pathname: "/", search: "", hash: "" }), /not configured/);
 });
 
 test("changing the environment cannot reuse the old client or its audience", () => {
-  const session = createAuthSession((options) => ({ options, loginWithRedirect: async () => {} }));
+  const session = createAuthSession((options) => ({ options, loginWithRedirect: async () => {} }), noOidc);
   const first = session.getClient(config, origin);
   const second = session.getClient({ ...config, auth: { ...config.auth,
     auth0: { ...config.auth.auth0, audience: "https://other-api.example.com" } } }, origin);
@@ -112,7 +113,7 @@ test("a rejected redirect can be retried through the same session", async () => 
   let fail = true;
   const session = createAuthSession(() => ({ loginWithRedirect: async () => {
     if (fail) throw new Error("redirect unavailable");
-  } }));
+  } }), noOidc);
   const location = { origin, pathname: "/", search: "", hash: "" };
   await assert.rejects(session.signIn(config, location), /redirect unavailable/);
   fail = false;

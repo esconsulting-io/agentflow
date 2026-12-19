@@ -1,11 +1,8 @@
 import { safeReturnTo } from "./auth-session.ts";
+import type { SignInClient } from "./sign-in-client.ts";
 import { hasAuthSettings, type RuntimeConfig } from "./runtime-config.ts";
 
-interface CallbackClient {
-  handleRedirectCallback(url: string): Promise<{ appState?: unknown }>;
-  isAuthenticated(): Promise<boolean>;
-  getUser(): Promise<{ sub?: string } | undefined>;
-}
+type CallbackClient = Pick<SignInClient, "handleRedirectCallback" | "isAuthenticated" | "getUser">;
 
 export type CallbackResult = { status: "authenticated"; returnTo: string } | { status: "error" };
 

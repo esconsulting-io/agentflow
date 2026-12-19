@@ -1,0 +1,58 @@
+{
+  "realm": "agentflow",
+  "enabled": true,
+  "sslRequired": "none",
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "roles": { "realm": [{ "name": "agentflow:admin" }] },
+  "clients": [
+    {
+      "clientId": "agentflow-web",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["${WEB_ORIGIN}/auth/callback"],
+      "webOrigins": ["${WEB_ORIGIN}"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${WEB_ORIGIN}"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "agentflow-api", "access.token.claim": "true", "id.token.claim": "false" }
+        },
+        {
+          "name": "permissions",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": { "claim.name": "permissions", "jsonType.label": "String", "multivalued": "true", "access.token.claim": "true" }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "admin",
+      "enabled": true,
+      "email": "admin@example.com",
+      "emailVerified": true,
+      "firstName": "Ada",
+      "lastName": "Admin",
+      "credentials": [{ "type": "password", "value": "admin" }],
+      "realmRoles": ["agentflow:admin"]
+    },
+    {
+      "username": "member",
+      "enabled": true,
+      "email": "member@example.com",
+      "emailVerified": true,
+      "firstName": "Max",
+      "lastName": "Member",
+      "credentials": [{ "type": "password", "value": "member" }]
+    }
+  ]
+}

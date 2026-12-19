@@ -20,7 +20,7 @@ test("local workspace uses real SDK requests without credentials or identity/sco
   assert.equal(new URL(requests[0].url).pathname, "/api/agentflow/api/v1/agents");
   assert.equal(requests[0].headers.has("authorization"), false);
   assert.equal([...requests[0].headers.keys()].some(key => key.startsWith("x-agentflow-")), false);
-  assert.equal(workspace.auth0, null);
+  assert.equal(workspace.signInClient, null);
   assert.equal(workspace.tenantAccess, undefined);
   assert.equal(workspace.scopeAdmin, undefined);
   assert.equal(hasSessionAuthorization(workspace.agentflow, new Headers()), true);

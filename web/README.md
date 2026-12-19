@@ -1,6 +1,6 @@
 # AgentFlow Standalone Admin
 
-A standalone AgentFlow Admin app built with Vue and the Acorn Vue component bindings. The sign-in entry at `/` starts hosted Auth0 login for a shared deployment. Callback completion uses the shared in-memory Auth0 client and returns to a guarded app route. Live routes require successful server workspace authorization.
+A standalone AgentFlow Admin app built with Vue and the Acorn Vue component bindings. The sign-in entry at `/` starts login at the configured identity provider: Auth0, or any OpenID Connect provider. Callback completion uses the shared sign-in client and returns to a guarded app route. Live routes require successful server workspace authorization.
 
 The Cloudflare Worker serves the app and exposes browser-safe runtime configuration plus an AgentFlow API proxy. Live Agents reads and supported saves use `@es-agentflow/sdk` through that proxy. The app does not start live sign-in or connect to a tenant in preview mode.
 
@@ -202,6 +202,56 @@ The optional `AGENTFLOW_FEATURE_KNOWLEDGE_BASES` turns the Knowledge Bases secti
 Whether a signed-in user may manage agents is read from their access token the way AgentFlow reads it (the `scope` claim and the permissions claims, with wildcards). Only a token that is known not to carry `agentflow:admin` makes the workspace view-only; a token the app cannot read is treated as able to manage, and AgentFlow's own refusal is then what the page reports.
 
 Keep the Wrangler compatibility flags `enable_request_signal` and `request_signal_passthrough` enabled so client cancellation reaches the incoming request signal and the proxy's upstream fetch.
+
+## Sign in with any OpenID Connect provider
+
+`AUTH_PROVIDER=oidc` signs users in through any provider that publishes an OpenID Connect discovery document: Keycloak, Okta, Microsoft Entra ID, Auth0 and others. Register the app there as a public (single-page) client with the authorization code flow and PKCE, `<app origin>/auth/callback` as a redirect URI, the app origin as a post-logout redirect URI, and the app origin allowed for cross-origin (CORS) requests. The other settings in the section above stay the same.
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `OIDC_ISSUER` | yes | The issuer exactly as the discovery document gives it, including any trailing `/`. `https`, or `http` on a loopback host. |
+| `OIDC_CLIENT_ID` | yes | The public client's ID. The app never uses a client secret. |
+| `OIDC_PROVIDER` | yes | The same value as `provider` in Core's `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` entry for this issuer. It is part of every user's principal ID, so it must not change later. |
+| `OIDC_AUDIENCE` | no | Sent as the `audience` sign-in parameter for providers that select the API that way, such as Auth0. Keycloak and Okta set the audience on the provider side. |
+
+The access token must be a JWT whose `aud` is one of the `audiences` in that Core entry. See [Core's authentication guide](../docs/authentication.md).
+
+Keycloak, with Core's entry `{"issuer": "https://idp.example.com/realms/acme", "audiences": ["agentflow-api"], "provider": "keycloak", "discovery": true}`:
+
+```sh
+AUTH_PROVIDER=oidc
+OIDC_ISSUER=https://idp.example.com/realms/acme
+OIDC_CLIENT_ID=agentflow-web
+OIDC_PROVIDER=keycloak
+```
+
+Okta, with a custom authorization server whose audience is the one Core accepts:
+
+```sh
+AUTH_PROVIDER=oidc
+OIDC_ISSUER=https://your-org.okta.com/oauth2/default
+OIDC_CLIENT_ID=<client ID>
+OIDC_PROVIDER=okta
+AGENTFLOW_SCOPES="offline_access"
+```
+
+Auth0 through the generic client. `OIDC_PROVIDER=auth0` keeps every existing principal ID. Users sign in once more after the switch:
+
+```sh
+AUTH_PROVIDER=oidc
+OIDC_ISSUER=https://your-tenant.us.auth0.com/
+OIDC_CLIENT_ID=<SPA client ID>
+OIDC_AUDIENCE=https://api.example.com
+OIDC_PROVIDER=auth0
+AGENTFLOW_SCOPES="offline_access agentflow:admin agentflow:conversations agentflow:agent:chat"
+```
+
+- `AUTH_PROVIDER=auth0` with the `AUTH0_*` variables is deprecated and keeps working unchanged. Setting any `AUTH0_*` variable together with any `OIDC_*` variable in the table above is an error, even when one is empty: the container does not start, and the Worker answers every request it handles with `500` and `auth_settings_conflict`, naming the variables.
+- Sessions renew with a refresh token. The app asks only for `openid profile email` and `AGENTFLOW_SCOPES`, so add `offline_access` there when the provider needs it to issue one (Auth0, Okta, Entra ID). Without a refresh token, users sign in again when the access token expires. Turn on refresh-token rotation.
+- Sign-out ends the provider's session when discovery lists an `end_session_endpoint`. The app sends no token in that URL, so a provider such as Keycloak may ask the user to confirm.
+- `?organization=` sign-in links work only with `AUTH_PROVIDER=auth0`.
+
+The design is in [Sign in through any OpenID Connect provider](adrs/sign-in-through-any-oidc-provider.md). To try it against a local Keycloak and Core, see [tests/oidc](tests/oidc/README.md).
 
 ## web-dev tenant switching
 

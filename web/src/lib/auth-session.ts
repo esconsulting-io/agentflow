@@ -1,4 +1,6 @@
-import type { Auth0Client, Auth0ClientOptions } from "@auth0/auth0-spa-js";
+import type { Auth0ClientOptions } from "@auth0/auth0-spa-js";
+import type { OidcClientOptions } from "./oidc-client.ts";
+import type { SignInClient } from "./sign-in-client.ts";
 import { hasAuthSettings, type RuntimeConfig } from "./runtime-config.ts";
 import { parseAgentsRoute } from "./agents.ts";
 import { scopesPath } from "./standalone-access.ts";
@@ -18,29 +20,35 @@ export function safeReturnTo(value: unknown, origin: string): string {
   } catch { return "/"; }
 }
 
-export function createAuthSession<Client extends Pick<Auth0Client, "loginWithRedirect">>(
-  createClient: (options: Auth0ClientOptions) => Client,
+export function createAuthSession<Client extends Pick<SignInClient, "loginWithRedirect">>(
+  createAuth0Client: (options: Auth0ClientOptions) => Client,
+  createOidcClient: (options: OidcClientOptions) => Client,
 ) {
   let cached: { key: string; client: Client } | null = null;
 
+  function clientFor<Options>(options: Options, create: (options: Options) => Client): Client {
+    const key = JSON.stringify(options);
+    if (!cached || cached.key !== key) cached = { key, client: create(options) };
+    return cached.client;
+  }
+
   function getClient(config: RuntimeConfig, origin: string): Client {
     if (!hasAuthSettings(config)) throw new Error("Sign-in is not configured for this app.");
+    const redirectUri = new URL(config.auth.callbackPath, origin).toString();
+    const scope = [...new Set(["openid", "profile", "email", ...config.agentflow.scopes])].join(" ");
+    if (config.auth.provider === "oidc") {
+      const { issuer, clientId, audience } = config.auth.oidc!;
+      return clientFor<OidcClientOptions>({ issuer, clientId, audience, redirectUri, scope }, createOidcClient);
+    }
     const auth0 = config.auth.auth0;
-    const options: Auth0ClientOptions = {
+    return clientFor<Auth0ClientOptions>({
       clientId: auth0.clientId!,
       domain: auth0.domain!,
       cacheLocation: "localstorage",
       useRefreshTokens: true,
       useRefreshTokensFallback: true,
-      authorizationParams: {
-        audience: auth0.audience!,
-        redirect_uri: new URL(config.auth.callbackPath, origin).toString(),
-        scope: [...new Set(["openid", "profile", "email", ...config.agentflow.scopes])].join(" "),
-      },
-    };
-    const key = JSON.stringify(options);
-    if (!cached || cached.key !== key) cached = { key, client: createClient(options) };
-    return cached.client;
+      authorizationParams: { audience: auth0.audience!, redirect_uri: redirectUri, scope },
+    }, createAuth0Client);
   }
 
   async function signIn(config: RuntimeConfig, location: Pick<Location, "origin" | "pathname" | "search" | "hash">) {

@@ -1,5 +1,5 @@
 import { isTenantKey, tenantHeader } from "./lib/standalone-access.ts";
-import { hasAuthSettings, isAuth0Domain, isAuthPath, isClaimNamespace, isProxyPath, type RuntimeConfig } from "./lib/runtime-config.ts";
+import { hasAuthSettings, isAuth0Domain, isAuthPath, isClaimNamespace, isOidcSettings, isProxyPath, type RuntimeConfig } from "./lib/runtime-config.ts";
 
 export interface Env {
   APP_NAME?: string;
@@ -13,6 +13,10 @@ export interface Env {
   AUTH0_AUDIENCE?: string;
   AUTH0_CLIENT_ID?: string;
   AUTH0_DOMAIN?: string;
+  OIDC_ISSUER?: string;
+  OIDC_CLIENT_ID?: string;
+  OIDC_AUDIENCE?: string;
+  OIDC_PROVIDER?: string;
   AGENTFLOW_API_URL?: string;
   AGENTFLOW_ALLOW_INSECURE_UPSTREAM?: string;
   AGENTFLOW_PROXY_PATH?: string;
@@ -49,6 +53,15 @@ function apiOrigin(env: Env): URL | null {
   } catch { return null; }
 }
 
+const oidcSettings = ["OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_AUDIENCE", "OIDC_PROVIDER"] as const;
+
+export function authConflict(env: Env): string | null {
+  const auth0 = Object.entries(env).filter(([name, value]) => name.startsWith("AUTH0_") && value !== undefined).map(([name]) => name);
+  const oidc = oidcSettings.filter(name => env[name] !== undefined);
+  return auth0.length && oidc.length
+    ? `${auth0.join(", ")} and ${oidc.join(", ")} are both set. Remove the deprecated AUTH0_* variables, or the OIDC_* variables.` : null;
+}
+
 function runtimeConfig(env: Env): RuntimeConfig {
   const fixed = env.AGENTFLOW_TENANT_MODE === "fixed";
   const proxyPath = env.AGENTFLOW_PROXY_PATH?.trim() || PROXY_PREFIX;
@@ -62,6 +75,12 @@ function runtimeConfig(env: Env): RuntimeConfig {
     clientId: env.AUTH0_CLIENT_ID?.trim() || null,
     domain: isAuth0Domain(domain) ? domain : null,
   };
+  const oidc = {
+    issuer: env.OIDC_ISSUER?.trim(),
+    clientId: env.OIDC_CLIENT_ID?.trim(),
+    audience: env.OIDC_AUDIENCE?.trim() || null,
+    provider: env.OIDC_PROVIDER?.trim(),
+  };
   const config: RuntimeConfig = {
     app: {
       name: env.APP_NAME?.trim() || "AgentFlow",
@@ -69,12 +88,13 @@ function runtimeConfig(env: Env): RuntimeConfig {
     },
     mode: "setup_required",
     auth: {
-      provider: env.AUTH_PROVIDER === "auth0" ? "auth0" : null,
+      provider: env.AUTH_PROVIDER === "auth0" || env.AUTH_PROVIDER === "oidc" ? env.AUTH_PROVIDER : null,
       required: true,
       callbackPath: isAuthPath(callbackPath) ? callbackPath : "/auth/callback",
       logoutPath: isAuthPath(logoutPath) ? logoutPath : "/auth/logout",
       ...(isClaimNamespace(claimNamespace) ? { claimNamespace } : {}),
       auth0,
+      ...(env.AUTH_PROVIDER === "oidc" && isOidcSettings(oidc) ? { oidc } : {}),
     },
     agentflow: {
       enabled: false,
@@ -183,6 +203,11 @@ async function proxyAgentFlow(request: Request, env: Env, config: RuntimeConfig)
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const conflict = authConflict(env);
+    if (conflict) {
+      console.error(conflict);
+      return apiError("auth_settings_conflict", conflict, 500);
+    }
     if (url.pathname === "/.well-known/agentflow-cli.json") {
       if (request.method !== "GET") return new Response(null, { status: 405, headers: { Allow: "GET" } });
       const config = runtimeConfig(env);
@@ -190,7 +215,13 @@ export default {
       return json({
         version: 1,
         endpoint: new URL(config.agentflow.proxyPath, url.origin).href,
-        auth: {
+        auth: config.auth.oidc ? {
+          provider: config.auth.provider,
+          issuer: config.auth.oidc.issuer,
+          client_id: config.auth.oidc.clientId,
+          audience: config.auth.oidc.audience,
+          scopes: config.agentflow.scopes,
+        } : {
           provider: config.auth.provider,
           domain: config.auth.auth0.domain,
           client_id: config.auth.auth0.clientId,

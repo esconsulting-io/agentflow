@@ -34,6 +34,15 @@ docker run --rm -p 8080:8080 \
   agentflow-web
 ```
 
+For any other OpenID Connect provider, replace the four `AUTH*` lines with:
+
+```sh
+  -e AUTH_PROVIDER=oidc \
+  -e OIDC_ISSUER=https://idp.example.com/realms/acme \
+  -e OIDC_CLIENT_ID=agentflow-web \
+  -e OIDC_PROVIDER=keycloak \
+```
+
 `-e APP_PREVIEW_MODE=true` alone shows the app with sample data and no API. With neither setting complete, the app
 reports that it needs setup. `/api/runtime-config` shows the resulting `mode`.
 
@@ -58,9 +67,11 @@ services:
 
 ## Settings
 
-Every setting in [Configure shared Auth0 sign-in](../README.md#configure-shared-auth0-sign-in) and
+Every setting in [Configure shared Auth0 sign-in](../README.md#configure-shared-auth0-sign-in),
+[Sign in with any OpenID Connect provider](../README.md#sign-in-with-any-openid-connect-provider) and
 [Use one tenant on the hosted API](../README.md#use-one-tenant-on-the-hosted-api) works the same way as an environment
-variable. Leave out a setting you do not use; an empty `AGENTFLOW_TENANT_MODE` is not valid.
+variable. Leave out a setting you do not use; an empty `AGENTFLOW_TENANT_MODE` is not valid. The container does not start
+while any `AUTH0_*` and any `OIDC_*` variable are both set, even empty.
 
 If your tokens carry the tenant label or permissions as custom claims, also set `AUTH_CLAIM_NAMESPACE` to their prefix,
 such as `https://example.com/`, with the same value as Core. Without it the app reads only standard claims, and an

@@ -2,16 +2,17 @@ import { listRuntimeAgents } from "./runtime-agents.ts";
 import { authorizeHostedTenant } from "./hosted-tenant.ts";
 import type { InjectionKey, Ref } from "vue";
 import { Auth0Client } from "@auth0/auth0-spa-js";
-import type { AuthStrategy } from "@es-agentflow/sdk";
-import { workspaceSession } from "./core-session.ts";
+import { workspaceSession, type WorkspaceAuth } from "./core-session.ts";
 import type { AuthenticatedWorkspace, RuntimeConfig } from "./types";
 import { createAuthSession } from "./auth-session.ts";
+import { createOidcClient } from "./oidc-client.ts";
+import type { SignInClient } from "./sign-in-client.ts";
 import { createCallbackHandler } from "./auth-callback.ts";
 import { createScopeAdmin, createStandaloneAccess, tenantHeader } from "./standalone-access.ts";
 import { hasAuthSettings } from "./runtime-config.ts";
 import { tokenGrants } from "./agents/grant.ts";
 
-const session = createAuthSession((options) => new Auth0Client(options));
+const session = createAuthSession<SignInClient>((options) => new Auth0Client(options) as SignInClient, createOidcClient);
 const callback = createCallbackHandler(session.getClient);
 
 export function completeCallback(config: RuntimeConfig, url: string) {
@@ -44,25 +45,26 @@ export async function restoreWorkspace(
   }
 
   try {
-    const auth0 = session.getClient(config, window.location.origin);
+    const client = session.getClient(config, window.location.origin);
 
-    if (!await auth0.isAuthenticated()) await auth0.checkSession();
-    const isAuthenticated = await auth0.isAuthenticated();
+    if (!await client.isAuthenticated()) await client.checkSession();
+    const isAuthenticated = await client.isAuthenticated();
     if (!isAuthenticated) return { workspace: null, error: null };
-    const accessToken = await auth0.getTokenSilently();
+    const accessToken = await client.getTokenSilently();
     // What the token grants, read as Core reads it; null when that cannot be told (P16). The token itself is not kept.
     const scopes = tokenGrants(accessToken);
 
-    const profile = await auth0.getUser();
-    if (!profile) return { workspace: null, error: "Auth0 did not return a user profile." };
+    const profile = await client.getUser();
+    if (!profile) return { workspace: null, error: "Your identity provider did not return a user profile." };
 
     const token = async (forceRefresh = false) => {
-      const result = await auth0.getTokenSilently({ cacheMode: forceRefresh ? "off" : "on" });
-      if (!result) throw new Error("Auth0 did not return an access token.");
+      const result = await client.getTokenSilently({ cacheMode: forceRefresh ? "off" : "on" });
+      if (!result) throw new Error("Your identity provider did not return an access token.");
       return result;
     };
 
-    const strategy: AuthStrategy = {
+    const strategy: WorkspaceAuth = {
+      principalProvider: config.auth.provider === "oidc" ? config.auth.oidc!.provider : "auth0",
       async headers() {
         return {
           Authorization: `Bearer ${await token()}`,
@@ -92,7 +94,7 @@ export async function restoreWorkspace(
       profile.name?.trim() || profile.nickname?.trim() || profile.email?.trim() || "AgentFlow user";
     return {
       workspace: {
-        auth0,
+        signInClient: client,
         agentflow,
         tenantAccess,
         scopeAdmin: tenantAccess || fixedTenant ? undefined : createScopeAdmin(endpoint, token),
@@ -116,8 +118,8 @@ export async function signIn(config: RuntimeConfig) {
 }
 
 export async function signOut(workspace: AuthenticatedWorkspace) {
-  if (!workspace.auth0) return;
-  await workspace.auth0.logout({
+  if (!workspace.signInClient) return;
+  await workspace.signInClient.logout({
     logoutParams: { returnTo: window.location.origin },
   });
 }
