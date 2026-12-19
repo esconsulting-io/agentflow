@@ -10,7 +10,7 @@ violation is one import edge ``source -> target``, where ``source`` is a constra
 Known violations are explicit edges in ``verification/import_contracts_baseline.json``. The baseline only shrinks: a
 new edge fails, and an edge that no longer exists fails as stale until ``--update`` drops it. ``--update`` never adds.
 
-    python scripts/check_import_contracts.py            # check (lint job, pre-commit)
+    python scripts/check_import_contracts.py            # check (typecheck job, pre-commit)
     python scripts/check_import_contracts.py --update   # drop resolved edges from the baseline
     python scripts/check_import_contracts.py --explain config-is-leaf
 """

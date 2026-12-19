@@ -8,7 +8,7 @@ callers, so ``tests/`` is not scanned. Names reached dynamically are kept out of
   ``verification/vulture_whitelist_extensions.py`` (generated: every public extension API name, plus every name a
   known extension uses that matches a candidate here).
 
-    python scripts/check_dead_code.py                       # fail if any file gained candidates (lint job)
+    python scripts/check_dead_code.py                       # fail if any file gained candidates (typecheck job)
     python scripts/check_dead_code.py --update              # record files that shrank
     python scripts/check_dead_code.py --rename OLD NEW     # transfer findings after git mv, before committing
     python scripts/check_dead_code.py --report [--paths P]  # list current candidates

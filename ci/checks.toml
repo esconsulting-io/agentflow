@@ -41,7 +41,7 @@ command = "uv lock --check"
 [[checks]]
 name = "cycles"
 workflow = "ci.yml"
-ci_job = "lint"
+ci_job = "typecheck"
 ci_step = "No new import cycles (LAYER-2; the cold-imports job imports every module)"
 scope = "code"
 services = "none"
@@ -50,7 +50,7 @@ command = "uv run python scripts/check_cold_imports.py --static-only"
 [[checks]]
 name = "imports"
 workflow = "ci.yml"
-ci_job = "lint"
+ci_job = "typecheck"
 ci_step = "Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)"
 scope = "code"
 services = "none"
@@ -59,7 +59,7 @@ command = "uv run python scripts/check_import_contracts.py"
 [[checks]]
 name = "extension"
 workflow = "ci.yml"
-ci_job = "lint"
+ci_job = "typecheck"
 ci_step = "The example extension imports Core only through the public API (LAYER-3 default-deny, the shipped checker)"
 scope = "code"
 services = "none"
@@ -68,7 +68,7 @@ command = "uv run python -m framework.extensions.check_imports examples/hello_ex
 [[checks]]
 name = "dead-code"
 workflow = "ci.yml"
-ci_job = "lint"
+ci_job = "typecheck"
 ci_step = "Dead-code candidates only shrink (ORG-3, vulture)"
 scope = "code"
 services = "none"
@@ -274,11 +274,11 @@ scope = "code"
 services = "none"
 command = '''
 # Preserve the complete JSON even when Pyright reports errors; the checker fails closed.
-uv run pyright --outputjson > /tmp/agentflow-pyright.json || true
+uv run pyright --threads 4 --outputjson > /tmp/agentflow-pyright.json || true
 uv run python scripts/check_pyright_baseline.py /tmp/agentflow-pyright.json
 '''
 [checks.env]
-NODE_OPTIONS = "--max-old-space-size=3072"
+NODE_OPTIONS = "--max-old-space-size=6144"
 
 [[checks]]
 name = "type-contracts"

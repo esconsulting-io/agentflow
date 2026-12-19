@@ -43,7 +43,7 @@ each counted file's reviewed reason is in the rule file. Customer-specific code,
 customer's AgentFlowExtension. The denylist (`verification/customer_name_denylist.txt`) stores name hashes; add a name
 with `python scripts/check_customer_names.py --hash NAME`.
 
-`python scripts/check_cold_imports.py` (CI lint; pre-commit runs `--static-only`, rulebook LAYER-2) stops import
+`python scripts/check_cold_imports.py` (CI typecheck; pre-commit runs `--static-only`, rulebook LAYER-2) stops import
 cycles from landing. Two PRs can each pass and together close a cycle in which `from a import name` meets a partially
 initialized `a`. It builds the graph of imports that run at import time (not function bodies or `TYPE_CHECKING`),
 plus files a module execs by path while importing (`DYNAMIC_IMPORTERS`, e.g. prompt discovery's `PROMPT.py` files),

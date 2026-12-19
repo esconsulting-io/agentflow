@@ -121,8 +121,8 @@ jobs:
         run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
 
   lint:
-    # The code rules, most of this job, use every core.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-4' || 'ubuntu-latest' }}
+    # The code rules, most of this job, use up to 8 cores.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-8' || 'ubuntu-latest' }}
     permissions:
       contents: read
       id-token: write
@@ -166,18 +166,6 @@ jobs:
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv sync --locked
 
-      - name: No new import cycles (LAYER-2; the cold-imports job imports every module)
-        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        run: uv run python scripts/check_cold_imports.py --static-only
-      - name: Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)
-        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        run: uv run python scripts/check_import_contracts.py
-      - name: The example extension imports Core only through the public API (LAYER-3 default-deny, the shipped checker)
-        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        run: uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension
-      - name: Dead-code candidates only shrink (ORG-3, vulture)
-        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        run: uv run python scripts/check_dead_code.py
       - name: Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, MIG-2 lock, LAYER-3 extension API, CFG-1 reference, ratchets)
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/af_rules.py
@@ -431,8 +419,9 @@ jobs:
           cat server.log
           exit 1
 
+  # Pyright, and the checks that read the import graph but not the git history, which only lint's slower checkout has.
   typecheck:
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-8' || 'ubuntu-latest' }}
     permissions:
       contents: read
       id-token: write
@@ -475,15 +464,28 @@ jobs:
       - name: Run pyright (regression gate)
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         env:
-          NODE_OPTIONS: --max-old-space-size=3072
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           # Preserve the complete JSON even when Pyright reports errors; the checker fails closed.
-          uv run pyright --outputjson > /tmp/agentflow-pyright.json || true
+          uv run pyright --threads 4 --outputjson > /tmp/agentflow-pyright.json || true
           uv run python scripts/check_pyright_baseline.py /tmp/agentflow-pyright.json
 
       - name: Check extension, transport, streaming and tool type contracts
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run pyright --project pyright-contracts.json
+
+      - name: No new import cycles (LAYER-2; the cold-imports job imports every module)
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
+        run: uv run python scripts/check_cold_imports.py --static-only
+      - name: Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
+        run: uv run python scripts/check_import_contracts.py
+      - name: The example extension imports Core only through the public API (LAYER-3 default-deny, the shipped checker)
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
+        run: uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension
+      - name: Dead-code candidates only shrink (ORG-3, vulture)
+        if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
+        run: uv run python scripts/check_dead_code.py
 
   # Runs only when the pinned SugarBun wheel is not cached yet: checks that it builds and installs, and caches it. The
   # test jobs do not wait for it. When the pin changes each of them builds the wheel too, which takes less time than
