@@ -93,10 +93,7 @@ The container adds:
 - The container runs as user 1000, writes nothing to disk and needs no capabilities.
 - On `SIGTERM` it stops accepting connections and gives open streams 8 seconds to finish.
 
-## Releases
+## Checks
 
-`.github/workflows/web-image.yml` builds, starts and scans the image on every PR that changes `web/`. While the
-repository variable `WEB_IMAGE_PUBLISH_ENABLED` is `true`, each Core release tag also publishes
-`ghcr.io/esconsulting-io/agentflow-web:<tag>` (for example `v0.4.0`) for `linux/amd64` and `linux/arm64`. A published
-version is never replaced. `web/scripts/ci/push-image.sh` builds both platforms once, searches that build and its log for
-the package token, and pushes the same bytes only if the search finds nothing. The package is private until someone changes its visibility on GitHub.
+`.github/workflows/web-image.yml` builds, starts and scans the image on every PR that changes `web/`. The image is not
+published to a registry; build it from source as shown above.

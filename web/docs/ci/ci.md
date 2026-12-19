@@ -50,8 +50,8 @@ The existing account, hostname, API and hosted-configuration checks remain.
 ## Container image
 
 `web-image.yml` builds `web/Dockerfile` on every PR that changes `web/`, checks that the package token is not in the
-image or its build log, and starts the container. It is separate from `Web CI`, so it never delays or blocks the
-web-dev deployment. See [the container guide](../container.md#releases) for publishing.
+image, and starts the container. It is separate from `Web CI`, so it never delays or blocks the web-dev deployment.
+The image is not published. See [the container guide](../container.md).
 
 ## Nightly
 
