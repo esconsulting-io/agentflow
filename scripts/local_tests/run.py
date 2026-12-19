@@ -7,12 +7,10 @@ is its own pytest session, as in CI. Both run at the same time and share the wor
 from __future__ import annotations
 
 import argparse
-import ast
 from collections import Counter
 from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass, field
-import hashlib
 import json
 import math
 import os
@@ -33,7 +31,6 @@ MARKERS = "not real_api and not live and not performance and not release_history
 REDIS_PORT_BASE = 6400
 # A worker takes about this long to start, so a shorter share of the tests is not worth one.
 SECONDS_PER_WORKER = 5
-KEPT_DATABASES = 8
 DATABASE_SERVER = "postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres"
 # Each xdist worker moves these to its own server (scripts/ci_worker_isolation.py); one process uses the first.
 DATABASE_ENV = {
@@ -42,8 +39,6 @@ DATABASE_ENV = {
     "PROVIDER_ACCOUNTING_TEST_REDIS_URL": f"redis://localhost:{REDIS_PORT_BASE}/0",
     "CI_REDIS_WORKER_PORT_BASE": str(REDIS_PORT_BASE),
 }
-# Not part of what the product's catalog is built from.
-NOT_PRODUCT = ("tests/", "docs/", "docs-site/", "web/", "benchmarks/", "ci/", ".", "test-reports/")
 
 
 def in_child(function: Callable[..., Any], *args: Any) -> Any:
@@ -113,73 +108,32 @@ def is_service_free(path: str) -> bool:
     return path.startswith(SERVICE_FREE_ROOTS)
 
 
-def _digest(paths: list[Path]) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(paths):
-        digest.update(f"{path.relative_to(ROOT)}\0".encode())
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
-    return digest.hexdigest()[:16]
+def existing_databases(connection: Any) -> set[str]:
+    rows = connection.execute("SELECT datname FROM pg_database WHERE NOT datistemplate").fetchall()
+    return {name for (name,) in rows} - {"postgres", "agentflow"}
 
 
-def _imported_when_loaded(path: Path) -> set[str]:
-    """Names ``path`` imports while its module body runs, not those inside functions or ``TYPE_CHECKING`` blocks."""
-    names: set[str] = set()
-    pending: list[ast.stmt] = list(ast.parse(path.read_text(encoding="utf-8")).body)
-    while pending:
-        node = pending.pop()
-        if isinstance(node, ast.Import):
-            names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            names.add(node.module)
-            names.update(f"{node.module}.{alias.name}" for alias in node.names)
-        elif isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
-            pending.extend(node.orelse)
-        else:
-            for block in ("body", "orelse", "finalbody"):
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    pending.extend(getattr(node, block, []))
-            for handler in getattr(node, "handlers", []):
-                pending.extend(handler.body)
+def choose_databases(state: Path) -> tuple[str, str]:
+    """Names of the two shared databases. Also drops what earlier runs left on this checkout's own server."""
+    import psycopg
+
+    from scripts.local_tests import kept_databases
+
+    with psycopg.connect(DATABASE_SERVER.replace("+asyncpg", ""), autocommit=True) as connection:
+        existing = existing_databases(connection)
+        names = kept_databases.choose(state, existing)
+        for name in existing - kept_databases.described(state):
+            connection.execute(psycopg.sql.SQL("DROP DATABASE {} WITH (FORCE)").format(psycopg.sql.Identifier(name)))
     return names
 
 
-def database_names() -> tuple[str, str]:
-    """Names for the migrated template and the catalog-synced copy that change whenever their inputs change.
-
-    The template depends on ``migrations/``, the code that runs it, and every product module those load. The catalog
-    sync can read any product file, so the second name covers all of them.
-    """
-    from scripts.changed_tests import _modules
-
-    modules = _modules(ROOT)
-    migrations = [path for path in (ROOT / "migrations").rglob("*") if path.is_file() and path.suffix != ".pyc"]
-    pending = [*(path for path in migrations if path.suffix == ".py"), ROOT / "scripts/db_migrate.py"]
-    inputs = {*migrations, *pending, ROOT / "alembic.ini", ROOT / "uv.lock"}
-    while pending:
-        for name in _imported_when_loaded(pending.pop()):
-            parts = name.split(".")
-            for index in range(len(parts)):
-                path = modules.get(".".join(parts[: index + 1]))
-                if path is not None and path not in inputs:
-                    inputs.add(path)
-                    pending.append(path)
-    listed = subprocess.check_output(["git", "ls-files", "-z", "-co", "--exclude-standard"], cwd=ROOT, text=True)
-    product = [ROOT / name for name in listed.split("\0") if name and not name.startswith(NOT_PRODUCT)]
-    template = _digest(list(inputs))
-    source = _digest([path for path in product if path.is_file()])
-    return f"tenant-template-kept-{template}", f"session-source-kept-{template[:6]}-{source}"
-
-
-def drop_old_databases(keep: tuple[str, ...]) -> None:
-    """Drop what interrupted runs left on this checkout's own server, and all but the newest kept databases."""
+def remember_databases(state: Path, names: tuple[str, str], records: Path) -> None:
     import psycopg
 
-    with psycopg.connect(DATABASE_SERVER.replace("+asyncpg", ""), autocommit=True) as connection:
-        rows = connection.execute("SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY oid DESC")
-        names = [name for (name,) in rows if name not in (*keep, "postgres", "agentflow")]
-        kept = [name for name in names if "-kept-" in name]
-        for name in {*names} - {*kept[:KEPT_DATABASES]}:
-            connection.execute(psycopg.sql.SQL("DROP DATABASE {} WITH (FORCE)").format(psycopg.sql.Identifier(name)))
+    from scripts.local_tests import kept_databases
+
+    with psycopg.connect(DATABASE_SERVER.replace("+asyncpg", "")) as connection:
+        kept_databases.remember(state, names, records, existing_databases(connection))
 
 
 def expected_seconds(paths: list[str], deselect: set[str]) -> float:
@@ -464,16 +418,18 @@ def main() -> int:
     if deselect:
         common["AGENTFLOW_TEST_DESELECT"] = str(directory / "deselect.json")
         (directory / "deselect.json").write_text(json.dumps(sorted(deselect)))
+    kept: tuple[str, str] | None = None
     for session in sessions:
         environment = dict(common)
         if session.name == "database":
             start_redis(session.workers)
             environment.update(DATABASE_ENV, DATABASE_URL=DATABASE_SERVER)
             if options.state:
-                template, source = in_child(database_names)
-                in_child(drop_old_databases, (template, source))
+                kept = in_child(choose_databases, state)
+                template, source = kept
                 environment.update(
                     AGENTFLOW_TEST_KEEP_SHARED="1",
+                    AGENTFLOW_TEST_BUILD_INPUTS=str(directory / "inputs"),
                     AGENTFLOW_TEST_SHARED_TEMPLATE=template,
                     AGENTFLOW_TEST_SHARED_SESSION=source,
                 )
@@ -498,6 +454,8 @@ def main() -> int:
             if session.exit_code is None:
                 _, status = os.waitpid(session.pid, 0)
                 session.exit_code = os.waitstatus_to_exitcode(status)
+    if kept:
+        in_child(remember_databases, state, kept, directory / "inputs")
     durations = Path(os.environ["AGENTFLOW_TEST_DURATIONS"])
     merged = json.loads(durations.read_text()) if durations.exists() else {}
     for session in sessions:

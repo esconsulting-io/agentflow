@@ -13,8 +13,8 @@ deployment migration plan once per pytest process. Under pytest-xdist the
 controller builds one migrated template and one copy of it with the system
 catalog synced (``SHARED_TEMPLATE_ENV``, ``SHARED_SESSION_ENV``): each worker
 clones its session database from that copy, so both steps run once per run and
-workers still share no data. ``make test-changed`` names both databases after
-their inputs and keeps them for its next run (``KEEP_SHARED_ENV``). ``clone_migrated_tenant``
+workers still share no data. ``make test-changed`` names both databases, records
+what they are built from and keeps them for its next run (``KEEP_SHARED_ENV``). ``clone_migrated_tenant``
 gives every fixture that needs a fresh, migrated tenant a copy of it
 (``CREATE DATABASE ... TEMPLATE``), so the migration plan is not replayed per
 test. The template is dropped at unconfigure with the session database.
@@ -79,8 +79,10 @@ _migrated_template: str | None = None
 SHARED_TEMPLATE_ENV = "AGENTFLOW_TEST_SHARED_TEMPLATE"
 SHARED_SESSION_ENV = "AGENTFLOW_TEST_SHARED_SESSION"
 # Set by scripts/local_tests/run.py with both names above: use databases of these names that already exist, and leave
-# them for the next run. The names must change whenever what the databases are built from changes.
+# them for the next run. The names must change whenever what the databases are built from changes, so each build
+# records the files it reads: processes that find recorded_inputs/ on PYTHONPATH write to the directory named here.
 KEEP_SHARED_ENV = "AGENTFLOW_TEST_KEEP_SHARED"
+BUILD_INPUTS_ENV = "AGENTFLOW_TEST_BUILD_INPUTS"
 SHARED_TEMPLATE_READY_ENV = "AGENTFLOW_TEST_SHARED_TEMPLATE_READY"
 _SHARED_TEMPLATE_WAIT_SECONDS = 600
 
@@ -703,10 +705,14 @@ def _start_shared_databases(config: pytest.Config) -> None:
     template, source = os.environ[SHARED_TEMPLATE_ENV], os.environ[SHARED_SESSION_ENV]
     ready = Path(tempfile.gettempdir()) / f"shared-databases-{run}.ready"
     os.environ[SHARED_TEMPLATE_READY_ENV] = str(ready)
+    environment = dict(os.environ)
+    if BUILD_INPUTS_ENV in environment:
+        recorder = str(_REPO_ROOT / "scripts/local_tests/recorded_inputs")
+        environment["PYTHONPATH"] = os.pathsep.join(filter(None, (recorder, environment.get("PYTHONPATH"))))
     process = subprocess.Popen(
         [sys.executable, "-m", "tests.fixtures.session_database", "--shared", template, source, str(ready)],
         cwd=_REPO_ROOT,
-        env=dict(os.environ),
+        env=environment,
         stdin=subprocess.DEVNULL,
     )
     _shared_build = _SharedBuild(process=process, databases=(source, template), ready=ready, keep=keep)
@@ -888,8 +894,13 @@ def _build_shared_databases(template: str, source: str) -> None:
         asyncio.run(clone_migrated_tenant(staging))
         _sync_session_catalog(staging)
 
+    inputs = os.environ.get(BUILD_INPUTS_ENV)
+    if inputs:
+        os.environ[BUILD_INPUTS_ENV] = f"{inputs}/template"
     _build_under_final_name(template, lambda staging: asyncio.run(_create_migrated_database(staging)))
     _migrated_template = template
+    if inputs:
+        os.environ[BUILD_INPUTS_ENV] = f"{inputs}/source"
     _build_under_final_name(source, build_source)
 
 

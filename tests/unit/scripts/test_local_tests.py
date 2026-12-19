@@ -4,56 +4,84 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import zipfile
 
 import pytest
 
-from scripts.local_tests import host, run
+from scripts.local_tests import host, kept_databases, run
 
 
 @pytest.fixture
-def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    files = {
-        "alembic.ini": "",
-        "uv.lock": "",
-        "scripts/db_migrate.py": "import framework.migrate\n",
-        "migrations/env.py": "",
-        "migrations/versions/0001.py": "from framework import models\n",
-        "framework/__init__.py": "",
-        "framework/migrate.py": "def plan():\n    import framework.lazy\n",
-        "framework/models.py": "",
-        "framework/lazy.py": "",
-        "framework/prompts/system.md": "",
-        "tests/unit/test_a.py": "",
-    }
-    for name, text in files.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text)
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    monkeypatch.setattr(run, "ROOT", tmp_path)
-    return tmp_path
+def checkout(tmp_path: Path) -> Path:
+    root = tmp_path / "checkout"
+    for name in ("migrate.py", "lazy.py", "catalog/agent.md", "local/agent.md", "unrelated.py"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("")
+    # What the two builds do: the first imports a module inside a function, the second lists and reads a directory,
+    (root / "migrate.py").write_text("def plan():\n    import lazy\nplan()\n")
+    # and then looks for a file that is not there.
+    (root / "sync.py").write_text(
+        "import os\nfor name in os.listdir('catalog'):\n    open('catalog/' + name).read()\n"
+        "try:\n    open('local/override.md')\nexcept FileNotFoundError:\n    pass\n"
+    )
+    (root / ".gitignore").write_text("__pycache__/\n")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    stage(root)
+    return root
+
+
+def stage(root: Path) -> None:
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+
+
+def build(root: Path, script: str, records: Path) -> None:
+    recorder = Path(kept_databases.__file__).parent / "recorded_inputs"
+    environment = {**os.environ, "PYTHONPATH": str(recorder), "AGENTFLOW_TEST_BUILD_INPUTS": str(records)}
+    subprocess.run([sys.executable, script], cwd=root, env=environment, check=True)
 
 
 @pytest.mark.parametrize(
-    ("edited", "template_changes", "source_changes"),
+    ("edited", "reused"),
     [
-        ("migrations/versions/0001.py", True, True),
-        ("framework/models.py", True, True),
-        ("framework/lazy.py", False, True),
-        ("framework/prompts/system.md", False, True),
-        ("tests/unit/test_a.py", False, False),
+        ("migrate.py", (False, False)),
+        ("lazy.py", (False, False)),
+        ("catalog/agent.md", (True, False)),
+        ("catalog/new.md", (True, False)),
+        ("local/override.md", (True, False)),
+        ("unrelated.py", (True, True)),
     ],
 )
-def test_kept_databases_are_rebuilt_when_what_built_them_changes(
-    checkout: Path, edited: str, template_changes: bool, source_changes: bool
+def test_kept_databases_are_reused_until_something_they_were_built_from_changes(
+    checkout: Path, tmp_path: Path, edited: str, reused: tuple[bool, bool]
 ) -> None:
-    template, source = run.database_names()
-    with (checkout / edited).open("a") as stream:
-        stream.write("\n# edited\n")
-    new_template, new_source = run.database_names()
-    assert (new_template != template, new_source != source) == (template_changes, source_changes)
+    names = kept_databases.choose(tmp_path, set(), checkout)
+    build(checkout, "migrate.py", tmp_path / "records/template")
+    build(checkout, "sync.py", tmp_path / "records/source")
+    kept_databases.remember(tmp_path, names, tmp_path / "records", set(names), checkout)
+    (checkout / edited).write_text("# edited\n")
+    stage(checkout)
+    chosen = kept_databases.choose(tmp_path, set(names), checkout)
+    assert (chosen[0] == names[0], chosen[1] == names[1]) == reused
+
+
+def test_a_database_whose_build_was_interrupted_is_not_reused(checkout: Path, tmp_path: Path) -> None:
+    names = kept_databases.choose(tmp_path, set(), checkout)
+    # The template exists, but the run ended before it could describe it. The source was never finished.
+    assert kept_databases.described(tmp_path) == set()
+    build(checkout, "migrate.py", tmp_path / "records/template")
+    kept_databases.remember(tmp_path, names, tmp_path / "records", {names[0]}, checkout)
+    assert kept_databases.described(tmp_path) == {names[0]}
+
+
+def test_a_database_whose_build_left_no_record_is_not_reused(checkout: Path, tmp_path: Path) -> None:
+    names = kept_databases.choose(tmp_path, set(), checkout)
+    build(checkout, "migrate.py", tmp_path / "records/template")
+    kept_databases.remember(tmp_path, names, tmp_path / "records", set(names), checkout)
+    assert kept_databases.described(tmp_path) == {names[0]}
 
 
 @pytest.mark.parametrize(
