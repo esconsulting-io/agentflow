@@ -89,6 +89,8 @@ test("live config omits upstream and rejects malformed configuration", async () 
     { AUTH0_AUDIENCE: "" }, { AUTH_CALLBACK_PATH: "/" }, { AUTH_CALLBACK_PATH: "//evil.example.com" },
     { AUTH_CALLBACK_PATH: "/api/auth/callback" }, { AUTH0_DOMAIN: "https://login.example.com" },
     { AGENTFLOW_API_URL: "http://api.example.com" },
+    { AGENTFLOW_API_URL: "http://api.example.com", AGENTFLOW_ALLOW_INSECURE_UPSTREAM: "1" },
+    { AGENTFLOW_API_URL: "http://user:secret@api.example.com", AGENTFLOW_ALLOW_INSECURE_UPSTREAM: "true" },
     { AGENTFLOW_API_URL: "https://user:secret@api.example.com" },
     { AGENTFLOW_API_URL: "https://api.example.com/path?query=yes" },
     { AGENTFLOW_PROXY_PATH: "/api/runtime-config" }, { AGENTFLOW_PROXY_PATH: "/api/../proxy" },

@@ -9,9 +9,11 @@ import { localCoreTarget, localRuntime } from "./scripts/local-vite.ts";
 export default defineConfig(({ mode, command }) => {
   const local = mode === "single-tenant";
   if (local && command !== "serve") throw new Error("Local no-auth mode is development-only; use the normal build for deployment.");
+  const node = mode === "node";
+  if (node && command !== "build") throw new Error("Node mode only builds; use the normal development server.");
   return {
   resolve: { dedupe: ["vue"] },
-  plugins: [vue(), agentFlowConversationAssets(), ...(local ? [localRuntime()] : [cloudflare({ viteEnvironment: { name: "worker" } })])],
+  plugins: [vue(), agentFlowConversationAssets(), ...(local ? [localRuntime()] : node ? [] : [cloudflare({ viteEnvironment: { name: "worker" } })])],
   server: {
     host: "127.0.0.1",
     ...(local ? { proxy: { "/api/agentflow": {
@@ -29,7 +31,13 @@ export default defineConfig(({ mode, command }) => {
       allow: [fileURLToPath(new URL(".", import.meta.url)), realpathSync(new URL("./node_modules/@esconsulting-io/acorn-ui-elements", import.meta.url))],
     },
   },
-  ...(!local ? { environments: {
+  ...(node ? { builder: {}, environments: {
+    client: { build: { outDir: "dist/node/client" } },
+    ssr: {
+      resolve: { noExternal: true as const },
+      build: { outDir: "dist/node/server", copyPublicDir: false, rolldownOptions: { input: "server/node.ts", output: { entryFileNames: "node.mjs" } } },
+    },
+  } } : !local ? { environments: {
     worker: { build: { sourcemap: true } },
   } } : {}),
 }; });

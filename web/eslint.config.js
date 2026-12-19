@@ -38,7 +38,7 @@ export default [
   { plugins: { vue: pluginVue } },
   // Change-scoped lint also reads typed test fixtures.
   {
-    files: ['tests/**/*.ts', 'scripts/**/*.ts', 'playwright*.ts'],
+    files: ['tests/**/*.ts', 'scripts/**/*.ts', 'server/**/*.ts', 'playwright*.ts'],
     languageOptions: { parser: tseslint.parser, parserOptions: { sourceType: 'module' } },
   },
   {

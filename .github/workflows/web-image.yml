@@ -1,0 +1,96 @@
+name: Web image
+
+# The portable container image of the web app (web/Dockerfile, web/docs/container.md). PRs build, start and scan it.
+# A Core release tag also publishes it as ghcr.io/esconsulting-io/agentflow-web:<tag>, but only while the repository
+# variable WEB_IMAGE_PUBLISH_ENABLED is `true`. This is separate from the Core release and the web-dev deployment, so a
+# failure here blocks neither.
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - ".github/workflows/web-image.yml"
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: web image build
+    if: github.event_name != 'push' || vars.WEB_IMAGE_PUBLISH_ENABLED == 'true'
+    runs-on: ubicloud-standard-4
+    timeout-minutes: 15
+    env:
+      GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image and its build stage
+        run: |
+          set -euo pipefail
+          build() { docker buildx build --load --progress=plain --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN "$@" web; }
+          # Hold the output until the next step has checked it for the token.
+          if ! { build --target build --tag agentflow-web:build && build --tag agentflow-web:ci; } > "$RUNNER_TEMP/build.log" 2>&1; then
+            tail -n 100 "$RUNNER_TEMP/build.log"; exit 1
+          fi
+      - name: Check that the package token is in no layer, history or log
+        run: web/scripts/ci/image-secrets.sh agentflow-web:ci agentflow-web:build -- "$RUNNER_TEMP/build.log"
+      - name: Start the image as a locked-down container
+        env:
+          GH_PACKAGES_TOKEN: ''
+        run: |
+          set -euo pipefail
+          docker run -d --name web --read-only --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:8080:8080 \
+            -e APP_PREVIEW_MODE=true agentflow-web:ci
+          trap 'docker logs web' EXIT
+          for _ in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' web)" = healthy ]; then break; fi
+            sleep 1
+          done
+          test "$(docker inspect -f '{{.State.Health.Status}}' web)" = healthy
+          test "$(docker exec web id -u)" = 1000
+          curl -fsS http://127.0.0.1:8080/api/runtime-config | jq -e '.mode == "preview"'
+          curl -fsS http://127.0.0.1:8080/configuration/agents | grep -q '<div id="app">'
+
+  publish:
+    name: web image publish
+    needs: build
+    if: github.event_name == 'push' && github.repository == 'esconsulting-io/agentflow'
+    runs-on: ubicloud-standard-4
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/esconsulting-io/agentflow-web:${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Publish the release version without replacing it
+        env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if docker buildx imagetools inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "$IMAGE is already published." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          docker buildx build --push --platform linux/amd64,linux/arm64 \
+            --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
+            --tag "$IMAGE" web
+          echo "Published \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"

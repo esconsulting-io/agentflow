@@ -241,6 +241,10 @@ pnpm deploy
 
 `pnpm deploy` without `CLOUDFLARE_ENV` publishes the preview-mode Worker `agentflow-web`. Add `GH_PACKAGES_TOKEN` with read access to both private package organizations to any remote build that runs `pnpm install`.
 
+## Container image
+
+`web/Dockerfile` runs the app on Docker, Kubernetes or ECS without Cloudflare, using the same request handler as the Worker. [Run the web app as a container](docs/container.md) covers the build, settings, a Compose example and releases.
+
 ## Table guidance
 
 Management tables share compact inline identities, single-line names, complete words, numeric alignment and trailing row menus. The [table guidance](.agents/skills/acorn-ui-product-design-extension/SKILL.md#tables) covers responsive widths, descriptions and accessible interactions. The tables select compact identity sizing and visually hidden captions through the released Acorn APIs.

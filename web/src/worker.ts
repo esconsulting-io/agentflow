@@ -1,7 +1,7 @@
 import { isTenantKey, tenantHeader } from "./lib/standalone-access.ts";
 import { hasAuthSettings, isAuth0Domain, isAuthPath, isProxyPath, type RuntimeConfig } from "./lib/runtime-config.ts";
 
-interface Env {
+export interface Env {
   APP_NAME?: string;
   APP_SLUG?: string;
   APP_PREVIEW_MODE?: string;
@@ -13,6 +13,7 @@ interface Env {
   AUTH0_CLIENT_ID?: string;
   AUTH0_DOMAIN?: string;
   AGENTFLOW_API_URL?: string;
+  AGENTFLOW_ALLOW_INSECURE_UPSTREAM?: string;
   AGENTFLOW_PROXY_PATH?: string;
   AGENTFLOW_SCOPES?: string;
   /** "false" turns the Knowledge Bases section of agents off (P16). Unset, or anything else, leaves it on. */
@@ -38,10 +39,11 @@ function parseScopes(value: string | undefined) {
   return Array.from(new Set((value ?? "").split(/[\s,]+/).map((item) => item.trim()).filter(Boolean)));
 }
 
-function apiOrigin(value: string | undefined): URL | null {
+function apiOrigin(env: Env): URL | null {
   try {
-    const url = new URL(value ?? "");
-    return url.protocol === "https:" && !url.username && !url.password &&
+    const url = new URL(env.AGENTFLOW_API_URL ?? "");
+    const insecureAllowed = env.AGENTFLOW_ALLOW_INSECURE_UPSTREAM === "true";
+    return (url.protocol === "https:" || insecureAllowed && url.protocol === "http:") && !url.username && !url.password &&
       url.pathname === "/" && !url.search && !url.hash ? url : null;
   } catch { return null; }
 }
@@ -80,7 +82,7 @@ function runtimeConfig(env: Env): RuntimeConfig {
     },
   };
   const tenantModeValid = env.AGENTFLOW_TENANT_MODE === undefined || ["token", "standalone", "fixed"].includes(env.AGENTFLOW_TENANT_MODE);
-  const liveConfigured = tenantModeValid && hasAuthSettings(config) && apiOrigin(env.AGENTFLOW_API_URL) &&
+  const liveConfigured = tenantModeValid && hasAuthSettings(config) && apiOrigin(env) &&
     isProxyPath(proxyPath) && isAuthPath(callbackPath) && isAuthPath(logoutPath) &&
     (!fixed || isTenantKey(env.AGENTFLOW_TENANT ?? "") && env.AGENTFLOW_TENANT_SWITCHING !== "true") &&
     (env.AUTH_REQUIRED === undefined || env.AUTH_REQUIRED.trim().toLowerCase() === "true");
@@ -119,7 +121,7 @@ async function proxyAgentFlow(request: Request, env: Env, config: RuntimeConfig)
   if (!methods.includes(request.method)) {
     return new Response(null, { status: 405, headers: { Allow: methods.join(", "), "Cache-Control": "no-store" } });
   }
-  const upstream = apiOrigin(env.AGENTFLOW_API_URL);
+  const upstream = apiOrigin(env);
   if (config.mode !== "live" || !upstream) {
     return apiError("agentflow_unavailable", "This app is not connected to an AgentFlow tenant.", 503);
   }
@@ -152,14 +154,16 @@ async function proxyAgentFlow(request: Request, env: Env, config: RuntimeConfig)
   headers.set("Authorization", `Bearer ${token}`);
   headers.set("Accept", request.headers.get("Accept") || "application/json");
 
+  const init: RequestInit & { duplex: "half" } = {
+    method: request.method,
+    headers,
+    body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+    duplex: "half",
+    redirect: "manual",
+    signal: request.signal,
+  };
   try {
-    const response = await fetch(upstream, {
-      method: request.method,
-      headers,
-      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
-      redirect: "manual",
-      signal: request.signal,
-    });
+    const response = await fetch(upstream, init);
     const responseHeaders = new Headers(response.headers);
     responseHeaders.set("Cache-Control", "no-store");
     responseHeaders.set("X-Content-Type-Options", "nosniff");

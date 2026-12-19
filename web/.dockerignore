@@ -1,0 +1,15 @@
+# Only the files that `pnpm install`, the Acorn release check and `pnpm build:node` read.
+*
+!package.json
+!pnpm-lock.yaml
+!.npmrc
+!index.html
+!tsconfig.json
+!vite.config.ts
+!public
+!server
+!src
+!scripts
+!docs/workflows/*-candidate.json
+**/.env*
+**/.dev.vars*

@@ -7,5 +7,5 @@
     "erasableSyntaxOnly": true,
     "paths": { "/*": ["./*"], "vue": ["./node_modules/vue"] }
   },
-  "include": ["tests", "scripts", "playwright*.ts", "src/env.d.ts"]
+  "include": ["tests", "scripts", "server", "playwright*.ts", "src/env.d.ts"]
 }
