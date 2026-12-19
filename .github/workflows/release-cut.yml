@@ -349,7 +349,9 @@ jobs:
     with:
       commit: ${{ needs.plan.outputs.commit }}
       wheel_artifact: release-wheel
-    secrets: inherit
+    secrets:
+      # For its `web smoke` job, whose failure is shown but never changes this job's result.
+      GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
 
   tag:
     name: Record evidence and create the tag

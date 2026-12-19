@@ -63,6 +63,11 @@ carries everything it needs: migrations, catalog, entry points and dependencies.
 same commit. `passes: N` runs the suite N times against one stack. Every pass must be green: there are no retries or
 reruns.
 
+The workflow's `web smoke` job opens the `web/` container in a browser against bare Core
+([web/tests/stack-smoke](../../web/tests/stack-smoke/README.md)). Core ships without `web/`, so for a caller its failure
+is shown but changes neither the result nor the outputs. Run by hand, its failure fails the run. A commit without that
+test skips it.
+
 Interface for callers:
 
 ```yaml
@@ -73,7 +78,8 @@ e2e:
     commit: ${{ needs.build.outputs.commit }}               # exact 40-hex SHA
     wheel_artifact: ${{ needs.build.outputs.artifact }}     # optional: one agentflow_backend-*.whl + core-requirements.txt
     # passes: 1
-  secrets: inherit
+  secrets:
+    GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}     # optional: only `web smoke` uses it
 # outputs: passed ('true' only when every test passed in every pass), summary_url (run attempt with the job summary)
 ```
 

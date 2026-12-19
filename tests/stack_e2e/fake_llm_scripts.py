@@ -35,6 +35,8 @@ Step shapes:
   such as a follow-up turn's hidden prompt.
   Add ``"fail_after_chunks": k`` to stream only the first ``k`` deltas and then
   drop the connection (a provider failing mid-stream; retries fail the same way).
+  Add ``"hold_after_chunks": k`` to stream the first ``k`` deltas and send the rest only after
+  ``POST /__e2e/release/<token>``, so a test can look at a half-streamed answer without a race.
 
 A structured-output reply is queued with ``{"schema": <json_schema name>, "content": {...}}``
 instead of ``token``/``steps``: the next request asking for that schema (Responses
@@ -44,6 +46,7 @@ or Chat Completions, tools or not) gets ``content`` as its JSON answer, once.
 from __future__ import annotations
 
 import asyncio
+from collections import defaultdict
 import json
 import re
 import time
@@ -58,6 +61,7 @@ scripts: dict[str, list[list[dict[str, Any]]] | list[dict[str, Any]]] = {}
 turns_started: dict[str, int] = {}
 structured: dict[str, list[Any]] = {}  # json_schema name -> queued one-shot replies
 served: dict[str, tuple[str, int, int]] = {}  # response id -> (token, turn, step) for previous_response_id chains
+releases: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)  # token -> its held stream may finish
 
 
 def register(payload: dict[str, Any]) -> None:
@@ -251,6 +255,8 @@ async def respond(
             if payload["type"] == "response.output_text.delta":
                 if deltas == step.get("fail_after_chunks"):
                     raise ConnectionAbortedError("scripted mid-stream provider failure")
+                if deltas == step.get("hold_after_chunks"):
+                    await releases[token].wait()
                 deltas += 1
                 if delay:
                     await asyncio.sleep(delay)

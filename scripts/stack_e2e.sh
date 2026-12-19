@@ -37,6 +37,9 @@
 # api.openai.com with that key, through the fake internet's untouched tunnel,
 # and get no Anthropic key, so every default resolves to an OpenAI model. The
 # scripted provider still starts (fixtures reach it) but nothing is routed to it.
+# E2E_OIDC_ISSUER boots Core bare instead, the way an installation with its own identity provider runs it: no dev
+# sign-in bypass and no extension, and users sign in with tokens from that issuer (web/tests/oidc). pytest's suite needs
+# the bypass, so only the web app's smoke test (web/tests/stack-smoke) uses this mode.
 # E2E_APP_PYTHON instead runs migrations, the catalog sync, the API and the
 # worker from an installed wheel: that interpreter's venv (`uv pip install -r
 # core-requirements.txt agentflow_backend-*.whl`), isolated (-I) and outside any
@@ -51,6 +54,7 @@ STATE_DIR="${E2E_STATE_DIR:-$SUITE_DIR/.stack}"
 POSTGRES_URL="${E2E_POSTGRES_URL:-postgresql://agentflow:agentflow@127.0.0.1:5432}"
 REDIS_URL="${E2E_REDIS_URL:-redis://127.0.0.1:6379/0}"
 APP_PYTHON="${E2E_APP_PYTHON:-}"
+OIDC_ISSUER="${E2E_OIDC_ISSUER:-}"
 LIVE_OPENAI_KEY="${E2E_LIVE_OPENAI_API_KEY:-}"
 BOOT_TIMEOUT="${E2E_BOOT_TIMEOUT:-300}"
 S3_ENDPOINT_URL="${E2E_S3_ENDPOINT_URL:-}"
@@ -303,6 +307,14 @@ EOF
     AUTH_SERVICE_AUDIENCE=agentflow-stack-e2e
     AUTH_SERVICE_JWKS_URL=https://example.net/.well-known/jwks.json
   )
+  if [[ -n "$OIDC_ISSUER" ]]; then
+    core_env+=( # env keeps the last value of a repeated name
+      DEV_AUTH_BYPASS=false
+      AGENTFLOW_EXTENSION_MODULES=
+      AGENTFLOW_AUTH_DEFAULT_TENANT="$E2E_TENANT"
+      AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS="[{\"issuer\": \"$OIDC_ISSUER\", \"audiences\": [\"agentflow-api\"], \"provider\": \"keycloak\", \"discovery\": true}]"
+    )
+  fi
   wait_for "the fake internet proxy" internet test -s "$STATE_DIR/ca-bundle.pem"
   [[ ! -s "$STATE_DIR/public-origin" ]] || echo "E2E_FAKE_PUBLIC_ORIGIN=$(cat "$STATE_DIR/public-origin")" >>"$STATE_DIR/env"
   local -a migrate_cmd sync_cmd

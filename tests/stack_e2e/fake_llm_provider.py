@@ -299,6 +299,11 @@ async def register_script(request: Request) -> Response:
     return JSONResponse({"ok": True})
 
 
+async def release_script(request: Request) -> Response:
+    fake_llm_scripts.releases[request.path_params["token"]].set()
+    return JSONResponse({"ok": True})
+
+
 async def requests_seen(_request: Request) -> Response:
     return JSONResponse({"requests": seen})
 
@@ -317,6 +322,7 @@ app = Starlette(
         Route("/health", health),
         Route("/__e2e/requests", requests_seen),
         Route("/__e2e/scripts", register_script, methods=["POST"]),
+        Route("/__e2e/release/{token}", release_script, methods=["POST"]),
         Route("/v1/responses", responses, methods=["POST"]),
         Route("/v1/chat/completions", chat_completions, methods=["POST"]),
         Route("/v1/messages", anthropic_messages, methods=["POST"]),
