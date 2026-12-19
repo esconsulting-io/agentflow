@@ -33,6 +33,7 @@ READERS = Scope(
     exclude=(*PRODUCTION.exclude, *_CATALOGS),
     suffixes=(".py", ".sql", ".yaml", ".yml", ".json"),
 )
+_WORD = re.compile(r"\w+")
 _ALLOWLISTS = {
     "RETIRED_TABLES": "retired",
     "RETAINED_EVIDENCE_TABLES": "retained-evidence",
@@ -97,14 +98,17 @@ def run(repo: Repo) -> Iterator[Finding]:
     allowed = allowlists(repo.source(SQL_MANAGED).tree)
 
     texts = [(repo.root / path).read_text(encoding="utf-8", errors="ignore") for path in repo.files(READERS)]
-    model_importers = [text for text in texts if "migration_models" in text]
-    combined = "\n".join(texts)
-    combined_importers = "\n".join(model_importers)
+    # One pass over the tree: table and class names are single words, so a reference is a word in one of these sets.
+    words: set[str] = set()
+    importer_words: set[str] = set()
+    for text in texts:
+        found = set(_WORD.findall(text))
+        words |= found
+        if "migration_models" in text:
+            importer_words |= found
 
     def referenced(table: str, mapped: str | None) -> bool:
-        if re.search(rf"\b{re.escape(table)}\b", combined):
-            return True
-        return mapped is not None and re.search(rf"\b{re.escape(mapped)}\b", combined_importers) is not None
+        return table in words or mapped in importer_words
 
     for table, (path, line, mapped) in sorted(declared.items()):
         is_referenced = referenced(table, mapped)

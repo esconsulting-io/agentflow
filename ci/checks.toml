@@ -296,7 +296,7 @@ ci_job = "lint"
 ci_step = "Rule tests that replay release tags (MIG-6 against v0.8.0; needs this job's full history)"
 scope = "code"
 services = "none"
-command = "uv run pytest tests/unit -m release_history -o \"addopts=--strict-markers\" --no-cov -q"
+command = 'uv run pytest $(grep -rl release_history tests/unit --include="*.py") -m release_history -o "addopts=--strict-markers" --no-cov -q'
 
 [[checks]]
 name = "dependencies"

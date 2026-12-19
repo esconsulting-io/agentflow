@@ -15,6 +15,7 @@ reason in ``REASONS`` below. Add a name to the denylist with ``python scripts/ch
 from __future__ import annotations
 
 from collections.abc import Iterator
+from functools import cache
 import hashlib
 from pathlib import Path
 import re
@@ -80,16 +81,18 @@ def load_denylist(path: Path) -> tuple[frozenset[str], tuple[int, ...]]:
     return frozenset(hashes), tuple(sorted(lengths))
 
 
+@cache  # The tree repeats a small vocabulary, so each word is hashed once.
+def _names_a_customer(word: str, hashes: frozenset[str], lengths: tuple[int, ...]) -> bool:
+    return any(len(word) >= length and name_hash(word[:length]) in hashes for length in lengths)
+
+
 def find_hits(text: str, hashes: frozenset[str], lengths: tuple[int, ...]) -> list[tuple[int, str]]:
-    hits = []
-    for number, line in enumerate(text.splitlines(), start=1):
-        for match in _WORD.finditer(line):
-            word = match.group().lower()
-            for length in lengths:
-                if len(word) >= length and name_hash(word[:length]) in hashes:
-                    hits.append((number, match.group()))
-                    break
-    return hits
+    return [
+        (number, match.group())
+        for number, line in enumerate(text.splitlines(), start=1)
+        for match in _WORD.finditer(line)
+        if _names_a_customer(match.group().lower(), hashes, lengths)
+    ]
 
 
 def scoped_files(repo: Repo) -> list[str]:

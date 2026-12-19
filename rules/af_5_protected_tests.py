@@ -43,7 +43,10 @@ def run(repo: Repo) -> Iterator[Finding]:
     required: dict[str, str] = json.loads((repo.root / CATALOG).read_text(encoding="utf-8"))
     owners: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for path in repo.files(TESTS):
-        for identifier, line in protected_behaviors(repo.source(path).tree):
+        file = repo.source(path)
+        if "protected_behavior" not in file.source:  # Parsing every test file to find no marker is most of the cost.
+            continue
+        for identifier, line in protected_behaviors(file.tree):
             owners[identifier].append((path, line))
     for identifier in sorted(required.keys() | owners.keys()):
         sites = owners[identifier]

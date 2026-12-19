@@ -109,7 +109,10 @@ def _yaml_icon_literals(node: Node, visited: set[int]) -> Iterable[tuple[str, in
 
 def _producer_icons(repo: Repo) -> Iterator[tuple[str, int, str]]:
     for path in repo.files(PYTHON_PRODUCERS):
-        for icon, line in _python_icon_literals(repo.source(path).tree):
+        file = repo.source(path)
+        if "icon" not in file.source.lower():  # Every producer names an icon; parse only the files that can be one.
+            continue
+        for icon, line in _python_icon_literals(file.tree):
             yield path, line, icon
     for path in repo.files(YAML_PRODUCERS):
         for document in yaml.compose_all((repo.root / path).read_text(encoding="utf-8"), Loader=yaml.SafeLoader):

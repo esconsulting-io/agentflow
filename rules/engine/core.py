@@ -288,19 +288,52 @@ def _catalog_rules(rules: Iterable[Rule]) -> bool:
     return all(catalog.get(rule.id) == rule for rule in rules)
 
 
-def _check_files(repo: Repo, paths: list[str], by_file: dict[str, list[Rule]]) -> list[Finding]:
-    """Parse each file once and run its rules. Large runs fan out to spawned workers (parsing dominates)."""
+def _run_script(repo: Repo, rule: Rule, paths: set[str] | None) -> list[Finding]:
+    """Run one whole-repo rule, limited to ``paths``, waivers applied."""
+    detector = rule.detector
+    assert isinstance(detector, Script)
+    found: list[Finding] = []
+    for finding in detector.run(repo):
+        finding = finding if finding.rule == rule.id else replace(finding, rule=rule.id)
+        if paths is not None and finding.path not in paths:
+            continue
+        file = None
+        if finding.path.endswith(".py") and finding.line and (repo.root / finding.path).is_file():
+            file = repo.source(finding.path)
+        found.extend(apply_allow_comments([finding], rule, file))
+    return found
+
+
+def _run_script_in_worker(rule_id: str, paths: set[str] | None) -> list[Finding]:
+    assert _WORKER is not None
+    repo, rules = _WORKER
+    return _run_script(repo, rules[rule_id], paths)
+
+
+def _check_tree(
+    repo: Repo, by_file: dict[str, list[Rule]], scripts: list[Rule], only: set[str] | None
+) -> list[Finding]:
+    """Run per-file rules, parsing each file once, and the whole-repo ``scripts``. Large runs fan out to spawned
+    workers (parsing dominates)."""
+    paths = sorted(by_file)
     workers = min(os.cpu_count() or 1, 8)
-    used = {rule.id: rule for rules in by_file.values() for rule in rules}.values()
+    used = {rule.id: rule for rules in (*by_file.values(), scripts) for rule in rules}.values()
     if len(paths) < 200 or workers < 2 or not _catalog_rules(used):
         repo.preload(paths)
-        return [finding for path in paths for finding in _check_one(repo, path, by_file[path])]
+        found = [finding for path in paths for finding in _check_one(repo, path, by_file[path])]
+        return found + [finding for rule in scripts for finding in _run_script(repo, rule, only)]
     cached = repo.cached_sources()
     items = [(path, [rule.id for rule in by_file[path]], cached.get(path)) for path in paths]
     chunks = [items[index :: workers * 4] for index in range(workers * 4)]
     pool = ProcessPoolExecutor(workers, mp_context=pool_context(), initializer=_init_worker, initargs=(repo.root,))
+    # A whole-repo rule reads any file, so it runs here when this process serves sources that are not on disk.
+    pooled = [] if cached else scripts
     with pool:
-        return [finding for chunk in pool.map(_check_chunk, chunks) for finding in chunk]
+        # Whole-repo rules first: the longest one would otherwise start last and run alone.
+        script_runs = [pool.submit(_run_script_in_worker, rule.id, only) for rule in pooled]
+        found = [finding for chunk in pool.map(_check_chunk, chunks) for finding in chunk]
+        found += [finding for run in script_runs for finding in run.result()]
+    return found + [finding for rule in scripts[len(pooled) :] for finding in _run_script(repo, rule, only)]
 
 
 def collect(repo: Repo, rules: list[Rule], paths: set[str] | None = None, *, scripts: bool = True) -> list[Finding]:
@@ -312,25 +345,12 @@ def collect(repo: Repo, rules: list[Rule], paths: set[str] | None = None, *, scr
             listed = repo.files(rule.scope)
             files_by_rule[rule.id] = [p for p in listed if p in paths] if paths is not None else listed
     findings: list[Finding] = run_ruff(repo, base, files_by_rule)
-    all_files = sorted({path for files in files_by_rule.values() for path in files})
     by_file: dict[str, list[Rule]] = defaultdict(list)
     for rule in base:
         for path in files_by_rule.get(rule.id, ()):
             by_file[path].append(rule)
-    findings.extend(_check_files(repo, all_files, by_file))
-    if scripts:
-        for rule in base:
-            if not isinstance(rule.detector, Script):
-                continue
-            for finding in rule.detector.run(repo):
-                finding = finding if finding.rule == rule.id else replace(finding, rule=rule.id)
-                if paths is not None and finding.path not in paths:
-                    continue
-                file = None
-                if finding.path.endswith(".py") and finding.line and (repo.root / finding.path).is_file():
-                    file = repo.source(finding.path)
-                findings.extend(apply_allow_comments([finding], rule, file))
-    return findings
+    whole_repo = [rule for rule in base if scripts and isinstance(rule.detector, Script)]
+    return findings + _check_tree(repo, by_file, whole_repo, paths)
 
 
 def measure(findings: list[Finding], rules: dict[str, Rule]) -> Counts:
