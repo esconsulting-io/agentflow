@@ -380,7 +380,7 @@ class MockLLMService:
                     ]
                 )
                 yield chunk
-                await asyncio.sleep(0.01)  # Small delay for realistic streaming
+                await asyncio.sleep(0)  # Let other tasks run between deltas, as a network read would
 
             # Final chunk for tool calls
             final_chunk = SimpleNamespace(
@@ -402,7 +402,7 @@ class MockLLMService:
                     ]
                 )
                 yield chunk
-                await asyncio.sleep(0.01)  # Small delay for realistic streaming
+                await asyncio.sleep(0)  # Let other tasks run between deltas, as a network read would
 
         # Final chunk
         final_chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason="stop")])

@@ -35,7 +35,6 @@ from framework.agents.response_write_fences import standalone_conversation_write
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import get_user_id
-from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_context
@@ -43,9 +42,10 @@ from framework.execution.recording import ExecutionService
 from framework.observability.usage_context import get_agent_id
 from framework.utils.async_tasks import drain_background_tasks
 from tests.integration.tools.background_children import (
+    SETTLE_TIMEOUT_SECONDS,
     TASK_ID_RE,
+    BackgroundChildren,
     ProviderCall,
-    ScriptedAnthropic,
     ToolUse,
     background_children,
     block_text,
@@ -54,14 +54,11 @@ from tests.integration.tools.background_children import (
 pytestmark = [pytest.mark.integration]
 
 _BLOCK_SIZE = conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
-_SETTLE_TIMEOUT_SECONDS = 120.0
 
 
 @dataclass
 class SeqHarness:
-    tenant: str
-    provider: ScriptedAnthropic
-    conversation_id: str
+    children: BackgroundChildren
     concurrent_writes: list[str] = field(default_factory=list)
 
     async def write_concurrently(self, _call: ProviderCall) -> None:
@@ -72,9 +69,9 @@ class SeqHarness:
         this one.
         """
         part_id = f"concurrent_{uuid.uuid4().hex[:12]}"
-        async with tenant_context(self.tenant):
+        async with tenant_context(self.children.tenant):
             await SystemEventStore.add_system_event_part(
-                conversation_id=self.conversation_id,
+                conversation_id=self.children.conversation_id,
                 content="concurrent writer",
                 part_id=part_id,
                 parent_call_id="concurrent_writer_scope",
@@ -83,7 +80,7 @@ class SeqHarness:
 
     async def root_turn(self, prompt: str) -> None:
         result = await trigger_agent_follow_up(
-            conversation_id=self.conversation_id,
+            conversation_id=self.children.conversation_id,
             prompt=prompt,
             seed_part_id=f"seq_test_{uuid.uuid4().hex[:12]}",
             trigger_type="seq_ownership_test",
@@ -93,19 +90,9 @@ class SeqHarness:
         )
         assert not result.failed, result.error
 
-    async def parts(self) -> list[ConversationPartData]:
-        return sorted(await ConversationService.get_conversation_parts(self.conversation_id), key=lambda p: p.seq)
-
-    async def child_call_ids(self) -> list[str]:
-        return [
-            part.call_id
-            for part in await self.parts()
-            if part.part_type == "sub_agent_request" and part.call_id is not None
-        ]
-
     def assert_clean(self, logs: pytest.LogCaptureFixture) -> None:
         """No scripted provider call failed and no writer hit or masked a seq collision."""
-        assert self.provider.script_errors == []
+        assert self.children.provider.script_errors == []
         assert self.concurrent_writes
         collisions = [
             record.getMessage()
@@ -114,14 +101,6 @@ class SeqHarness:
             or "recovered from duplicate conversation seq" in record.getMessage()
         ]
         assert collisions == []
-
-    async def wait_for(self, predicate: Callable[[list[ConversationPartData]], bool], what: str) -> None:
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + _SETTLE_TIMEOUT_SECONDS
-        while not predicate(await self.parts()):
-            assert self.provider.script_errors == []
-            assert loop.time() < deadline, f"timed out waiting for {what}"
-            await asyncio.sleep(0.25)
 
 
 def _agent_texts(parts: list[ConversationPartData], scope_call_id: str) -> list[ConversationPartData]:
@@ -209,9 +188,7 @@ async def seq_harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable
 
         async def start(script: Callable[[ProviderCall], Any]) -> SeqHarness:
             children = await start_children(script)
-            harness = SeqHarness(
-                tenant=children.tenant, provider=children.provider, conversation_id=children.conversation_id
-            )
+            harness = SeqHarness(children)
             children.provider.before_reply = harness.write_concurrently
             return harness
 
@@ -319,70 +296,20 @@ def _assert_conversation_replies(parts: list[ConversationPartData], child_call_i
         assert answer.parent_call_id == reply.parent_call_id and answer.seq > reply.seq
 
 
-@pytest.mark.asyncio
-async def test_parallel_children_receive_messages_in_owned_blocks(seq_harness, framework_logs):
-    """Three children dispatched in one batch each ask the parent and receive an asynchronous reply.
+async def test_children_dispatched_together_and_in_a_later_turn_keep_disjoint_blocks(seq_harness, framework_logs):
+    """One root run dispatches two children in one batch and a third from its next model turn.
 
-    Fails when the dispatching parent writes into a sibling's block, when the
-    follow-up wake run writes past its reservation, or when a child writes its
-    answer before the message it answers.
+    Each child asks the parent and receives an asynchronous reply. Fails when the dispatching parent writes into a
+    sibling's block, when it keeps writing from the end of a child's block (a range the next sibling's reservation
+    is handed), when the follow-up wake run writes past its reservation, or when a child writes its answer before
+    the message it answers.
     """
-
-    def dispatch(call: ProviderCall) -> list[str | ToolUse] | None:
-        if call.last_tool_results() or "START" not in call.last_user_text():
-            return None
-        return [_ask_parent(marker) for marker in _COLORS]
-
-    harness = await seq_harness(_conversation_reply_script(dispatch))
-    await harness.root_turn("START")
-    await harness.wait_for(lambda parts: _completed_children(parts, 3), "three completed children")
-    await harness.wait_for(lambda parts: len(_task_message_outputs(parts)) == 3, "three answered parent messages")
-    await harness.wait_for(
-        lambda parts: (
-            len(
-                [
-                    part
-                    for part in parts
-                    if part.part_type == AGENT_TEXT_PART_TYPE
-                    and part.parent_call_id is not None
-                    and part.content
-                    and part.content.startswith("done: ")
-                ]
-            )
-            == 3
-        ),
-        "three final conversation replies",
-    )
-    await drain_background_tasks()
-
-    parts = await harness.parts()
-    child_call_ids = await harness.child_call_ids()
-    assert (
-        len(
-            [
-                part
-                for part in parts
-                if part.part_type == "sub_agent_request" and "continued_from_task_id" not in part.extra_metadata
-            ]
-        )
-        == 3
-    )
-    _assert_conversation_replies(parts, child_call_ids)
-    _assert_children_own_their_blocks(parts, child_call_ids)
-    harness.assert_clean(framework_logs)
-
-
-async def test_children_dispatched_in_separate_turns_keep_disjoint_blocks(seq_harness, framework_logs):
-    """One root run dispatches a child per model turn; each receives a conversation reply and no two share a block.
-
-    Fails when the dispatching parent keeps writing from the end of a child's
-    block, a range the next sibling's reservation is handed.
-    """
+    together, later = list(_COLORS)[:2], list(_COLORS)[2]
 
     def dispatch(call: ProviderCall) -> list[str | ToolUse] | None:
         results = call.last_tool_results()
         if not results and "START" in call.last_user_text():
-            return [_ask_parent("CHILD_1")]
+            return [_ask_parent(marker) for marker in together]
         if set(results) != {"ResearchAgent"}:
             return None
         dispatched = sum(
@@ -392,43 +319,34 @@ async def test_children_dispatched_in_separate_turns_keep_disjoint_blocks(seq_ha
             for block in message["content"]
             if block.get("type") == "tool_use" and block["name"] == "ResearchAgent"
         )
-        markers = list(_COLORS)
-        return [_ask_parent(markers[dispatched])] if dispatched < len(markers) else None
+        return [_ask_parent(later)] if dispatched == len(together) else None
 
     harness = await seq_harness(_conversation_reply_script(dispatch))
     await harness.root_turn("START")
-    await harness.wait_for(lambda parts: _completed_children(parts, 3), "three completed children")
-    await harness.wait_for(lambda parts: len(_task_message_outputs(parts)) == 3, "three answered parent messages")
-    await harness.wait_for(
+    await harness.children.wait_for(
         lambda parts: (
-            len(
-                [
-                    part
-                    for part in parts
-                    if part.part_type == AGENT_TEXT_PART_TYPE
-                    and part.parent_call_id is not None
-                    and part.content
-                    and part.content.startswith("done: ")
-                ]
+            _completed_children(parts, 3)
+            and len(_task_message_outputs(parts)) == 3
+            and sum(
+                part.part_type == AGENT_TEXT_PART_TYPE
+                and part.parent_call_id is not None
+                and (part.content or "").startswith("done: ")
+                for part in parts
             )
             == 3
         ),
-        "three final conversation replies",
+        "three completed children, three answered parent messages and three final replies",
     )
     await drain_background_tasks()
 
-    parts = await harness.parts()
-    child_call_ids = await harness.child_call_ids()
-    assert (
-        len(
-            [
-                part
-                for part in parts
-                if part.part_type == "sub_agent_request" and "continued_from_task_id" not in part.extra_metadata
-            ]
-        )
-        == 3
-    )
+    parts = await harness.children.parts()
+    child_call_ids = await harness.children.child_call_ids()
+    dispatches = [
+        part
+        for part in parts
+        if part.part_type == "sub_agent_request" and "continued_from_task_id" not in part.extra_metadata
+    ]
+    assert len(dispatches) == 3
     _assert_conversation_replies(parts, child_call_ids)
     _assert_children_own_their_blocks(parts, child_call_ids)
     harness.assert_clean(framework_logs)
@@ -452,7 +370,7 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
             if "message_agent" in results:
                 # Hold the child's next model call until the parent's message
                 # is persisted, so the following turn boundary injects it.
-                await asyncio.wait_for(parent_message_sent.wait(), _SETTLE_TIMEOUT_SECONDS)
+                await asyncio.wait_for(parent_message_sent.wait(), SETTLE_TIMEOUT_SECONDS)
                 return [ToolUse("search_current_conversation", {"query": "seq test"})]
             if "search_current_conversation" in results:
                 return ["no guidance arrived"]
@@ -478,11 +396,11 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
 
     harness = await seq_harness(script)
     await harness.root_turn("START")
-    await harness.wait_for(lambda parts: _completed_children(parts, 1), "the completed child")
+    await harness.children.wait_for(lambda parts: _completed_children(parts, 1), "the completed child")
     await drain_background_tasks()
 
-    parts = await harness.parts()
-    (child_call_id,) = await harness.child_call_ids()
+    parts = await harness.children.parts()
+    (child_call_id,) = await harness.children.child_call_ids()
     injected = next(
         part
         for part in parts
@@ -500,16 +418,18 @@ async def test_a_duplicate_part_seq_fails_loudly(seq_harness, framework_logs):
     """A writer that reuses a taken seq gets the integrity error and a collision event, never a new seq."""
     harness = await seq_harness(lambda _call: ["unused"])
     async with standalone_conversation_writer(
-        conversation_id=harness.conversation_id,
+        conversation_id=harness.children.conversation_id,
         call_id="root_call",
         parent_call_id=None,
         user_id=get_user_id(),
         message_id=None,
         agent_id=get_agent_id(),
     ) as run:
-        seq = await conversation_part_store.reserve_conversation_part_seq_block(harness.conversation_id, block_size=1)
+        seq = await conversation_part_store.reserve_conversation_part_seq_block(
+            harness.children.conversation_id, block_size=1
+        )
         await ExecutionService.record_agent_text_segment(
-            conversation_id=harness.conversation_id,
+            conversation_id=harness.children.conversation_id,
             call_id="root_call",
             parent_call_id=None,
             root_call_id="root_call",
@@ -519,7 +439,7 @@ async def test_a_duplicate_part_seq_fails_loudly(seq_harness, framework_logs):
 
         with pytest.raises(IntegrityError):
             await ExecutionService.record_agent_text_segment(
-                conversation_id=harness.conversation_id,
+                conversation_id=harness.children.conversation_id,
                 call_id="root_call",
                 parent_call_id=None,
                 root_call_id="root_call",
@@ -529,7 +449,7 @@ async def test_a_duplicate_part_seq_fails_loudly(seq_harness, framework_logs):
         assert run is not None
         assert await settle_conversation_run(run_id=run.id, status="failed") is None
 
-    parts = await harness.parts()
+    parts = await harness.children.parts()
     assert [part.content for part in parts] == ["first writer"]
     assert [getattr(record, "event", None) for record in framework_logs.records].count(
         "conversation.seq_collision"

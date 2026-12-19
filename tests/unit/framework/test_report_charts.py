@@ -65,6 +65,45 @@ def _document(charts: list[dict]) -> str:
     return "\n".join("```chart\n" + json.dumps(chart) + "\n```\n" for chart in charts)
 
 
+_REGION_ROWS = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
+_REGION_CHART = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}]}
+_NEEDS_TYPE = 'needs "type": one of line, bar, donut, scatter, bubble, heatmap'
+
+
+@pytest.mark.parametrize(
+    ("chart", "message"),
+    [
+        (
+            {"type": "area", **_REGION_CHART, "rows": _REGION_ROWS},
+            "type 'area' is not a chart type: use \"line\", which draws a shaded area",
+        ),
+        ({"type": "pie", **_REGION_CHART, "rows": _REGION_ROWS}, "type 'pie' is not a chart type: use \"donut\""),
+        (
+            {"type": "radar", **_REGION_CHART, "rows": _REGION_ROWS},
+            "type 'radar' is not a chart type: radar isn't supported; use a grouped \"bar\"",
+        ),
+        ({"type": ["bar"], **_REGION_CHART, "rows": _REGION_ROWS}, _NEEDS_TYPE),
+        ({"type": {"kind": "bar"}, **_REGION_CHART, "ref": "cr_0123456789ab"}, _NEEDS_TYPE),
+        (
+            {"type": ["bar"], "series": [{"name": "Revenue", "data": [3, 2]}], "categories": ["North", "South"]},
+            "legacy ['bar'] charts have no shared equivalent",
+        ),
+    ],
+    ids=["area", "pie", "radar", "list_type_rows", "object_type_ref", "list_type_legacy"],
+)
+async def test_unusable_chart_types_in_a_saved_report_name_what_to_write(
+    monkeypatch, chart: dict, message: str
+) -> None:
+    """The text a report save returns to its author; a chat turn hands the same text to the model."""
+    monkeypatch.setattr(
+        report_charts, "resolve_dataset", AsyncMock(side_effect=AssertionError("a bad type never reads its source"))
+    )
+    with pytest.raises(report_charts.ReportChartError) as raised:
+        prepared = await report_charts.prepare_report_charts("conversation", _document([chart]))
+        report_charts.validate_report_charts(prepared, saved_markdown=None)
+    assert str(raised.value).startswith("Chart 1:") and message in str(raised.value)
+
+
 def _legacy_comparison(dash_array: object = None) -> dict:
     options: dict[str, object] = {
         "annotations": {"xaxis": [{"x": "Feb", "label": {"text": "Planned", "orientation": "horizontal"}}]}

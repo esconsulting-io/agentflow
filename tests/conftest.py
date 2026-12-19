@@ -53,6 +53,11 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 # Prevent botocore from probing EC2 instance metadata during tests.
 os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
 
+# OpenBLAS reads its thread count once, when numpy loads it, and defaults to one spinning thread per core. The tests'
+# matrices are tiny, so those threads only take cores from the other pytest workers: five times the CPU per forecast.
+for _blas_threads in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+    os.environ.setdefault(_blas_threads, "1")
+
 # LiteLLM fetches its model cost map from GitHub at import unless told to use the bundled copy.
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 

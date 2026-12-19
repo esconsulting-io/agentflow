@@ -81,6 +81,13 @@ from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.data_views import sales as sales_fixture
+from tests.fixtures.data_views.chart_tags import (
+    annotations_attribute,
+    beeswarm_chart,
+    member_chart,
+    rows_attribute,
+    waterfall_chart,
+)
 from tests.fixtures.data_views.sales import (
     REGIONS,
     register_sales_fixture_tools,
@@ -2060,7 +2067,7 @@ async def test_same_unit_series_with_different_magnitudes_save_without_repair(
     tags: list[str] = []
 
     def chart(messages):
-        source = f'ref="{latest_cache_id(messages)}"' if bound_by_ref else _rows_attribute(rows)
+        source = f'ref="{latest_cache_id(messages)}"' if bound_by_ref else rows_attribute(rows)
         tags.extend(
             [
                 f'<chart kind="bar" {source} label_key="period" {series} stacked="true" '
@@ -2136,29 +2143,6 @@ async def test_ref_line_chart_with_group_key_binds_long_rows(data_view_harness):
     assert dataset["total_rows"] == 31 * 24 * len(REGIONS)
 
 
-async def test_inline_rows_over_the_chart_limit_are_rejected(data_view_harness):
-    conversation_id = await data_view_harness.new_conversation()
-    feedback: list[str] = []
-    # Compact JSON: the scripted model streams one delta per whitespace-separated word.
-    rows = json.dumps([{"label": f"p{index}", "value": index} for index in range(2001)], separators=(",", ":"))
-    small = json.dumps([{"label": "a", "value": 1}, {"label": "b", "value": 2}], separators=(",", ":"))
-    value = 'series=\'[{"key":"value","label":"Value"}]\''
-
-    def repair(messages):
-        feedback.extend(_feedbacks(messages))
-        return f"<chart kind='line' rows='{small}' {value} />", None
-
-    await data_view_harness.turn(
-        conversation_id,
-        "Chart these points.",
-        lambda _m: (f"<chart kind='line' rows='{rows}' {value} />", None),
-        repair,
-    )
-    assert "cannot contain more than 2000 rows" in feedback[0]
-    (saved,) = await saved_views(await agent_text(conversation_id))
-    assert saved.content["dataset"]["rows"] == [{"label": "a", "value": 1}, {"label": "b", "value": 2}]
-
-
 async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(data_view_harness):
     conversation_id = await data_view_harness.new_conversation()
     feedback: list[str] = []
@@ -2213,31 +2197,6 @@ async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(data
 # ---------------------------------------------------------------------------
 
 
-def _rows_attribute(rows: list[dict[str, Any]]) -> str:
-    # Compact JSON: the scripted model streams one delta per whitespace-separated word.
-    return "rows='" + json.dumps(rows, separators=(",", ":")) + "'"
-
-
-def _view_tag(view: str, rows: list[dict[str, Any]], attributes: dict[str, str | None]) -> str:
-    body = " ".join(f'{name}="{value}"' for name, value in attributes.items() if value is not None)
-    return f"<{view} {_rows_attribute(rows)} {body} />"
-
-
-async def _fed_back_then_repaired(data_view_harness, invalid: str, valid: str) -> str:
-    """Emit ``invalid``, answer its validation feedback with ``valid``, and return that feedback."""
-    conversation_id = await data_view_harness.new_conversation()
-    feedback: list[str] = []
-
-    def repair(messages):
-        feedback.extend(_feedbacks(messages))
-        return valid, None
-
-    await data_view_harness.turn(conversation_id, "Chart this.", lambda _messages: (invalid, None), repair)
-    await assert_saved_views(await agent_text(conversation_id), [valid])
-    assert len(feedback) == 1, invalid
-    return html.unescape(feedback[0])
-
-
 async def test_waterfall_and_beeswarm_charts_save_snapshots_for_ref_and_inline(data_view_harness):
     conversation_id = await data_view_harness.new_conversation()
     steps = [
@@ -2266,10 +2225,10 @@ async def test_waterfall_and_beeswarm_charts_save_snapshots_for_ref_and_inline(d
                 f'<chart kind="beeswarm" ref="{latest_cache_id(messages)}" label_key="region" value_key="revenue" '
                 'detail_key="order_id" x_label="Order value" value_format="currency" currency="USD" '
                 'title="Order values" />',
-                f"<chart kind='waterfall' {_rows_attribute(steps)} "
+                f"<chart kind='waterfall' {rows_attribute(steps)} "
                 'label_key="step" value_key="change" detail_key="detail" baseline="1200" '
                 'baseline_label="Opening balance" total_label="Closing balance" />',
-                f"<chart kind='beeswarm' {_rows_attribute(points)} "
+                f"<chart kind='beeswarm' {rows_attribute(points)} "
                 'label_key="team" value_key="days" color_key="share" color_low_label="Low" color_high_label="High" '
                 'color_label="Discount share" detail_key="note" />',
             ]
@@ -2287,169 +2246,33 @@ async def test_waterfall_and_beeswarm_charts_save_snapshots_for_ref_and_inline(d
     assert not any(_feedbacks(request) for request in data_view_harness.llm.requests)
 
 
-_WATERFALL_STEPS = [
-    {"step": f"Step {index}", "change": index - 15, "detail": None if index else "d" * 40} for index in range(30)
-]
-_WATERFALL_ATTRIBUTES: dict[str, str | None] = {
-    "label_key": "step",
-    "value_key": "change",
-    "detail_key": "detail",
-    "baseline": "1200",
-    "baseline_label": "b" * 40,
-    "total_label": "t" * 40,
-    "baseline_note": "n" * 40,
-    "total_note": "m" * 40,
-}
+async def test_broken_waterfall_and_beeswarm_rules_reach_the_model_and_its_boundary_charts_are_saved(data_view_harness):
+    """One turn for what only a turn proves: the model receives each rule's feedback, and its repair is stored.
 
+    The repair carries the largest charts the rules accept. ``tests/component/streaming/test_chart_rule_feedback.py``
+    proves every single rule on the response stream.
+    """
+    conversation_id = await data_view_harness.new_conversation()
+    feedback: list[str] = []
 
-def _waterfall(rows: list[dict[str, Any]] | None = None, **attributes: str | None) -> str:
-    return _view_tag(
-        'chart kind="waterfall"', _WATERFALL_STEPS if rows is None else rows, {**_WATERFALL_ATTRIBUTES, **attributes}
+    def answer(text: str) -> Script:
+        def step(messages):
+            feedback.append(html.unescape(_feedbacks(messages)[-1]))
+            return text, None
+
+        return step
+
+    repaired = [waterfall_chart(), beeswarm_chart()]
+    await data_view_harness.turn(
+        conversation_id,
+        "Chart this.",
+        lambda _messages: (waterfall_chart(baseline_label="b" * 41), None),
+        answer(beeswarm_chart(x_label="x" * 61)),
+        answer("\n".join(repaired)),
     )
-
-
-def _waterfall_rows(**first_row: Any) -> list[dict[str, Any]]:
-    return [{**_WATERFALL_STEPS[0], **first_row}, *_WATERFALL_STEPS[1:3]]
-
-
-async def test_every_waterfall_rule_is_fed_back_and_the_boundary_chart_is_saved(data_view_harness):
-    """The repair carries 30 rows and 40-character labels, notes and detail: the largest accepted chart."""
-    cases: list[tuple[str, str]] = [
-        (_waterfall([]), "WaterfallChart.rows must contain between 1 and 30 rows"),
-        (
-            _waterfall([*_WATERFALL_STEPS, {"step": "Step 30", "change": 1, "detail": None}]),
-            "WaterfallChart.rows cannot contain more than 30 rows",
-        ),
-        (_waterfall(_waterfall_rows(step="Step 2")), "WaterfallChart repeats step value 'Step 2'"),
-        (_waterfall(_waterfall_rows(step="")), "WaterfallChart row label must be a nonempty string"),
-        (_waterfall(_waterfall_rows(step=7)), "WaterfallChart row label must be a nonempty string"),
-        (_waterfall(_waterfall_rows(change="3")), "WaterfallChart step change must be a finite number"),
-        (_waterfall(_waterfall_rows(change=None)), "WaterfallChart step change must be a finite number"),
-        (
-            _waterfall(_waterfall_rows(detail="d" * 41)),
-            "WaterfallChart row detail must be a string of at most 40 characters or null",
-        ),
-        (
-            _waterfall(_waterfall_rows(detail=12)),
-            "WaterfallChart row detail must be a string of at most 40 characters or null",
-        ),
-        (_waterfall(baseline=None), "WaterfallChart requires attributes: baseline"),
-        (_waterfall(baseline="about 1200"), 'baseline must be a literal number, for example baseline="120.5"'),
-        (_waterfall(baseline="true"), 'baseline must be a literal number, for example baseline="120.5"'),
-        (_waterfall(baseline="1e999"), "WaterfallChart.baseline must be a finite number"),
-        (
-            _waterfall(_waterfall_rows(change=1e308), baseline="1e308"),
-            "WaterfallChart baseline plus its steps must remain a finite number",
-        ),
-        (_waterfall(baseline_label=None), "WaterfallChart requires attributes: baseline_label"),
-        (_waterfall(total_label=None), "WaterfallChart requires attributes: total_label"),
-        (_waterfall(value_key=None), "WaterfallChart requires attributes: value_key"),
-        (_waterfall(label_key=None), '<chart kind="waterfall"> needs label_key naming the dataset column'),
-        (_waterfall(baseline_label=""), "WaterfallChart.baseline_label must be 1 to 40 characters"),
-        (_waterfall(baseline_label="b" * 41), "WaterfallChart.baseline_label must be 1 to 40 characters"),
-        (_waterfall(total_label=""), "WaterfallChart.total_label must be 1 to 40 characters"),
-        (_waterfall(total_label="t" * 41), "WaterfallChart.total_label must be 1 to 40 characters"),
-        (_waterfall(baseline_note="n" * 41), "WaterfallChart.baseline_note must be at most 40 characters"),
-        (_waterfall(total_note="m" * 41), "WaterfallChart.total_note must be at most 40 characters"),
-        (_waterfall(value_key="step"), "WaterfallChart label_key, value_key, detail_key must name different columns"),
-        (
-            _waterfall(detail_key="change"),
-            "WaterfallChart label_key, value_key, detail_key must name different columns",
-        ),
-        (_waterfall(value_key="amount"), "Unknown field 'amount'"),
-        (_waterfall(total="1355"), "WaterfallChart has no total attribute: the final value is always baseline plus"),
-        (_waterfall(value_format="currency"), 'WaterfallChart value_format="currency" requires currency'),
-        (_waterfall(value_format="compact"), "WaterfallChart.value_format must be number, percent, or currency"),
-        *[
-            (_waterfall(**{attribute: "[]"}), f'<chart kind="waterfall"> does not support {attribute}')
-            for attribute in ("series", "group_key", "bands", "members", "annotations")
-        ],
-    ]
-    for invalid, expected in cases:
-        assert expected in await _fed_back_then_repaired(data_view_harness, invalid, _waterfall()), invalid
-
-
-_BEESWARM_POINTS = [
-    {"team": f"Team {index % 20}", "days": index - 10.5, "share": index % 2 if index else None, "note": "n" * 80}
-    for index in range(40)
-]
-_BEESWARM_ATTRIBUTES: dict[str, str | None] = {
-    "label_key": "team",
-    "value_key": "days",
-    "color_key": "share",
-    "color_low_label": "l" * 20,
-    "color_high_label": "h" * 20,
-    "color_label": "c" * 40,
-    "detail_key": "note",
-    "x_label": "x" * 60,
-}
-
-
-def _beeswarm(rows: list[dict[str, Any]] | None = None, **attributes: str | None) -> str:
-    return _view_tag(
-        'chart kind="beeswarm"', _BEESWARM_POINTS if rows is None else rows, {**_BEESWARM_ATTRIBUTES, **attributes}
-    )
-
-
-def _beeswarm_rows(**first_row: Any) -> list[dict[str, Any]]:
-    return [{**_BEESWARM_POINTS[0], **first_row}, *_BEESWARM_POINTS[1:3]]
-
-
-async def test_every_beeswarm_rule_is_fed_back_and_the_boundary_chart_is_saved(data_view_harness):
-    """The repair carries 20 lanes and the longest accepted labels and detail text."""
-    uncolored = {"color_key": None, "color_low_label": None, "color_high_label": None, "color_label": None}
-    cases: list[tuple[str, str]] = [
-        (
-            _beeswarm([*_BEESWARM_POINTS, {"team": "Team 20", "days": 1, "share": 0.5, "note": None}]),
-            "BeeswarmChart cannot contain more than 20 distinct team values",
-        ),
-        (_beeswarm(_beeswarm_rows(team="")), "BeeswarmChart row label must be a nonempty string"),
-        (_beeswarm(_beeswarm_rows(days=None)), "BeeswarmChart point days must be a finite number"),
-        (_beeswarm(_beeswarm_rows(days="4")), "BeeswarmChart point days must be a finite number"),
-        (_beeswarm(_beeswarm_rows(share=1.5)), "BeeswarmChart share values must be numbers from 0 to 1, or null"),
-        (_beeswarm(_beeswarm_rows(share=-0.1)), "BeeswarmChart share values must be numbers from 0 to 1, or null"),
-        (_beeswarm(_beeswarm_rows(share="0.5")), "BeeswarmChart share values must be numbers from 0 to 1, or null"),
-        (
-            _beeswarm(_beeswarm_rows(note="n" * 81)),
-            "BeeswarmChart row note must be a string of at most 80 characters or null",
-        ),
-        (_beeswarm(value_key=None), "BeeswarmChart requires attributes: value_key"),
-        (_beeswarm(label_key=None), '<chart kind="beeswarm"> needs label_key naming the dataset column'),
-        (
-            _beeswarm(color_low_label=None),
-            "BeeswarmChart.color_key requires color_low_label, the names of the two ends of the color scale",
-        ),
-        (
-            _beeswarm(color_high_label=None),
-            "BeeswarmChart.color_key requires color_high_label, the names of the two ends of the color scale",
-        ),
-        (
-            _beeswarm(**{**uncolored, "color_low_label": "Low", "color_high_label": "High"}),
-            "BeeswarmChart color_high_label, color_low_label require color_key",
-        ),
-        (_beeswarm(**{**uncolored, "color_label": "Share"}), "BeeswarmChart color_label require color_key"),
-        (_beeswarm(color_low_label=""), "BeeswarmChart.color_low_label must be 1 to 20 characters"),
-        (_beeswarm(color_low_label="l" * 21), "BeeswarmChart.color_low_label must be 1 to 20 characters"),
-        (_beeswarm(color_high_label="h" * 21), "BeeswarmChart.color_high_label must be 1 to 20 characters"),
-        (_beeswarm(color_label="c" * 41), "BeeswarmChart.color_label must be at most 40 characters"),
-        (_beeswarm(x_label="x" * 61), "BeeswarmChart.x_label must be at most 60 characters"),
-        (
-            _beeswarm(color_key="days"),
-            "BeeswarmChart label_key, value_key, color_key, detail_key must name different columns",
-        ),
-        (
-            _beeswarm(detail_key="team"),
-            "BeeswarmChart label_key, value_key, color_key, detail_key must name different columns",
-        ),
-        (_beeswarm(color_key="tint"), "Unknown field 'tint'"),
-        (_beeswarm(value_format="currency", currency="US"), "'US' is not an ISO 4217 currency code"),
-        *[
-            (_beeswarm(**{attribute: "[]"}), f'<chart kind="beeswarm"> does not support {attribute}')
-            for attribute in ("series", "group_key", "bands", "members", "annotations")
-        ],
-    ]
-    for invalid, expected in cases:
-        assert expected in await _fed_back_then_repaired(data_view_harness, invalid, _beeswarm()), invalid
+    assert "WaterfallChart.baseline_label must be 1 to 40 characters" in feedback[0]
+    assert "BeeswarmChart.x_label must be at most 60 characters" in feedback[1]
+    await assert_saved_views(await agent_text(conversation_id), repaired)
 
 
 async def test_waterfall_and_beeswarm_row_ceilings_hold_for_ref_bound_datasets(data_view_harness):
@@ -2493,17 +2316,6 @@ async def test_waterfall_and_beeswarm_row_ceilings_hold_for_ref_bound_datasets(d
         await data_view_harness.turn(conversation_id, "Chart this.", over_limit, chart, within_limit, chart)
         assert expected in html.unescape(feedback[-1])
         await assert_saved_views(await agent_text(conversation_id), tags[1:])
-
-
-async def test_inline_beeswarm_accepts_6000_points_and_rejects_one_more(data_view_harness):
-    points = [{"g": "a", "v": index} for index in range(6001)]
-    attributes = {"label_key": "g", "value_key": "v"}
-    feedback = await _fed_back_then_repaired(
-        data_view_harness,
-        _view_tag('chart kind="beeswarm"', points, attributes),
-        _view_tag('chart kind="beeswarm"', points[:6000], attributes),
-    )
-    assert "BeeswarmChart.rows cannot contain more than 6000 rows" in feedback
 
 
 # ---------------------------------------------------------------------------
@@ -2570,92 +2382,6 @@ async def test_weekly_forecast_end_to_end_with_bands_and_a_note(data_view_harnes
     )
 
 
-@pytest.mark.parametrize(
-    ("rows", "bands", "expected"),
-    [
-        (
-            [{"d": "a", "a": 10, "f": 10, "lo": 10, "hi": 10}, {"d": "b", "a": None, "f": 12, "lo": 13, "hi": 15}],
-            [{"for": "f", "lower": "lo", "upper": "hi", "label": "80% interval"}],
-            "needs lo <= f <= hi",
-        ),
-        (
-            [
-                {"d": "a", "a": 10, "f": 10, "l8": 10, "h8": 10, "l9": 10, "h9": 10},
-                {"d": "b", "a": None, "f": 12, "l8": 9, "h8": 15, "l9": 11, "h9": 13},
-            ],
-            [
-                {"for": "f", "lower": "l8", "upper": "h8", "label": "80% interval"},
-                {"for": "f", "lower": "l9", "upper": "h9", "label": "95% interval"},
-            ],
-            "the 95% band must contain the narrower band",
-        ),
-        (
-            [{"d": "a", "a": 10, "f": 10, "lo": 10, "hi": 10}, {"d": "b", "a": None, "f": 12, "lo": 11, "hi": 13}],
-            [{"for": "f", "lower": "lo", "upper": "hi", "label": "likely range"}],
-            "must state its interval level",
-        ),
-        (
-            [{"d": "a", "a": 10, "f": None, "lo": 9, "hi": 11}, {"d": "b", "a": 11, "f": 11, "lo": 11, "hi": 11}],
-            [{"for": "f", "lower": "lo", "upper": "hi", "label": "80% interval"}],
-            "must be null where f is null",
-        ),
-    ],
-    ids=["order", "nesting", "missing_level", "misaligned_nulls"],
-)
-async def test_band_validation_failures_are_fed_back(data_view_harness, rows, bands, expected):
-    conversation_id = await data_view_harness.new_conversation()
-    feedback: list[str] = []
-    series = json.dumps(
-        [{"key": "a", "label": "Actual", "role": "actual"}, {"key": "f", "label": "Forecast", "role": "forecast"}]
-    )
-    tag = (
-        f"<chart kind='line' rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\" "
-        f"series='{series}' bands='{json.dumps(bands, separators=(',', ':'))}' />"
-    )
-
-    def explain(messages):
-        feedback.extend(_feedbacks(messages))
-        return "The forecast bands were inconsistent, so I left the chart out.", None
-
-    await data_view_harness.turn(conversation_id, "Chart this forecast.", lambda _m: (tag, None), explain)
-    assert expected in html.unescape(feedback[0])
-
-
-MEMBER_ROWS = [
-    {"x": "a", "mean": 1, "peak": 2, "g": "north", "m1": 0.5, "m2": 1.5, "m3": 1, "m4": 2},
-    {"x": "b", "mean": 2, "peak": 3, "g": "south", "m1": None, "m2": 2.5, "m3": 2, "m4": 3},
-]
-MEMBER_SERIES = [{"key": "mean", "label": "Mean"}, {"key": "peak", "label": "Peak"}]
-FORECAST_MEMBER_ROWS = [
-    {"x": "a", "act": 10, "fc": 10, "lo": 10, "hi": 10, "m1": 9},
-    {"x": "b", "act": None, "fc": 12, "lo": 11, "hi": 13, "m1": 12},
-]
-FORECAST_MEMBER_SERIES = [
-    {"key": "act", "label": "Actual", "role": "actual"},
-    {"key": "fc", "label": "Forecast", "role": "forecast"},
-]
-FORECAST_MEMBER_BANDS = html.escape(
-    json.dumps([{"for": "fc", "lower": "lo", "upper": "hi", "label": "80% interval"}], separators=(",", ":"))
-)
-
-
-def member_chart(
-    members: list[Any],
-    *,
-    view: str = 'chart kind="line"',
-    rows: list[dict[str, Any]] = MEMBER_ROWS,
-    series: list[dict[str, Any]] = MEMBER_SERIES,
-    extra: str = "",
-) -> str:
-    def attribute(value: Any) -> str:
-        return html.escape(json.dumps(value, separators=(",", ":")))
-
-    return (
-        f'<{view} rows="{attribute(rows)}" label_key="x"{extra} series="{attribute(series)}" '
-        f'members="{attribute(members)}" />'
-    )
-
-
 async def test_inline_line_chart_saves_its_members(data_view_harness):
     conversation_id = await data_view_harness.new_conversation()
     tag = member_chart(
@@ -2666,148 +2392,6 @@ async def test_inline_line_chart_saves_its_members(data_view_harness):
     )
     await data_view_harness.turn(conversation_id, "Chart the mean with its individual curves.", lambda _m: (tag, None))
     await assert_saved_views(await agent_text(conversation_id), [tag])
-
-
-@pytest.mark.parametrize(
-    ("tag", "expected"),
-    [
-        (
-            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "Rows"}], view='chart kind="bar"'),
-            '<chart kind="bar"> does not support members',
-        ),
-        (
-            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "{{/label}}"}]),
-            "LineChart.members must be literal presentation metadata",
-        ),
-        (member_chart([]), "LineChart.members must contain 1 or 2 entries"),
-        (
-            member_chart(
-                [
-                    {"for": "mean", "keys": ["m1", "m2"], "label": "Rows"},
-                    {"for": "peak", "keys": ["m3", "m4"], "label": "Peak rows"},
-                    {"for": "peak", "keys": ["g", "x"], "label": "More rows"},
-                ]
-            ),
-            "LineChart.members must contain 1 or 2 entries",
-        ),
-        (
-            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "Rows", "color": "red"}]),
-            "LineChart members require exactly for, keys and label",
-        ),
-        (
-            member_chart([{"for": "m3", "keys": ["m1", "m2"], "label": "Rows"}]),
-            "LineChart members for 'm3' must name a declared series key",
-        ),
-        (
-            member_chart(
-                [
-                    {"for": "mean", "keys": ["m1", "m2"], "label": "Rows"},
-                    {"for": "mean", "keys": ["m3", "m4"], "label": "More rows"},
-                ]
-            ),
-            "LineChart members name the series 'mean' more than once",
-        ),
-        (
-            member_chart([{"for": "mean", "keys": ["m1"], "label": "Rows"}]),
-            "LineChart members keys must be an array of 2 to 100 column names",
-        ),
-        (
-            member_chart(
-                [{"for": "mean", "keys": [f"m{index}" for index in range(101)], "label": "Rows"}],
-                rows=[{"x": "a", "mean": 1, "peak": 2, **{f"m{index}": 1 for index in range(101)}}],
-            ),
-            "LineChart members keys must be an array of 2 to 100 column names",
-        ),
-        (
-            member_chart([{"for": "mean", "keys": ["m1", "m1"], "label": "Rows"}]),
-            "LineChart members keys must be distinct",
-        ),
-        (
-            member_chart([{"for": "mean", "keys": ["m1", "peak"], "label": "Rows"}]),
-            "another members entry's column: peak",
-        ),
-        (
-            member_chart([{"for": "mean", "keys": ["m1", "x"], "label": "Rows"}]),
-            "another members entry's column: x",
-        ),
-        (
-            member_chart(
-                [{"for": "fc", "keys": ["m1", "lo"], "label": "Rows"}],
-                rows=FORECAST_MEMBER_ROWS,
-                series=FORECAST_MEMBER_SERIES,
-                extra=f' bands="{FORECAST_MEMBER_BANDS}"',
-            ),
-            "another members entry's column: lo",
-        ),
-        (
-            member_chart(
-                [
-                    {"for": "mean", "keys": ["m1", "m2"], "label": "Rows"},
-                    {"for": "peak", "keys": ["m2", "m3"], "label": "Peak rows"},
-                ]
-            ),
-            "another members entry's column: m2",
-        ),
-        (
-            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": " "}]),
-            "LineChart members label must be a nonempty string of at most 40 characters",
-        ),
-        (
-            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "r" * 41}]),
-            "LineChart members label must be a nonempty string of at most 40 characters",
-        ),
-        (
-            member_chart(
-                [{"for": "mean", "keys": ["m1", "m2"], "label": "Rows"}],
-                series=MEMBER_SERIES[:1],
-                extra=' group_key="g"',
-            ),
-            "LineChart.members cannot be combined with group_key",
-        ),
-        (
-            member_chart([{"for": "mean", "keys": ["m1", "g"], "label": "Rows"}]),
-            "LineChart members column g must be a finite number",
-        ),
-        (
-            member_chart([{"for": "mean", "keys": ["m1", "m9"], "label": "Rows"}]),
-            "Unknown field 'm9'",
-        ),
-    ],
-    ids=[
-        "bar_chart",
-        "template",
-        "no_entries",
-        "three_entries",
-        "extra_key",
-        "undeclared_series",
-        "repeated_series",
-        "one_key",
-        "too_many_keys",
-        "repeated_key",
-        "series_key",
-        "label_key",
-        "band_column",
-        "shared_between_entries",
-        "blank_label",
-        "long_label",
-        "group_key",
-        "non_numeric_value",
-        "unknown_column",
-    ],
-)
-async def test_member_validation_failures_are_fed_back(data_view_harness, tag, expected):
-    conversation_id = await data_view_harness.new_conversation()
-    feedback: list[str] = []
-
-    def explain(messages):
-        feedback.extend(_feedbacks(messages))
-        return "The chart's individual lines were malformed, so I left the chart out.", None
-
-    await data_view_harness.turn(
-        conversation_id, "Chart the mean with its individual curves.", lambda _m: (tag, None), explain
-    )
-    assert expected in html.unescape(feedback[0])
-    assert await saved_views(await agent_text(conversation_id)) == []
 
 
 async def test_forecast_with_group_key_and_too_short_history(data_view_harness):
@@ -2989,14 +2573,10 @@ async def test_forecast_bounds_stay_non_negative_and_zero_series_are_clipped_wit
 # ---------------------------------------------------------------------------
 
 
-def _annotations(entries: list[dict[str, Any]]) -> str:
-    return "annotations='" + json.dumps(entries, separators=(",", ":")).replace("'", "&apos;") + "'"
-
-
 async def test_annotations_render_on_ref_time_axes_and_inline_category_axes(data_view_harness):
     conversation_id = await data_view_harness.new_conversation()
     tags: list[str] = []
-    timeline = _annotations(
+    timeline = annotations_attribute(
         [
             {"type": "event", "at": "2025-06-02", "label": "Checkout outage", "detail": "Reported by the ops tool"},
             {"type": "range", "from": "2025-11-24", "to": "2025-12-22", "label": "Holiday promo"},
@@ -3008,7 +2588,7 @@ async def test_annotations_render_on_ref_time_axes_and_inline_category_axes(data
         separators=(",", ":"),
     )
     deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
-    categories = _annotations(
+    categories = annotations_attribute(
         [
             {"type": "event", "at": "South", "label": "New rep"},
             {"type": "range", "from": "North", "to": "West", "label": "Pilot regions"},
@@ -3038,126 +2618,12 @@ async def test_annotations_render_on_ref_time_axes_and_inline_category_axes(data
     assert not any(_feedbacks(request) for request in data_view_harness.llm.requests)
 
 
-@pytest.mark.parametrize(
-    ("entries", "expected"),
-    [
-        ([{"type": "event", "at": "2026-03-02", "label": "Launch"}], "is outside the data's range"),
-        ([{"type": "range", "from": "2025-06-02", "to": "2025-03-03", "label": "Promo"}], "needs from before to"),
-        ([{"type": "target", "value": 10_000_000, "label": "Goal"}], "is far outside the data"),
-        ([{"type": "event", "at": "2025-06-02", "label": "x" * 41}], "label must be plain text of 1-40 characters"),
-        ([{"type": "note", "at": "2025-06-02", "label": "Hmm"}], 'Chart annotations must be one of: {"type":"event"'),
-        (
-            [{"type": "event", "at": "2025-06-02", "label": "Launch", "color": "red"}],
-            "Chart annotations must be one of",
-        ),
-        (
-            [{"type": "event", "at": "2025-06-02T00:00:00+00:00", "label": "Launch"}],
-            "must not carry a UTC offset; the period labels have none",
-        ),
-    ],
-    ids=[
-        "at_out_of_range",
-        "from_not_before_to",
-        "far_target",
-        "label_too_long",
-        "unknown_type",
-        "extra_key",
-        "offset_on_a_local_axis",
-    ],
-)
-async def test_invalid_annotations_are_fed_back(data_view_harness, entries, expected):
-    conversation_id = await data_view_harness.new_conversation()
-    feedback: list[str] = []
-
-    def explain(messages):
-        feedback.extend(_feedbacks(messages))
-        return "I left the annotations out.", None
-
-    await data_view_harness.turn(
-        conversation_id,
-        "Plot weekly 2025 revenue with markers.",
-        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
-        emit(
-            lambda cache_id: (
-                f'<chart kind="line" ref="{cache_id}" label_key="period" {SERIES_REVENUE} {_annotations(entries)} />'
-            )
-        ),
-        explain,
-    )
-    assert expected in html.unescape(feedback[0])
-
-
-async def test_local_annotation_on_an_offset_time_axis_is_fed_back(data_view_harness):
-    conversation_id = await data_view_harness.new_conversation()
-    rows = json.dumps(
-        [{"at": f"2025-06-0{day}T00:00:00+00:00", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":")
-    )
-    marker = _annotations([{"type": "event", "at": "2025-06-03T00:00:00", "label": "Deploy"}])
-    feedback: list[str] = []
-
-    def explain(messages):
-        feedback.extend(_feedbacks(messages))
-        return "I left the deploy marker out.", None
-
-    await data_view_harness.turn(
-        conversation_id,
-        "Chart daily revenue with the deploy marked.",
-        lambda _messages: (f"<chart kind='line' rows='{rows}' label_key=\"at\" {SERIES_REVENUE} {marker} />", None),
-        explain,
-    )
-    assert "Chart annotation at '2025-06-03T00:00:00' needs a UTC offset like the at labels" in feedback[0]
-
-
-_CATEGORY_ROWS = [{"label": "North", "deals": 12}, {"label": "South", "deals": 8}, {"label": "West", "deals": 15}]
-
-
-@pytest.mark.parametrize(
-    ("rows", "entries", "expected"),
-    [
-        (
-            _CATEGORY_ROWS,
-            [{"type": "event", "at": ["South"], "label": "New rep"}],
-            "at ['South'] must equal an existing",
-        ),
-        (_CATEGORY_ROWS, [{"type": "event", "at": {"South": 1}, "label": "New rep"}], "must equal an existing label"),
-        (
-            _CATEGORY_ROWS,
-            [{"type": "range", "from": ["North"], "to": "West", "label": "Pilot"}],
-            "from ['North'] must equal an existing label value",
-        ),
-        (
-            [*_CATEGORY_ROWS[:2], {"label": "West", "deals": 10**400}],
-            [{"type": "target", "value": 14, "label": "Quota"}],
-            "BarChart series deals must be a finite number",
-        ),
-    ],
-    ids=["list_at", "object_at", "list_from", "row_beyond_float_range"],
-)
-async def test_malformed_categorical_annotations_and_rows_are_fed_back(data_view_harness, rows, entries, expected):
-    conversation_id = await data_view_harness.new_conversation()
-    feedback: list[str] = []
-    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
-
-    def explain(messages):
-        feedback.extend(_feedbacks(messages))
-        return "I left the markers out.", None
-
-    await data_view_harness.turn(
-        conversation_id,
-        "Chart deals by region with markers.",
-        lambda _m: (
-            f"<chart kind='bar' rows='{json.dumps(rows, separators=(',', ':'))}' {deals} {_annotations(entries)} />",
-            None,
-        ),
-        explain,
-    )
-    assert expected in html.unescape(feedback[0])
-
-
 async def test_annotations_on_an_axis_at_the_start_of_the_calendar_render(data_view_harness):
     conversation_id = await data_view_harness.new_conversation()
     rows = json.dumps([{"day": f"0001-01-0{day}", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":"))
-    marker = _annotations([{"type": "range", "from": "0001-01-01", "to": "0001-01-05", "label": "Launch week"}])
+    marker = annotations_attribute(
+        [{"type": "range", "from": "0001-01-01", "to": "0001-01-05", "label": "Launch week"}]
+    )
     tag = f"<chart kind='line' rows='{rows}' label_key=\"day\" {SERIES_REVENUE} {marker} />"
     await data_view_harness.turn(conversation_id, "Chart revenue with launch week marked.", lambda _m: (tag, None))
     await assert_saved_views(await agent_text(conversation_id), [tag])
@@ -3451,74 +2917,6 @@ async def test_invalid_report_charts_are_fed_back_and_only_the_repair_is_saved(
     assert expected in html.unescape(feedback[0]) and "Chart 1:" in feedback[0]
     (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
     assert len(saved["rows"]) == 12 and "ref" not in saved
-
-
-@pytest.mark.parametrize(
-    ("retired", "expected"),
-    [
-        ("area", "type 'area' is not a chart type: use \"line\", which draws a shaded area"),
-        ("pie", "type 'pie' is not a chart type: use \"donut\""),
-        ("radar", "type 'radar' is not a chart type: radar isn't supported; use a grouped \"bar\""),
-    ],
-)
-async def test_retired_chart_types_in_the_shared_spec_name_their_replacement(data_view_harness, retired, expected):
-    conversation_id = await data_view_harness.new_conversation()
-    feedback: list[str] = []
-    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
-    block = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}], "rows": rows}
-
-    def repair(messages):
-        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
-        return report_xml("Regions", {"type": "bar", **block}), None
-
-    await data_view_harness.turn(
-        conversation_id,
-        f"Write a report with a {retired} chart of revenue by region.",
-        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31"),
-        emit(lambda _cache_id: report_xml("Regions", {"type": retired, **block})),
-        repair,
-    )
-    assert expected in html.unescape(feedback[0])
-    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
-    assert saved["type"] == "bar"
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        ("rows", 'needs "type": one of line, bar, donut, scatter, bubble, heatmap'),
-        ("ref", 'needs "type": one of line, bar, donut, scatter, bubble, heatmap'),
-        ("legacy", "legacy ['bar'] charts have no shared equivalent"),
-    ],
-)
-async def test_non_string_report_chart_types_are_fed_back(data_view_harness, source, expected):
-    conversation_id = await data_view_harness.new_conversation()
-    feedback: list[str] = []
-    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
-    shared = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}]}
-    legacy = {"series": [{"name": "Revenue", "data": [3, 2]}], "categories": ["North", "South"]}
-
-    def broken(cache_id: str) -> dict[str, Any]:
-        if source == "rows":
-            return {"type": ["bar"], **shared, "rows": rows}
-        if source == "ref":
-            return {"type": {"kind": "bar"}, **shared, "label_key": "period", "ref": cache_id}
-        return {"type": ["bar"], **legacy}
-
-    def repair(messages):
-        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
-        return report_xml("Regions", {"type": "bar", **shared, "rows": rows}), None
-
-    await data_view_harness.turn(
-        conversation_id,
-        "Write a report with a chart of revenue by region.",
-        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31", group_by="region"),
-        emit(lambda cache_id: report_xml("Regions", broken(cache_id))),
-        repair,
-    )
-    assert "Chart 1:" in feedback[0] and expected in html.unescape(feedback[0])
-    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
-    assert saved["type"] == "bar"
 
 
 async def test_report_ref_to_a_pre_deploy_preview_source_is_fed_back_as_a_re_run(data_view_harness):
@@ -3953,28 +3351,6 @@ async def test_list_valued_period_label_in_a_dataset_is_fed_back_for_repair(data
     assert explanation in persisted and await saved_views(persisted) == []
 
 
-async def test_inline_rows_with_an_integer_beyond_float_range_are_fed_back_for_repair(data_view_harness):
-    conversation_id = await data_view_harness.new_conversation()
-    huge = "1" + "0" * 400
-    rows = f'[{{"month":"Jan","revenue":{huge},"orders":1}},{{"month":"Feb","revenue":2,"orders":3}}]'
-    both = 'series=\'[{"key":"revenue","label":"Revenue"},{"key":"orders","label":"Orders"}]\''
-    feedback: list[str] = []
-    explanation = "January's revenue is not a finite number, so I can't chart it."
-
-    def explain(messages):
-        feedback.extend(_feedbacks(messages))
-        return explanation, None
-
-    await data_view_harness.turn(
-        conversation_id,
-        "Chart this revenue and orders.",
-        lambda _messages: (f"<chart kind='line' rows='{rows}' label_key=\"month\" {both} />", None),
-        explain,
-    )
-    assert "LineChart series revenue must be a finite number" in feedback[0]
-    assert explanation in await agent_text(conversation_id)
-
-
 async def test_integer_beyond_float_range_in_a_numeric_column_fails_the_tool_call(data_view_harness, monkeypatch):
     orders = sales_orders("2024-01-01", "2024-03-31")
     broken = {
@@ -4080,38 +3456,6 @@ async def test_forecast_future_periods_keep_the_history_label_form(data_view_har
     ]
 
 
-async def test_unhashable_series_roles_and_band_groups_are_fed_back(data_view_harness):
-    conversation_id = await data_view_harness.new_conversation()
-    feedback: list[str] = []
-    rows = [
-        {"d": "a", "g": ["x"], "a": 10, "f": 10, "lo": 10, "hi": 10},
-        {"d": "b", "g": ["x"], "a": None, "f": 12, "lo": 11, "hi": 13},
-    ]
-    roles = [{"key": "a", "label": "Actual", "role": ["actual"]}, {"key": "f", "label": "Forecast", "role": "forecast"}]
-    series = [{"key": "a", "label": "Actual", "role": "actual"}, {"key": "f", "label": "Forecast", "role": "forecast"}]
-    bands = json.dumps([{"for": "f", "lower": "lo", "upper": "hi", "label": "80% interval"}], separators=(",", ":"))
-
-    def tag(series_items: list[dict[str, Any]], extra: str = "") -> str:
-        return (
-            f"<chart kind='line' rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\"{extra} "
-            f"series='{json.dumps(series_items, separators=(',', ':'))}' bands='{bands}' />"
-        )
-
-    def explain(messages):
-        feedback.append(_feedbacks(messages)[-1])
-        return "The chart's roles and groups were malformed, so I left it out.", None
-
-    def grouped(messages):
-        feedback.append(_feedbacks(messages)[-1])
-        return tag(series, ' group_key="g"'), None
-
-    await data_view_harness.turn(
-        conversation_id, "Chart this forecast.", lambda _m: (tag(roles), None), grouped, explain
-    )
-    assert 'LineChart series role must be "actual" or "forecast"' in feedback[0]
-    assert "LineChart group value must be a nonempty string" in feedback[1]
-
-
 async def test_forecast_view_with_a_non_string_series_key_is_fed_back(data_view_harness):
     conversation_id = await data_view_harness.new_conversation()
     feedback: list[str] = []
@@ -4196,7 +3540,7 @@ async def test_target_on_a_constant_series_follows_the_stated_flat_data_rule(dat
     feedback: list[str] = []
 
     def tag(target: int) -> str:
-        marker = _annotations([{"type": "target", "value": target, "label": "Goal"}])
+        marker = annotations_attribute([{"type": "target", "value": target, "label": "Goal"}])
         return f"<chart kind='line' rows='{rows}' {SERIES_REVENUE} {marker} />"
 
     def repair(messages):

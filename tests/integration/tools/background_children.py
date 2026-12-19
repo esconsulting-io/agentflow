@@ -65,6 +65,7 @@ from tests.fixtures.session_database import clone_migrated_tenant
 MODEL = "anthropic/claude-haiku-4-5-20251001"
 SCRIPTED_AGENTS = ("MainAgent", "ResearchAgent", "DefaultSubAgent")
 SETTLE_TIMEOUT_SECONDS = 120.0
+_POLL_SECONDS = 0.1
 # The statement list of the active ``count_statements`` block; SQLAlchemy runs cursor events in a greenlet that
 # carries the awaiting task's context, so the listener sees which block (if any) issued a statement.
 _STATEMENT_SINK: ContextVar[list[str] | None] = ContextVar("orchestration_test_statement_sink", default=None)
@@ -371,10 +372,15 @@ class BackgroundChildren:
     async def parts(self) -> list[ConversationPartData]:
         return sorted(await ConversationService.get_conversation_parts(self.conversation_id), key=lambda p: p.seq)
 
+    async def part_rows(self) -> list[ConversationPartData]:
+        """``parts()`` without the compressed trace payloads, for reads that repeat."""
+        rows = await ConversationService.get_conversation_parts(self.conversation_id, hydrate_trace_payloads=False)
+        return sorted(rows, key=lambda p: p.seq)
+
     async def child_call_ids(self) -> list[str]:
         return [
             part.call_id
-            for part in await self.parts()
+            for part in await self.part_rows()
             if part.part_type == "sub_agent_request" and part.call_id is not None
         ]
 
@@ -386,7 +392,7 @@ class BackgroundChildren:
         """
         (task_id,) = [
             sub_agent_async_job_id(self.conversation_id, part.call_id)
-            for part in await self.parts()
+            for part in await self.part_rows()
             if part.part_type == "sub_agent_request"
             and part.tool_name == tool_name
             and part.call_id is not None
@@ -398,7 +404,7 @@ class BackgroundChildren:
     async def background_task_ids(self, tool_name: str) -> list[str]:
         """Task ids of the background (non-blocking) dispatches of ``tool_name``, in seq order."""
         task_ids: list[str] = []
-        for part in await self.parts():
+        for part in await self.part_rows():
             if part.part_type != "sub_agent_request" or part.tool_name != tool_name or part.call_id is None:
                 continue
             task_id = sub_agent_async_job_id(self.conversation_id, part.call_id)
@@ -416,12 +422,17 @@ class BackgroundChildren:
         return (await self.job(task_id))["metadata"]["config"]["tool_call_id"]
 
     async def wait_for(self, predicate: Callable[[list[ConversationPartData]], bool], what: str) -> None:
+        """Poll the conversation's part rows until ``predicate`` holds.
+
+        The rows come without their compressed trace payloads: decoding every payload on every poll costs more
+        than the turns being waited for. A test that asserts on payloads reads ``parts()`` once afterwards.
+        """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
-        while not predicate(await self.parts()):
+        while not predicate(await self.part_rows()):
             assert self.provider.script_errors == []
             assert loop.time() < deadline, f"timed out waiting for {what}"
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(_POLL_SECONDS)
 
     async def wait_for_status(self, task_id: str, statuses: set[str]) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
@@ -440,7 +451,7 @@ class BackgroundChildren:
                 raise AssertionError(f"Expected {statuses}, got terminal job: {redact_value(evidence, max_depth=7)}")
             assert self.provider.script_errors == [], redact_value(self.provider.script_errors)
             assert loop.time() < deadline, f"timed out waiting for {task_id} to reach {statuses}"
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(_POLL_SECONDS)
         return job
 
     async def wait_for_parent_wake(self) -> None:
@@ -452,7 +463,7 @@ class BackgroundChildren:
         ):
             assert self.provider.script_errors == []
             assert loop.time() < deadline, "the parent wake never ran"
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(_POLL_SECONDS)
 
     def runtime(
         self,
