@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import io
+import json
 from pathlib import Path
 import subprocess
+import zipfile
 
 import pytest
 
-from scripts.local_tests import run
+from scripts.local_tests import host, run
 
 
 @pytest.fixture
@@ -108,3 +111,27 @@ def test_without_a_map_the_run_says_so_and_selects_by_imports(
     printed = capsys.readouterr().out
     assert "Not using the test map: main has not published one." in printed
     assert "Nothing to run: no test is known to use the changed files." in printed
+
+
+def test_only_a_map_made_on_this_repositorys_main_is_downloaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def artifact(identity: int, branch: str, head_repository: int, *, expired: bool = False) -> dict[str, object]:
+        source = {"repository_id": 1, "head_repository_id": head_repository, "head_branch": branch}
+        return {"id": identity, "expired": expired, "workflow_run": source}
+
+    listed = [artifact(5, "main", 2), artifact(4, "feature", 1), artifact(3, "main", 1, expired=True)]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as content:
+        content.writestr("test-map.sqlite", "the map")
+
+    def gh(_: str, path: str) -> bytes:
+        return archive.getvalue() if path.endswith("/2/zip") else json.dumps({"artifacts": listed}).encode()
+
+    monkeypatch.setattr(host, "CACHE", tmp_path)
+    monkeypatch.setattr(host, "gh", gh)
+    with pytest.raises(host.MapUnavailable, match="main has not published one"):
+        host.newest_map()
+    listed.append(artifact(2, "main", 1))
+    assert host.newest_map() == tmp_path / "test-map-2.sqlite"
+    assert (tmp_path / "test-map-2.sqlite").read_text() == "the map"

@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from typing import Any
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -224,11 +225,10 @@ def newest_map() -> Path:
     checked = CACHE / "test-map-checked"
     if cached and checked.exists() and time.time() - checked.stat().st_mtime < MAP_CHECK_SECONDS:
         return cached
-    newest = '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main")][0].id // empty'
     listing = f"repos/{{owner}}/{{repo}}/actions/artifacts?name={MAP_ARTIFACT}&per_page=20"
     try:
-        identity = gh("api", listing, "--jq", newest).decode().strip()
-        if not identity:
+        identity = from_main(json.loads(gh("api", listing))["artifacts"])
+        if identity is None:
             raise MapUnavailable("main has not published one")
         path = CACHE / f"test-map-{identity}.sqlite"
         if not path.exists():
@@ -248,6 +248,19 @@ def newest_map() -> Path:
             raise
     checked.touch()
     return cached
+
+
+def from_main(artifacts: list[dict[str, Any]]) -> int | None:
+    """The newest of ``artifacts`` that a run on this repository's own main made.
+
+    The branch name is not enough: a pull request from a fork's main branch runs under the name ``main`` too.
+    """
+    for artifact in artifacts:
+        run = artifact["workflow_run"]
+        own = run["head_repository_id"] == run["repository_id"]
+        if own and run["head_branch"] == "main" and not artifact["expired"]:
+            return artifact["id"]
+    return None
 
 
 def gh(*arguments: str) -> bytes:
