@@ -551,6 +551,9 @@ async def test_registered_script_recovers_noscript_without_resetting_counters(au
 async def test_pool_exhaustion_fails_closed_and_does_not_make_a_second_pool(authority):
     engine, fence = authority
     pool = engine.redis.connection_pool
+    # The wait for a connection ends before the operation's own 3 s deadline. Shortened here: only its end matters.
+    assert pool.timeout == 2
+    pool.timeout = 0.05
     connections = [await pool.get_connection() for _ in range(8)]
     try:
         with pytest.raises(AuthorityUnavailable):

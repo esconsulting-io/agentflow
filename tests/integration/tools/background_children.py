@@ -320,6 +320,7 @@ class BackgroundChildren:
     conversation_id: str
     agent_ids: dict[str, str]
     user_id: str
+    worker: BatchJobWorker
 
     @asynccontextmanager
     async def parent_turn(self) -> AsyncIterator[ToolRuntimeContext]:
@@ -451,6 +452,35 @@ class BackgroundChildren:
             assert loop.time() < deadline, f"timed out waiting for {task_id} to reach {statuses}"
             await asyncio.sleep(_POLL_SECONDS)
         return job
+
+    async def wait_for_background_idle(self) -> None:
+        """Wait until no background work is left that could still write to the conversation.
+
+        A finished child reaches its parent through an outbox row, then a follow-up job, then a worker task. Each
+        step commits the next one before it ends, so no running task followed by no outbox row and no claimable job
+        means nothing more can arrive. A run that outlives its cancelled row still holds its worker task. Outbox rows
+        parked after a failed attempt have no sweeper here, and jobs deferred by ``queue_deferred_child`` are not
+        due, so neither counts.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
+        while True:
+            running = [job_id for job_id, task in self.worker._async_job_tasks.items() if not task.done()]
+            pending = (
+                await self.execute(
+                    """
+                    SELECT (SELECT count(*) FROM persistence_outbox WHERE attempts = 0) AS outbox_rows,
+                           (SELECT count(*) FROM batch_jobs
+                            WHERE status IN ('queued', 'processing')
+                              AND (run_after IS NULL OR run_after <= now())) AS jobs
+                    """
+                )
+            ).one()
+            if not running and pending == (0, 0):
+                return
+            assert self.provider.script_errors == []
+            assert loop.time() < deadline, f"background work never settled: tasks {running}, rows {pending}"
+            await asyncio.sleep(_POLL_SECONDS)
 
     async def wait_for_parent_wake(self) -> None:
         """Wait until the root agent's turn for a child-to-parent wake has made its provider call."""
@@ -683,6 +713,7 @@ async def _background_children_tenant(
                     conversation_id=conversation.id,
                     agent_ids={name: agent.id for name, agent in agents.items()},
                     user_id=principal.user_id,
+                    worker=worker,
                 )
 
             try:

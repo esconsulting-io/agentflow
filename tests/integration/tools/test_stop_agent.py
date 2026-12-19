@@ -163,7 +163,7 @@ async def _stop_running_queued_and_finished(harness: BackgroundChildren) -> None
         "note": "Queued sub-agent cancelled before it started.",
     }
 
-    await asyncio.sleep(2)
+    await harness.wait_for_background_idle()
     seeds = {part.id for part in await harness.parts()}
     assert background_follow_up_seed_part_id(long_id) not in seeds
     assert background_follow_up_seed_part_id(quick_id) in seeds
@@ -281,7 +281,7 @@ async def test_a_stop_that_reaches_only_the_job_row_is_unconfirmed_and_halts_the
         gate.set()
 
     # Released, a live run would call message_parent and the provider again.
-    await asyncio.sleep(2)
+    await harness.wait_for_background_idle()
     assert _long_child_calls(harness) == held_calls
     parts = await harness.parts()
     assert not [part for part in parts if part.parent_call_id == call_id and part.part_type == "tool_request"]
