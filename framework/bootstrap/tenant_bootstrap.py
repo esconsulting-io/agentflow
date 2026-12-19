@@ -283,8 +283,7 @@ async def _upsert_system_agents(db: PostgreSQLSessionPool) -> int:
         prepared.append(agent_data)
 
     # Validate every saved choice before converging any of this catalog's agent rows.
-    for agent_data in prepared:
-        await AgentDefinitionStore(db).upsert_agent(agent_data, preserve_system_overrides=True)
+    await AgentDefinitionStore(db).upsert_agents(prepared, preserve_system_overrides=True)
     return len(prepared)
 
 
