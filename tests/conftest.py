@@ -550,6 +550,14 @@ def pytest_configure(config):
         os.environ["BUDGET_TEST_REDIS_URL"] = urlunsplit(parsed._replace(path=f"/{database}"))
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_setupnodes(config, specs):
+    """In the xdist controller, just before it starts the workers."""
+    from tests.fixtures.compiled_tests import compile_selected_tests
+
+    compile_selected_tests(config, len(specs))
+
+
 def pytest_unconfigure(config):  # noqa: ARG001
     from tests.fixtures.session_database import drop_session_database
 
