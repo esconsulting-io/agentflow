@@ -1066,6 +1066,21 @@ ci_step = "Free runner disk space"
 [[setup]]
 workflow = "quickstart-e2e.yml"
 ci_job = "quickstart"
+ci_step = "Find the built SugarBun wheel"
+
+[[setup]]
+workflow = "quickstart-e2e.yml"
+ci_job = "quickstart"
+ci_step = "Export the SugarBun wheel this run compiled"
+
+[[setup]]
+workflow = "quickstart-e2e.yml"
+ci_job = "quickstart"
+ci_step = "Save the SugarBun wheel"
+
+[[setup]]
+workflow = "quickstart-e2e.yml"
+ci_job = "quickstart"
 ci_step = "Upload quickstart logs"
 
 [[setup]]

@@ -327,6 +327,46 @@ def test_cold_import_command_cannot_expand_to_host_cpu_count(diverged_repo, runn
         assert (diverged_repo / "args").read_text().strip() == "probe --jobs 2"
 
 
+def test_local_quickstart_never_takes_a_developers_container_names_or_ports(diverged_repo, runner, monkeypatch):
+    from threading import Event
+
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        """Keeps Compose's merge tags: they decide whether an override replaces the base value or adds to it."""
+
+    Loader.add_multi_constructor(
+        "!",
+        lambda loader, tag, node: (
+            tag,
+            loader.construct_sequence(node) if isinstance(node, yaml.SequenceNode) else node.value,
+        ),
+    )
+    environments = []
+    with runner.LocalRun(diverged_repo, "head", [], runner.Allocation(3, 4), Event()) as local:
+        monkeypatch.setattr(local, "call", lambda _args, *, env, **_kwargs: environments.append(env) or 0)
+        with (diverged_repo / "log").open("wb") as stream:
+            assert local.execute({"name": "first-chat", "command": "true"}, stream) == 0
+    # The same environment starts the stack and tears it down.
+    start, teardown = environments
+    assert start == teardown
+    assert start["QUICKSTART_CONTAINER"].startswith(start["COMPOSE_PROJECT_NAME"])
+    base, *overrides = (
+        yaml.load((RUNNER.parents[1] / name).read_text(), Loader)["services"]  # noqa: S506 - a SafeLoader subclass
+        for name in start["COMPOSE_FILE"].split(":")
+    )
+    # The services `make db-migrate-docker` and `make dev-db` start.
+    for service in ("agentflow-dev", "db-migrate", "postgres", "redis"):
+        name, ports = base[service].get("container_name"), base[service].get("ports", [])
+        for override in (file.get(service, {}) for file in overrides):
+            name = override.get("container_name", name)
+            changed = override.get("ports", [])
+            ports = changed[1] if isinstance(changed, tuple) else [*ports, *changed]
+        assert name in (None, ("reset", "null"), "${QUICKSTART_CONTAINER}"), service
+        # "127.0.0.1::8000" lets Docker choose the host port.
+        assert [port for port in ports if not port.startswith("127.0.0.1::")] == [], service
+
+
 def test_tiers_respect_memory_cpu_and_serial_override(runner, monkeypatch):
     import tomllib
 

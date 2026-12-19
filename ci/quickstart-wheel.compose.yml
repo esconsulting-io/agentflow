@@ -1,0 +1,12 @@
+# Hosted pull requests' quickstart: take the SugarBun wheel from a directory laid out like the Dockerfile's
+# `sugarbun-builder` stage, which BuildKit then uses instead of compiling that stage. See
+# .github/workflows/quickstart-e2e.yml. Local preflight does not load this file; it uses ci/quickstart.compose.yml.
+services:
+  agentflow-dev:
+    build:
+      additional_contexts:
+        sugarbun-builder: ${SUGARBUN_BUILDER_DIR:?}
+  db-migrate:
+    build:
+      additional_contexts:
+        sugarbun-builder: ${SUGARBUN_BUILDER_DIR:?}
