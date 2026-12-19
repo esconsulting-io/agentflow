@@ -19035,6 +19035,58 @@ export type McpToolImportRequest = {
 };
 
 /**
+ * MemberScopeOption
+ */
+export type MemberScopeOption = {
+    /**
+     * Description
+     */
+    description: string | null;
+    /**
+     * Disabled
+     */
+    disabled: boolean;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    parent_ref: ScopeRef | null;
+    ref: ScopeRef;
+};
+
+/**
+ * MemberScopes
+ */
+export type MemberScopes = {
+    /**
+     * Items
+     */
+    items: Array<MemberScopeOption>;
+    /**
+     * Levels
+     */
+    levels: Array<ScopeLevelResponse>;
+    /**
+     * Truncated
+     */
+    truncated: boolean;
+};
+
+/**
+ * MemberTenants
+ */
+export type MemberTenants = {
+    /**
+     * Items
+     */
+    items: Array<TenantChoice>;
+    /**
+     * Next Cursor
+     */
+    next_cursor: number | null;
+};
+
+/**
  * MemoryCreateRequest
  *
  * A user-scope memory the user adds; agent-scope memories come only from agents.
@@ -27190,6 +27242,20 @@ export type TenantBrandAssetsResponse = {
      * Website Url
      */
     website_url?: string | null;
+};
+
+/**
+ * TenantChoice
+ */
+export type TenantChoice = {
+    /**
+     * Role
+     */
+    role: 'admin' | 'member';
+    /**
+     * Tenant
+     */
+    tenant: string;
 };
 
 /**
@@ -50469,6 +50535,70 @@ export type GetRunEventsApiV1RunsRunIdEventsGetResponses = {
 
 export type GetRunEventsApiV1RunsRunIdEventsGetResponse = GetRunEventsApiV1RunsRunIdEventsGetResponses[keyof GetRunEventsApiV1RunsRunIdEventsGetResponses];
 
+export type ListMemberScopesApiV1ScopesGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * X-Agentflow-Tenant
+         */
+        'x-agentflow-tenant'?: string | null;
+        /**
+         * Snc-Tenant
+         */
+        'snc-tenant'?: string | null;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Parent Type
+         */
+        parent_type?: string | null;
+        /**
+         * Parent Id
+         */
+        parent_id?: string | null;
+    };
+    url: '/api/v1/scopes';
+};
+
+export type ListMemberScopesApiV1ScopesGetErrors = {
+    /**
+     * Two forms of an identity header disagree.
+     */
+    400: ApiErrorBody;
+    /**
+     * Sign in to discover available tenants or scopes.
+     */
+    401: ApiErrorBody;
+    /**
+     * Access to the selected tenant is denied.
+     */
+    403: ApiErrorBody;
+    /**
+     * Request validation failed; details.errors lists each field error.
+     */
+    422: ApiErrorBody;
+    /**
+     * This installation does not support this discovery operation.
+     */
+    501: ApiErrorBody;
+    /**
+     * The access directory is temporarily unavailable.
+     */
+    503: ApiErrorBody;
+};
+
+export type ListMemberScopesApiV1ScopesGetError = ListMemberScopesApiV1ScopesGetErrors[keyof ListMemberScopesApiV1ScopesGetErrors];
+
+export type ListMemberScopesApiV1ScopesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: MemberScopes;
+};
+
+export type ListMemberScopesApiV1ScopesGetResponse = ListMemberScopesApiV1ScopesGetResponses[keyof ListMemberScopesApiV1ScopesGetResponses];
+
 export type ListSessionScopeOptionsApiV1ScopesOptionsGetData = {
     body?: never;
     path?: never;
@@ -51798,6 +51928,60 @@ export type PutTenantWebSearchProviderSettingApiV1TenantWebSearchProviderPutResp
 };
 
 export type PutTenantWebSearchProviderSettingApiV1TenantWebSearchProviderPutResponse = PutTenantWebSearchProviderSettingApiV1TenantWebSearchProviderPutResponses[keyof PutTenantWebSearchProviderSettingApiV1TenantWebSearchProviderPutResponses];
+
+export type ListMemberTenantsApiV1TenantsGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Cursor
+         */
+        cursor?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/v1/tenants';
+};
+
+export type ListMemberTenantsApiV1TenantsGetErrors = {
+    /**
+     * Two forms of an identity header disagree.
+     */
+    400: ApiErrorBody;
+    /**
+     * Sign in to discover available tenants or scopes.
+     */
+    401: ApiErrorBody;
+    /**
+     * Access to the selected tenant is denied.
+     */
+    403: ApiErrorBody;
+    /**
+     * Request validation failed; details.errors lists each field error.
+     */
+    422: ApiErrorBody;
+    /**
+     * This installation does not support this discovery operation.
+     */
+    501: ApiErrorBody;
+    /**
+     * The access directory is temporarily unavailable.
+     */
+    503: ApiErrorBody;
+};
+
+export type ListMemberTenantsApiV1TenantsGetError = ListMemberTenantsApiV1TenantsGetErrors[keyof ListMemberTenantsApiV1TenantsGetErrors];
+
+export type ListMemberTenantsApiV1TenantsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: MemberTenants;
+};
+
+export type ListMemberTenantsApiV1TenantsGetResponse = ListMemberTenantsApiV1TenantsGetResponses[keyof ListMemberTenantsApiV1TenantsGetResponses];
 
 export type GetTenantProvisioningStatusApiV1TenantsTenantProvisioningStatusGetData = {
     body?: never;

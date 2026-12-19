@@ -11,7 +11,7 @@ import jwt
 from pydantic import SecretStr
 import pytest
 
-from app.endpoints import execution as execution_routes, request_context, runtime_auth
+from app.endpoints import execution as execution_routes, member_access, request_context, runtime_auth
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth import (
@@ -31,7 +31,12 @@ from framework.execution.runtime_sessions import (
     runtime_context_digest,
 )
 from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
-from framework.extensions import register_budget_primary_context_provider, runtime_session_service as runtime_sessions
+from framework.extensions import (
+    ScopeLevel,
+    TenantAccess,
+    register_budget_primary_context_provider,
+    runtime_session_service as runtime_sessions,
+)
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import (
@@ -1927,3 +1932,290 @@ async def test_runtime_exchange_outage_is_retryable_and_rejection_is_unauthorize
 
     assert response.status_code == status, response.text
     assert response.json()["detail"] == "Runtime authentication failed."
+
+
+class _MemberDirectory:
+    scope_levels = (
+        ScopeLevel("region", "Region", can_enter=False),
+        ScopeLevel("plant", "Plant", parent="region", can_enter=True),
+    )
+    region = ScopeOption(ref=ScopeRef(provider="fake", scope_type="region", scope_id="eu"), display_name="Europe")
+    lyon = ScopeOption(
+        ref=ScopeRef(provider="fake", scope_type="plant", scope_id="lyon"),
+        display_name="Lyon",
+        parent_ref=region.ref,
+        metadata={"admin": "private"},
+    )
+    austin = ScopeOption(
+        ref=ScopeRef(provider="fake", scope_type="plant", scope_id="austin"),
+        display_name="Austin",
+        parent_ref=region.ref,
+    )
+    ana = AuthPrincipal(provider="fake", issuer="https://issuer.example", subject="ana", tenant_name="northwind")
+    options = (lyon,)
+    calls = 0
+    verifications = 0
+
+    async def list_tenant_access(self, *, token):
+        self.verifications += 1
+        if token == "offline":
+            raise RuntimeError("private")
+        if token == "none":
+            return ()
+        if token == "broken":
+            return ({"tenant": "other"},)
+        if token == "multi":
+            return (
+                TenantAccess(principal=self.ana, role="member"),
+                TenantAccess(principal=self.ana.model_copy(update={"tenant_name": "another"}), role="admin"),
+            )
+        if token == "ana":
+            return (TenantAccess(principal=self.ana, role="member"),)
+        return None
+
+    async def list_scope_options(self, *, principal, parent):
+        self.calls += 1
+        assert principal == self.ana and get_current_tenant() == "northwind"
+        if parent is None:
+            return (self.region,)
+        return self.options if parent == self.region.ref else ()
+
+    async def authenticate(self, *, token, headers, metadata):
+        if token == "ana" and headers.get("x-agentflow-tenant") == "northwind":
+            return self.ana
+        return None
+
+    async def resolve_tenant_mapping(self, *, principal, scope):
+        return TenantMapping(provider="fake", scope=scope, tenant_name=principal.tenant_name)
+
+    async def resolve_validated_scope_path(self, *, principal, path):
+        if (
+            principal.subject != "ana"
+            or principal.tenant_name != "northwind"
+            or path != (self.region.ref, self.lyon.ref)
+        ):
+            raise ValueError("Not allowed")
+        return ScopePath(segments=(self.region, self.lyon))
+
+    async def resolve_scope_path(self, *, principal, scope):
+        if principal == self.ana and scope == self.lyon.ref:
+            return ScopePath(segments=(self.region, self.lyon))
+        return None
+
+
+@pytest.fixture
+async def member_client(configured_runtime, monkeypatch):
+    provider = _MemberDirectory()
+    for kind in ("admin_auth", "runtime_auth", "scope_directory", "scope_resolver", "tenant_mapping"):
+        _replace_provider(kind, "fake", provider)
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "fake")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "fake")
+    app = _test_app(_FakeEffectiveConfigService())
+    app.include_router(member_access.router, prefix="/api/v1")
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test/api/v1/",
+        headers={"authorization": "Bearer ana", "x-agentflow-tenant": "northwind"},
+    ) as client:
+        yield client, provider
+
+
+async def test_member_discovery_exchange(member_client):
+    client, directory = member_client
+    tenants = await client.get("tenants?tenant=other", headers={"x-agentflow-tenant": "other", "snc-tenant": "other"})
+    assert tenants.status_code == 200 and tenants.json() == {
+        "items": [{"tenant": "northwind", "role": "member"}],
+        "next_cursor": None,
+    }
+    assert tenants.headers["cache-control"] == "no-store"
+    denied = await client.get("scopes", headers={"x-agentflow-tenant": "other"})
+    assert denied.status_code == 403 and denied.json()["code"] == "discovery_no_access"
+    assert directory.calls == 0
+    root = await client.get("scopes")
+    assert root.status_code == 200
+    assert [(level["id"], level["can_enter"]) for level in root.json()["levels"]] == [
+        ("region", False),
+        ("plant", True),
+    ]
+    assert root.json()["items"] == [directory.region.model_dump(exclude={"metadata"})]
+    path = "scopes?parent_type=region&parent_id="
+    assert (await client.get(path + "us")).json()["items"] == []
+    plants = await client.get(path + "eu")
+    assert plants.headers["cache-control"] == "no-store"
+    assert plants.json()["items"] == [directory.lyon.model_dump(exclude={"metadata"})]
+    exchange = "auth/runtime/exchange"
+    session = await client.post(exchange, json={"scope": plants.json()["items"][0]["ref"]})
+    assert session.status_code == 200, session.text
+    assert session.json()["tenant"] == "northwind"
+    probe = await client.get("probe", headers={"authorization": "Bearer " + session.json()["accessToken"]})
+    assert probe.status_code == 200, probe.text
+    assert probe.json()["accountId"] == "lyon"
+    directory.options = (directory.austin,)
+    wrong = (await client.get(path + "eu")).json()["items"][0]
+    assert wrong["display_name"] == "Austin"
+    rejected = await client.post(exchange, json={"scope": wrong["ref"]})
+    assert rejected.status_code == 503 and "accessToken" not in rejected.json()
+
+
+async def test_member_access_outcomes(member_client, monkeypatch):
+    client, directory = member_client
+    for route in ("tenants", "scopes"):
+        unsigned = client.build_request("GET", route)
+        del unsigned.headers["authorization"]
+        response = await client.send(unsigned)
+        assert response.status_code == 401 and response.json()["code"] == "discovery_signed_out"
+        assert response.headers["cache-control"] == "no-store"
+    for token, status, body in [
+        ("none", 200, {"items": [], "next_cursor": None}),
+        ("invalid", 401, "discovery_signed_out"),
+        ("offline", 503, "discovery_unavailable"),
+        ("broken", 503, "discovery_unavailable"),
+    ]:
+        response = await client.get("tenants", headers={"authorization": "Bearer " + token})
+        assert response.status_code == status
+        assert (response.json() if status == 200 else response.json()["code"]) == body
+        assert response.headers["cache-control"] == "no-store"
+    headers = {"authorization": "Bearer multi"}
+    first = await client.get("tenants?limit=1", headers=headers)
+    assert first.json() == {"items": [{"tenant": "another", "role": "admin"}], "next_cursor": 1}
+    last = await client.get("tenants?cursor=1", headers=headers)
+    assert last.json() == {"items": [{"tenant": "northwind", "role": "member"}], "next_cursor": None}
+    for levels in (({"id": "region", "can_enter": True},), (ScopeLevel("region", "Region"), directory.scope_levels[1])):
+        directory.scope_levels = levels
+        response = await client.get("scopes")
+        assert response.status_code == 501 and response.json()["code"] == "discovery_not_supported"
+    assert directory.calls == 0
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "default")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_AUTH_DEFAULT_TENANT", "northwind")
+    for route in ("tenants", "scopes"):
+        response = await client.get(route)
+        assert response.status_code == 501 and response.json()["code"] == "discovery_not_supported"
+
+
+async def test_member_scope_batch_integrity(member_client):
+    client, directory = member_client
+    path = "scopes?parent_type=region&parent_id=eu"
+    for count in (1, 501):
+        directory.options = tuple(
+            ScopeOption(
+                ref=ScopeRef(provider="fake", scope_type="plant", scope_id=str(i)),
+                display_name=str(i),
+                parent_ref=directory.region.ref,
+            )
+            for i in range(count)
+        )
+        directory.calls = directory.verifications = 0
+        response = await client.get(path)
+        assert response.status_code == 200
+        assert response.json()["truncated"] is (count > 500)
+        assert [row["display_name"] for row in response.json()["items"]] == [str(i) for i in range(min(count, 500))]
+        assert (directory.calls, directory.verifications) == (1, 1)
+    for bad in (
+        None,
+        directory.options[0],
+        directory.lyon.model_copy(update={"ref": directory.region.ref}),
+        directory.lyon.model_copy(update={"parent_ref": directory.region.ref.model_copy(update={"scope_id": "us"})}),
+        directory.region,
+        directory.lyon.model_copy(update={"parent_ref": None}),
+        ScopeOption(ref=ScopeRef(provider="other", scope_type="plant", scope_id="x"), display_name="other"),
+        directory.lyon.model_copy(update={"ref": directory.lyon.ref.model_copy(update={"scope_type": "unknown"})}),
+    ):
+        directory.options = (*directory.options[:501], bad)
+        response = await client.get(path)
+        assert response.status_code == 503 and response.json()["code"] == "discovery_unavailable"
+        assert response.headers["cache-control"] == "no-store"
+
+    directory.region = ScopeOption(
+        ref=ScopeRef(provider="other", scope_type="region", scope_id="eu"), display_name="Europe"
+    )
+    response = await client.get("scopes")
+    assert response.status_code == 503 and response.json()["code"] == "discovery_unavailable"
+
+
+@pytest.mark.parametrize("kind", ["runtime", "machine", "delegated"])
+async def test_fixed_tenant_member_discovery_rejects_indirect_sign_in(member_client, monkeypatch, kind):
+    from unittest.mock import AsyncMock
+
+    from framework.identity.principal import DelegatedActor
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    client, directory = member_client
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_AUTH_DEFAULT_TENANT", "northwind")
+    machine = authenticated_principal_fixture(user_id="service", principal_type="machine", tenant_name="northwind")
+    human = authenticated_principal_fixture(user_id="ana", tenant_name="northwind")
+    verified = {
+        "runtime": human.model_copy(update={"token_use": "runtime_session"}),
+        "machine": machine,
+        "delegated": authenticated_principal_fixture(
+            identity=human.identity,
+            credential_identity=machine.identity,
+            delegated_actor=DelegatedActor(identity=human.identity),
+            tenant_name="northwind",
+        ),
+    }[kind]
+    monkeypatch.setattr(member_access, "get_current_principal", AsyncMock(return_value=verified))
+    response = await client.get("scopes")
+    assert response.status_code == 403 and response.json()["code"] == "discovery_no_access"
+    assert directory.calls == 0
+
+
+async def test_member_discovery_selection_headers(member_client):
+    client, _ = member_client
+    client.headers.pop("x-agentflow-tenant")
+    missing = await client.get("scopes")
+    assert missing.status_code == 422 and missing.json()["code"] == "request_invalid"
+    alias = await client.get("scopes", headers={"snc-tenant": "northwind"})
+    assert alias.status_code == 200
+    conflict = await client.get("scopes", headers={"snc-tenant": "northwind", "x-agentflow-tenant": "other"})
+    assert conflict.status_code == 400 and conflict.json()["code"] == "identity_header_conflict"
+    assert conflict.headers["cache-control"] == "no-store"
+
+
+async def test_member_discovery_dev_sign_in(member_client, monkeypatch, dev_auth_bypass):
+    client, directory = member_client
+    client.headers.pop("authorization")
+    client.headers.pop("x-agentflow-tenant")
+    monkeypatch.setenv("DEV_TENANT_NAME", "northwind")
+    for route in ("scopes", "tenants"):
+        assert (await client.get(route)).status_code == 401
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_AUTH_DEFAULT_TENANT", None)
+
+    async def dev_options(*, principal, parent):
+        assert principal.tenant_name == get_current_tenant() == "northwind"
+        return (directory.region,)
+
+    monkeypatch.setattr(directory, "list_scope_options", dev_options)
+    assert (await client.get("tenants")).status_code == 501
+    assert (await client.get("scopes")).status_code == 200
+    assert (await client.get("scopes", headers={"snc-tenant": "other"})).status_code == 403
+
+
+async def test_member_discovery_outage_diagnostics(member_client, caplog, monkeypatch):
+    from framework.plugins import ScopeDirectoryLoadingError
+
+    client, directory = member_client
+
+    async def loading(*, principal, parent):
+        raise ScopeDirectoryLoadingError(
+            "private provider message", partial_options=(directory.region,), retry_after_seconds=2.1
+        )
+
+    monkeypatch.setattr(directory, "list_scope_options", loading)
+    for route, token, stage, exception in [
+        ("tenants", "offline", "tenant_directory", "RuntimeError"),
+        ("tenants", "broken", "invalid_response", "InvalidResponse"),
+        ("scopes", "ana", "scope_directory", "ScopeDirectoryLoadingError"),
+    ]:
+        caplog.clear()
+        response = await client.get(route, headers={"authorization": "Bearer " + token})
+        assert response.status_code == 503 and response.json()["code"] == "discovery_unavailable"
+        assert response.headers.get("retry-after") == ("3" if route == "scopes" else None)
+        assert "private" not in response.text and "Europe" not in response.text
+        warnings = [r for r in caplog.records if getattr(r, "event", None) == "member_access.unavailable"]
+        [warning] = warnings
+        assert warning.levelname == "WARNING" and warning.exc_info is None
+        assert warning.getMessage() == "Member discovery unavailable"
+        assert warning.data == {"stage": stage, "exception_type": exception}

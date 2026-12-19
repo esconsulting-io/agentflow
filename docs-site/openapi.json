@@ -36250,6 +36250,111 @@
         "title": "McpToolImportRequest",
         "type": "object"
       },
+      "MemberScopeOption": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "disabled": {
+            "title": "Disabled",
+            "type": "boolean"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "parent_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScopeRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ref": {
+            "$ref": "#/components/schemas/ScopeRef"
+          }
+        },
+        "required": [
+          "ref",
+          "parent_ref",
+          "display_name",
+          "description",
+          "disabled"
+        ],
+        "title": "MemberScopeOption",
+        "type": "object"
+      },
+      "MemberScopes": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MemberScopeOption"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "levels": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeLevelResponse"
+            },
+            "title": "Levels",
+            "type": "array"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "levels",
+          "items",
+          "truncated"
+        ],
+        "title": "MemberScopes",
+        "type": "object"
+      },
+      "MemberTenants": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TenantChoice"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "MemberTenants",
+        "type": "object"
+      },
       "MemoryCreateRequest": {
         "additionalProperties": false,
         "description": "A user-scope memory the user adds; agent-scope memories come only from agents.",
@@ -51794,6 +51899,29 @@
           }
         },
         "title": "TenantBrandAssetsResponse",
+        "type": "object"
+      },
+      "TenantChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "enum": [
+              "admin",
+              "member"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "tenant": {
+            "title": "Tenant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant",
+          "role"
+        ],
+        "title": "TenantChoice",
         "type": "object"
       },
       "TenantMappingListResponse": {
@@ -94313,6 +94441,159 @@
         ]
       }
     },
+    "/api/v1/scopes": {
+      "get": {
+        "description": "List visible roots or direct children for an authorized tenant.\n\nWith a tenant directory, send x-agentflow-tenant or snc-tenant. Otherwise a direct human sign-in\ndetermines the tenant and any selection must match it. Supply parent_type and parent_id\ntogether for children. A truncated result contains only the first 500 options. Runtime exchange\nindependently authorizes entry into the selected scope.",
+        "operationId": "list_member_scopes_api_v1_scopes_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "parent_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Parent Type"
+            }
+          },
+          {
+            "in": "query",
+            "name": "parent_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Parent Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-agentflow-tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Agentflow-Tenant"
+            }
+          },
+          {
+            "in": "header",
+            "name": "snc-tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Snc-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberScopes"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Two forms of an identity header disagree."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Sign in to discover available tenants or scopes."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Access to the selected tenant is denied."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Request validation failed; details.errors lists each field error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "This installation does not support this discovery operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "The access directory is temporarily unavailable."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Member Scopes",
+        "tags": [
+          "access"
+        ]
+      }
+    },
     "/api/v1/scopes/options": {
       "get": {
         "description": "List selectable scopes beneath a parent the session already holds.\n\nThis is the same provider-neutral directory lookup the admin selector\nuses, so no provider vocabulary enters core. A runtime session may only\nenumerate beneath a scope that is already on its own asserted path.",
@@ -96744,6 +97025,119 @@
         "summary": "Select the tenant's web search provider",
         "tags": [
           "tenant"
+        ]
+      }
+    },
+    "/api/v1/tenants": {
+      "get": {
+        "description": "List the signed-in person's tenants and roles before tenant selection.\n\nOnly the bearer determines membership. Pass next_cursor as cursor until it is null.\nA supported directory returns an empty page for no access. Unsupported installations return 501.",
+        "operationId": "list_member_tenants_api_v1_tenants_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Cursor",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberTenants"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Two forms of an identity header disagree."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Sign in to discover available tenants or scopes."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Access to the selected tenant is denied."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Request validation failed; details.errors lists each field error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "This installation does not support this discovery operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "The access directory is temporarily unavailable."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Member Tenants",
+        "tags": [
+          "access"
         ]
       }
     },
@@ -101634,6 +102028,30 @@
       "code": "direct_tool_failed",
       "description": "Direct tool execution failed.",
       "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "discovery_no_access",
+      "description": "Access to the selected tenant is denied.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "discovery_not_supported",
+      "description": "This installation does not support this discovery operation.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "discovery_signed_out",
+      "description": "Sign in to discover available tenants or scopes.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "discovery_unavailable",
+      "description": "The access directory is temporarily unavailable.",
+      "owner": "auth",
       "transitional": false
     },
     {

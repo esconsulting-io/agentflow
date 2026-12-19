@@ -8944,6 +8944,19 @@ class TenantBrandAssetsResponse(BaseModel):
     website_url: str | None = Field(None, title='Website Url')
 
 
+class Role8(StrEnum):
+    admin = 'admin'
+    member = 'member'
+
+
+class TenantChoice(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    role: Role8 = Field(..., title='Role')
+    tenant: str = Field(..., title='Tenant')
+
+
 class TenantMappingRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -9679,7 +9692,7 @@ class Casing1(StrEnum):
     title = 'title'
 
 
-class Role8(StrEnum):
+class Role9(StrEnum):
     primary = 'primary'
     label = 'label'
 
@@ -9694,7 +9707,7 @@ class TypographyStyle(BaseModel):
     )
     casing: Casing1 | None = Field(None, title='Casing')
     family: constr(min_length=1, max_length=120) = Field(..., title='Family')
-    role: Role8 = Field(..., title='Role')
+    role: Role9 = Field(..., title='Role')
     weights: list[Weight] = Field(..., max_length=12, min_length=1, title='Weights')
 
 
@@ -17384,6 +17397,30 @@ class ApiV1RunsRunIdEventsGetResponse(RootModel[str]):
     root: str
 
 
+ApiV1ScopesGetQueryParentTypeParameter = TypeAliasType(
+    "ApiV1ScopesGetQueryParentTypeParameter",
+    Annotated[str | None, Field(..., title='Parent Type')],
+)
+
+
+ApiV1ScopesGetQueryParentIdParameter = TypeAliasType(
+    "ApiV1ScopesGetQueryParentIdParameter",
+    Annotated[str | None, Field(..., title='Parent Id')],
+)
+
+
+ApiV1ScopesGetHeaderXAgentflowTenantParameter = TypeAliasType(
+    "ApiV1ScopesGetHeaderXAgentflowTenantParameter",
+    Annotated[str | None, Field(..., title='X-Agentflow-Tenant')],
+)
+
+
+ApiV1ScopesGetHeaderSncTenantParameter = TypeAliasType(
+    "ApiV1ScopesGetHeaderSncTenantParameter",
+    Annotated[str | None, Field(..., title='Snc-Tenant')],
+)
+
+
 ApiV1ScopesOptionsGetQueryProviderIdParameter = TypeAliasType(
     "ApiV1ScopesOptionsGetQueryProviderIdParameter",
     Annotated[Annotated[str, Field(min_length=1)], Field(..., title='Provider Id')],
@@ -17724,6 +17761,18 @@ class ApiV1TeamsBotsGetResponse(RootModel[list[TeamsBotView]]):
 ApiV1TeamsBotsBotIdConnectAccountPostPathBotIdParameter = TypeAliasType(
     "ApiV1TeamsBotsBotIdConnectAccountPostPathBotIdParameter",
     Annotated[UUID, Field(..., title='Bot Id')],
+)
+
+
+ApiV1TenantsGetQueryCursorParameter = TypeAliasType(
+    "ApiV1TenantsGetQueryCursorParameter",
+    Annotated[Annotated[int, Field(ge=0, le=2147483647)], Field(..., title='Cursor')],
+)
+
+
+ApiV1TenantsGetQueryLimitParameter = TypeAliasType(
+    "ApiV1TenantsGetQueryLimitParameter",
+    Annotated[Annotated[int, Field(ge=1, le=500)], Field(..., title='Limit')],
 )
 
 
@@ -21069,6 +21118,34 @@ class ManifestPrompts(BaseModel):
     static: list[ManifestStaticPromptBlock] = Field(
         ..., description='Static prompt blocks in render order.', title='Static'
     )
+
+
+class MemberScopeOption(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    description: str | None = Field(..., title='Description')
+    disabled: bool = Field(..., title='Disabled')
+    display_name: str = Field(..., title='Display Name')
+    parent_ref: ScopeRef | None
+    ref: ScopeRef
+
+
+class MemberScopes(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    items: list[MemberScopeOption] = Field(..., title='Items')
+    levels: list[ScopeLevelResponse] = Field(..., title='Levels')
+    truncated: bool = Field(..., title='Truncated')
+
+
+class MemberTenants(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    items: list[TenantChoice] = Field(..., title='Items')
+    next_cursor: int | None = Field(..., title='Next Cursor')
 
 
 class MemoryListResponse(BaseModel):

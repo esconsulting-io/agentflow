@@ -3313,7 +3313,7 @@ OPERATION_475: Final = SecurityBinding(
 )
 
 
-OPERATION_477: Final = SecurityBinding(
+OPERATION_476: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
@@ -3421,7 +3421,7 @@ OPERATION_494: Final = SecurityBinding(
 )
 
 
-OPERATION_500: Final = SecurityBinding(
+OPERATION_495: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )
@@ -3692,6 +3692,18 @@ OPERATION_544: Final = SecurityBinding(
 
 
 OPERATION_545: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_546: Final = SecurityBinding(
+    schemes=(_SCHEME_0,),
+    alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
+)
+
+
+OPERATION_547: Final = SecurityBinding(
     schemes=(_SCHEME_0,),
     alternatives=((SecurityRequirement(scheme=_SCHEME_0, required_scopes=()),),),
 )

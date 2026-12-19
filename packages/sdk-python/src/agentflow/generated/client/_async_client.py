@@ -28,6 +28,7 @@ from .types import JSONValue
 if TYPE_CHECKING:
     from ._runtime.protocols.options import HelperOptions
     from .protocols._async_helpers import AsyncProtocolHelpers
+    from .resources.access._async import AsyncAccessResource
     from .resources.admin._async import AsyncAdminResource
     from .resources.admin_budget._async import AsyncAdminBudgetResource
     from .resources.admin_scopes._async import AsyncAdminScopesResource
@@ -582,6 +583,13 @@ class AsyncClientView:
         from .resources.runs._async import AsyncRunsResource
 
         return AsyncRunsResource(self._core)
+
+    @cached_property
+    def access(self) -> AsyncAccessResource:
+        """The access operations."""
+        from .resources.access._async import AsyncAccessResource
+
+        return AsyncAccessResource(self._core)
 
     @cached_property
     def scopes(self) -> AsyncScopesResource:

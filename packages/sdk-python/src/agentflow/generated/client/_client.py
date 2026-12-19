@@ -28,6 +28,7 @@ from .types import JSONValue
 if TYPE_CHECKING:
     from ._runtime.protocols.options import HelperOptions
     from .protocols._helpers import ProtocolHelpers
+    from .resources.access._sync import AccessResource
     from .resources.admin._sync import AdminResource
     from .resources.admin_budget._sync import AdminBudgetResource
     from .resources.admin_scopes._sync import AdminScopesResource
@@ -568,6 +569,13 @@ class ClientView:
         from .resources.runs._sync import RunsResource
 
         return RunsResource(self._core)
+
+    @cached_property
+    def access(self) -> AccessResource:
+        """The access operations."""
+        from .resources.access._sync import AccessResource
+
+        return AccessResource(self._core)
 
     @cached_property
     def scopes(self) -> ScopesResource:

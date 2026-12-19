@@ -134,6 +134,20 @@ def provider_levels(provider: object) -> list[ScopeLevelResponse]:
     return [level for level in levels if level is not None] or [ScopeLevelResponse(id="scope", label="Scope")]
 
 
+def member_levels(provider_id: str, provider: object) -> list[ScopeLevelResponse]:
+    """An admin-only directory must explicitly opt into principal-filtered discovery."""
+    raw = _raw_levels(provider)
+    if not isinstance(raw, list | tuple):
+        return []
+    # Properties may have been unavailable during registration. Validate the same snapshot we expose.
+    _validate_declarations(provider_id, raw)
+    if not all(isinstance(level, ScopeLevel) and level.can_enter is not None for level in raw):
+        return []
+    if not any(level.can_enter is True for level in raw):
+        return []
+    return [parsed for level in raw if (parsed := _coerce_scope_level(level)) is not None]
+
+
 def validate_scope_levels(provider_id: str, provider: object) -> None:
     """Validate only typed declarations, including their paths through mixed directories."""
     try:
@@ -143,6 +157,10 @@ def validate_scope_levels(provider_id: str, provider: object) -> None:
         get_logger().warning(f"Skipping scope level validation for {provider_id!r}: {type(exc).__name__}")
         return
 
+    _validate_declarations(provider_id, raw_levels)
+
+
+def _validate_declarations(provider_id: str, raw_levels: object) -> None:
     prefix = f"Scope directory {provider_id!r} level"
     if isinstance(raw_levels, ScopeLevel):
         raise ValueError(f"{prefix} {raw_levels.id!r}: use a list or tuple of ScopeLevel declarations")

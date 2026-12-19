@@ -52,6 +52,8 @@ def test_customer_and_operator_routes_require_a_verified_principal():
         ("GET", "/api/v1/mcp/oauth/callback"),  # OAuth state check.
         ("GET", "/api/v1/mcp/oauth/client-metadata"),  # Public CIMD document, fetched by authorization servers.
         ("GET", "/api/v1/connections/oauth/callback"),  # Connection OAuth state and PKCE check.
+        ("GET", "/api/v1/tenants"),  # Token-only tenant directory.
+        ("GET", "/api/v1/scopes"),  # Verified membership or fixed tenant.
         ("POST", "/api/v1/auth/runtime/exchange"),  # Verifies the session exchange credential.
         ("POST", "/api/v1/slack/events"),
         ("POST", "/api/v1/slack/interactivity"),

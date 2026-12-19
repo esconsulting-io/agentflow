@@ -211,6 +211,10 @@ that actor must receive 403. `test_model_access_viewer.py` preserves this negati
 `test_model_access_viewer_postgres.py` covers successful scoped-human reads, tenant isolation and the
 four-column query. A successful local read-path profile does not measure this excluded endpoint.
 
+The development actor also lacks the bearer required by `GET /api/v1/tenants` and `GET /api/v1/scopes`.
+The profile excludes those two operations. `test_runtime_auth.py` checks the 401 response, tenant isolation
+and provider call counts for one and 501 scopes.
+
 ## Inference
 
 No profile calls a model unless it says so:

@@ -63,6 +63,7 @@ from app.endpoints.mcp_catalog_review import router as mcp_catalog_review_router
 from app.endpoints.mcp_connections import router as mcp_connections_router
 from app.endpoints.mcp_onboarding import router as mcp_onboarding_router
 from app.endpoints.mcp_servers import oauth_callback_router as mcp_oauth_callback_router, router as mcp_servers_router
+from app.endpoints.member_access import router as member_access_router
 from app.endpoints.memory import router as memory_router
 from app.endpoints.mention_types import router as mention_types_router
 from app.endpoints.meta import router as meta_router
@@ -156,6 +157,7 @@ V1_ROUTERS = (
     prompt_block_versions_router,
     prompts_router,
     questions_router,
+    member_access_router,
     runtime_auth_router,
     settings_router,
     skills_router,

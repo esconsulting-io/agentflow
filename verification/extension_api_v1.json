@@ -765,6 +765,20 @@
     "user_id:positional_or_keyword"
    ]
   },
+  "framework.extensions.TenantAccess": {
+   "kind": "class",
+   "params": [
+    "principal:keyword_only",
+    "role:keyword_only"
+   ]
+  },
+  "framework.extensions.TenantDirectoryProvider": {
+   "kind": "class",
+   "params": [
+    "args:var_positional?",
+    "kwargs:var_keyword?"
+   ]
+  },
   "framework.extensions.TenantMapping": {
    "kind": "class",
    "params": [

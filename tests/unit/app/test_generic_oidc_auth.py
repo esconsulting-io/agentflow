@@ -510,3 +510,43 @@ def test_the_deprecated_auth0_middleware_path_warns_and_keeps_the_extension_name
     assert imported.stdout.strip().splitlines()[-1] == "agentflow"
     assert strict.returncode != 0
     assert "app.middleware.auth0_middleware is deprecated" in strict.stderr
+
+
+@pytest.mark.parametrize("fixed", ["tenant-good", None])
+async def test_sign_in_bound_member_scopes(fetched_jwks, monkeypatch, fixed):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.endpoints.member_access import router
+    from framework.database.connection import get_current_tenant
+    from framework.plugins import ScopeLevel
+    from framework.plugins.registry import plugin_registry
+
+    class Directory:
+        scope_levels = (ScopeLevel("location", "Location", can_enter=True),)
+
+        async def list_scope_options(self, *, principal, parent):
+            assert principal.subject == "u"
+            assert principal.tenant_name == get_current_tenant() == "tenant-good"
+            return ()
+
+    _trust(monkeypatch, user=[_entry()], tenant_claim=["tenant"], default_tenant=fixed)
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
+    monkeypatch.setattr(plugin_registry, "get_scope_directory_provider", lambda _: Directory())
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for claims, status in [({} if fixed else {"tenant": "tenant-good"}, 200), ({"tenant": "other"}, 403)]:
+            token = SIGNER.token({"sub": "u", **claims})
+            response = await client.get(
+                "/api/v1/scopes",
+                headers={
+                    "authorization": f"Bearer {token}",
+                    **({"snc-tenant": "tenant-good"} if status == 403 else {}),
+                },
+            )
+            assert response.status_code == status, response.text
+            if status == 200:
+                assert response.json()["items"] == []
+            else:
+                assert response.json()["code"] == "discovery_no_access"

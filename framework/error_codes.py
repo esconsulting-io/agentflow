@@ -26,6 +26,10 @@ class ErrorCode(StrEnum):
         member.description = description
         return member
 
+    DISCOVERY_SIGNED_OUT = auto(), "auth", "Sign in to discover available tenants or scopes."
+    DISCOVERY_NO_ACCESS = auto(), "auth", "Access to the selected tenant is denied."
+    DISCOVERY_NOT_SUPPORTED = auto(), "auth", "This installation does not support this discovery operation."
+    DISCOVERY_UNAVAILABLE = auto(), "auth", "The access directory is temporarily unavailable."
     ACCEPTED_INPUT_CHANGED = (
         "accepted_input_changed",
         "conversations",

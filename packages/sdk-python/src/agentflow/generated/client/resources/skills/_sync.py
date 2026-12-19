@@ -16,7 +16,6 @@ from ..._operations import (
     OPERATION_149,
     OPERATION_150,
     OPERATION_151,
-    OPERATION_478,
     OPERATION_479,
     OPERATION_480,
     OPERATION_481,
@@ -33,6 +32,7 @@ from ..._operations import (
     OPERATION_492,
     OPERATION_493,
     OPERATION_494,
+    OPERATION_495,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -151,7 +151,7 @@ class SkillsResource:
         Call GET /api/v1/skills.
         """
         return self._core.execute(
-            OPERATION_478,
+            OPERATION_479,
             (include_files, include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -169,7 +169,7 @@ class SkillsResource:
         Call POST /api/v1/skills.
         """
         return self._core.execute(
-            OPERATION_479,
+            OPERATION_480,
             (),
             body=body,
             media_type=media_type,
@@ -189,7 +189,7 @@ class SkillsResource:
         Call GET /api/v1/skills/drafts/{draft_id}/preview.
         """
         return self._core.execute(
-            OPERATION_480,
+            OPERATION_481,
             (draft_id, request_id),
             options=options,
             response_media_type=response_media_type,
@@ -208,7 +208,7 @@ class SkillsResource:
         Call POST /api/v1/skills/drafts/{draft_id}/preview.
         """
         return self._core.execute(
-            OPERATION_481,
+            OPERATION_482,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -228,7 +228,7 @@ class SkillsResource:
         Call POST /api/v1/skills/from-draft.
         """
         return self._core.execute(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -248,7 +248,7 @@ class SkillsResource:
         Call POST /api/v1/skills/preview.
         """
         return self._core.execute(
-            OPERATION_483,
+            OPERATION_484,
             (),
             body=body,
             media_type=media_type,
@@ -268,7 +268,7 @@ class SkillsResource:
         Call POST /api/v1/skills/review.
         """
         return self._core.execute(
-            OPERATION_484,
+            OPERATION_485,
             (),
             body=body,
             media_type=media_type,
@@ -286,7 +286,7 @@ class SkillsResource:
         Call DELETE /api/v1/skills/{skill_id}.
         """
         return self._core.execute(
-            OPERATION_485,
+            OPERATION_486,
             (skill_id,),
             options=options,
         ).data
@@ -302,7 +302,7 @@ class SkillsResource:
         Call GET /api/v1/skills/{skill_id}.
         """
         return self._core.execute(
-            OPERATION_486,
+            OPERATION_487,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -321,7 +321,7 @@ class SkillsResource:
         Call PATCH /api/v1/skills/{skill_id}.
         """
         return self._core.execute(
-            OPERATION_487,
+            OPERATION_488,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -340,7 +340,7 @@ class SkillsResource:
         Call GET /api/v1/skills/{skill_id}/export.
         """
         return self._core.execute(
-            OPERATION_488,
+            OPERATION_489,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -358,7 +358,7 @@ class SkillsResource:
         Call GET /api/v1/skills/{skill_id}/files/{file_path}.
         """
         return self._core.execute(
-            OPERATION_489,
+            OPERATION_490,
             (skill_id, file_path),
             options=options,
             response_media_type=response_media_type,
@@ -377,7 +377,7 @@ class SkillsResource:
         Call POST /api/v1/skills/{skill_id}/tool-grants/preview.
         """
         return self._core.execute(
-            OPERATION_490,
+            OPERATION_491,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -398,7 +398,7 @@ class SkillsResource:
         Call GET /api/v1/skills/{skill_id}/versions.
         """
         return self._core.execute(
-            OPERATION_491,
+            OPERATION_492,
             (skill_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -416,7 +416,7 @@ class SkillsResource:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}.
         """
         return self._core.execute(
-            OPERATION_492,
+            OPERATION_493,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -434,7 +434,7 @@ class SkillsResource:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}/comparison.
         """
         return self._core.execute(
-            OPERATION_493,
+            OPERATION_494,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -454,7 +454,7 @@ class SkillsResource:
         Call POST /api/v1/skills/{skill_id}/versions/{revision}/restore.
         """
         return self._core.execute(
-            OPERATION_494,
+            OPERATION_495,
             (skill_id, revision),
             body=body,
             media_type=media_type,
@@ -538,7 +538,7 @@ class SkillsWithResponse:
         Call GET /api/v1/skills.
         """
         return self._core.execute(
-            OPERATION_478,
+            OPERATION_479,
             (include_files, include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -556,7 +556,7 @@ class SkillsWithResponse:
         Call POST /api/v1/skills.
         """
         return self._core.execute(
-            OPERATION_479,
+            OPERATION_480,
             (),
             body=body,
             media_type=media_type,
@@ -576,7 +576,7 @@ class SkillsWithResponse:
         Call GET /api/v1/skills/drafts/{draft_id}/preview.
         """
         return self._core.execute(
-            OPERATION_480,
+            OPERATION_481,
             (draft_id, request_id),
             options=options,
             response_media_type=response_media_type,
@@ -595,7 +595,7 @@ class SkillsWithResponse:
         Call POST /api/v1/skills/drafts/{draft_id}/preview.
         """
         return self._core.execute(
-            OPERATION_481,
+            OPERATION_482,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -615,7 +615,7 @@ class SkillsWithResponse:
         Call POST /api/v1/skills/from-draft.
         """
         return self._core.execute(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -635,7 +635,7 @@ class SkillsWithResponse:
         Call POST /api/v1/skills/preview.
         """
         return self._core.execute(
-            OPERATION_483,
+            OPERATION_484,
             (),
             body=body,
             media_type=media_type,
@@ -655,7 +655,7 @@ class SkillsWithResponse:
         Call POST /api/v1/skills/review.
         """
         return self._core.execute(
-            OPERATION_484,
+            OPERATION_485,
             (),
             body=body,
             media_type=media_type,
@@ -673,7 +673,7 @@ class SkillsWithResponse:
         Call DELETE /api/v1/skills/{skill_id}.
         """
         return self._core.execute(
-            OPERATION_485,
+            OPERATION_486,
             (skill_id,),
             options=options,
         )
@@ -689,7 +689,7 @@ class SkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}.
         """
         return self._core.execute(
-            OPERATION_486,
+            OPERATION_487,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -708,7 +708,7 @@ class SkillsWithResponse:
         Call PATCH /api/v1/skills/{skill_id}.
         """
         return self._core.execute(
-            OPERATION_487,
+            OPERATION_488,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -727,7 +727,7 @@ class SkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}/export.
         """
         return self._core.execute(
-            OPERATION_488,
+            OPERATION_489,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -745,7 +745,7 @@ class SkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}/files/{file_path}.
         """
         return self._core.execute(
-            OPERATION_489,
+            OPERATION_490,
             (skill_id, file_path),
             options=options,
             response_media_type=response_media_type,
@@ -764,7 +764,7 @@ class SkillsWithResponse:
         Call POST /api/v1/skills/{skill_id}/tool-grants/preview.
         """
         return self._core.execute(
-            OPERATION_490,
+            OPERATION_491,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -785,7 +785,7 @@ class SkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}/versions.
         """
         return self._core.execute(
-            OPERATION_491,
+            OPERATION_492,
             (skill_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -803,7 +803,7 @@ class SkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}.
         """
         return self._core.execute(
-            OPERATION_492,
+            OPERATION_493,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -823,7 +823,7 @@ class SkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}/comparison.
         """
         return self._core.execute(
-            OPERATION_493,
+            OPERATION_494,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -845,7 +845,7 @@ class SkillsWithResponse:
         Call POST /api/v1/skills/{skill_id}/versions/{revision}/restore.
         """
         return self._core.execute(
-            OPERATION_494,
+            OPERATION_495,
             (skill_id, revision),
             body=body,
             media_type=media_type,
@@ -929,7 +929,7 @@ class SkillsWithRawResponse:
         Call GET /api/v1/skills.
         """
         return self._core.execute_raw(
-            OPERATION_478,
+            OPERATION_479,
             (include_files, include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -947,7 +947,7 @@ class SkillsWithRawResponse:
         Call POST /api/v1/skills.
         """
         return self._core.execute_raw(
-            OPERATION_479,
+            OPERATION_480,
             (),
             body=body,
             media_type=media_type,
@@ -967,7 +967,7 @@ class SkillsWithRawResponse:
         Call GET /api/v1/skills/drafts/{draft_id}/preview.
         """
         return self._core.execute_raw(
-            OPERATION_480,
+            OPERATION_481,
             (draft_id, request_id),
             options=options,
             response_media_type=response_media_type,
@@ -986,7 +986,7 @@ class SkillsWithRawResponse:
         Call POST /api/v1/skills/drafts/{draft_id}/preview.
         """
         return self._core.execute_raw(
-            OPERATION_481,
+            OPERATION_482,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -1006,7 +1006,7 @@ class SkillsWithRawResponse:
         Call POST /api/v1/skills/from-draft.
         """
         return self._core.execute_raw(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -1026,7 +1026,7 @@ class SkillsWithRawResponse:
         Call POST /api/v1/skills/preview.
         """
         return self._core.execute_raw(
-            OPERATION_483,
+            OPERATION_484,
             (),
             body=body,
             media_type=media_type,
@@ -1046,7 +1046,7 @@ class SkillsWithRawResponse:
         Call POST /api/v1/skills/review.
         """
         return self._core.execute_raw(
-            OPERATION_484,
+            OPERATION_485,
             (),
             body=body,
             media_type=media_type,
@@ -1064,7 +1064,7 @@ class SkillsWithRawResponse:
         Call DELETE /api/v1/skills/{skill_id}.
         """
         return self._core.execute_raw(
-            OPERATION_485,
+            OPERATION_486,
             (skill_id,),
             options=options,
         )
@@ -1080,7 +1080,7 @@ class SkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}.
         """
         return self._core.execute_raw(
-            OPERATION_486,
+            OPERATION_487,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1099,7 +1099,7 @@ class SkillsWithRawResponse:
         Call PATCH /api/v1/skills/{skill_id}.
         """
         return self._core.execute_raw(
-            OPERATION_487,
+            OPERATION_488,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -1118,7 +1118,7 @@ class SkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}/export.
         """
         return self._core.execute_raw(
-            OPERATION_488,
+            OPERATION_489,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1136,7 +1136,7 @@ class SkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}/files/{file_path}.
         """
         return self._core.execute_raw(
-            OPERATION_489,
+            OPERATION_490,
             (skill_id, file_path),
             options=options,
             response_media_type=response_media_type,
@@ -1155,7 +1155,7 @@ class SkillsWithRawResponse:
         Call POST /api/v1/skills/{skill_id}/tool-grants/preview.
         """
         return self._core.execute_raw(
-            OPERATION_490,
+            OPERATION_491,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -1176,7 +1176,7 @@ class SkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}/versions.
         """
         return self._core.execute_raw(
-            OPERATION_491,
+            OPERATION_492,
             (skill_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1194,7 +1194,7 @@ class SkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}.
         """
         return self._core.execute_raw(
-            OPERATION_492,
+            OPERATION_493,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -1212,7 +1212,7 @@ class SkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}/comparison.
         """
         return self._core.execute_raw(
-            OPERATION_493,
+            OPERATION_494,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -1232,7 +1232,7 @@ class SkillsWithRawResponse:
         Call POST /api/v1/skills/{skill_id}/versions/{revision}/restore.
         """
         return self._core.execute_raw(
-            OPERATION_494,
+            OPERATION_495,
             (skill_id, revision),
             body=body,
             media_type=media_type,
@@ -1316,7 +1316,7 @@ class SkillsWithStreamingResponse:
         Call GET /api/v1/skills.
         """
         return self._core.stream(
-            OPERATION_478,
+            OPERATION_479,
             (include_files, include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1334,7 +1334,7 @@ class SkillsWithStreamingResponse:
         Call POST /api/v1/skills.
         """
         return self._core.stream(
-            OPERATION_479,
+            OPERATION_480,
             (),
             body=body,
             media_type=media_type,
@@ -1354,7 +1354,7 @@ class SkillsWithStreamingResponse:
         Call GET /api/v1/skills/drafts/{draft_id}/preview.
         """
         return self._core.stream(
-            OPERATION_480,
+            OPERATION_481,
             (draft_id, request_id),
             options=options,
             response_media_type=response_media_type,
@@ -1373,7 +1373,7 @@ class SkillsWithStreamingResponse:
         Call POST /api/v1/skills/drafts/{draft_id}/preview.
         """
         return self._core.stream(
-            OPERATION_481,
+            OPERATION_482,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -1393,7 +1393,7 @@ class SkillsWithStreamingResponse:
         Call POST /api/v1/skills/from-draft.
         """
         return self._core.stream(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -1413,7 +1413,7 @@ class SkillsWithStreamingResponse:
         Call POST /api/v1/skills/preview.
         """
         return self._core.stream(
-            OPERATION_483,
+            OPERATION_484,
             (),
             body=body,
             media_type=media_type,
@@ -1433,7 +1433,7 @@ class SkillsWithStreamingResponse:
         Call POST /api/v1/skills/review.
         """
         return self._core.stream(
-            OPERATION_484,
+            OPERATION_485,
             (),
             body=body,
             media_type=media_type,
@@ -1451,7 +1451,7 @@ class SkillsWithStreamingResponse:
         Call DELETE /api/v1/skills/{skill_id}.
         """
         return self._core.stream(
-            OPERATION_485,
+            OPERATION_486,
             (skill_id,),
             options=options,
         )
@@ -1467,7 +1467,7 @@ class SkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}.
         """
         return self._core.stream(
-            OPERATION_486,
+            OPERATION_487,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1486,7 +1486,7 @@ class SkillsWithStreamingResponse:
         Call PATCH /api/v1/skills/{skill_id}.
         """
         return self._core.stream(
-            OPERATION_487,
+            OPERATION_488,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -1505,7 +1505,7 @@ class SkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}/export.
         """
         return self._core.stream(
-            OPERATION_488,
+            OPERATION_489,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1523,7 +1523,7 @@ class SkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}/files/{file_path}.
         """
         return self._core.stream(
-            OPERATION_489,
+            OPERATION_490,
             (skill_id, file_path),
             options=options,
             response_media_type=response_media_type,
@@ -1542,7 +1542,7 @@ class SkillsWithStreamingResponse:
         Call POST /api/v1/skills/{skill_id}/tool-grants/preview.
         """
         return self._core.stream(
-            OPERATION_490,
+            OPERATION_491,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -1563,7 +1563,7 @@ class SkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}/versions.
         """
         return self._core.stream(
-            OPERATION_491,
+            OPERATION_492,
             (skill_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1581,7 +1581,7 @@ class SkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}.
         """
         return self._core.stream(
-            OPERATION_492,
+            OPERATION_493,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -1599,7 +1599,7 @@ class SkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}/comparison.
         """
         return self._core.stream(
-            OPERATION_493,
+            OPERATION_494,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -1619,7 +1619,7 @@ class SkillsWithStreamingResponse:
         Call POST /api/v1/skills/{skill_id}/versions/{revision}/restore.
         """
         return self._core.stream(
-            OPERATION_494,
+            OPERATION_495,
             (skill_id, revision),
             body=body,
             media_type=media_type,

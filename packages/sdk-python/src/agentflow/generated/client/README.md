@@ -6876,6 +6876,22 @@ def get_run_events_api_v1_runs__run_id__events_get(
 ) -> GetRunEventsApiV1RunsRunIdEventsGetResponse: ...
 ```
 
+### `client.access.list_member_scopes_api_v1_scopes_get`
+
+`GET /api/v1/scopes`, operation reference `/paths/~1api~1v1~1scopes/get`
+
+```python
+def list_member_scopes_api_v1_scopes_get(
+    *,
+    parent_type: str | None | UNSET = UNSET,
+    parent_id: str | None | UNSET = UNSET,
+    x_agentflow_tenant: str | None | UNSET = UNSET,
+    snc_tenant: str | None | UNSET = UNSET,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> ListMemberScopesApiV1ScopesGetResponse: ...
+```
+
 ### `client.scopes.list_session_scope_options_api_v1_scopes_options_get`
 
 `GET /api/v1/scopes/options`, operation reference `/paths/~1api~1v1~1scopes~1options/get`
@@ -7423,6 +7439,20 @@ def put_tenant_web_search_provider_setting_api_v1_tenant_web_search_provider_put
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> PutTenantWebSearchProviderSettingApiV1TenantWebSearchProviderPutResponse: ...
+```
+
+### `client.access.list_member_tenants_api_v1_tenants_get`
+
+`GET /api/v1/tenants`, operation reference `/paths/~1api~1v1~1tenants/get`
+
+```python
+def list_member_tenants_api_v1_tenants_get(
+    *,
+    cursor: int = 0,
+    limit: int = 500,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> ListMemberTenantsApiV1TenantsGetResponse: ...
 ```
 
 ### `client.tenant.get_tenant_provisioning_status_api_v1_tenants__tenant__provisioning_status_get`
@@ -15276,6 +15306,21 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
     "auth_challenge_less_401": false
   },
   {
+    "operation": "access.list_member_scopes_api_v1_scopes_get",
+    "method": "GET",
+    "path": "/api/v1/scopes",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
     "operation": "scopes.list_session_scope_options_api_v1_scopes_options_get",
     "method": "GET",
     "path": "/api/v1/scopes/options",
@@ -15840,6 +15885,21 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
     "operation": "tenant.put_tenant_web_search_provider_setting_api_v1_tenant_web_search_provider_put",
     "method": "PUT",
     "path": "/api/v1/tenant/web-search-provider",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "access.list_member_tenants_api_v1_tenants_get",
+    "method": "GET",
+    "path": "/api/v1/tenants",
     "retry_safety": "method_default",
     "idempotency": null,
     "retry_after_ms_header": null,

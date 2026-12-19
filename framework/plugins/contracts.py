@@ -261,12 +261,34 @@ AdminAuthProvider = AuthProvider
 RuntimeAuthProvider = AuthProvider
 
 
+class TenantAccess(_StrictContractModel):
+    """One verified sign-in's tenant-bound identity and navigation role."""
+
+    principal: AuthPrincipal
+    role: Literal["admin", "member"]
+
+
+@runtime_checkable
+class TenantDirectoryProvider(Protocol):
+    """Optional capability of the selected admin auth provider.
+
+    Verify the bearer without tenant hints. Return None for invalid credentials,
+    an empty tuple for no memberships, or one principal per authorized tenant.
+    Raise on outages. Never derive membership from the ambient tenant.
+    """
+
+    async def list_tenant_access(self, *, token: str) -> tuple[TenantAccess, ...] | None: ...
+
+
 @runtime_checkable
 class ScopeDirectoryProvider(Protocol):
     """List selectable external scopes available to a principal.
 
     Providers may declare a list or tuple of ScopeLevel as scope_levels.
-    This is optional so existing providers still satisfy the protocol.
+    Explicit can_enter on every typed level with at least one True opts into
+    member discovery. Filter by principal and active tenant, including when
+    the parent is forged. Return only visible direct children in stable order.
+    Scope references are tenant-local. Exchange independently authorizes entry.
     """
 
     async def list_scope_options(
@@ -331,6 +353,8 @@ __all__ = [
     "TransactionalScopeWriteValidator",
     "ScopeResolver",
     "ValidatedScopePathResolver",
+    "TenantAccess",
+    "TenantDirectoryProvider",
     "TenantMapping",
     "TenantMappingProvider",
 ]

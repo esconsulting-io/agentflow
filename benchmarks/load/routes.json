@@ -1,5 +1,6 @@
 {
   "exclude": [
+    {"pattern": "^/api/v1/(tenants|scopes)$", "reason": "Pre-exchange discovery requires a bearer and an opted-in directory. The development actor must receive 401. test_runtime_auth.py covers discovery and bounded provider calls."},
     {"pattern": "^/(health|ready)?$", "reason": "No tenant work"},
     {"pattern": "^/internal/", "reason": "Machine-to-machine routes with their own credentials"},
     {"pattern": "^/api/v1/llm/model-access$", "reason": "Requires a verified non-delegated human chat/admin grant; the local load actor has no token scopes and must receive 403. Positive reads and tenant/query isolation are covered by test_model_access_viewer_postgres.py."},

@@ -1149,6 +1149,51 @@ for the specific person and scope. If access is unclear, deny it. Omitted rules 
 `null` in JSON). Explicit `False` means the level does not support the action. In the example, regions cannot
 be entered and the provider says nothing about granting access to a region.
 
+### Member discovery before runtime exchange
+
+An installation can add the optional `TenantDirectoryProvider` capability to its configured admin auth
+provider. Import it and `TenantAccess` from `framework.extensions`. Existing registration stays the same.
+Implement `async def list_tenant_access(self, *, token: str) -> tuple[TenantAccess, ...] | None`.
+Verify the bearer independently of the current tenant and load all memberships in one bulk read.
+Return `None` for rejected credentials, `()` for no access and raise on outages. Each
+`TenantAccess(principal=..., role="member")` (or `"admin"`) carries the same verified issuer and
+subject and a distinct canonical `AuthPrincipal.tenant_name`. Supply only the authority for that tenant.
+Core sends no selection hints and exposes only `tenant` and `role` through `GET /api/v1/tenants`.
+The response sorts `items` by tenant name. Pass `next_cursor` as `cursor` until null. The default and maximum
+`limit` are 500. Core slices the verified memberships in memory.
+
+With a tenant directory, both operations require a bearer even in development. For `GET /api/v1/scopes`,
+also select a tenant with `x-agentflow-tenant` or `snc-tenant`. Omitting the selection returns 422. Core
+rechecks membership before listing scopes. If you send both headers, the values must agree or Core
+returns 400 with `identity_header_conflict`.
+
+Without a tenant directory, skip tenant discovery (501). The scopes route accepts a direct human sign-in
+and uses its verified tenant, including an OIDC tenant claim or `AGENTFLOW_AUTH_DEFAULT_TENANT`.
+A tenant header is optional and must match. Runtime sessions, machine credentials and delegated
+principals receive 403. With `DEV_AUTH_BYPASS` enabled, Core uses the development principal when no
+bearer is supplied. Otherwise missing credentials return 401.
+
+Declaring typed levels with explicit `can_enter` on every level and at least one `True` opts into member
+listing. **Your directory must filter by the verified principal and the active tenant**, even for a forged
+parent. Scope IDs are local to that tenant. Core cannot detect a mislabelled record from another tenant.
+Omit both `parent_type` and `parent_id` for roots or provide both for direct children. Core checks the
+configured provider, level, parent and unique references across the entire result. A bad row fails the batch.
+Each member option exposes only `ref`, `parent_ref`, `display_name`, `description` and `disabled`.
+Keep administrative data in `metadata`, which Core omits from this response.
+Only `POST /api/v1/auth/runtime/exchange` and the resolver authorize entry.
+
+Return a stable list or tuple in one set-based lookup. Core makes one directory call and no per-item queries.
+The response includes `levels`, the first 500 `items` and `truncated`. This bounds the response count while
+allowing a provider to fetch just 501 rows to signal overflow. Core validates every supplied row in memory.
+There is no cursor or search. Narrow large directories with parent levels. Never treat a truncated list as complete.
+
+Both routes send `Cache-Control: no-store`. An empty successful list means no visible choices. Errors carry
+a `code` of `discovery_signed_out` (401), `discovery_no_access` (403), `request_invalid` (422), `discovery_not_supported` (501, including
+legacy or absent directories), or `discovery_unavailable` (503). A missing route on older Core returns 404.
+On 503, Core logs `member_access.unavailable` with the stage (`tenant_directory`, `scope_directory` or
+`invalid_response`) and exception type. For `ScopeDirectoryLoadingError`, respect the `Retry-After` header
+in whole seconds. Core rounds the provider delay up and never returns partial options.
+
 ### Transactional scope reference guards
 
 A registered scope resolver can also implement the optional

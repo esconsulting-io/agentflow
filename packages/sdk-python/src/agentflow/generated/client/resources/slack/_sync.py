@@ -11,11 +11,11 @@ from typing import Literal
 from uuid import UUID
 
 from ..._operations import (
-    OPERATION_495,
     OPERATION_496,
     OPERATION_497,
     OPERATION_498,
     OPERATION_499,
+    OPERATION_500,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -62,7 +62,7 @@ class SlackResource:
         Call POST /api/v1/slack/events.
         """
         return self._core.execute(
-            OPERATION_495,
+            OPERATION_496,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -78,7 +78,7 @@ class SlackResource:
         Call POST /api/v1/slack/interactivity.
         """
         return self._core.execute(
-            OPERATION_496,
+            OPERATION_497,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -96,7 +96,7 @@ class SlackResource:
         Call POST /api/v1/slack/tenants/{tenant_id}/commands.
         """
         return self._core.execute(
-            OPERATION_497,
+            OPERATION_498,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -114,7 +114,7 @@ class SlackResource:
         Call POST /api/v1/slack/tenants/{tenant_id}/events.
         """
         return self._core.execute(
-            OPERATION_498,
+            OPERATION_499,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -132,7 +132,7 @@ class SlackResource:
         Call POST /api/v1/slack/tenants/{tenant_id}/interactivity.
         """
         return self._core.execute(
-            OPERATION_499,
+            OPERATION_500,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -157,7 +157,7 @@ class SlackWithResponse:
         Call POST /api/v1/slack/events.
         """
         return self._core.execute(
-            OPERATION_495,
+            OPERATION_496,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -173,7 +173,7 @@ class SlackWithResponse:
         Call POST /api/v1/slack/interactivity.
         """
         return self._core.execute(
-            OPERATION_496,
+            OPERATION_497,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -193,7 +193,7 @@ class SlackWithResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/commands.
         """
         return self._core.execute(
-            OPERATION_497,
+            OPERATION_498,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -211,7 +211,7 @@ class SlackWithResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/events.
         """
         return self._core.execute(
-            OPERATION_498,
+            OPERATION_499,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -231,7 +231,7 @@ class SlackWithResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/interactivity.
         """
         return self._core.execute(
-            OPERATION_499,
+            OPERATION_500,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -256,7 +256,7 @@ class SlackWithRawResponse:
         Call POST /api/v1/slack/events.
         """
         return self._core.execute_raw(
-            OPERATION_495,
+            OPERATION_496,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -272,7 +272,7 @@ class SlackWithRawResponse:
         Call POST /api/v1/slack/interactivity.
         """
         return self._core.execute_raw(
-            OPERATION_496,
+            OPERATION_497,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -290,7 +290,7 @@ class SlackWithRawResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/commands.
         """
         return self._core.execute_raw(
-            OPERATION_497,
+            OPERATION_498,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -308,7 +308,7 @@ class SlackWithRawResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/events.
         """
         return self._core.execute_raw(
-            OPERATION_498,
+            OPERATION_499,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -326,7 +326,7 @@ class SlackWithRawResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/interactivity.
         """
         return self._core.execute_raw(
-            OPERATION_499,
+            OPERATION_500,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -351,7 +351,7 @@ class SlackWithStreamingResponse:
         Call POST /api/v1/slack/events.
         """
         return self._core.stream(
-            OPERATION_495,
+            OPERATION_496,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -367,7 +367,7 @@ class SlackWithStreamingResponse:
         Call POST /api/v1/slack/interactivity.
         """
         return self._core.stream(
-            OPERATION_496,
+            OPERATION_497,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -385,7 +385,7 @@ class SlackWithStreamingResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/commands.
         """
         return self._core.stream(
-            OPERATION_497,
+            OPERATION_498,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -403,7 +403,7 @@ class SlackWithStreamingResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/events.
         """
         return self._core.stream(
-            OPERATION_498,
+            OPERATION_499,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -421,7 +421,7 @@ class SlackWithStreamingResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/interactivity.
         """
         return self._core.stream(
-            OPERATION_499,
+            OPERATION_500,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
