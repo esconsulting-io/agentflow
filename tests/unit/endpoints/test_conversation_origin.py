@@ -330,6 +330,7 @@ async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -
     )
 
     response = await conversations_endpoint.count_conversation_inbox(
+        request=Request({"type": "http", "headers": []}),
         current_user=_ALICE,
         agent_id=None,
         scope="visible",
@@ -375,6 +376,7 @@ async def test_count_conversation_inbox_rejects_unread_filter(monkeypatch) -> No
 
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.count_conversation_inbox(
+            request=Request({"type": "http", "headers": []}),
             current_user=_ALICE,
             agent_id=None,
             scope="visible",
@@ -403,6 +405,7 @@ async def test_count_conversation_inbox_rejects_invalid_excluded_origin_type(mon
 
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.count_conversation_inbox(
+            request=Request({"type": "http", "headers": []}),
             current_user=_ALICE,
             agent_id=None,
             scope="visible",
@@ -430,6 +433,7 @@ async def test_count_conversation_inbox_service_validation_errors_return_400(mon
 
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.count_conversation_inbox(
+            request=Request({"type": "http", "headers": []}),
             current_user=_ALICE,
             agent_id=None,
             scope="visible",
@@ -465,6 +469,7 @@ async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monke
     )
 
     await conversations_endpoint.count_conversation_inbox(
+        request=Request({"type": "http", "headers": []}),
         current_user=_TENANT_READER,
         agent_id=None,
         scope="tenant",

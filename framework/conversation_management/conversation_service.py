@@ -687,10 +687,13 @@ class ConversationService(ConversationHistoryReader):
         viewer_user_id: str | None = None,
         *,
         session: AsyncSession | None = None,
+        visibility: ConversationReadVisibility | None = None,
     ) -> ConversationInboxCountsData:
         """Count conversation inbox badge buckets in one database query."""
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
+        if visibility is not None:
+            visibility.require_tenant(get_current_tenant())
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
         resolved_viewer_user_id = viewer_user_id if viewer_user_id is not None else user_id
         if resolved_viewer_user_id is None:
@@ -716,7 +719,8 @@ class ConversationService(ConversationHistoryReader):
             unread=unread,
             viewer_user_id=resolved_viewer_user_id,
             allow_tenant_scope=user_id is None,
-            scope_partition_key=current_runtime_scope_partition(),
+            scope_partition_key=None if visibility is not None else current_runtime_scope_partition(),
+            scope_partition_keys=visibility.scope_partition_keys if visibility is not None else None,
             **({"session": session} if session is not None else {}),
         )
 

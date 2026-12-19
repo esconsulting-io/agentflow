@@ -88,6 +88,10 @@
     "kwargs:var_keyword?"
    ]
   },
+  "framework.extensions.ConversationScopePolicy": {
+   "kind": "class",
+   "params": []
+  },
   "framework.extensions.DelegatedExecutionTarget": {
    "kind": "class",
    "params": [
@@ -506,6 +510,10 @@
     "assignment_exists:positional_or_keyword",
     "assignment_enabled:positional_or_keyword"
    ]
+  },
+  "framework.extensions.PersonalScopePolicy": {
+   "kind": "class",
+   "params": []
   },
   "framework.extensions.PluginProviderUnavailableError": {
    "kind": "class"

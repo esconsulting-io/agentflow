@@ -266,13 +266,11 @@ async def test_nonadmin_personal_scope_is_limited_to_signed_account_claim(monkey
     assert resolved.runtime_scope_path[-1]["scopeId"] == "account-a"
 
 
-async def test_nonadmin_personal_scope_rejects_sibling_before_provider_lookup(monkeypatch) -> None:
+async def test_nonadmin_personal_scope_rejects_sibling_before_resolution(monkeypatch) -> None:
     from app.endpoints import execution_principal
 
-    def forbidden_lookup(_provider):
-        raise AssertionError("mismatched account reached scope provider")
-
-    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", forbidden_lookup)
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
+    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _: _Resolver())
     principal = authenticated_principal_fixture(
         user_id="viewer",
         tenant_name="tenant-a",
@@ -289,13 +287,11 @@ async def test_nonadmin_personal_scope_rejects_sibling_before_provider_lookup(mo
     assert exc.value.detail == "Selected scope does not match the authenticated account."
 
 
-async def test_nonadmin_personal_scope_rejects_matching_id_with_hq_type_before_provider_lookup(monkeypatch) -> None:
+async def test_nonadmin_personal_scope_rejects_matching_id_with_hq_type_before_resolution(monkeypatch) -> None:
     from app.endpoints import execution_principal
 
-    def forbidden_lookup(_provider):
-        raise AssertionError("unsupported personal scope type reached scope provider")
-
-    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", forbidden_lookup)
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
+    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _: _Resolver())
     principal = authenticated_principal_fixture(
         user_id="viewer",
         tenant_name="tenant-a",
@@ -312,13 +308,11 @@ async def test_nonadmin_personal_scope_rejects_matching_id_with_hq_type_before_p
     assert exc.value.detail == "Selected scope type is not supported for personal resources."
 
 
-async def test_admin_personal_scope_rejects_non_account_or_hq_type_before_provider_lookup(monkeypatch) -> None:
+async def test_admin_personal_scope_rejects_non_account_or_hq_type_before_resolution(monkeypatch) -> None:
     from app.endpoints import execution_principal
 
-    def forbidden_lookup(_provider):
-        raise AssertionError("unsupported personal scope type reached scope provider")
-
-    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", forbidden_lookup)
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
+    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _: _Resolver())
 
     with pytest.raises(HTTPException) as exc:
         await execution_principal.get_scoped_personal_principal(
@@ -332,10 +326,8 @@ async def test_admin_personal_scope_rejects_non_account_or_hq_type_before_provid
 async def test_nonadmin_personal_scope_requires_signed_account_claim(monkeypatch) -> None:
     from app.endpoints import execution_principal
 
-    def forbidden_lookup(_provider):
-        raise AssertionError("claimless principal reached scope provider")
-
-    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", forbidden_lookup)
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
+    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _: _Resolver())
     principal = authenticated_principal_fixture(
         user_id="viewer",
         tenant_name="tenant-a",

@@ -26,9 +26,9 @@ from framework.context.tool_context import get_auth_principal
 from framework.conversation_scope import ConversationCreationScope, ConversationScopeSegment
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import ScopeRef
+from framework.plugins.contracts import PersonalScopePolicy, ScopeRef
+from framework.plugins.registry import plugin_registry
 
-PERSONAL_SCOPE_TYPES = frozenset({"account", "hq"})
 PERSONAL_SCOPE_REQUIRED_DETAIL = "A verified selected scope is required for personal Wiki and Memory."
 
 
@@ -233,7 +233,7 @@ def current_runtime_creation_scope(tenant_name: str | None, partition: str | Non
 def current_personal_scope_partition() -> str | None:
     """Return the personal Wiki/Memory partition, failing closed once activation is on.
 
-    An activated ordinary request without a verified account/HQ selection must
+    An activated ordinary request without a verified, eligible selection must
     never fall back to the legacy namespace. Signed runtime sessions and
     explicit background bindings keep the partition they already carry.
     """
@@ -250,9 +250,19 @@ def current_personal_scope_partition() -> str | None:
     scope_path = _verified_selection(principal)
     if not scope_path:
         raise PersonalScopePartitionRequired(PERSONAL_SCOPE_REQUIRED_DETAIL)
-    leaf_type = scope_path[-1].get("scopeType")
-    if leaf_type not in PERSONAL_SCOPE_TYPES:
-        raise PersonalScopePartitionRequired("Personal Wiki and Memory require a verified account or HQ scope.")
+    leaf = scope_path[-1]
+    try:
+        scope = ScopeRef(provider=leaf["provider"], scope_type=leaf["scopeType"], scope_id=leaf["scopeId"])
+        resolver = plugin_registry.get_scope_resolver(scope.provider)
+        if isinstance(resolver, PersonalScopePolicy):
+            if resolver.require_personal_scope_partition(scope=scope) is not None:
+                raise ValueError("Unexpected personal partition answer")
+        elif scope.scope_type not in {"account", "hq"}:
+            raise PersonalScopePartitionRequired("Personal Wiki and Memory require a verified account or HQ scope.")
+    except PersonalScopePartitionRequired:
+        raise
+    except Exception as exc:
+        raise PersonalScopePartitionRequired(PERSONAL_SCOPE_REQUIRED_DETAIL) from exc
     partition = selected_scope_partition(principal)
     if partition is None:
         raise PersonalScopePartitionRequired(PERSONAL_SCOPE_REQUIRED_DETAIL)

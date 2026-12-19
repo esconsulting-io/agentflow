@@ -71,7 +71,7 @@ async def get_scoped_personal_principal(
     request: Request | None,
     current_user: AuthenticatedPrincipal,
 ) -> AuthenticatedPrincipal:
-    """Resolve an admin-selected or signed-account-bound personal scope."""
+    """Resolve a personal scope authorized by the configured provider."""
     if not _has_scope_selection(request):
         return current_user
     if current_user.is_runtime_session:

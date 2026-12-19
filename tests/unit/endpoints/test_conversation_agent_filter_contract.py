@@ -45,6 +45,7 @@ LIST_ALL = {
 COUNTS = {
     key: LIST_ALL[key]
     for key in (
+        "request",
         "current_user",
         "agent_id",
         "scope",

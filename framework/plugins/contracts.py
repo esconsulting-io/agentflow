@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
@@ -311,6 +312,34 @@ class ScopeResolver(Protocol):
     ) -> ScopePath | None: ...
 
 
+class PersonalScopePolicy(ABC):
+    """Optional resolver policy for personal resources. Both checks are local."""
+
+    @abstractmethod
+    def require_personal_scope_partition(self, *, scope: ScopeRef) -> None:
+        """Raise PermissionError if the verified scope cannot hold personal resources."""
+        ...
+
+    @abstractmethod
+    def authorize_personal_scope(self, *, principal: AuthPrincipal, scope: ScopeRef, is_tenant_admin: bool) -> None:
+        """Raise PermissionError if this caller cannot select the scope for personal resources."""
+        ...
+
+
+class ConversationScopePolicy(ABC):
+    """Optional resolver policy for tenant-admin conversation reads."""
+
+    @abstractmethod
+    def conversation_read_scope(self, *, path: ScopePath) -> Literal["tenant", "exact"] | frozenset[str]:
+        """Return tenant root visibility, exact visibility, or visible immediate child types.
+
+        A nonempty set includes the selected partition and those child types.
+        Raise PermissionError to reject a scope. Core validates the path and
+        partitions the results within the authenticated tenant.
+        """
+        ...
+
+
 @runtime_checkable
 class ValidatedScopePathResolver(Protocol):
     """Re-resolve a complete path against its authoritative hierarchy."""
@@ -340,6 +369,8 @@ __all__ = [
     "AuthPrincipal",
     "AuthProvider",
     "PluginProviderUnavailableError",
+    "ConversationScopePolicy",
+    "PersonalScopePolicy",
     "PrincipalType",
     "ResourceDecisionStrategy",
     "RuntimeAuthProvider",

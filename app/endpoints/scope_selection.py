@@ -23,15 +23,14 @@ from framework.error_codes import ErrorCode
 from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import (
+    ConversationScopePolicy,
+    PersonalScopePolicy,
     PluginProviderUnavailableError,
     ScopePath,
     ScopeRef,
     ValidatedScopePathResolver,
 )
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-
-_PERSONAL_ADMIN_SCOPE_TYPES = frozenset({"account", "hq"})
-_PERSONAL_MEMBER_SCOPE_TYPES = frozenset({"account"})
 
 
 def _asserted_scope_path(request: Request, *, provider_id: str) -> list[ScopeRef]:
@@ -80,15 +79,27 @@ def principal_with_verified_scope(
     )
 
 
+def _authorize_legacy_personal_scope(scope: ScopeRef, current_user: AuthenticatedPrincipal, is_admin: bool) -> None:
+    if not is_admin and current_user.account_id is None:
+        raise ApiError(403, ErrorCode.SCOPE_ACCOUNT_REQUIRED, "Selected scope requires a signed account claim.")
+    if scope.scope_type != "account" and not (is_admin and scope.scope_type == "hq"):
+        raise ApiError(
+            403, ErrorCode.PERSONAL_SCOPE_REQUIRED, "Selected scope type is not supported for personal resources."
+        )
+    if not is_admin and scope.scope_id != current_user.account_id:
+        raise ApiError(
+            403, ErrorCode.SCOPE_ACCOUNT_MISMATCH, "Selected scope does not match the authenticated account."
+        )
+
+
 async def resolve_verified_scope_selection(
     request: Request,
     current_user: AuthenticatedPrincipal,
     *,
     scope_label: str,
-    expected_scope_id: str | None = None,
-    allowed_scope_types: frozenset[str] | None = None,
+    personal_scope_admin: bool | None = None,
 ) -> tuple[str, ScopePath] | None:
-    """Verify selected ancestry, optional signed leaf, and tenant mapping."""
+    """Verify selected ancestry and tenant mapping after any personal scope policy check."""
 
     try:
         scope = selected_scope_ref_from_headers(request)
@@ -103,16 +114,6 @@ async def resolve_verified_scope_selection(
     if scope is None:
         return None
     provider_id = scope.provider
-    scope_type = scope.scope_type
-    scope_id = scope.scope_id
-    if allowed_scope_types is not None and scope_type not in allowed_scope_types:
-        raise ApiError(
-            403, ErrorCode.PERSONAL_SCOPE_REQUIRED, f"{scope_label} scope type is not supported for personal resources."
-        )
-    if expected_scope_id is not None and scope_id != expected_scope_id:
-        raise ApiError(
-            403, ErrorCode.SCOPE_ACCOUNT_MISMATCH, "Selected scope does not match the authenticated account."
-        )
     configured_provider = config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER.strip()
     if provider_id != configured_provider:
         raise ApiError(
@@ -122,6 +123,22 @@ async def resolve_verified_scope_selection(
     plugin_principal = to_plugin_auth_principal(current_user)
     try:
         resolver = plugin_registry.get_scope_resolver(provider_id)
+        if personal_scope_admin is not None:
+            if isinstance(resolver, PersonalScopePolicy):
+                try:
+                    answer = resolver.authorize_personal_scope(
+                        principal=plugin_principal, scope=scope, is_tenant_admin=personal_scope_admin
+                    )
+                    if answer is not None:
+                        raise ValueError("Unexpected personal scope answer")
+                except (PermissionError, ValueError) as exc:
+                    raise ApiError(403, ErrorCode.PERSONAL_SCOPE_REQUIRED, "Personal scope denied.") from exc
+                except Exception as exc:
+                    raise ApiError(
+                        503, ErrorCode.SCOPE_RESOLVER_UNAVAILABLE, "Personal scope policy unavailable."
+                    ) from exc
+            else:
+                _authorize_legacy_personal_scope(scope, current_user, personal_scope_admin)
         asserted_path = _asserted_scope_path(request, provider_id=provider_id)
         if asserted_path and isinstance(resolver, ValidatedScopePathResolver):
             if asserted_path[-1] != scope:
@@ -139,8 +156,18 @@ async def resolve_verified_scope_selection(
                     principal=plugin_principal,
                     path=tuple(segment.ref for segment in scope_path.segments),
                 )
+        policy = ConversationScopePolicy if personal_scope_admin is None else PersonalScopePolicy
+        if isinstance(resolver, policy) and not isinstance(scope_path, ScopePath):
+            raise ValueError("Invalid selected path")
         if scope_path.leaf != scope:
             raise ValueError("selected scope did not resolve to the requested leaf")
+        if isinstance(resolver, policy):
+            refs = tuple(segment.ref for segment in scope_path.segments)
+            if asserted_path and tuple(asserted_path) != refs:
+                raise ValueError("Selected ancestry changed")
+            for index, segment in enumerate(scope_path.segments):
+                if segment.parent_ref != (refs[index - 1] if index else None) or segment.disabled:
+                    raise ValueError("Invalid selected ancestry")
         await require_scope_tenant_mapping(
             principal=plugin_principal,
             path=tuple(segment.ref for segment in scope_path.segments),
@@ -176,25 +203,17 @@ async def resolve_scoped_personal_principal(
     request: Request,
     current_user: AuthenticatedPrincipal,
 ) -> AuthenticatedPrincipal:
-    """Bind personal resources to an admin selection or the caller's signed account."""
+    """Bind personal resources to a scope authorized by the configured provider."""
 
     is_admin = await is_tenant_admin_principal(
         current_user,
         detail="Tenant admin permission required for selected scope.",
     )
-    expected_scope_id: str | None = None
-    allowed_scope_types = _PERSONAL_ADMIN_SCOPE_TYPES
-    if not is_admin:
-        allowed_scope_types = _PERSONAL_MEMBER_SCOPE_TYPES
-        expected_scope_id = current_user.account_id
-        if expected_scope_id is None:
-            raise ApiError(403, ErrorCode.SCOPE_ACCOUNT_REQUIRED, "Selected scope requires a signed account claim.")
     selection = await resolve_verified_scope_selection(
         request,
         current_user,
         scope_label="Selected",
-        expected_scope_id=expected_scope_id,
-        allowed_scope_types=allowed_scope_types,
+        personal_scope_admin=is_admin,
     )
     if selection is None:
         return current_user

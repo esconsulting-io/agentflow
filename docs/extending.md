@@ -821,6 +821,25 @@ startup. If a registration callback fails, fix its cause and restart the process
 The loader preserves the failure because callbacks can leave partially registered
 providers, tools and jobs.
 
+### Scope access policy
+
+A registered scope resolver opts in by **inheriting** either or both abstract classes from
+`framework.extensions`. Matching method names alone have no effect. Registration stays the same.
+
+- `ConversationScopePolicy.conversation_read_scope(*, path)` returns `"tenant"` for a root only,
+  `"exact"` for one partition, or a nonempty `frozenset[str]` of immediate child types to include
+  alongside the selection. Core lists children once for the authenticated principal. Each must be
+  enabled, match the selected parent and provider, and have an allowed type. Scope identity includes
+  the authenticated tenant and the entire path from its mapped root.
+- `PersonalScopePolicy.authorize_personal_scope(*, principal, scope, is_tenant_admin)` checks the
+  caller's selection. `require_personal_scope_partition(*, scope)` checks eligibility for personal
+  Wiki and Memory when partitioning is active. Both return only `None` on success.
+
+These methods are synchronous local checks. Raise `PermissionError` to deny. Errors and unexpected
+answers deny access. Without the corresponding base class, account reads stay exact, HQ includes
+accounts, and product and tenant roots retain tenant-wide reads. Personal selection retains account
+and HQ for admins and only the signed account for other callers. Partitioning remains off by default.
+
 ### Code module
 
 Use one small composition module in the customer-owned package. This one shows every registration path at once;

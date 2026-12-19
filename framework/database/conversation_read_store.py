@@ -571,6 +571,7 @@ class ConversationReadStore:
         viewer_user_id: str | None = None,
         allow_tenant_scope: bool = False,
         scope_partition_key: str | None = None,
+        scope_partition_keys: tuple[str, ...] | None = None,
         session: AsyncSession | None = None,
     ) -> ConversationInboxCountsData:
         """Count every inbox badge bucket for a user-scoped or explicit tenant-scoped snapshot."""
@@ -592,6 +593,7 @@ class ConversationReadStore:
                 unread=None,
                 viewer_user_id=viewer_user_id,
                 scope_partition_key=scope_partition_key,
+                scope_partition_keys=scope_partition_keys,
             )
             if access_level is not None:
                 base_filters.append(

@@ -19,7 +19,7 @@ from framework.execution.runtime_partition import (
     clear_request_selected_scope_for_testing,
 )
 from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from framework.plugins.contracts import ConversationScopePolicy, ScopeOption, ScopePath, ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_conversation_read_efficiency import endpoint_kwargs
 
@@ -130,7 +130,8 @@ async def test_creation_scope_survives_aggregate_reads_and_cannot_be_spoofed(pro
         clear_request_selected_scope_for_testing()
 
 
-async def test_selected_account_hq_and_tenant_reads_are_isolated(processing_tenant, monkeypatch):
+@pytest.mark.parametrize("group,unit", [("hq", "account"), ("division", "team"), ("region", "plant")])
+async def test_selected_reads_are_isolated(processing_tenant, monkeypatch, group, unit):
     principal = authenticated_principal_fixture(
         user_id="selected-admin", tenant_name=get_current_tenant(), token_scopes=["agentflow:admin"]
     )
@@ -143,12 +144,12 @@ async def test_selected_account_hq_and_tenant_reads_are_isolated(processing_tena
         )
 
     root = option("product", "product-a")
-    hq = option("hq", "hq-a", root)
-    empty_hq = option("hq", "hq-empty", root)
-    sibling_hq = option("hq", "hq-b", root)
-    a = option("account", "a", hq)
-    b = option("account", "b", hq)
-    c = option("account", "c", sibling_hq)
+    hq = option(group, "hq-a", root)
+    empty_hq = option(group, "hq-empty", root)
+    sibling_hq = option(group, "hq-b", root)
+    a = option(unit, "a", hq)
+    b = option(unit, "b", hq)
+    c = option(unit, "a", sibling_hq)
     paths = {"product-a": (root,), "hq-a": (root, hq), "a": (root, hq, a), "hq-empty": (root, empty_hq)}
 
     async def resolve(*, principal, scope):
@@ -157,9 +158,15 @@ async def test_selected_account_hq_and_tenant_reads_are_isolated(processing_tena
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "directory")
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "directory")
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
-    monkeypatch.setattr(
-        scope_selection.plugin_registry, "get_scope_resolver", lambda _: SimpleNamespace(resolve_scope_path=resolve)
-    )
+
+    class Policy(ConversationScopePolicy):
+        resolve_scope_path = staticmethod(resolve)
+
+        def conversation_read_scope(self, *, path):
+            return {"product": "tenant", group: frozenset({unit}), unit: "exact"}[path.leaf.scope_type]
+
+    resolver = SimpleNamespace(resolve_scope_path=resolve) if group == "hq" else Policy()
+    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _: resolver)
     monkeypatch.setattr(
         scope_selection.plugin_registry,
         "get_scope_directory_provider",
@@ -173,7 +180,7 @@ async def test_selected_account_hq_and_tenant_reads_are_isolated(processing_tena
     )
     db = await get_database()
     agent_id = str(uuid4())
-    ids = [str(uuid4()) for _ in range(7)]
+    ids = [str(uuid4()) for _ in range(8)]
     partitions = [
         canonical_scope_partition(
             processing_tenant,
@@ -187,7 +194,7 @@ async def test_selected_account_hq_and_tenant_reads_are_isolated(processing_tena
             (root, empty_hq),
             (root, sibling_hq),
         ]
-    ] + [None]
+    ] + [None, canonical_scope_partition("foreign", scope_path_payload(ScopePath(segments=(root, hq, a))))]
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=f"Selected{agent_id}", is_system_agent=False))
         await session.flush()
@@ -207,10 +214,29 @@ async def test_selected_account_hq_and_tenant_reads_are_isolated(processing_tena
         )
         await session.commit()
 
+    if group == "hq":
+        # A previously unsupported selection must not turn either route into a 403.
+        request = Request(
+            {
+                "type": "http",
+                "headers": [
+                    (b"x-agentflow-scope-provider", b"directory"),
+                    (b"x-agentflow-scope-type", b"division"),
+                    (b"x-agentflow-scope-id", b"hq-a"),
+                ],
+            }
+        )
+        kwargs = {"request": request, "current_user": principal, "scope": "tenant"}
+        counts = await conversations.count_conversation_inbox(
+            **endpoint_kwargs(conversations.count_conversation_inbox, agent_id=agent_id, **kwargs)
+        )
+        assert counts.all == len(ids)
+        assert await conversations.list_conversation_artifacts(conversation_id=ids[-1], **kwargs) == []
+
     for kind, target, allowed in [
-        ("account", "a", ids[:1]),
-        ("hq", "hq-a", [*ids[:2], ids[3]]),
-        ("hq", "hq-empty", [ids[4]]),
+        (unit, "a", ids[:1]),
+        (group, "hq-a", [*ids[:2], ids[3]]),
+        (group, "hq-empty", [ids[4]]),
         ("product", "product-a", ids),
     ]:
         request = Request(
@@ -235,16 +261,31 @@ async def test_selected_account_hq_and_tenant_reads_are_isolated(processing_tena
         )
         assert {item.id for item in page.conversations} == set(allowed)
         assert page.next_cursor is None and page.has_more is False
+        counts = await conversations.count_conversation_inbox(
+            **endpoint_kwargs(
+                conversations.count_conversation_inbox,
+                request=request,
+                current_user=principal,
+                scope="tenant",
+                agent_id=agent_id,
+            )
+        )
+        # Only adopters apply the selected list boundary to counts and artifacts.
+        supplemental_ids = ids if group == "hq" else allowed
+        assert counts.all == len(supplemental_ids)
         for endpoint in [
+            conversations.list_conversation_artifacts,
             conversations.get_conversation,
             conversations.get_conversation_info_view,
             conversations.get_conversation_timeline,
         ]:
             for id in ids:
                 kwargs = {"request": request, "current_user": principal, "scope": "tenant", "conversation_id": id}
-                if id in allowed:
+                if id in (supplemental_ids if endpoint is conversations.list_conversation_artifacts else allowed):
                     result = await endpoint(**kwargs)
-                    if endpoint is conversations.get_conversation:
+                    if endpoint is conversations.list_conversation_artifacts:
+                        assert result == []
+                    elif endpoint is conversations.get_conversation:
                         assert result["id"] == id
                     elif endpoint is conversations.get_conversation_info_view:
                         assert result.conversation_id == id

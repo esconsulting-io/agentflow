@@ -1126,8 +1126,18 @@ def test_search_conversations_rejects_blank_query():
     mock_search.assert_not_awaited()
 
 
-def test_search_conversations_returns_trimmed_query_text():
-    app = _build_test_app(_test_user)
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"x-agentflow-scope-provider": "directory", "x-agentflow-scope-type": "division", "x-agentflow-scope-id": "d"},
+    ],
+)
+def test_member_search_trims_query_and_ignores_selection(headers, monkeypatch):
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    app = _build_test_app(_test_plain_user)
     client = TestClient(app)
     conv = _make_conversation(conversation_id="conv_search", title="Search hit")
 
@@ -1136,7 +1146,7 @@ def test_search_conversations_returns_trimmed_query_text():
         "search_conversations",
         new=AsyncMock(return_value=[conv]),
     ) as mock_search:
-        response = client.get("/conversations/search", params={"q": "  renewal  ", "limit": 5})
+        response = client.get("/conversations/search", params={"q": "  renewal  ", "limit": 5}, headers=headers)
 
     assert response.status_code == 200
     body = response.json()

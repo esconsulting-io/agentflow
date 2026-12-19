@@ -1,8 +1,6 @@
-"""Resolve hierarchical visibility for explicit tenant-admin conversation browsing.
+"""Resolve provider-owned visibility for explicit tenant-admin conversation browsing."""
 
-Personal chat reads retain their existing grant checks and exact runtime
-partition. Tenant-admin HQ reads additionally include authorized child accounts.
-"""
+from collections.abc import Sequence
 
 from fastapi import Request
 
@@ -17,15 +15,31 @@ from framework.error_codes import ErrorCode
 from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import PluginProviderUnavailableError, ScopeDirectoryError, ScopePath
+from framework.plugins.contracts import (
+    ConversationScopePolicy,
+    ScopeDirectoryError,
+    ScopeOption,
+    ScopePath,
+)
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from framework.utils.validation import is_exact_str
 
 
 async def resolve_conversation_read_visibility(
     request: Request,
     current_user: AuthenticatedPrincipal,
+    *,
+    policy_only: bool = False,
 ) -> ConversationReadVisibility | None:
     if not selected_scope_headers_present(request):
+        return None
+    # Counts and artifacts historically ignore selections. Check the configured
+    # resolver before parsing headers so a caller cannot choose the fallback.
+    try:
+        resolver = plugin_registry.get_scope_resolver(settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER.strip())
+    except PluginProviderNotFoundError as exc:
+        raise ApiError(503, ErrorCode.SCOPE_RESOLVER_UNAVAILABLE, "Conversation scope policy unavailable.") from exc
+    if policy_only and not isinstance(resolver, ConversationScopePolicy):
         return None
     if current_user.is_runtime_session:
         raise ApiError(
@@ -47,11 +61,22 @@ async def resolve_conversation_read_visibility(
         raise RuntimeError("scope selection headers were present")
     provider, path = selection
     leaf = path.leaf
-    if len(path.segments) == 1 and leaf.scope_type in {"product", "tenant"}:
+    try:
+        if isinstance(resolver, ConversationScopePolicy):
+            rule = resolver.conversation_read_scope(path=path)
+        else:
+            rule = {"product": "tenant", "tenant": "tenant", "account": "exact", "hq": frozenset({"account"})}.get(
+                leaf.scope_type
+            )
+    except PermissionError as exc:
+        raise ApiError(403, ErrorCode.SELECTED_SCOPE_DENIED, "Conversation scope denied.") from exc
+    except Exception as exc:
+        raise ApiError(503, ErrorCode.SCOPE_RESOLVER_UNAVAILABLE, "Conversation scope policy unavailable.") from exc
+    if type(rule) is str and rule == "tenant" and len(path.segments) == 1:
         return ConversationReadVisibility(current_user.tenant_name, None)
-    if leaf.scope_type == "account":
+    if type(rule) is str and rule == "exact":
         paths = (path,)
-    elif leaf.scope_type == "hq":
+    elif type(rule) is frozenset and rule and all(type(kind) is str and is_exact_str(kind) for kind in rule):
         try:
             if provider != settings.AGENTFLOW_SCOPE_DIRECTORY_PROVIDER:
                 raise ValueError("Selected scope directory is not configured")
@@ -59,23 +84,29 @@ async def resolve_conversation_read_visibility(
             # Forward only server-resolved metadata; its vocabulary belongs to
             # the provider (for example, the root needed by its child directory).
             principal = to_plugin_auth_principal(current_user, extra_metadata=path.segments[-1].metadata)
-            children = await directory.list_scope_options(principal=principal, parent=leaf)
+            options = await directory.list_scope_options(principal=principal, parent=leaf)
+            if isinstance(resolver, ConversationScopePolicy) and (
+                not isinstance(options, Sequence) or isinstance(options, (str, bytes))
+            ):
+                raise ValueError("Invalid directory answer")
+            children = tuple(options)
             if any(
-                child.parent_ref != leaf
+                (isinstance(resolver, ConversationScopePolicy) and not isinstance(child, ScopeOption))
+                or child.parent_ref != leaf
                 or child.ref.provider != provider
-                or child.ref.scope_type != "account"
+                or child.ref.scope_type not in rule
                 or child.disabled
                 for child in children
             ):
                 raise ValueError("Scope directory returned an unauthorized child")
             paths = (path, *(ScopePath(segments=(*path.segments, child)) for child in children))
-        except (PluginProviderNotFoundError, PluginProviderUnavailableError, ScopeDirectoryError) as exc:
-            raise ApiError(
-                503, ErrorCode.SCOPE_DIRECTORY_UNAVAILABLE, "Conversation scope directory is temporarily unavailable."
-            ) from exc
-        except (TypeError, ValueError) as exc:
+        except (ValueError, TypeError, PermissionError) as exc:
             raise ApiError(
                 403, ErrorCode.SELECTED_SCOPE_DENIED, "Conversation scope is invalid or no longer authorized."
+            ) from exc
+        except Exception as exc:
+            raise ApiError(
+                503, ErrorCode.SCOPE_DIRECTORY_UNAVAILABLE, "Conversation scope directory is temporarily unavailable."
             ) from exc
     else:
         raise ApiError(403, ErrorCode.CONVERSATION_SCOPE_UNSUPPORTED, "Conversation scope type is not supported.")

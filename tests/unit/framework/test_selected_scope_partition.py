@@ -50,6 +50,30 @@ def _reset_context():
 @pytest.fixture
 def activated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    monkeypatch.setattr(runtime_partition.plugin_registry, "get_scope_resolver", lambda _: object())
+
+
+class _PersonalPolicy(runtime_partition.PersonalScopePolicy):
+    def require_personal_scope_partition(self, *, scope):
+        if scope.scope_type != "team":
+            raise PermissionError("Personal resources require a team.")
+
+    def authorize_personal_scope(self, *, principal, scope, is_tenant_admin):
+        self.require_personal_scope_partition(scope=scope)
+
+
+@pytest.mark.usefixtures("activated")
+def test_policy_can_approve_teams_and_refuse_legacy_hq(monkeypatch):
+    path = (_PRODUCT, _HQ)
+    set_auth_principal(_admin(path))
+    assert current_personal_scope_partition() == canonical_scope_partition("fabrikam_fitness", list(path))
+
+    monkeypatch.setattr(runtime_partition.plugin_registry, "get_scope_resolver", lambda _: _PersonalPolicy())
+    with pytest.raises(PersonalScopePartitionRequired):
+        current_personal_scope_partition()
+    team = (*path, {"provider": "fabrikam", "scopeType": "team", "scopeId": "team-a"})
+    set_auth_principal(_admin(team))
+    assert current_personal_scope_partition() == canonical_scope_partition("fabrikam_fitness", list(team))
 
 
 @pytest.mark.usefixtures("activated")

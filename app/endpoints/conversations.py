@@ -549,6 +549,7 @@ async def list_all_conversations(
 
 @router.get("/counts", response_model=ConversationCountsResponse)
 async def count_conversation_inbox(
+    request: Request,
     current_user: AuthenticatedPrincipal = Security(
         get_current_principal,
         scopes=[MACHINE_CONVERSATIONS_SCOPE],
@@ -603,6 +604,11 @@ async def count_conversation_inbox(
         await _require_tenant_scope_conversation_access(current_user)
     else:
         _require_conversation_api_access(current_user)
+    visibility = (
+        await resolve_conversation_read_visibility(request, current_user, policy_only=True)
+        if scope == "tenant"
+        else None
+    )
     try:
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
@@ -639,6 +645,7 @@ async def count_conversation_inbox(
                 unread=unread,
                 viewer_user_id=current_user.user_id,
                 session=session,
+                **({"visibility": visibility} if visibility is not None else {}),
             )
     except ValueError as exc:
         raise ApiError(400, ErrorCode.CONVERSATION_FILTER_INVALID, str(exc)) from exc
@@ -765,6 +772,7 @@ async def get_conversation_info_view(
 
 @router.get("/{conversation_id}/artifacts", response_model=list[ArtifactResponse])
 async def list_conversation_artifacts(
+    request: Request,
     conversation_id: Annotated[str, Path(description="The conversation ID")],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_conversation_principal)],
     scope: Annotated[Literal["visible", "tenant"], Query()] = "visible",
@@ -773,7 +781,13 @@ async def list_conversation_artifacts(
     """List the conversation's published artifacts in creation order."""
     if scope == "tenant":
         await require_tenant_admin_principal(current_user, detail="Tenant admin permission required")
-        if await ConversationService.get_conversation(conversation_id) is None:
+        visibility = await resolve_conversation_read_visibility(request, current_user, policy_only=True)
+        if (
+            await ConversationService.get_conversation(
+                conversation_id, **({"visibility": visibility} if visibility is not None else {})
+            )
+            is None
+        ):
             raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, "Conversation not found")
     else:
         await require_conversation_access(conversation_id, current_user.user_id)
