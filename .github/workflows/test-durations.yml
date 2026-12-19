@@ -5,6 +5,11 @@ name: Test durations
 # pull request when new durations would shorten the busiest shard (scripts/refresh_ci_durations.py).
 on:
   workflow_dispatch:
+    inputs:
+      min-gain:
+        description: Seconds per worker the busiest shard must gain. Lower it to open a pull request for a smaller gain.
+        type: number
+        default: 10
   schedule:
     - cron: "47 3 * * *" # 03:47 UTC
 
@@ -63,10 +68,13 @@ jobs:
 
       - name: Compare and refresh
         id: refresh
+        env:
+          # Only a manual run has inputs; the schedule keeps the 10 s. As text, because a number 0 would count as unset.
+          MIN_GAIN: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.min-gain) || '10' }}
         run: |
           set -euo pipefail
           # The numbers in front keep the newest run first.
-          uv run python -m scripts.refresh_ci_durations "$RUNNER_TEMP"/runs/* | tee "$RUNNER_TEMP/summary.md"
+          uv run python -m scripts.refresh_ci_durations --min-gain "$MIN_GAIN" "$RUNNER_TEMP"/runs/* | tee "$RUNNER_TEMP/summary.md"
           cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
           if git diff --quiet; then echo "changed=false"; else echo "changed=true"; fi >> "$GITHUB_OUTPUT"
           mkdir "$RUNNER_TEMP/durations"
