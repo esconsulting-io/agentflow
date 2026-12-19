@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 import jwt
-from microsoft_teams.api.auth.cloud_environment import PUBLIC
-from microsoft_teams.apps.auth.token_validator import JWT_LEEWAY_SECONDS
 
 from framework.database.migration_models import TeamsBot
 from framework.llm.http_client import fetch_jwks
@@ -16,12 +13,14 @@ from framework.security.jwks import AsyncJwksCache
 from framework.utils.encryption import get_encryption_service
 from framework.utils.http_client import create_http_client
 
+# The Teams SDK's values for Microsoft's public cloud, not imported from it: the SDK takes over a second to import,
+# and every process that can run a Teams job would pay that.
 BOT_FRAMEWORK_ISSUER = "https://api.botframework.com"
+BOT_FRAMEWORK_KEYS_URL = "https://login.botframework.com/v1/.well-known/keys"
+JWT_LEEWAY_SECONDS = 300
 # The Bot Framework signing keys, fetched on the event loop (the SDK validator uses blocking PyJWKClient I/O).
 # Cache contract: see AsyncJwksCache; one per process, keyed by kid; bot_framework_jwks.clear() resets it in tests.
-bot_framework_jwks = AsyncJwksCache(
-    re.sub(r"/openidconfiguration$", "/keys", PUBLIC.openid_metadata_url), fetch=fetch_jwks
-)
+bot_framework_jwks = AsyncJwksCache(BOT_FRAMEWORK_KEYS_URL, fetch=fetch_jwks)
 
 
 async def validate_activity_token(client_id: UUID, bearer: str, service_url: str) -> None:
@@ -40,7 +39,7 @@ async def validate_activity_token(client_id: UUID, bearer: str, service_url: str
         signing_key.key,
         algorithms=["RS256"],
         audience=[app_id, f"api://{app_id}", f"api://botid-{app_id}"],
-        issuer=[PUBLIC.token_issuer],
+        issuer=[BOT_FRAMEWORK_ISSUER],
         options={"require": ["exp"]},
         leeway=JWT_LEEWAY_SECONDS,
     )

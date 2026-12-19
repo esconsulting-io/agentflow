@@ -8,6 +8,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
 import pytest
 
+from framework.teams import client
 from framework.teams.client import bot_framework_jwks, require_connector_url, validate_activity_token
 
 
@@ -54,3 +55,13 @@ async def test_microsoft_signature_bot_audience_and_connector_are_all_required(m
 def test_connector_never_receives_credentials_at_unapproved_destinations(url):
     with pytest.raises(ValueError, match="Unsupported Teams connector"):
         require_connector_url(url)
+
+
+def test_token_validation_uses_the_teams_sdk_values_for_the_public_cloud():
+    """``framework/teams/client.py`` restates them so that a process can import it without the SDK."""
+    from microsoft_teams.api.auth.cloud_environment import PUBLIC
+    from microsoft_teams.apps.auth import token_validator
+
+    assert PUBLIC.token_issuer == client.BOT_FRAMEWORK_ISSUER
+    assert PUBLIC.openid_metadata_url.removesuffix("openidconfiguration") + "keys" == client.BOT_FRAMEWORK_KEYS_URL
+    assert client.JWT_LEEWAY_SECONDS == token_validator.JWT_LEEWAY_SECONDS

@@ -47,7 +47,17 @@ dependencies = [
     "markdown-it-py>=4.0,<5",
     "mdit-py-plugins>=0.6.1,<0.7",
     "model2vec==0.8.2",
-    "jsonschema[format-nongpl]>=4.23.0",
+    # The format-nongpl extra without rfc3987-syntax, which builds a grammar on import (1 s of CPU in each process).
+    # framework/model_requests/response_formats.py checks the "iri" formats instead.
+    "jsonschema>=4.23.0",
+    "fqdn>=1.5.1",
+    "idna>=3.7",
+    "isoduration>=20.11.0",
+    "jsonpointer>=3.0.0",
+    "rfc3339-validator>=0.1.4",
+    "rfc3986-validator>=0.1.1",
+    "uri-template>=1.3.0",
+    "webcolors>=24.6.0",
     "numpy>=2.0,<3.0",
     "mcp==2.3.0",
     "openai>=2.24.0",

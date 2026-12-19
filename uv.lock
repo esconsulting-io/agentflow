@@ -20,6 +20,7 @@ constraints = [
     { name = "lxml-html-clean", specifier = ">=0.4.7" },
     { name = "multidict", specifier = ">=6.9.1" },
     { name = "opentelemetry-api", specifier = ">=1.45.2" },
+    { name = "orjson", specifier = ">3.13.0" },
     { name = "pip", specifier = ">=26.2.2" },
     { name = "soupsieve", specifier = ">=4.0" },
     { name = "svglib", specifier = ">=2.3.1" },
@@ -44,6 +45,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "docstring-parser" },
     { name = "fastapi" },
+    { name = "fqdn" },
     { name = "greenlet" },
     { name = "h2" },
     { name = "html5lib" },
@@ -52,13 +54,15 @@ dependencies = [
     { name = "httpx-sse" },
     { name = "httpx2" },
     { name = "huggingface-hub" },
+    { name = "idna" },
     { name = "imageio-ffmpeg" },
     { name = "ironcalc" },
+    { name = "isoduration" },
     { name = "jinja2" },
     { name = "jiter" },
     { name = "jsonpatch" },
     { name = "jsonpointer" },
-    { name = "jsonschema", extra = ["format-nongpl"] },
+    { name = "jsonschema" },
     { name = "langchain-text-splitters" },
     { name = "litellm" },
     { name = "markdown-it-py" },
@@ -88,6 +92,8 @@ dependencies = [
     { name = "reportlab" },
     { name = "requests" },
     { name = "resvg-py" },
+    { name = "rfc3339-validator" },
+    { name = "rfc3986-validator" },
     { name = "slack-bolt" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "sqlglot" },
@@ -99,8 +105,10 @@ dependencies = [
     { name = "tinycss2" },
     { name = "trafilatura" },
     { name = "typing-extensions" },
+    { name = "uri-template" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "weasyprint" },
+    { name = "webcolors" },
     { name = "xhtml2pdf" },
     { name = "xlrd" },
     { name = "xmltodict" },
@@ -180,6 +188,7 @@ requires-dist = [
     { name = "docstring-parser", specifier = ">=0.15" },
     { name = "extruct", marker = "extra == 'brand'", specifier = ">=0.18.0" },
     { name = "fastapi", specifier = ">=0.109.0" },
+    { name = "fqdn", specifier = ">=1.5.1" },
     { name = "greenlet", specifier = ">=3.0.0" },
     { name = "h2", specifier = ">=4.4.1" },
     { name = "html5lib", specifier = ">=1.1" },
@@ -188,13 +197,16 @@ requires-dist = [
     { name = "httpx-sse", specifier = ">=0.4.3,<0.5" },
     { name = "httpx2", specifier = "==2.16.0" },
     { name = "huggingface-hub", specifier = ">=1.0" },
+    { name = "idna", specifier = ">=3.7" },
     { name = "imageio-ffmpeg", specifier = ">=0.6.0" },
     { name = "ironcalc", specifier = "==0.9.0" },
+    { name = "isoduration", specifier = ">=20.11.0" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "jiter", specifier = ">=0.14.0" },
     { name = "jsonpatch", specifier = "==1.33" },
+    { name = "jsonpointer", specifier = ">=3.0.0" },
     { name = "jsonpointer", specifier = ">=3.1.1,<4" },
-    { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.23.0" },
+    { name = "jsonschema", specifier = ">=4.23.0" },
     { name = "langchain-text-splitters" },
     { name = "litellm", specifier = "==1.111.0" },
     { name = "markdown-it-py", specifier = ">=4.0,<5" },
@@ -223,6 +235,8 @@ requires-dist = [
     { name = "reportlab", specifier = ">=4.4.0" },
     { name = "requests" },
     { name = "resvg-py", specifier = ">=0.5.0" },
+    { name = "rfc3339-validator", specifier = ">=0.1.4" },
+    { name = "rfc3986-validator", specifier = ">=0.1.1" },
     { name = "slack-bolt", specifier = ">=1.23.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.0" },
     { name = "sqlglot", specifier = ">=25.0.0" },
@@ -235,8 +249,10 @@ requires-dist = [
     { name = "tldextract", marker = "extra == 'brand'", specifier = ">=5.3.1" },
     { name = "trafilatura", specifier = ">=2.0.0" },
     { name = "typing-extensions", specifier = ">=4.0.0" },
+    { name = "uri-template", specifier = ">=1.3.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.27.0" },
     { name = "weasyprint", specifier = ">=70.0,<71" },
+    { name = "webcolors", specifier = ">=24.6.0" },
     { name = "xhtml2pdf", specifier = ">=0.2.17" },
     { name = "xlrd", specifier = ">=2.0.1" },
     { name = "xmltodict", specifier = ">=0.13.0" },
@@ -1849,19 +1865,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/69/90/f63fb5873511e014207a475e2bb4e8b2e570d655b00ac19a9a0ca0a385ee/jsonschema-4.26.0-py3-none-any.whl", hash = "sha256:d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce", size = 90630, upload-time = "2026-01-07T13:41:05.306Z" },
 ]
 
-[package.optional-dependencies]
-format-nongpl = [
-    { name = "fqdn" },
-    { name = "idna" },
-    { name = "isoduration" },
-    { name = "jsonpointer" },
-    { name = "rfc3339-validator" },
-    { name = "rfc3986-validator" },
-    { name = "rfc3987-syntax" },
-    { name = "uri-template" },
-    { name = "webcolors" },
-]
-
 [[package]]
 name = "jsonschema-specifications"
 version = "2025.9.1"
@@ -1959,15 +1962,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/62/98/cfce2a047626e7d3425d01df5e78c6d0edb55153d2b4dcd2ff360079956b/langsmith-0.16.12.tar.gz", hash = "sha256:b65956df0c2719847422cc2fbc786b21c231d4d5f98d0c8ed543d0a087c87bb9", size = 5211802, upload-time = "2026-12-10T20:27:50.082Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/39/05/a83342316fd81e7e565941e16da7d79cb10355b7401140cc765700adefa1/langsmith-0.16.12-py3-none-any.whl", hash = "sha256:ec50cb512c089998425dd9fc44940929e4621dc85d8205ff12f817a8d3c55063", size = 1112774, upload-time = "2026-12-10T20:27:47.591Z" },
-]
-
-[[package]]
-name = "lark"
-version = "1.3.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/da/34/28fff3ab31ccff1fd4f6c7c7b0ceb2b6968d8ea4950663eadcb5720591a0/lark-1.3.1.tar.gz", hash = "sha256:b426a7a6d6d53189d318f2b6236ab5d6429eaf09259f1ca33eb716eed10d2905", size = 382732, upload-time = "2025-10-27T18:25:56.653Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/82/3d/14ce75ef66813643812f3093ab17e46d3a206942ce7376d31ec2d36229e7/lark-1.3.1-py3-none-any.whl", hash = "sha256:c629b661023a014c37da873b4ff58a817398d12635d3bbb2c5a03be7fe5d1e12", size = 113151, upload-time = "2025-10-27T18:25:54.882Z" },
 ]
 
 [[package]]
@@ -3558,18 +3552,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/da/88/f270de456dd7d11dcc808abfa291ecdd3f45ff44e3b549ffa01b126464d0/rfc3986_validator-0.1.1.tar.gz", hash = "sha256:3d44bde7921b3b9ec3ae4e3adca370438eccebc676456449b145d533b240d055", size = 6760, upload-time = "2019-10-28T16:00:19.144Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/9e/51/17023c0f8f1869d8806b979a2bffa3f861f26a3f1a66b094288323fba52f/rfc3986_validator-0.1.1-py2.py3-none-any.whl", hash = "sha256:2f235c432ef459970b4306369336b9d5dbdda31b510ca1e327636e01f528bfa9", size = 4242, upload-time = "2019-10-28T16:00:13.976Z" },
-]
-
-[[package]]
-name = "rfc3987-syntax"
-version = "1.1.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "lark" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/2c/06/37c1a5557acf449e8e406a830a05bf885ac47d33270aec454ef78675008d/rfc3987_syntax-1.1.0.tar.gz", hash = "sha256:717a62cbf33cffdd16dfa3a497d81ce48a660ea691b1ddd7be710c22f00b4a0d", size = 14239, upload-time = "2025-07-18T01:05:05.015Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/7e/71/44ce230e1b7fadd372515a97e32a83011f906ddded8d03e3c6aafbdedbb7/rfc3987_syntax-1.1.0-py3-none-any.whl", hash = "sha256:6c3d97604e4c5ce9f714898e05401a0445a641cfa276432b0a648c80856f6a3f", size = 8046, upload-time = "2025-07-18T01:05:03.843Z" },
 ]
 
 [[package]]

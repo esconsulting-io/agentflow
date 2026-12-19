@@ -1,8 +1,14 @@
+import gc
 from pathlib import Path
 import signal
 import subprocess
 
-from app.asgi import app  # noqa: F401 — uvicorn resolves "main:app" from this module
+# The imports build over a million objects that live as long as the process. The collector would walk them again and
+# again, a fifth of the import time, and free next to nothing. Startup collects once (``freeze_startup_heap``).
+gc.disable()
+from app.asgi import app  # noqa: E402, F401 — uvicorn resolves "main:app" from this module
+
+gc.enable()
 
 _UVICORN_LOG_CONFIG_PATH = str(Path(__file__).resolve().parent / "config" / "uvicorn_logging.json")
 

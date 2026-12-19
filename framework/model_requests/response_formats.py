@@ -3,6 +3,7 @@
 import json
 import re
 from typing import Annotated, Any, Literal, cast
+from urllib.parse import quote
 
 from jsonschema.exceptions import SchemaError, ValidationError
 from jsonschema.validators import Draft202012Validator
@@ -10,9 +11,47 @@ from pydantic import ConfigDict, Field, with_config
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
+from rfc3986_validator import validate_rfc3986
 from typing_extensions import TypedDict
 
 from framework.utils.json_types import reject_non_json_constant
+
+# RFC 3987 "ucschar" and "iprivate": what an IRI may contain, percent-encoded or not, beyond a URI's characters.
+_UCSCHAR = re.compile(
+    "[\u00a0-\ud7ff\uf900-\ufdcf\ufdf0-\uffef"
+    + "".join(f"{chr(plane << 16)}-{chr((plane << 16) + 0xFFFD)}" for plane in range(1, 14))
+    + chr(0xE1000)
+    + "-"
+    + chr(0xEFFFD)
+    + "]"
+)
+_IPRIVATE = re.compile("[\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010fffd]")
+
+
+def _is_iri(instance: object, rule: str) -> bool:
+    """RFC 3987 section 3.1: an IRI is a URI once its non-ASCII characters are percent-encoded."""
+    if not isinstance(instance, str):
+        return True
+
+    def encode(match: re.Match[str]) -> str:
+        return quote(match.group(), safe="")
+
+    rest, hash_sign, fragment = _UCSCHAR.sub(encode, instance).partition("#")
+    path, question_mark, query = rest.partition("?")
+    # Private-use characters are allowed in the query only.
+    uri = f"{path}{question_mark}{_IPRIVATE.sub(encode, query)}{hash_sign}{fragment}"
+    return not uri.endswith("\n") and validate_rfc3986(uri, rule) is not None
+
+
+@Draft202012Validator.FORMAT_CHECKER.checks("iri")
+def _is_absolute_iri(instance: object) -> bool:
+    return _is_iri(instance, "URI")
+
+
+@Draft202012Validator.FORMAT_CHECKER.checks("iri-reference")
+def _is_iri_reference(instance: object) -> bool:
+    return _is_iri(instance, "URI_reference")
+
 
 _RESPONSE_FORMAT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _OBJECT_SCHEMA_KEYWORDS = ("properties", "required", "additionalProperties")

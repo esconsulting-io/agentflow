@@ -6,7 +6,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 import jwt
-from microsoft_teams.api import MessageActivity
 from pydantic import ValidationError
 
 from app.api_errors import ApiError
@@ -140,6 +139,10 @@ async def receive_activity(tenant_id: str, bot_id: UUID, request: Request) -> Re
             raise ApiError(401, ErrorCode.TEAMS_AUTH_FAILED, "Microsoft activity authentication failed") from exc
         if payload.get("type") != "message":
             return Response(status_code=202)
+        from microsoft_teams.api import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: the Teams SDK loads when the first message from a Teams bot arrives
+            MessageActivity,
+        )
+
         try:
             activity = MessageActivity.model_validate(payload).model_dump(mode="json", by_alias=True, exclude_none=True)
         except ValidationError as exc:

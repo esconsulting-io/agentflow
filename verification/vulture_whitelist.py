@@ -8,6 +8,8 @@ from typing import Any
 _: Any = None
 
 DYNAMIC = (
+    _._is_absolute_iri,  # jsonschema calls it for the "iri" format (framework/model_requests/response_formats.py)
+    _._is_iri_reference,  # jsonschema calls it for the "iri-reference" format, registered beside the one above
     _.converter,  # pydub reads AudioSegment.converter for podcast audio import and export
     _.do_ping,  # SQLAlchemy dialect hook (framework/database/asyncpg_dialect.py) called by the pool's pre-ping
     _.ffmpeg,  # pydub's AudioSegment.ffmpeg alias for the configured executable

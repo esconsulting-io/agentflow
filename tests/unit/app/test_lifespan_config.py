@@ -1,6 +1,9 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 import gc
+import importlib
+import sys
+import types
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -224,3 +227,17 @@ async def test_every_background_loop_is_supervised(monkeypatch, worker_mode):
         assert {task for task in started if not task.done()} <= set(app.state.worker_tasks)
     assert all(task.cancelled() for task in app.state.worker_tasks)
     assert cancelled == len(expected_workers)
+
+
+def test_the_server_module_collects_garbage_once_the_application_is_imported(monkeypatch):
+    """``main.py`` switches the collector off for its imports; left off, the server's memory would only grow."""
+    monkeypatch.delitem(sys.modules, "main", raising=False)
+    collecting_while_importing = []
+    application = types.ModuleType("app.asgi")
+    application.__getattr__ = lambda name: collecting_while_importing.append(gc.isenabled()) if name == "app" else None
+    monkeypatch.setitem(sys.modules, "app.asgi", application)
+
+    importlib.import_module("main")
+
+    assert set(collecting_while_importing) == {False}
+    assert gc.isenabled()

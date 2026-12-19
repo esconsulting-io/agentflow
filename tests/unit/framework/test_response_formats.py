@@ -365,3 +365,37 @@ def test_recursive_validation_failure_is_reported_as_a_contract_error() -> None:
 
     with pytest.raises(JsonSchemaResponseValidationError, match="recursion limit"):
         validate_json_schema_response('{"answer":"done"}', response_format)
+
+
+@pytest.mark.parametrize(
+    ("format_name", "value", "accepted"),
+    [
+        ("iri", "https://例え.jp/é?q=\ue000#é", True),
+        ("iri", "https://example.com/\U0001f600", True),
+        ("iri", "http://[::1]:8080/", True),
+        ("iri", "/é", False),
+        ("iri", "https://example.com/\ue000", False),
+        ("iri", "https://example.com/a b", False),
+        ("iri", "https://example.com/%zz", False),
+        ("iri", "https://example.com/\n", False),
+        ("iri-reference", "/é?q#f", True),
+        ("iri-reference", "1é:b", False),
+        ("iri-reference", "#a#b", False),
+        ("uri", "https://example.com/é", False),
+        # The other formats whose packages this project lists itself instead of through a jsonschema extra.
+        ("idn-hostname", "a..b", False),
+        ("hostname", "-a.example", False),
+        ("duration", "P1X", False),
+        ("json-pointer", "a", False),
+        ("date-time", "2026-12-19", False),
+        ("uri-template", "/{a", False),
+    ],
+)
+def test_json_schema_response_string_formats_are_checked(format_name: str, value: str, accepted: bool) -> None:
+    response_format = {"json_schema": {"schema": {"type": "string", "format": format_name}}}
+
+    if accepted:
+        validate_json_schema_response(json.dumps(value), response_format)
+    else:
+        with pytest.raises(JsonSchemaResponseValidationError, match=r"\(format\)"):
+            validate_json_schema_response(json.dumps(value), response_format)
