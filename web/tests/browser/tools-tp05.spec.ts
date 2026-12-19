@@ -93,8 +93,19 @@ test('module source and destructive confirmation retain native wide/narrow keybo
  }
  expect(warnings).toEqual([]);expect(errors).toEqual([]);
 });
+test('a click on Edit tool survives the module lookup finishing before the button is released',async({page})=>{
+ await page.setViewportSize({width:1440,height:900});
+ const service=await installMaintenance(page),lookup=deferred();service.before=async call=>{if(call.operation==='list-toolkits')await lookup.promise;};
+ await enterMaintenance(page);await expect(details(page).getByRole('status').filter({hasText:'Loading module source'})).toBeVisible();
+ await expectDrawerActionEnabled(details(page),'Delete tool',false);
+ const edit=details(page).getByRole('button',{name:'Edit tool',exact:true});
+ const box=(await edit.boundingBox())!;
+ await edit.hover({position:{x:box.width*0.9,y:box.height/2}});
+ await page.mouse.down();lookup.resolve();await expect(sourceSection(page)).toContainText('customer_tools');await page.mouse.up();
+ await expect(details(page).getByLabel('Description',{exact:true})).toHaveValue('Find one customer.');
+});
 test('a toolkit without archived ownership cannot fall through to custom catalog deletion',async({page})=>{
- const service=await installMaintenance(page);service.owner=false;service.records.get('t-06')!.source='toolkit';service.sync();await enterMaintenance(page);await expect.poll(()=>service.calls.filter(c=>c.operation==='list-toolkits').length).toBe(1);await expect(details(page).getByRole('status')).toHaveCount(0);await expect(drawerActionTrigger(details(page))).toHaveCount(0);await details(page).getByRole('button',{name:'Edit tool',exact:true}).click();await expect(details(page).getByLabel('API name',{exact:true})).toBeDisabled();expect(service.calls.filter(c=>c.operation.startsWith('delete-'))).toHaveLength(0);
+ const service=await installMaintenance(page);service.owner=false;service.records.get('t-06')!.source='toolkit';service.sync();await enterMaintenance(page);await expect.poll(()=>service.calls.filter(c=>c.operation==='list-toolkits').length).toBe(1);await expect(details(page).getByRole('status')).toHaveCount(0);await expectDrawerActionEnabled(details(page),'Delete tool',false);await details(page).getByRole('button',{name:'Edit tool',exact:true}).click();await expect(details(page).getByLabel('API name',{exact:true})).toBeDisabled();expect(service.calls.filter(c=>c.operation.startsWith('delete-'))).toHaveLength(0);
 });
 test('rename metadata stays on the captured edit agent when the returned tool owner differs',async({page})=>{
  const service=await installMaintenance(page);service.recordAgentIdFromImport=true;service.records.get('t-06')!.agents=[{id:'agent-a',name:'Sales'},{id:'agent-main',name:'Main'},{id:'agent-b',name:'Support'}];service.sync();await editName(page);await details(page).getByLabel('Description',{exact:true}).fill('Captured edit agent');await details(page).getByRole('button',{name:'Save tool settings',exact:true}).click();await closeRenamedTool(page);expect(service.calls.filter(c=>c.operation==='import-toolkit').map(c=>c.agent_id)).toEqual(['agent-a','agent-main','agent-b']);expect(service.calls.find(c=>c.operation==='update')?.agentId).toBe('agent-main');expect(service.records.get('renamed-lookup')?.description).toBe('Captured edit agent');

@@ -55,7 +55,23 @@ const approvalEditable = computed(() => Boolean(scopeWritable.value&&props.host?
 const canRename=computed(()=>Boolean(metadataEditable.value&&baseline.value?.agentId&&editableModuleExport(module.value,baseline.value.name)));
 const nameChanged=computed(()=>Boolean(baseline.value&&apiName.value.trim()!==baseline.value.name));
 const dirty = computed(() => Boolean(baseline.value && draft.value && (metadataEditable.value && (toolMetadataPatch(baseline.value, draft.value) || draft.value.enabled !== baseline.value.enabled || nameChanged.value) || approvalEditable.value && draft.value.requiresApproval !== baseline.value.requiresApproval)));
-const canDelete=computed(()=>Boolean(props.host?.state==='ready'&&!previousOutcome.value&&props.host.configurationScope!=='override'&&props.host.permissions.manage&&props.tool.toolInfo&&(props.tool.toolInfo.source==='custom'||props.tool.toolInfo.source==='toolkit'&&props.tool.toolInfo.agentId)&&!moduleLoading.value&&!moduleError.value&&(module.value?module.value.tools.length===1||editableModuleExport(module.value,props.tool.toolInfo.name):props.tool.toolInfo.source==='custom')));
+const offersDelete = computed(() => {
+  const info = props.tool.toolInfo, host = props.host;
+  return Boolean(host?.state === 'ready' && host.configurationScope !== 'override' && host.permissions.manage
+    && (info?.source === 'custom' || info?.source === 'toolkit' && info.agentId));
+});
+const deleteDisabledReason = computed(() => {
+  const info = props.tool.toolInfo;
+  if (busy.value) return 'Wait for the current operation to finish.';
+  if (renamePartial.value) return 'Resolve the rename before deleting this tool.';
+  if (previousOutcome.value) return 'Resolve the unconfirmed change before deleting this tool.';
+  if (moduleLoading.value) return 'Wait for the module source to load.';
+  if (moduleError.value) return 'Retry loading the module source before deleting this tool.';
+  if (!module.value) return info?.source === 'custom' ? undefined : 'The uploaded module for this tool could not be found.';
+  if (module.value.tools.length !== 1 && !editableModuleExport(module.value, info?.name ?? '')) return 'This tool cannot be removed from its uploaded module.';
+  return undefined;
+});
+const canDelete = computed(() => offersDelete.value && !deleteDisabledReason.value);
 const deleteDescription=computed(()=>!module.value?'Delete this tool from the catalog and remove its assignment from every agent that currently uses it.':module.value.tools.length===1?'Uninstall '+module.value.module_name+' and remove its only tool from the catalog.':'Remove this export from '+module.value.module_name+' and deactivate it. Other tools in the module will stay active.');
 let request: AbortController | null = null;
 let moduleRequest:AbortController|null=null;
@@ -191,7 +207,7 @@ async function save() {
   } finally { if (current === request && !current.signal.aborted) { busy.value = false;saving.value = false;await nextTick();if (current === request && mode.value === 'view' && document.activeElement === document.body) editButton.value?.focus(); } }
 }
 async function reconcileName(){if(!rename.value||busy.value||!props.host)return;const current=request=new AbortController();busy.value=true;try{await reconcileRename(rename.value,props.repository,operationContext(),rename.value.editAgent,current.signal);if(current!==request||current.signal.aborted)return;renameReconciled.value=true;conflict.value=false;error.value='Rename partially completed. Verified current source and assignments; retry only the remaining stages.';}catch(reason){if(current===request&&!current.signal.aborted)error.value='Rename partially completed. '+(reason instanceof Error?reason.message:'Readback failed.');}finally{if(current===request&&!current.signal.aborted)busy.value=false;}}
-async function openDelete(trigger: HTMLButtonElement){if(!canDelete.value||busy.value||renamePartial.value)return;deleteButton.value=trigger;request?.abort();const current=request=new AbortController();busy.value=true;error.value='';try{const tool=await props.repository.retrieveTool(operationContext(),props.tool.toolInfo!.agentId??'',props.tool.id,current.signal);if(current!==request||current.signal.aborted)return;deletion.value=deleteJournal(tool,module.value);deleteError.value='';deletePartial.value=false;deleteReconciled.value=false;deleteOpen.value=true;}catch(reason){if(current===request&&!current.signal.aborted)error.value=reason instanceof Error?reason.message:'Could not load deletion impact.';}finally{if(current===request&&!current.signal.aborted)busy.value=false;}}
+async function openDelete(trigger: HTMLButtonElement){if(!canDelete.value)return;deleteButton.value=trigger;request?.abort();const current=request=new AbortController();busy.value=true;error.value='';try{const tool=await props.repository.retrieveTool(operationContext(),props.tool.toolInfo!.agentId??'',props.tool.id,current.signal);if(current!==request||current.signal.aborted)return;deletion.value=deleteJournal(tool,module.value);deleteError.value='';deletePartial.value=false;deleteReconciled.value=false;deleteOpen.value=true;}catch(reason){if(current===request&&!current.signal.aborted)error.value=reason instanceof Error?reason.message:'Could not load deletion impact.';}finally{if(current===request&&!current.signal.aborted)busy.value=false;}}
 function closeDelete(){if(busy.value||deletePartial.value)return;deleteOpen.value=false;deletion.value=null;}
 async function removeTool(){if(!deletion.value||!props.host||busy.value||deletePartial.value&&!deleteReconciled.value)return;const current=request=new AbortController();busy.value=true;deleteError.value='';try{beginToolWrite(operationContext(),{id:props.tool.id,moduleName:module.value?.module_name,stage:'delete'});await runDeletion(deletion.value,props.repository,operationContext(),current.signal);finishToolWrite(operationContext(),props.tool.id);if(current!==request||current.signal.aborted)return;await props.maintained(null);}catch(reason){if(current!==request||current.signal.aborted)return;deletePartial.value=Boolean(deletion.value.accepted.length||deletion.value.uncertain);if(!deletePartial.value&&reason instanceof ToolsOperationError&&reason.status!==202)finishToolWrite(operationContext(),props.tool.id);deleteReconciled.value=false;deleteError.value=(deletePartial.value?'Deletion partially completed. Reconcile before retrying. ':'')+(reason instanceof Error?reason.message:'Deletion failed.');}finally{if(current===request&&!current.signal.aborted)busy.value=false;}}
 async function reconcileDelete(){if(!deletion.value||!props.host||busy.value)return;const current=request=new AbortController();busy.value=true;try{await reconcileDeletion(deletion.value,props.repository,operationContext(),current.signal);if(current!==request||current.signal.aborted)return;if(deletion.value.complete){finishToolWrite(operationContext(),props.tool.id);await props.maintained(null);return;}deleteReconciled.value=true;deleteError.value='Deletion partially completed. Current assignments verified; retry only the remaining stages.';}catch(reason){if(current===request&&!current.signal.aborted)deleteError.value='Deletion partially completed. '+(reason instanceof Error?reason.message:'Readback failed.');}finally{if(current===request&&!current.signal.aborted)busy.value=false;}}
@@ -215,8 +231,8 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
       <AcornButton v-if="host?.permissions.execute && tool.toolInfo && mode === 'view'" variant="secondary" size="sm">
         <button ref="testButton" :aria-expanded="testing" type="button" :disabled="!toolRunAgent(tool.toolInfo, host)" :aria-describedby="!toolRunAgent(tool.toolInfo, host) ? 'tool-test-unavailable' : undefined" @click="openTest">Configure tool test</button>
       </AcornButton>
-      <DrawerDeleteMenu v-if="canDelete && mode !== 'edit'" label="Delete tool"
-        :disabled-reason="busy ? 'Wait for the current operation to finish.' : renamePartial ? 'Resolve the rename before deleting this tool.' : undefined"
+      <DrawerDeleteMenu v-if="offersDelete && mode !== 'edit'" label="Delete tool"
+        :disabled-reason="deleteDisabledReason"
         @select="openDelete" />
     </div></template>
     <template v-if="mode !== 'view'" #editor>
@@ -249,8 +265,8 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
           <AcornButton v-if="conflict" variant="secondary" size="sm"><button type="button" :disabled="busy" @click="edit">Reload current values</button></AcornButton>
           <template v-if="renamePartial"><AcornButton v-if="!renameReconciled" variant="secondary" size="sm"><button type="button" :disabled="busy" @click="reconcileName">Reconcile rename</button></AcornButton><AcornButton v-else variant="primary" size="sm"><button type="button" :disabled="busy" @click="save">Retry remaining rename</button></AcornButton></template>
         </template>
-        <DrawerDeleteMenu v-if="mode === 'edit' && canDelete" label="Delete tool"
-          :disabled-reason="busy ? 'Wait for the current operation to finish.' : renamePartial ? 'Resolve the rename before deleting this tool.' : undefined"
+        <DrawerDeleteMenu v-if="mode === 'edit' && offersDelete" label="Delete tool"
+          :disabled-reason="deleteDisabledReason"
           @select="openDelete" />
       </AcornStack></DrawerRegion>
     </template>
