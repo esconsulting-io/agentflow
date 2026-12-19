@@ -143,6 +143,7 @@ class GlobalToolRegistry:
                     for tool_id, registered in self._tools_by_id.items()
                     if registered is not existing_tool
                 }
+            tool.is_shared_definition = True
             self._tools_by_name[tool_name] = tool
             self._tools_by_id[tool.id] = tool
             logger.debug(f"Registered tool '{tool_name}' (ID: {tool.id})")

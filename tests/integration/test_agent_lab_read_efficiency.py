@@ -407,7 +407,7 @@ async def test_mock_catalog_seek_survives_availability_change_without_borrowing_
     await tenant_tools.sync_system_tools_to_db(db)
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
-            update(ToolModel).where(ToolModel.id.not_in([tool.id for tool in tools])).values(available=False)
+            update(ToolModel).where(ToolModel.name.not_in([tool.name for tool in tools])).values(available=False)
         )
     actor = authenticated_principal_fixture(
         user_id="mock-page-admin", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
@@ -426,7 +426,7 @@ async def test_mock_catalog_seek_survives_availability_change_without_borrowing_
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
                 update(ToolModel)
-                .where(ToolModel.id.not_in([tools[0].id, tools[2].id, earlier.id]))
+                .where(ToolModel.name.not_in(["cursor_a", "cursor_c", "cursor_0"]))
                 .values(available=False)
             )
         second = await client.get(path, params={"limit": 2, "cursor": first.json()["next_cursor"]})

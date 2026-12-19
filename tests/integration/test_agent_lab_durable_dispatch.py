@@ -764,7 +764,7 @@ async def test_accepted_council_catalog_survives_cold_worker_and_stale_redeliver
 
     from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
     from framework.tenant_discovery import build_tenant_database_url
-    from framework.tools.registry import tool_registry
+    from framework.tools.tool_service import ToolService
 
     _, agent_id, _ = chat
     tenant = get_current_tenant()
@@ -772,9 +772,9 @@ async def test_accepted_council_catalog_survives_cold_worker_and_stale_redeliver
     db = await get_database()
     # Gives the new agent its default prompt blocks now, so the cold worker's own bootstrap does not change the agent.
     await bootstrap_tenant(db)
-    council = tool_registry.get_tool("model_council")
+    council = await ToolService.get_tool_by_name("model_council")
     assert council is not None
-    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(council.id))
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, council.id)
     owner = authenticated_principal_fixture(user_id=OWNER, tenant_name=tenant, token_scopes=("agentflow:admin",))
     saved = await agent_lab.create_agent_lab_session(
         agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Queued selected Council"),

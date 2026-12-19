@@ -13,6 +13,7 @@ from framework.database.connection import get_database
 from framework.llm.providers import litellm_transport
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
+from framework.tools.tool_service import ToolService
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
 
@@ -51,7 +52,9 @@ async def test_sse_input_counts_and_done_keep_interleaved_write_calls_behind_res
     isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tenant_tools.sync_system_tools_to_db(db)
-    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool.id))
+    row = await ToolService.get_tool_by_name(tool.name)
+    assert row is not None
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, row.id)
     identities = [(3, "provider_item_a", "call_input_a"), (7, "provider_item_b", "call_input_b")]
     secret_inputs = ["café sk-proj-secret-never-in-progress", "second private input"]
     arguments = [json.dumps({"message": value}, ensure_ascii=False, separators=(",", ":")) for value in secret_inputs]

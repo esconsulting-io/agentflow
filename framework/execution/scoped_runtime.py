@@ -11,10 +11,12 @@ from collections.abc import Sequence
 import copy
 from dataclasses import dataclass
 from typing import Any, TypeGuard
+import uuid
 
 from framework.agent_catalog.access import agent_is_accessible
 from framework.content_sources.registry import extension_registry
 from framework.context import tool_context
+from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
     combine_runtime_model_policy_overlays,
@@ -24,10 +26,13 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.memory_policy import MemoryPolicy
 from framework.models.settings_patch import SETTINGS_SECTION_MODELS, SettingsPatch
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contributed_resources import contributed_resources
 from framework.plugins.registry import is_builtin_provider
 from framework.utils.json_merge import merge_json_objects
 from framework.utils.validation import exact_str_or_none
+
+logger = get_logger()
 
 
 def effective_memory_policy(
@@ -642,6 +647,38 @@ def resource_is_enabled_by_runtime_decisions(
     return decision is None or decision.enabled is not False
 
 
+def _tool_rules_can_be_checked(
+    decisions: dict[tuple[str, str], RuntimeResourceDecision], *, executable: Any, resource_name: str
+) -> bool:
+    """Whether every rule that restricts a tool by catalog ID can be compared with this tool.
+
+    A tool whose catalog ID is unknown may be the one such a rule forbids, so the caller must refuse it.
+    """
+    if getattr(executable, "catalog_id", None) is not None:
+        return True
+    rule_count = sum(
+        decision.enabled is False and _is_catalog_id(resource_id)
+        for (resource_type, resource_id), decision in decisions.items()
+        if resource_type == "tool"
+    )
+    if rule_count == 0:
+        return True
+    logger.error(
+        "Refused a tool whose catalog ID is unknown: the caller's scope has tool rules by ID",
+        event="scoped_runtime.tool_identity_unresolved",
+        data={"tenant": get_current_tenant(), "tool_name": resource_name, "rule_count": rule_count},
+    )
+    return False
+
+
+def _is_catalog_id(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
 def executable_is_enabled_by_runtime_decisions(
     decisions: dict[tuple[str, str], RuntimeResourceDecision],
     *,
@@ -660,6 +697,10 @@ def executable_is_enabled_by_runtime_decisions(
         if not agent_is_accessible(resource_name, tool_context.get_auth_principal()):
             return False
     resource_type = role_value if role_value in {"agent", "sub_agent", "tool"} else None
+    if resource_type == "tool" and not _tool_rules_can_be_checked(
+        decisions, executable=executable, resource_name=resource_name
+    ):
+        return False
     if resource_type is not None and not resource_is_enabled_by_runtime_decisions(
         decisions,
         resource_type=resource_type,

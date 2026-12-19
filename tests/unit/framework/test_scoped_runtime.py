@@ -1,9 +1,12 @@
 from dataclasses import asdict
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
 from framework.content_sources.registry import extension_registry
+from framework.database.connection import tenant_context
+from framework.execution import scoped_runtime
 from framework.execution.scoped_runtime import (
     RuntimeModelPolicyOverlay,
     apply_runtime_effective_resources_to_request,
@@ -28,6 +31,8 @@ from framework.plugins.contracts import ScopeRef
 from framework.scoping.resource_binding_writes import ScopedResourceBinding
 from framework.scoping.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from framework.tools.registry import GlobalToolRegistry
+from framework.tools.tool import Tool
 from tests.utils.principal_fakes import principal_namespace
 
 _UNSET = object()
@@ -1170,8 +1175,6 @@ def test_scoped_tool_decision_matches_a_code_defined_tool_bound_to_its_catalog_i
     open on a decision an operator made deliberately.
     """
 
-    from framework.tools.tool import Tool
-
     catalog_id = "e1f58960-f1b0-4a7f-99fc-ecca0024a556"
     tool = Tool(func=lambda: None, name="calculator", description="Does arithmetic.")
     principal = _principal(
@@ -1211,10 +1214,62 @@ def test_scoped_tool_decision_matches_a_code_defined_tool_bound_to_its_catalog_i
     )
 
 
+def _tool_rule(resource_id: str) -> dict[str, object]:
+    return {
+        "version": "v1",
+        "resource_type": "tool",
+        "resource_id": resource_id,
+        "strategy": "enablement",
+        "binding_action": "remove",
+        "enabled": False,
+        "scope_type": "account",
+        "scope_id": "account-1",
+        "registered": True,
+    }
+
+
+async def test_a_tool_is_refused_loudly_unless_its_id_is_known_in_the_callers_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a tool that a rule by ID cannot be compared with runs, or is refused without an error event.
+
+    An ID an older package binds to the registered definition, which all tenants share, does not identify the tool.
+    """
+    errors: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(scoped_runtime.logger, "error", lambda _message, *, event, data: errors.append((event, data)))
+    definition = Tool(func=lambda: None, name="calculator", description="Does arithmetic.")
+    GlobalToolRegistry().register_tool(definition)
+    scope_path = [{"provider": "external", "scopeType": "account", "scopeId": "account-1"}]
+    removed_id, other_id = str(uuid4()), str(uuid4())
+    by_id = runtime_resource_decisions(
+        _principal(scope_path=scope_path, resource_decisions=[_tool_rule(removed_id), _tool_rule("another_tool")])
+    )
+    by_name = runtime_resource_decisions(
+        _principal(scope_path=scope_path, resource_decisions=[_tool_rule("another_tool")])
+    )
+
+    def enabled(decisions, tool: Tool) -> bool:
+        return executable_is_enabled_by_runtime_decisions(decisions, executable=tool, resource_name=tool.name)
+
+    removed, other = definition.with_catalog_id(removed_id), definition.with_catalog_id(other_id)
+    definition.bind_catalog_id(other_id)
+    async with tenant_context("tenant-a"):
+        assert enabled(by_name, definition)
+        assert not enabled(by_id, removed)
+        assert enabled(by_id, other)
+        assert errors == []
+        assert not enabled(by_id, definition)
+    assert errors == [
+        (
+            "scoped_runtime.tool_identity_unresolved",
+            {"tenant": "tenant-a", "tool_name": "calculator", "rule_count": 1},
+        )
+    ]
+    assert (removed.id, other.id, definition.id) == (removed_id, other_id, other_id)
+
+
 def test_binding_a_catalog_id_rejects_an_empty_identity() -> None:
     """Adopting a blank id would leave the tool unmatchable while looking bound."""
-
-    from framework.tools.tool import Tool
 
     tool = Tool(func=lambda: None, name="calculator", description="Does arithmetic.")
     with pytest.raises(ValueError):

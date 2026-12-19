@@ -140,7 +140,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
             approval_timeout=_approval_timeout_from_config(config),
             execution_timeout=execution_timeout,
         )
-        tool._id = tool_data.id
+        tool.bind_catalog_id(tool_data.id)
         tool.version = int((tool_data.metadata or {}).get("version") or 1)
         tool.updated_at = tool_data.updated_at
         tool.persistent_metadata = dict(tool_data.metadata or {})
@@ -175,7 +175,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
             runtime_visibility=config.get("runtime_visibility", "always"),
             execution_timeout=30.0 if execution_timeout is None else execution_timeout,
         )
-        mcp_tool._id = tool_data.id
+        mcp_tool.bind_catalog_id(tool_data.id)
         mcp_tool.version = int((tool_data.metadata or {}).get("version") or 1)
         mcp_tool.updated_at = tool_data.updated_at
         mcp_tool.persistent_metadata = dict(tool_data.metadata or {})
@@ -243,7 +243,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     if uses_toolkit_deps:
         tool_kwargs["integration_dependencies"] = []
     tool = Tool(**tool_kwargs)
-    tool._id = tool_data.id
+    tool.bind_catalog_id(tool_data.id)
     tool.version = int((tool_data.metadata or {}).get("version") or 1)
     tool.updated_at = tool_data.updated_at
     tool.persistent_metadata = dict(tool_data.metadata or {})

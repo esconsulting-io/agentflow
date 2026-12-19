@@ -18,6 +18,12 @@
   the conversation; afterwards attended write/egress calls wait for a confirmation naming their targets, and egress to
   a target the user did not name, a first-party read did not return, or a directory lookup's `directory_fields` did
   not return is refused. Host write helpers call `require_write_operation`. See `framework/tools/execution_safety.py`.
+- **Tool identity**: a registered code-defined tool is one object for every tenant a process serves, and each tenant's
+  catalog row has its own ID. Whatever needs that ID takes a copy, `tool.with_catalog_id(row.id)`; agents, run catalogs
+  and tenant tool lists already hold copies. Never bind a tenant's ID to the registered object. `tool.catalog_id` is
+  `None` on that object and on any tool whose row is unknown. Scoped rules reference tools by catalog ID, so while a
+  caller has rules by ID that restrict tools, a tool without a catalog ID is refused and logged as
+  `scoped_runtime.tool_identity_unresolved`.
 - **Tool result caching**: `@tool(cache="never" | "threshold" | "always")` owns when caching occurs. Every cached
   tool must register exactly one domain summarizer; retrieval/cache-read tools stay `cache="never"`.
 - **Tool argument locks**: a tenant admin fixes an argument of a code-defined tool in

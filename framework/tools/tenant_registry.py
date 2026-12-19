@@ -9,6 +9,7 @@ from typing import Any, cast
 from sqlalchemy import text
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
 from framework.agent_tool_requirements import sync_agent_tool_requirements
@@ -28,7 +29,7 @@ from framework.tools.integration_dependencies import integration_dependencies_to
 from framework.tools.registry import GlobalToolRegistry, tool_registry
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
 from framework.tools.tool_service import ToolService, tool_runtime_from_data
-from framework.utils.db_session import write_scope
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -284,16 +285,6 @@ class TenantToolState:
                 )
                 active_system_tools = {row.name: row.id for row in system_tool_rows.fetchall()}
                 active_system_tool_names = set(active_system_tools)
-
-                # Adopt catalog identity for the code-defined instances. Their
-                # generated ids are process-local, so without this a scoped
-                # resource binding - which references the catalog row - can
-                # never match the tool it is meant to govern.
-                for tool_name, catalog_id in active_system_tools.items():
-                    instance = all_tools.get(tool_name)
-                    binder = getattr(instance, "bind_catalog_id", None)
-                    if callable(binder):
-                        binder(str(catalog_id))
 
                 # Preserve user decisions and KB-owned grants. Unchanged defaults
                 # keep their timestamps so a convergence does not invalidate runtimes.
@@ -625,6 +616,18 @@ class TenantToolRegistry:
 
         return await state.ensure_system_tools_synced(db, raise_on_error=raise_on_error)
 
+    async def _tenant_code_tools(self, session: AsyncSession | None = None) -> dict[str, Tool]:
+        """The code-defined tools by name, each under its ID in the current tenant's catalog when it has a row."""
+        async with session_scope(await connection.get_database(), session) as read_session:
+            rows = await read_session.execute(
+                text("SELECT id::text, name FROM tools WHERE source = 'system' AND archived_at IS NULL")
+            )
+            catalog_ids = {row.name: row.id for row in rows.fetchall()}
+        return {
+            name: tool.with_catalog_id(catalog_ids[name]) if name in catalog_ids else tool
+            for name, tool in self.registry._code_tool_snapshot().items()
+        }
+
     async def get_effective_tools_for_agent(self, agent_name: str) -> list[Tool]:
         """
         Get all tools available to an agent in the current tenant.
@@ -639,7 +642,7 @@ class TenantToolRegistry:
             List of Tool instances available to this agent for the current tenant
         """
         tenant_state = await self.get_tenant_state()
-        code_tools = self.registry._code_tool_snapshot()
+        code_tools = await self._tenant_code_tools()
         tools = tenant_state._resolve_effective_tools_for_agent(
             agent_name,
             code_tools=code_tools,
@@ -647,10 +650,10 @@ class TenantToolRegistry:
 
         return await filter_required_integration_tools(tools, tenant_id=require_resolved_tenant_name())
 
-    async def list_tenant_tools(self) -> list[Tool]:
-        """Get the current tenant's catalog tools, including user-created tools."""
+    async def list_tenant_tools(self, *, session: AsyncSession | None = None) -> list[Tool]:
+        """Get the current tenant's catalog tools, including user-created tools, read in ``session`` when given."""
         tenant_state = await self.get_tenant_state()
-        all_tools = self.registry.list_all_tools()
+        all_tools = list((await self._tenant_code_tools(session)).values())
         # Add user tools that aren't already in code tools
         code_names = {t.name for t in all_tools}
         for tool in tenant_state.list_user_tools():

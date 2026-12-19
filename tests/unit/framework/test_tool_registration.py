@@ -1130,3 +1130,26 @@ class TestAgentToolRegistration:
         tool_objects = agent.get_tools()
         tool_names_from_objects = [t.name for t in tool_objects if hasattr(t, "name")]
         assert tool_instance.name in tool_names_from_objects
+
+
+def test_a_removed_tool_is_gone_after_its_catalog_id_was_bound() -> None:
+    """Fails when removing a tool whose ID changed since it was registered leaves it in the agent's catalog."""
+    manager = ToolManager("catalog-agent")
+    registered = Tool(name="late_bound", description="Bound late.", func=lambda: None)
+    manager.register_tool(registered)
+    registered.bind_catalog_id("5b0c9a52-6a7c-4a44-9a53-0f3f0a4f3c11")
+
+    assert manager.remove_tool("late_bound")
+
+    assert manager.list_tools(format="names") == []
+
+
+def test_tenant_copies_share_the_definition_built_for_the_registered_tool() -> None:
+    """Fails when every agent build generates a code tool's schemas again for its own copies."""
+    registered = Tool(name="shared_schema", description="Shares its schema.", func=lambda: None)
+
+    first, second = registered.with_catalog_id("row-1"), registered.with_catalog_id("row-2")
+
+    assert first.get_tool_definition() is second.get_tool_definition() is registered.get_tool_definition()
+    locked = frozenset({"missing"})
+    assert first.parameters_schema_without(locked) is second.parameters_schema_without(locked)

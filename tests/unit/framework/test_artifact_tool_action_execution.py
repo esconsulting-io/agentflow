@@ -144,6 +144,9 @@ async def test_artifact_review_closes_tool_stream_before_return(
         inferred_content_type = None
         timeline_source = None
 
+        def with_catalog_id(self, _tool_id):
+            return self
+
         @staticmethod
         def validate_parameters(arguments: dict) -> dict:
             return arguments
@@ -227,6 +230,9 @@ async def test_artifact_review_rejects_malformed_error_events(
         description = "Malformed error event test."
         inferred_content_type = None
         timeline_source = None
+
+        def with_catalog_id(self, _tool_id):
+            return self
 
         @staticmethod
         def validate_parameters(arguments: dict) -> dict:

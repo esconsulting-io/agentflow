@@ -393,8 +393,9 @@ class Tool(Executable):
             enable_metrics=enable_metrics,
         )
 
-        # Generate unique ID for this tool
         self._id = str(uuid.uuid4())
+        self._catalog_id_bound = False
+        self.is_shared_definition = False  # True once registered: that one object serves every tenant.
         self.version: int = 1
         self.updated_at: datetime | None = None
 
@@ -1013,32 +1014,29 @@ class Tool(Executable):
 
     @property
     def id(self) -> str:
-        """Get the unique identifier for this tool."""
+        """The bound catalog ID, or else a UUID made in this process."""
         return self._id
 
+    @property
+    def catalog_id(self) -> str | None:
+        """This tool's ID in its tenant's catalog, or ``None`` when not known, as on a definition all tenants share."""
+        return self._id if self._catalog_id_bound and not self.is_shared_definition else None
+
     def with_catalog_id(self, tool_id: str) -> "Tool":
-        """Keep an agent's catalog identity stable when another tenant syncs the shared definition."""
+        """This tool as one tenant's catalog row: a copy, so no tenant changes what another sees."""
+        # Built here, not on each copy, so every agent build shares one set of schemas.
+        _ = self._tool_definition, self._locked_parameter_schemas
         tool = copy.copy(self)
+        tool.is_shared_definition = False
         tool.bind_catalog_id(tool_id)
         return tool
 
     def bind_catalog_id(self, tool_id: str) -> None:
-        """Adopt this tool's identity from the tool catalog.
-
-        A code-defined tool mints a process-local UUID at import, which is a
-        different value in every process and on every instantiation. Scoped
-        resource bindings reference the catalog row, so a tool that keeps its
-        generated id can never be matched by one: the override resolves and
-        travels in the signed session, then silently fails to apply.
-
-        Binding is by catalog id rather than by name because a name is a label,
-        not an identity - it can be reused or changed without the binding
-        following it.
-        """
-
+        """Adopt the ID of this tool's catalog row. Bind a ``with_catalog_id`` copy, never a registered definition."""
         if not tool_id:
             raise ValueError("catalog tool id must be a non-empty string")
         self._id = str(tool_id)
+        self._catalog_id_bound = True
 
     @property
     def role(self) -> ExecutionType:
@@ -1925,7 +1923,7 @@ class _ToolInvocation:
                     and approved_request is not None
                     and approved_request.dispatch_wait_job_id is not None
                 ):
-                    # Code-defined Tool IDs are process-local. A resumed approval
+                    # An older release may have saved an ID that is not this tenant's. A resumed approval
                     # instead proves its actual current dispatch claim; the checks
                     # below still bind the name, actor, call, arguments and evidence.
 

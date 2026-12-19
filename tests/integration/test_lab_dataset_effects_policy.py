@@ -27,6 +27,7 @@ from framework.models.agent_models import AgentConfig
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
+from framework.tools.tool_service import ToolService
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules
@@ -71,11 +72,13 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
             llm_config={"model": "openai/gpt-5.4-mini"},
         )
     )
-    assert await AgentCatalogStore(db).assign_tool_to_agent(agent.id, str(tool.id))
+    row = await ToolService.get_tool_by_name(tool.name)
+    assert row is not None
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent.id, row.id)
     mocks = (
         [
             {
-                "tool_id": str(tool.id),
+                "tool_id": row.id,
                 "tool_name": tool.name,
                 "contract_hash": tool_contract_hash(tool),
                 "response": {"status": "Explicit synthetic fixture"},

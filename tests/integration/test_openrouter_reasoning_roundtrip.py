@@ -12,6 +12,7 @@ from framework.conversation_management.conversation_service import ConversationS
 from framework.database.connection import get_database
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
+from framework.tools.tool_service import ToolService
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
@@ -75,7 +76,9 @@ async def test_signed_and_encrypted_reasoning_survives_tool_continuation_rebuild
     isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tenant_tools.sync_system_tools_to_db(db)
-    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool.id))
+    row = await ToolService.get_tool_by_name(tool.name)
+    assert row is not None
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, row.id)
     expected = [
         {
             "type": "reasoning.text",

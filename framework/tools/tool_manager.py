@@ -561,9 +561,8 @@ class ToolManager:
             return False
 
         removed_tool = self._tools_by_name.pop(tool_name)
-        removed_id = getattr(removed_tool, "id", None)
-        if removed_id:
-            self._tools_by_id.pop(removed_id, None)
+        # By object, not by its current ID: a tool whose ID was bound after it was registered is under its older ID.
+        self._tools_by_id = {tool_id: tool for tool_id, tool in self._tools_by_id.items() if tool is not removed_tool}
         self._approval_overrides.pop(tool_name, None)
         self._locked_arguments.pop(tool_name, None)
         self._tools_cache = None

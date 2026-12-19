@@ -253,14 +253,17 @@ async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback
     from framework.evals.evaluation_lab import EvaluationLabSource
     from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
     from framework.llm.reasoning import ReasoningConfig
+    from framework.tools.tool_service import ToolService
     from tools.basic.calculator import calculator
 
     owner, _, ids = await experiment(processing_tenant)
     calculator_tool = calculator.get()
 
     await tenant_tools.sync_system_tools_to_db(await get_database())
+    calculator_row = await ToolService.get_tool_by_name(calculator_tool.name)
+    assert calculator_row is not None
     source_mock = EvaluationToolMock(
-        tool_id=str(calculator_tool.id),
+        tool_id=calculator_row.id,
         tool_name=calculator_tool.name,
         contract_hash=tool_contract_hash(calculator_tool),
         response="Explicit saved calculation",

@@ -68,6 +68,7 @@ async def execute_artifact_tool(
     tool = tool_registry.get_tool(tool_name)
     if tool is None:
         raise ArtifactToolUnavailableError(f"Tool {tool_name!r} is not registered in this runtime.")
+    tool = tool.with_catalog_id(persisted_tool.id)
 
     try:
         require_tool_runtime_policy(

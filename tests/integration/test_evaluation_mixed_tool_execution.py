@@ -133,11 +133,13 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
 
     from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
     from framework.tools.registry import tool_registry
+    from framework.tools.tool_service import ToolService
 
     search_tool = tool_registry.get_tool("search_web")
-    assert search_tool is not None
+    search_row = await ToolService.get_tool_by_name("search_web")
+    assert search_tool is not None and search_row is not None
     mock = EvaluationToolMock(
-        tool_id=str(search_tool.id),
+        tool_id=search_row.id,
         tool_name=search_tool.name,
         contract_hash=tool_contract_hash(search_tool),
         response=_generic_environment_result("search_web", "anthropic"),

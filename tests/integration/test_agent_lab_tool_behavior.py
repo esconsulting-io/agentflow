@@ -22,6 +22,7 @@ from framework.models.agent_models import AgentConfig
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
+from framework.tools.tool_service import ToolService
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_durable_dispatch import drain_lane_worker, fake_lab_provider  # noqa: F401
@@ -97,9 +98,9 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
     isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tenant_tools.sync_system_tools_to_db(db)
-    assert await AgentCatalogStore(db).assign_tool_to_agent(
-        child.id if kind == "queued_child" else agent_id, str(tool.id)
-    )
+    row = await ToolService.get_tool_by_name(tool.name)
+    assert row is not None
+    assert await AgentCatalogStore(db).assign_tool_to_agent(child.id if kind == "queued_child" else agent_id, row.id)
     if kind == "agent" and behavior == "fixture":
         catalog = await agent_lab.get_agent_lab_mock_tool_catalog(
             Request({"type": "http", "headers": [], "query_string": b""}),
@@ -108,7 +109,7 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
             cursor=None,
             current_user=owner,
         )
-        [contract] = [entry for entry in catalog.tools if entry.tool_id == str(tool.id)]
+        [contract] = [entry for entry in catalog.tools if entry.tool_id == row.id]
         assert contract.tool_name == tool.name
         assert contract.contract_hash == tool_contract_hash(tool)
         assert contract.side_effects == "once"
@@ -118,7 +119,7 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
         if behavior != "fixture"
         else [
             EvaluationToolMock(
-                tool_id=str(tool.id),
+                tool_id=row.id,
                 tool_name=tool.name,
                 contract_hash=tool_contract_hash(tool),
                 response={"status": "explicit saved fixture; no action delivered"},

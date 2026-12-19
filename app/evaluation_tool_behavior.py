@@ -15,8 +15,9 @@ from framework.tools.tool import Tool
 
 
 async def available_mock_tools(*, session: AsyncSession | None = None) -> list[Tool]:
-    tools = await tenant_tools.list_tenant_tools()
+    await tenant_tools.get_tenant_state()  # The first load opens its own sessions, so it runs before this one opens.
     async with tenant_session_scope(session) as read_session:
+        tools = await tenant_tools.list_tenant_tools(session=read_session)
         active_ids = {
             str(value)
             for value in await read_session.scalars(
@@ -34,12 +35,13 @@ async def available_mock_tool_page(
     The tools table is paged in SQL (byte order, matching the cursor); a row whose tool is not registered in this
     tenant is skipped and the next chunk read, so a page reads ``limit + 1`` rows per chunk, not the whole catalog.
     """
-    registered = {str(tool.id): tool for tool in await tenant_tools.list_tenant_tools()}
     name = ToolModel.name.collate("C")
     tool_id = cast(ToolModel.id, String).collate("C")
     page: list[Tool] = []
     position = after
+    await tenant_tools.get_tenant_state()  # The first load opens its own sessions, so it runs before this one opens.
     async with tenant_session_scope(session) as read_session:
+        registered = {str(tool.id): tool for tool in await tenant_tools.list_tenant_tools(session=read_session)}
         while True:
             stmt = select(ToolModel.id, ToolModel.name).where(
                 ToolModel.available.is_(True), ToolModel.archived_at.is_(None)
