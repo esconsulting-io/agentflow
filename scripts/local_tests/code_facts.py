@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 from dataclasses import dataclass, field
 import hashlib
 import re
@@ -122,6 +123,11 @@ class _Reader:
                 blocks += [handler.body for handler in getattr(node, "handlers", [])]
                 for block in blocks:
                     self.body(block, owner)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:  # each name on its own, so that adding one does not change the others
+                    single = copy.copy(node)
+                    single.names = [alias]
+                    self.statement(single, owner)
             else:
                 self.statement(node, owner)
 

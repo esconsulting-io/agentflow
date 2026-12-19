@@ -9,8 +9,12 @@
 - A migration changed: the tests that entered code using the tables it names.
 
 Code that more than a quarter of all tests enter, such as logging, cannot tell tests apart. A change there selects
-the tests that name it; ``--all`` runs the rest. The map knows nothing about new files, so for those
-``scripts/changed_tests.py`` adds the tests that import them.
+the tests that name it; ``--all`` runs the rest.
+
+A session fixture of a ``conftest.py`` is entered by one test only, so a change there selects the tests that ask for it,
+also through other fixtures. A new file that only defines names matters where changed code uses them, which the rules
+above follow. Where a file may do more than that, such as register a tool or hold an ``autouse`` session fixture,
+``scripts/changed_tests.py`` adds every test that imports it.
 
 A test that was added or changed after the recording always runs. Its imports do not show that an edit cannot reach it:
 it may read source files, where even a comment can matter, or get code through a fixture.
@@ -32,7 +36,7 @@ import re
 import sqlite3
 
 from scripts.changed_tests import related_tests, with_parents
-from scripts.local_tests.code_facts import Code, File, read_path
+from scripts.local_tests.code_facts import Code, File, module_name, read_path
 from scripts.local_tests.recorder import READ
 from scripts.local_tests.test_map import ROOT, VERSION, blobs, code_of_tests, function_of, sync, unpack
 
@@ -43,6 +47,23 @@ SMALLEST_MATCH = 0.5
 # Their result outlives the test that made it, so later tests use it without entering the function.
 _REMEMBERED = {"cache", "lru_cache", "cached", "cached_property"}
 _LASTING_SCOPES = {"session", "package", "module", "class"}
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+# What a new file can hold and still do nothing until other code uses its names.
+_PLAIN_DECORATORS = _REMEMBERED | {
+    *("dataclass", "total_ordering", "final", "runtime_checkable", "overload", "override", "deprecated"),
+    *("property", "setter", "staticmethod", "classmethod", "abstractmethod", "wraps"),
+    *("contextmanager", "asynccontextmanager", "field_validator", "model_validator", "field_serializer"),
+}
+_PLAIN_CLASS_KEYWORDS = {"frozen", "total", "extra", "strict", "arbitrary_types_allowed", "from_attributes"}
+_PLAIN_CALLS = {
+    *("dict", "frozenset", "list", "set", "tuple", "str", "int", "float", "Path", "Decimal", "timedelta", "compile"),
+    *("TypeVar", "ParamSpec", "NewType", "ContextVar", "Lock", "cast", "get_logger", "getLogger"),
+    *("Field", "field", "ConfigDict", "StringConstraints", "TypeAdapter"),
+}
+_PLAIN_BASES = {
+    *("object", "ABC", "Protocol", "Generic", "NamedTuple", "TypedDict", "BaseModel", "Exception", "BaseException"),
+    *("Enum", "StrEnum", "IntEnum", "Flag", "IntFlag", "str", "int", "dict", "list", "tuple"),
+}
 
 
 @dataclass
@@ -54,6 +75,8 @@ class Selection:
     shared: set[str] = field(default_factory=set)
     # Changed files whose effect the map cannot know.
     unknown: set[str] = field(default_factory=set)
+    # Files that use a changed name in load-time code that defines nothing, such as ``app.add_middleware(name)``.
+    wired: set[str] = field(default_factory=set)
 
     def add(self, tests: int, reason: str) -> None:
         if new := tests & ~self.tests:
@@ -65,11 +88,94 @@ def _is_test_module(path: str) -> bool:
     return path.startswith("tests/") and path.rpartition("/")[2].startswith("test_")
 
 
+def _last_name(node: ast.expr) -> str:
+    """``b`` for ``a.b``, ``a.b(1)`` and ``a.b[int]``."""
+    match node:
+        case ast.Call(func=inner) | ast.Subscript(value=inner):
+            return _last_name(inner)
+        case ast.Name(id=name) | ast.Attribute(attr=name):
+            return name
+    return ""
+
+
+def _fixture_options(function: _Function) -> dict[str | None, ast.expr]:
+    return {
+        option.arg: option.value
+        for decorator in function.decorator_list
+        if isinstance(decorator, ast.Call) and _last_name(decorator) == "fixture"
+        for option in decorator.keywords
+    }
+
+
+def _is_lasting(function: _Function) -> bool:
+    match _fixture_options(function).get("scope", ast.Constant("function")):
+        case ast.Constant(value="function"):
+            return False
+    return True
+
+
+def _is_asked_for_by_name(function: _Function) -> bool:
+    return _fixture_options(function).keys() <= {"scope", "params", "ids", "loop_scope"}
+
+
+def _calls_only(allowed: set[str], *nodes: ast.AST | None) -> bool:
+    return all(
+        _last_name(child) in allowed
+        for node in nodes
+        if node
+        for child in ast.walk(node)
+        if isinstance(child, ast.Call)
+    )
+
+
+def _only_defines(node: ast.stmt, used: frozenset[str]) -> bool:
+    """Whether a load-time statement only binds names. Anything not known to be harmless may change other code.
+
+    ``used``: the names that the file uses. An import of any other name is there for what the module does when loaded.
+    """
+    match node:
+        case ast.FunctionDef(decorator_list=decorators) | ast.AsyncFunctionDef(decorator_list=decorators):
+            return (
+                all(_last_name(decorator) in _PLAIN_DECORATORS for decorator in decorators)
+                and _calls_only(_PLAIN_DECORATORS | _PLAIN_CALLS, *decorators)
+                and _calls_only(_PLAIN_CALLS, node.args, node.returns)
+            )
+        case ast.ClassDef(bases=bases, keywords=keywords, decorator_list=decorators, body=body):
+            return (
+                all(_last_name(decorator) in _PLAIN_DECORATORS for decorator in decorators)
+                and _calls_only(_PLAIN_DECORATORS | _PLAIN_CALLS, *decorators)
+                and all(_last_name(base) in _PLAIN_BASES or _last_name(base).endswith("Error") for base in bases)
+                and all(keyword.arg in _PLAIN_CLASS_KEYWORDS for keyword in keywords)
+                and _calls_only(_PLAIN_CALLS, *bases, *keywords)
+                and all(_only_defines(child, used) for child in body)
+            )
+        case ast.If(test=test, body=body, orelse=orelse):
+            runs = orelse if _last_name(test) == "TYPE_CHECKING" else [*body, *orelse]
+            return _calls_only(_PLAIN_CALLS, test) and all(_only_defines(child, used) for child in runs)
+        case ast.Assign(targets=targets):
+            parts = [
+                part for target in targets for part in (target.elts if isinstance(target, ast.Tuple) else [target])
+            ]
+            return all(isinstance(part, ast.Name) for part in parts) and _calls_only(_PLAIN_CALLS, node)
+        case ast.AnnAssign(target=target):
+            return isinstance(target, ast.Name) and _calls_only(_PLAIN_CALLS, node)
+        case ast.ImportFrom(module="__future__"):
+            return True
+        case ast.Import(names=names) | ast.ImportFrom(names=names):
+            return all((alias.asname or alias.name.partition(".")[0]) in used for alias in names)
+        case ast.Expr(value=ast.Constant()):
+            return True
+    return isinstance(node, ast.Pass)
+
+
 class Selector:
     """``change`` maps each changed path to its text before and after, or ``None`` where it does not exist."""
 
-    def __init__(self, database: sqlite3.Connection, change: dict[str, tuple[str | None, str | None]]) -> None:
+    def __init__(
+        self, database: sqlite3.Connection, change: dict[str, tuple[str | None, str | None]], root: Path
+    ) -> None:
         self.database = database
+        self.root = root
         self.change = change
         self.selection = Selection()
         self.limit = SHARED * database.execute("SELECT count(*) FROM test").fetchone()[0]
@@ -184,8 +290,10 @@ class Selector:
                 selection.add(self.modules[path], f"use {source}")
             elif owner:
                 selection.add(self._entered_any(path, f"{owner}."), f"use {path}:{owner}, which uses {source}")
-            else:
+            elif names:
                 built += [(path, bound) for bound in names]
+            else:
+                selection.wired.add(path)
         return built
 
     def _class_users(self, path: str, owner: str) -> int:
@@ -215,7 +323,11 @@ class Selector:
             except SyntaxError:
                 self.selection.unknown.add(path)
                 continue
-            if before is None or self._is_newer_than_the_map(path, old, new):
+            if self._is_newer_than_the_map(path, old, new):
+                self.selection.unknown.add(path)
+            if before is None and not (
+                self._only_defines_names(path, after or "") and self._users_are_known(path, new)
+            ):
                 self.selection.unknown.add(path)
             self._source(path, old, new)
         return self.selection
@@ -228,6 +340,31 @@ class Selector:
             name not in recorded and (name not in new.functions or new.functions[name].digest != code.digest)
             for name, code in old.functions.items()
         )
+
+    def _only_defines_names(self, path: str, source: str) -> bool:
+        """Whether a new file has an effect only where changed code uses a name from it, which is followed anyway.
+
+        Not so when loading it registers something, or when a file that did not change imports it.
+        """
+        importers = {
+            user
+            for (user,) in self.database.execute(
+                "SELECT DISTINCT file.path FROM import JOIN file ON file.id = file "
+                "WHERE base = ?1 OR base || '.' || name = ?1",
+                (module_name(path),),
+            )
+        }
+        tree = ast.parse(source)
+        used = frozenset(node.id for node in ast.walk(tree) if isinstance(node, ast.Name))
+        return importers <= self.change.keys() and all(_only_defines(node, used) for node in tree.body)
+
+    def _users_are_known(self, path: str, file: File) -> bool:
+        """Whether the map can tell which tests reach the code that uses a new file."""
+        names = {code.owner.partition(".")[0] for code in file.code if code.owner}
+        names |= {name for code in file.statements if not code.owner for name in code.binds}
+        users = Selection()
+        self._follow([(path, name) for name in names], users)
+        return not users.shared and not users.wired
 
     def _migration(self, path: str, before: str | None, after: str | None) -> None:
         strings = " ".join(
@@ -301,10 +438,54 @@ class Selector:
     def _remembered(self, path: str, declaration: Code, follow: list[tuple[str, str]]) -> None:
         """Only the first test to use a cached result or a session fixture entered the function that made it."""
         if path.startswith("tests/"):
-            if "fixture" in declaration.uses and declaration.uses & _LASTING_SCOPES:
+            lasting = "fixture" in declaration.uses and declaration.uses & _LASTING_SCOPES
+            if lasting and not self._fixture_users(path, declaration.owner):
                 self.selection.unknown.add(path)
         elif declaration.uses & _REMEMBERED:
             follow.append((path, declaration.owner.partition(".")[0]))
+
+    def _fixture_users(self, path: str, name: str) -> bool:
+        """Select the tests that ask for a lasting fixture of a conftest. False where the map cannot tell them."""
+        pending, done = [(path, name)], set()
+        while pending:
+            path, name = pending.pop()
+            if (path, name) in done:
+                continue
+            done.add((path, name))
+            directory, _, file = path.rpartition("/")
+            if file != "conftest.py" or self._importers(module_name(path), name):
+                return False
+            if not all(map(_is_asked_for_by_name, self._definitions(path, name))):
+                return False
+            for user, owner, _ in self._naming(name):
+                if not user.startswith(f"{directory}/") or (user, owner) == (path, name):
+                    continue
+                definitions = self._definitions(user, owner)
+                if user in self.modules and not (definitions and not any(map(_is_lasting, definitions))):
+                    self.selection.add(self.modules[user], f"use {path}:{name}")
+                elif not definitions:
+                    return False
+                elif any(map(_is_lasting, definitions)):
+                    pending.append((user, owner))
+                else:
+                    self.selection.add(self.entered(user, owner)[0], f"enter {user}:{owner}, which uses {name}")
+        return True
+
+    def _definitions(self, path: str, name: str) -> list[_Function]:
+        """Every version of a function, of a changed file before and after."""
+        texts = self.change[path] if path in self.change else ((self.root / path).read_text(encoding="utf-8"),)
+        found = []
+        for text in filter(None, texts):
+            nodes: list[ast.AST] = [ast.parse(text)]
+            for part in name.split("."):
+                nodes = [
+                    child
+                    for node in nodes
+                    for child in ast.iter_child_nodes(node)
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and child.name == part
+                ]
+            found += [node for node in nodes if not isinstance(node, ast.ClassDef)]
+        return found  # type: ignore[return-value]
 
     def _function(self, path: str, name: str) -> None:
         tests, shared = self.entered(path, name)
@@ -390,7 +571,7 @@ def choose(path: Path, change: dict[str, tuple[str | None, str | None]], now: fl
     with contextlib.closing(sqlite3.connect(path)) as database:
         about = _check(database, now, root)
         sync(database, root)
-        selection = Selector(database, change).select()
+        selection = Selector(database, change, root).select()
         names: dict[str, dict[str, bool]] = {}
         for index, name, module in database.execute("SELECT id, name, module FROM test"):
             names.setdefault(module, {})[name] = bool(selection.tests >> index & 1)

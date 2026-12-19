@@ -16,6 +16,9 @@ from scripts.local_tests import code_facts, selection, test_map
 PRICES = "framework/prices.py"
 OTHER = "tests/unit/test_other.py"
 CART = "framework/cart.py"
+CONFTEST = "tests/unit/conftest.py"
+LOG = "framework/log.py"
+ORDERS = "framework/orders.py"
 FILES = {
     "framework/__init__.py": "",
     # Tracked Python that is not a module of the application, importing one that is.
@@ -37,14 +40,28 @@ FILES = {
         "class SmallCart(Cart):\n"
         "    def size(self):\n        return 1\n"
     ),
-    "framework/orders.py": "class Order:\n    __tablename__ = 'orders'\ndef load():\n    return Order\n",
+    ORDERS: (
+        "try:\n    from framework.extra.late import LATE\nexcept ImportError:\n    LATE = 0\n"
+        "class Order:\n    __tablename__ = 'orders'\ndef load():\n    return Order\n"
+    ),
     "migrations/versions/0001.py": "def upgrade():\n    run('ALTER TABLE orders ADD note text')\n",
     "framework/rates.json": "{}",
+    LOG: "def note():\n    return 1\n",
     "tests/unit/test_shop.py": "".join(
         f"def test_{name}():\n    pass\n"
-        for name in ("total", "label", "table", "first", "cost", "room", "small", "load", "rates")
+        for name in ("total", "label", "table", "first", "cost", "room", "small", "load")
+    )
+    + "def test_rates(shelf):\n    pass\n",
+    CONFTEST: (
+        "@pytest.fixture(scope='session')\ndef stock():\n    return [1]\n"
+        "@pytest.fixture(scope='module')\ndef shelf(stock):\n    return stock\n"
+        "@pytest.fixture\ndef basket(stock):\n    return stock\n"
+        "@pytest.fixture(scope='session', autouse=True)\ndef clock():\n    return 'now'\n"
     ),
-    "tests/unit/test_sql.py": "def test_sql():\n    run('SELECT 1 FROM orders')\n",
+    "tests/unit/test_sql.py": (
+        "import framework.cart\nimport framework.orders\nimport framework.log\n"
+        "def test_sql(basket):\n    run('SELECT 1 FROM orders')\n"
+    ),
     OTHER: "def test_other():\n    pass\n",
 }
 SHOP = "tests/unit/test_shop.py::test_"
@@ -57,8 +74,9 @@ ENTERED = {
     "cost": [(CART, "Cart.cost"), (PRICES, "total")],
     "room": [(CART, "Cart.room")],
     "small": [(CART, "SmallCart.size")],
-    "load": [("framework/orders.py", "load")],
-    "rates": [("framework/rates.json", "<file>")],
+    "load": [(ORDERS, "load")],
+    # An earlier test made the stock.
+    "rates": [("framework/rates.json", "<file>"), ("tests/unit/test_shop.py", "test_rates")],
 }
 
 
@@ -71,9 +89,9 @@ def root(tmp_path: Path) -> Path:
         (root / name).write_text(text)
     commit(root)
     tests = {f"{SHOP}{name}": entries for name, entries in ENTERED.items()}
-    tests["tests/unit/test_sql.py::test_sql"] = []
-    # Enough unrelated tests that no function above counts as shared by all.
-    tests |= {f"tests/unit/test_other.py::test_other[{number}]": [] for number in range(20)}
+    tests["tests/unit/test_sql.py::test_sql"] = [(CONFTEST, "basket")]
+    # Enough unrelated tests that no function above counts as shared by all, and one function that does.
+    tests |= {f"tests/unit/test_other.py::test_other[{number}]": [(LOG, "note")] for number in range(20)}
     record(tmp_path, tests)
     test_map.build(tmp_path / "map.sqlite", tmp_path / "recordings", root)
     return root
@@ -134,6 +152,9 @@ def picked(choice: selection.Choice) -> set[str]:
         pytest.param("framework/rates.json", "{}", "[]", {"rates"}, id="file a test reads"),
         pytest.param("migrations/versions/0001.py", "note", "memo", {"load", "sql"}, id="table a migration changes"),
         pytest.param(PRICES, "def label", "# a comment\ndef label", set(), id="comment"),
+        pytest.param(CART, "as price", "as price, RATE", set(), id="name added to an import"),
+        pytest.param(CONFTEST, "[1]", "[2]", {"rates", "sql"}, id="session fixture that other fixtures ask for"),
+        pytest.param(CONFTEST, "'now'", "'then'", {*ENTERED, "sql"}, id="session fixture every test uses"),
     ],
 )
 def test_a_change_selects_the_tests_that_use_it(root: Path, path: str, old: str, new: str, tests: set[str]) -> None:
@@ -141,14 +162,47 @@ def test_a_change_selects_the_tests_that_use_it(root: Path, path: str, old: str,
     assert picked(choose(root, {path: FILES[path].replace(old, new)})) == tests
 
 
-def test_what_the_map_does_not_know_is_selected_by_imports(root: Path) -> None:
-    edits = {
-        "app/new.py": "VALUE = 1\n",
-        "tests/unit/test_new.py": "from app.new import VALUE\ndef test_new():\n    pass\n",
-        "tests/unit/test_sql.py": "import app.new\n" + FILES["tests/unit/test_sql.py"],
-    }
-    choice = choose(root, edits)
-    assert (choice.modules, choice.deselect) == (["tests/unit/test_new.py", "tests/unit/test_sql.py"], set())
+@pytest.mark.parametrize(
+    ("text", "tests"),
+    [
+        pytest.param("def total(count):\n    return 3\n", {"cost"}, id="only defines names"),
+        pytest.param("def total(count):\n    return 3\nadd(total)\n", {"cost", "sql"}, id="calls something"),
+        pytest.param("total = add('total')\n", {"cost", "sql"}, id="keeps what a call returns"),
+        pytest.param("@tool\ndef total(count):\n    return 3\n", {"cost", "sql"}, id="unknown decorator"),
+        pytest.param("class total(Tool):\n    pass\n", {"cost", "sql"}, id="unknown base class"),
+        pytest.param("class total(dict, metaclass=Tool):\n    pass\n", {"cost", "sql"}, id="unknown class keyword"),
+        pytest.param("def total(count=add(1)):\n    return 3\n", {"cost", "sql"}, id="call in a default"),
+        pytest.param("total = 3\nTOOLS['total'] = total\n", {"cost", "sql"}, id="assigns into a registry"),
+        pytest.param("total = 3\ntools.total = total\n", {"cost", "sql"}, id="assigns an attribute"),
+        pytest.param("total, TOOLS['total'] = 3, 3\n", {"cost", "sql"}, id="assigns into a registry in a tuple"),
+        pytest.param(
+            "if TYPE_CHECKING:\n    total = 3\nelse:\n    total = add(3)\n", {"cost", "sql"}, id="else of TYPE_CHECKING"
+        ),
+        pytest.param("import tools\ntotal = 3\n", {"cost", "sql"}, id="import it never uses"),
+        pytest.param("from tools import RATE\ntotal = RATE\n", {"cost"}, id="import it uses"),
+    ],
+)
+def test_a_new_file_that_may_register_something_is_selected_by_imports(root: Path, text: str, tests: set[str]) -> None:
+    edits = {"framework/extra/new.py": text, CART: FILES[CART].replace("framework.prices", "framework.extra.new")}
+    assert picked(choose(root, edits)) == tests
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new", "tests"),
+    [
+        pytest.param(ORDERS, "class Order:", "use(added)\nclass Order:", {"load", "sql"}, id="used by load-time code"),
+        pytest.param(LOG, "return 1", "return added()", {"sql"}, id="used by a function most tests enter"),
+    ],
+)
+def test_a_new_file_whose_users_the_map_cannot_tell_is_selected_by_imports(
+    root: Path, path: str, old: str, new: str, tests: set[str]
+) -> None:
+    text = "from framework.extra.new import added\n" + FILES[path].replace(old, new)
+    assert picked(choose(root, {"framework/extra/new.py": "def added():\n    return 1\n", path: text})) == tests
+
+
+def test_a_new_file_that_unchanged_code_waited_for_is_selected_by_imports(root: Path) -> None:
+    assert picked(choose(root, {"framework/extra/late.py": "LATE = 1\n"})) == {"sql"}
 
 
 @pytest.mark.parametrize(
@@ -203,7 +257,7 @@ def test_an_old_map_is_refused(root: Path) -> None:
 
 
 def test_a_map_of_other_code_is_refused(root: Path) -> None:
-    with pytest.raises(selection.Unusable, match="of its 9 source files are the same in this checkout"):
+    with pytest.raises(selection.Unusable, match="of its 11 source files are the same in this checkout"):
         choose(root, {name: text + "\nEDITED = 1\n" for name, text in FILES.items() if name.endswith(".py")})
 
 
