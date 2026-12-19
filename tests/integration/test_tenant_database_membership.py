@@ -1,5 +1,6 @@
 """Only an explicitly adopted, migrated database may enter the worker roster."""
 
+import contextlib
 from dataclasses import replace
 import json
 import os
@@ -146,7 +147,8 @@ async def test_legacy_membership_cutover_preserves_comments_and_refuses_later_le
     heads = {target.target_id: target.head for target in build_migration_plan().targets}
     legacy_heads = dict.fromkeys(heads, "previous_release")
     receipt = {"version": 1, "phase": "storage", "model_defaults_pending": False}
-    with psycopg.connect(url, autocommit=True) as owner:
+    # One transaction: half of the legacy settings is invalid, and tests on other workers scan every database.
+    with psycopg.connect(url) as owner:
         owner.execute(
             sql.SQL("ALTER DATABASE {} SET agentflow.tenant TO {}").format(
                 sql.Identifier(owned_tenant), sql.Literal(owned_tenant)
@@ -179,7 +181,13 @@ async def test_legacy_membership_cutover_preserves_comments_and_refuses_later_le
         assert read_receipt(await catalog_settings(connection, owned_tenant)) == completed
     finally:
         await connection.close()
-    with psycopg.connect(url, autocommit=True) as owner:
+    # Never committed, so only the scan on this connection meets the invalid metadata.
+    with psycopg.connect(url) as owner:
+
+        def scan():
+            return discover_tenants_from_postgres(env, lambda _url: contextlib.nullcontext(owner))
+
+        assert owned_tenant in scan()
         comment = owner.execute(CATALOG_QUERY + " AND d.datname=%s", (owned_tenant,)).fetchone()[2]
         for malformed in (
             comment.replace("[agentflow-catalog:v1]", "[agentflow-catalog:v2]"),
@@ -191,17 +199,19 @@ async def test_legacy_membership_cutover_preserves_comments_and_refuses_later_le
                 sql.SQL("COMMENT ON DATABASE {} IS {}").format(sql.Identifier(owned_tenant), sql.Literal(malformed))
             )
             with pytest.raises(TenantCatalogError):
-                discover_tenants_from_postgres(env)
+                scan()
         owner.execute(
             sql.SQL("COMMENT ON DATABASE {} IS {}").format(sql.Identifier(owned_tenant), sql.Literal(comment))
         )
+        assert owned_tenant in scan()
         owner.execute(
             sql.SQL("ALTER DATABASE {} SET agentflow.migration_heads TO {}").format(
                 sql.Identifier(owned_tenant), sql.Literal(json.dumps(dict.fromkeys(heads, "old_writer_changed_head")))
             )
         )
-    with pytest.raises(TenantCatalogError):
-        discover_tenants_from_postgres(env)
+        with pytest.raises(TenantCatalogError):
+            scan()
+        owner.rollback()
 
 
 @pytest.mark.integration
