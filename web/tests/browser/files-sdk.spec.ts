@@ -2,7 +2,6 @@ import { drawerActionTrigger } from './drawer-actions';
 import {test,expect} from '@playwright/test';
 import type {BrowserContext,Page} from '@playwright/test';
 import {zipSync, strToU8} from 'fflate';
-import {utils, write} from 'xlsx';
 import {connect} from './sdk-workspace-fixture';
 const fileId='11111111-1111-4111-8111-111111111111';
 const row={can_delete:true,file_id:fileId,original_name:'project-notes.md',file_type:'.md',file_size:21,estimated_tokens:5,summary:'Fictitious project notes',uploaded_at:'2026-11-19T12:00:00Z',processing_status:'ready',processing_error_code:null,processing_error:null,content_preview_truncated:false};
@@ -27,13 +26,18 @@ const docx=Buffer.from(zipSync({
  '[Content_Types].xml':strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
  'word/document.xml':strToU8('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Weekly release checklist</w:t></w:r></w:p></w:body></w:document>'),
 }));
-const workbook=utils.book_new();
-utils.book_append_sheet(workbook,utils.aoa_to_sheet([['Weekly forecast',42]]),'Forecast');
+const xlsx=Buffer.from(zipSync({
+ '[Content_Types].xml':strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'),
+ '_rels/.rels':strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'),
+ 'xl/workbook.xml':strToU8('<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Forecast" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+ 'xl/_rels/workbook.xml.rels':strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'),
+ 'xl/worksheets/sheet1.xml':strToU8('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Weekly forecast</t></is></c><c r="B1"><v>42</v></c></row></sheetData></worksheet>'),
+}));
 const nativeFixtures=[
  {id:'22222222-2222-4222-8222-222222222222',name:'release-banner.PNG',type:'.png',bytes:png},
  {id:'33333333-3333-4333-8333-333333333333',name:'release-brief.pdf',type:'.pdf',bytes:samplePdf()},
  {id:'44444444-4444-4444-8444-444444444444',name:'release-checklist.docx',type:'.docx',bytes:docx},
- {id:'88888888-8888-4888-8888-888888888888',name:'forecast.xlsx',type:'.xlsx',bytes:Buffer.from(write(workbook,{type:'buffer',bookType:'xlsx'}))},
+ {id:'88888888-8888-4888-8888-888888888888',name:'forecast.xlsx',type:'.xlsx',bytes:xlsx},
 ];
 const errors=new WeakMap<Page,{page:string[];demo:string[]}>();
 test.use({acceptDownloads:true,viewport:{width:1440,height:1000}});
