@@ -3,6 +3,7 @@
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.dml import ReturningInsert
 
 from framework.database._sqlstate import constraint_name
 from framework.database.migration_models import SlackUserLink
@@ -14,6 +15,16 @@ _LIVE_PRINCIPAL_INDEXES = frozenset({"uq_slack_user_links_live_principal", "uq_s
 
 class WorkspaceIdentityConflict(ValueError):
     """This Slack user or principal is already bound to another active identity."""
+
+
+async def _upsert_link(session: AsyncSession, upsert: ReturningInsert[tuple[SlackUserLink]]) -> SlackUserLink | None:
+    try:
+        async with session.begin_nested():
+            return await session.scalar(upsert)
+    except IntegrityError as exc:
+        if constraint_name(exc) not in _LIVE_PRINCIPAL_INDEXES:
+            raise
+        raise WorkspaceIdentityConflict from exc
 
 
 async def bind_workspace_identity(
@@ -36,20 +47,20 @@ async def bind_workspace_identity(
         **profile,
         updated_at=now,
     )
+    upsert = statement.on_conflict_do_update(
+        index_elements=[SlackUserLink.slack_team_id, SlackUserLink.slack_user_id],
+        index_where=SlackUserLink.live(),
+        # Exact concurrent retries converge. A different principal can never take this row.
+        where=SlackUserLink.principal_id == statement.excluded.principal_id,
+        set_={"updated_at": now, **(profile if refresh_profile else {})},
+    ).returning(SlackUserLink)
     try:
-        link = await session.scalar(
-            statement.on_conflict_do_update(
-                index_elements=[SlackUserLink.slack_team_id, SlackUserLink.slack_user_id],
-                index_where=SlackUserLink.live(),
-                # Exact concurrent retries converge. A different principal can never take this row.
-                where=SlackUserLink.principal_id == statement.excluded.principal_id,
-                set_={"updated_at": now, **(profile if refresh_profile else {})},
-            ).returning(SlackUserLink)
-        )
-    except IntegrityError as exc:
-        if constraint_name(exc) not in _LIVE_PRINCIPAL_INDEXES:
-            raise
-        raise WorkspaceIdentityConflict from exc
+        link = await _upsert_link(session, upsert)
+    except WorkspaceIdentityConflict:
+        # ON CONFLICT watches only the Slack-user index, so an exact retry that inserts at the same moment can be
+        # refused by the principal index instead. The other insert has committed by now: the same link converges on
+        # its row, and a principal linked to another Slack user is refused again.
+        link = await _upsert_link(session, upsert)
     if link is None:
         raise WorkspaceIdentityConflict
     return link

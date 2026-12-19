@@ -8,7 +8,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
@@ -16,11 +16,13 @@ import httpx
 import jwt
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.endpoints import slack_admin
-from framework.database.connection import get_async_session, parse_database_url
+from framework.database.connection import get_async_session, get_database, parse_database_url
 from framework.database.migration_models import Agent, OAuthFlowState, SlackBot, SlackUserLink
 from framework.database.postgresql import PostgreSQLSessionPool
+from framework.database.slack_user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
 from framework.oauth.flow_states import new_flow_state
 from framework.slack import user_links as service_module
 from framework.slack.slack_integration_service import SlackIntegrationService
@@ -164,6 +166,37 @@ async def test_slack_user_link_state_and_identity_conflicts_are_concurrency_safe
             await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
             await session.commit()
         await database.close()
+
+
+async def test_a_retry_refused_by_the_principal_index_returns_the_link_the_other_retry_stored(
+    processing_tenant: str,  # noqa: ARG001 - binds the tenant database
+) -> None:
+    """Fails when one of two simultaneous callbacks for the same link reports an identity conflict.
+
+    ON CONFLICT covers the Slack-user index only. When both inserts are in flight, PostgreSQL can refuse the second
+    through the principal index. That window is inside one statement, so the session stages it: the other callback
+    commits, then this one's first insert runs into the principal index. The retry is the store's own.
+    """
+    team_id, principal_id = f"T{uuid4().hex[:12].upper()}", canonical_test_user_id(f"auth0|retry-{uuid4().hex}")
+    link = {"team_id": team_id, "slack_user_id": "URETRY", "principal_id": principal_id, "linked_by": principal_id}
+    stored: list[UUID] = []
+
+    class LosingSession(AsyncSession):
+        async def scalar(self, statement, *args, **kwargs):
+            if not stored:
+                async with get_async_session() as other, other.begin():
+                    stored.append((await bind_workspace_identity(other, **link)).id)
+                statement = sa.insert(SlackUserLink).values(
+                    slack_team_id=team_id, slack_user_id="ULOSER", principal_id=principal_id
+                )
+            return await super().scalar(statement, *args, **kwargs)
+
+    database = await get_database()
+    async with LosingSession(database.engine, expire_on_commit=False) as session, session.begin():
+        retried = await bind_workspace_identity(session, **link)
+        assert [retried.id] == stored
+        with pytest.raises(WorkspaceIdentityConflict):
+            await bind_workspace_identity(session, **{**link, "slack_user_id": "UOTHER"})
 
 
 async def test_self_link_uses_the_bot_installed_in_the_workspace_without_a_default_bot(processing_tenant, monkeypatch):
