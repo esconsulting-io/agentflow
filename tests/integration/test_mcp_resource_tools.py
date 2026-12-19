@@ -31,7 +31,7 @@ from framework.conversation_management.conversation_service import ConversationS
 from framework.database.connection import get_async_session, get_database, set_current_tenant
 from framework.database.migration_models import Agent
 from framework.mcp import client as mcp_client_module
-from framework.mcp.notifications import McpServiceError
+from framework.mcp.notifications import McpServiceError, invalidate_notified_catalog
 from framework.mcp.service import McpService
 from framework.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
 from framework.models.executable import Event, EventType
@@ -659,8 +659,27 @@ async def test_sdk_catalog_notification_refreshes_without_disabling_unchanged_to
     subscribed = asyncio.Event()
     calls = []
     capabilities = []
+    polling = False
+    user_session = None
+
+    async def announce(session):
+        if protocol == "2025-11-25":
+            await session.send_tool_list_changed()
+        else:
+            await bus.publish(ToolsListChanged())
+
+    async def stored_notification():
+        return (await McpService.get_server(configured.id)).last_catalog.get("notification_token")
 
     async def tools(_ctx, _params):
+        if polling:
+            # The user's open session receives another notification while the worker lists the tools.
+            answered = await stored_notification()
+            await announce(user_session)
+            async with asyncio.timeout(5):
+                while await stored_notification() == answered:
+                    await sdk_session.catalog_invalidated.wait()
+                    sdk_session.catalog_invalidated.clear()
         listed = [
             mcp_types.Tool(
                 name="search",
@@ -675,13 +694,12 @@ async def test_sdk_catalog_notification_refreshes_without_disabling_unchanged_to
         return mcp_types.ListToolsResult(tools=listed)
 
     async def call(ctx: ServerRequestContext, params):
+        nonlocal user_session
+        user_session = ctx.session
         calls.append(params.name)
         capabilities.append(ctx.session.client_capabilities.model_dump(exclude_none=True))
         for _ in range(2):
-            if protocol == "2025-11-25":
-                await ctx.session.send_tool_list_changed()
-            else:
-                await bus.publish(ToolsListChanged())
+            await announce(ctx.session)
         return mcp_types.CallToolResult(
             content=[mcp_types.TextContent(type="text", text="Finished before catalog changed")]
         )
@@ -752,7 +770,9 @@ async def test_sdk_catalog_notification_refreshes_without_disabling_unchanged_to
             with pytest.raises(McpServiceError, match="server changed during discovery"):
                 await McpService.update_server_catalog(configured.id, discovery=discovery, expected_server=current)
             # The background worker consumes the durable notification without administrator action.
+            polling = True
             await poll_tenant(TENANT)
+            polling = False
             restored = await ToolService.get_tool_by_name(tool_data.name)
             assert restored.configuration["mcp"]["catalog_status"] == "active"
             assert restored.configuration["require_approval"] is True
@@ -761,7 +781,22 @@ async def test_sdk_catalog_notification_refreshes_without_disabling_unchanged_to
                 "search",
                 "new_tool",
             }
-            assert "notification_token" not in refreshed_server.last_catalog
+            # The notification that arrived during the refresh is still owed one; with no session left to send more,
+            # the next poll settles it.
+            assert "notification_token" in refreshed_server.last_catalog
+            await close_mcp_sessions()
+            await poll_tenant(TENANT)
+            settled = await McpService.get_server(configured.id)
+            assert {entry["remote_tool_name"] for entry in settled.last_catalog["tools"]} == {"search", "new_tool"}
+            assert "notification_token" not in settled.last_catalog
+            # An older discovery never replaces that catalog, even when another notification is pending.
+            await invalidate_notified_catalog(
+                server_id=configured.id, credential_id="", endpoint=configured.endpoint_url
+            )
+            with pytest.raises(McpServiceError, match="server changed during discovery"):
+                await McpService.update_server_catalog(
+                    configured.id, discovery=discovery, expected_server=refreshed_server
+                )
         finally:
             await close_mcp_sessions()
     finally:

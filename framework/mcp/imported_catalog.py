@@ -40,11 +40,14 @@ _DISCOVERY_CONFIGURATION_COLUMNS = (
 )
 
 
-def _discovery_configuration_fingerprint(row: Any) -> str:
+def _notification_token(catalog: Any) -> str | None:
+    return catalog.get("notification_token") if isinstance(catalog, dict) else None
+
+
+def _discovery_configuration_fingerprint(row: Any, notification_token: str | None) -> str:
     # Include stored secret identity without exposing ciphertext on the public record.
     configuration = [getattr(row, column) for column in _DISCOVERY_CONFIGURATION_COLUMNS]
-    catalog = getattr(row, "last_catalog", None)
-    configuration.append(catalog.get("notification_token") if isinstance(catalog, dict) else None)
+    configuration.append(notification_token)
     return hashlib.sha256(json.dumps(configuration, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -70,7 +73,9 @@ def _row_to_server(row: Any) -> McpServerRecord:
         last_catalog=row.last_catalog,
         catalog_digest=row.catalog_digest,
         last_discovered_at=row.last_discovered_at,
-        discovery_configuration_fingerprint=_discovery_configuration_fingerprint(row),
+        discovery_configuration_fingerprint=_discovery_configuration_fingerprint(
+            row, _notification_token(row.last_catalog)
+        ),
     )
 
 
@@ -259,12 +264,29 @@ async def _reconcile_imported_catalog(
     await _bulk_update_imported_tool_configurations(write_session, updates)
 
 
-def _require_current_discovery_server(expected: McpServerRecord, current: Any) -> None:
+def _notified_again(expected: McpServerRecord, current: Any) -> str | None:
+    """The notification that arrived while a discovery was answering an earlier one.
+
+    That discovery is still newer than the stored catalog, unless another refresh stored one in the meantime. Refusing
+    it would keep the old catalog for as long as the server sends a notification during every refresh.
+    """
+    answered, pending = _notification_token(expected.last_catalog), _notification_token(current.last_catalog)
+    if answered is None or pending == answered or expected.last_discovered_at != current.last_discovered_at:
+        return None
+    return pending
+
+
+def _require_current_discovery_server(
+    expected: McpServerRecord, current: Any, *, notified_again: str | None = None
+) -> None:
     # Other users' catalog/projection writes do not supersede the connection used for discovery.
     if (
         current is None
         or expected.discovery_configuration_fingerprint is None
-        or expected.discovery_configuration_fingerprint != _discovery_configuration_fingerprint(current)
+        or expected.discovery_configuration_fingerprint
+        != _discovery_configuration_fingerprint(
+            current, _notification_token((expected if notified_again else current).last_catalog)
+        )
     ):
         raise McpServiceError("MCP server changed during discovery; retry discovery against its current configuration")
 
@@ -407,14 +429,17 @@ class ImportedCatalogStore:
         async def update(write_session: AsyncSession) -> None:
             current = await write_session.execute(
                 sa.text(
-                    f"SELECT last_catalog, {', '.join(_DISCOVERY_CONFIGURATION_COLUMNS)} "  # noqa: S608  # QRY-5[module-constant]: `_DISCOVERY_CONFIGURATION_COLUMNS` is a module-level column tuple
+                    f"SELECT last_catalog, last_discovered_at, {', '.join(_DISCOVERY_CONFIGURATION_COLUMNS)} "  # noqa: S608  # QRY-5[module-constant]: `_DISCOVERY_CONFIGURATION_COLUMNS` is a module-level column tuple
                     "FROM mcp_servers WHERE id = :server_id FOR UPDATE"
                 ),
                 {"server_id": server_uuid},
             )
             current_row = current.fetchone()
-            _require_current_discovery_server(expected_server, current_row)
+            notified_again = _notified_again(expected_server, current_row) if current_row is not None else None
+            _require_current_discovery_server(expected_server, current_row, notified_again=notified_again)
             assert current_row is not None
+            # The next poll answers a notification that this discovery may have missed.
+            stored = payload | {"notification_token": notified_again} if notified_again else payload
             previous_entries = (
                 {entry["remote_tool_name"]: entry for entry in current_row.last_catalog["tools"]}
                 if isinstance(current_row.last_catalog, dict) and "tools" in current_row.last_catalog
@@ -432,7 +457,7 @@ class ImportedCatalogStore:
                 """),
                 {
                     "server_id": server_uuid,
-                    "last_catalog": json.dumps(payload),
+                    "last_catalog": json.dumps(stored),
                     "catalog_digest": discovery.catalog_digest,
                     "last_discovered_at": utc_now_aware(),
                     "updated_at": utc_now_aware(),
