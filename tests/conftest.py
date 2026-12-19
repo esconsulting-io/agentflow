@@ -736,9 +736,29 @@ def pytest_collection_finish(session):
     from tests.fixtures.session_database import await_session_database
 
     await_session_database()
+
+    from tests.fixtures.session_schema import start_session_schema_check
+
+    start_session_schema_check(session.config)
     gc.collect()
     gc.freeze()
     _resume_garbage_collection()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    """Fail a test that leaves the shared session database with another schema, once its fixtures are torn down."""
+    from tests.fixtures.session_schema import describe_schema_change
+
+    try:
+        result = yield
+    except (Exception, pytest.fail.Exception) as error:
+        if change := describe_schema_change(item.nodeid):
+            error.add_note(change)
+        raise
+    if change := describe_schema_change(item.nodeid):
+        pytest.fail(change, pytrace=False)
+    return result
 
 
 @pytest.fixture(scope="function")
