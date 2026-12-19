@@ -362,7 +362,40 @@ Presentation is agent-owned. `display_mode` selects inline versus panel renderin
 What stays manual (by design — domain business logic):
 - HTTP handler implementation for user-initiated actions remains code-owned; `backend_action_routes` only publishes the route metadata clients use.
 - Export formats may be declared only when the core attachment tool already has a materializer for that artifact shape; the declaration is policy, not an arbitrary file-conversion hook.
-- Frontend UI rendering.
+- Custom frontend components for designs outside the A2MDX catalog.
+
+### Ship an artifact view
+
+A discovered `ARTIFACT.py` can ship two UTF-8 files beside it. See the
+[Hello extension greeting card](../examples/hello_extension/hello_extension/content/artifacts/greeting_card).
+
+- `VIEW.a2mdx` contains a raw [A2MDX document](custom-artifact-authoring.md#a2mdx-definition) using the basic catalog.
+- `EXAMPLE.json` contains one representative JSON object. Use fictional values safe to show in the catalog.
+  Match the keys and JSON types produced by the artifact, including any fields added by content preparation.
+
+**Either filename opts in.** Rename unrelated files with those names before upgrading. With neither file, the
+existing presentation and streaming settings apply. With both files, Core validates the document and sample
+together during discovery. A missing partner or invalid definition stops startup. The view uses complete
+payloads (`supports_streaming=false`), and the A2MDX data contract applies to writes alongside code-owned
+validation. Keep the teaching prompt in the artifact and have the model emit data only.
+
+Catalog sync writes the view and sample to the system type's `mdx_source` and `example_data`. The catalog previews
+the sample. Chat renders the instance's own data with the current type definition. Deploy the new wheel, restart
+and run normal tenant catalog sync, then reload the client. Saved instances keep their data and use the new view
+on the next type fetch. Keep old payloads compatible or use a new type name for a breaking change. Missing fields
+can prevent old previews from rendering. Removing both files clears the packaged design on sync.
+Administrators can change availability, which sync preserves. They cannot edit a system type's definition.
+
+Include both files as package data. For setuptools with a `hello_extension/content` root, keep existing patterns
+and include the following entries in `pyproject.toml` (see the [complete example](../examples/hello_extension/pyproject.toml)).
+
+```toml
+[tool.setuptools.package-data]
+hello_extension = ["content/artifacts/*/VIEW.a2mdx", "content/artifacts/*/EXAMPLE.json"]
+```
+
+[Build and check the installed wheel](../examples/hello_extension/README.md#check-the-installed-wheel) before deployment.
+
 
 ## Publishing a shared evaluation question set
 

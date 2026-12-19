@@ -187,8 +187,8 @@ async def _sync_resource_defaults(
             "supports_streaming": default.supports_streaming,
             "display_mode": default.display_mode,
             "summarizer_name": default.summarizer_name,
-            "mdx_source": None,
-            "example_data": None,
+            "mdx_source": default.mdx_source,
+            "example_data": default.example_data,
             "available": True,
             # Bootstrap restores an archived system default (CQ-093: archived_at is the lifecycle column).
             "archived_at": None,

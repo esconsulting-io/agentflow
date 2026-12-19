@@ -1,10 +1,12 @@
 """Protect delivery of effective brand data before authoring, without modifying saved content."""
 
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from framework.artifacts import Artifact
+from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, artifact_id_for
 from framework.first_party.brand import brand_profile_service
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import load_artifact_spec
@@ -50,39 +52,61 @@ async def test_brand_read_failure_is_not_misreported_as_unconfigured(brand_reads
         await brand_profile_service.get_artifact_brand_guidance()
 
 
-@pytest.mark.parametrize("custom", [False, True])
-async def test_authoring_spec_includes_effective_brand_without_replacing_contract(monkeypatch, brand_reads, custom):
+@pytest.mark.parametrize("kind", ["native", "custom", "packaged"])
+async def test_authoring_spec_includes_effective_brand_without_replacing_contract(monkeypatch, brand_reads, kind):
     from framework.context.tool_context import clear_context
 
     set_full_context_fixture(
         bearer_token=None, tenant_id="brand-test", user_id=canonical_test_user_id("brand-author"), agent_id="agent-main"
     )
+    has_view = kind != "native"
     spec = Artifact(
-        id="id-report",
+        id=artifact_id_for("report") if kind == "packaged" else "id-report",
         name="report",
         description="A report",
         label="Report",
         icon="description",
-        body="Required title and content",
+        body="Required title and content\n<!-- agentflow:reference -->\nAdvanced layout",
         default_status="Draft",
         in_progress_status="",
         mdx_source=(
             "@surface brand-example catalog=basic\n\n@root\n"
             '<Column id="root"><Text id="title">{{/title}}</Text></Column>'
         )
-        if custom
+        if has_view
         else None,
-        example_data={"title": "Example"} if custom else None,
+        example_data={"title": "Example"} if has_view else None,
     )
+    if kind == "packaged":
+        default = ArtifactDefault(
+            name=spec.name,
+            label=spec.label,
+            description=spec.description,
+            icon=spec.icon,
+            body=spec.body,
+            mdx_source=spec.mdx_source,
+            example_data=spec.example_data,
+        )
+        monkeypatch.setitem(_DEFAULTS, spec.name, default)
+    chart = replace(spec, id=artifact_id_for("chart"), name="chart", mdx_source=None, example_data=None)
     monkeypatch.setattr(load_artifact_spec, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(load_artifact_spec, "list_runtime_artifacts", AsyncMock(return_value=[spec]))
+    monkeypatch.setattr(load_artifact_spec, "list_runtime_artifacts", AsyncMock(return_value=[spec, chart]))
     try:
         result = await load_artifact_spec.load_artifact_spec(name="report")
+        if kind == "packaged":
+            full = await load_artifact_spec.load_artifact_spec(name="report", full=True)
+            assert spec.body in full
     finally:
         clear_context()
     assert "#147D64" in result
     assert "Source Sans 3" in result
-    assert ('"title": "Example"' if custom else "Required title and content") in result
+    if has_view:
+        assert "Native formats available via load_artifact_spec: chart." in result
+    if kind == "custom":
+        assert '"title": "Example"' in result
+    else:
+        assert "Required title and content" in result and "full=true" in result
+        assert "Advanced layout" not in result
 
 
 async def test_effective_brand_is_read_again_after_context_changes(brand_reads):

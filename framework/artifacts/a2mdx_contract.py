@@ -25,6 +25,15 @@ COMPONENT_CONTRACT: dict[str, dict[str, Any]] = json.loads(
 _BINDING = re.compile(r"^/[^/\s]+$")
 
 
+@dataclass(slots=True)
+class A2MdxLocation:
+    """Optional source cursor for file-based diagnostics during definition validation."""
+
+    offset: int = 0
+    root_start: int = 0
+    components: dict[str, int] = field(default_factory=dict)
+
+
 @dataclass
 class A2MdxNode:
     name: str
@@ -158,10 +167,12 @@ def walk_nodes(root: A2MdxNode) -> Iterator[A2MdxNode]:
         yield from walk_nodes(child)
 
 
-def validate_tree_structure(root: A2MdxNode) -> None:
+def validate_tree_structure(root: A2MdxNode, location: A2MdxLocation | None = None) -> None:
     bindings = set()
 
     def visit(node: A2MdxNode, *, bindings_rendered: bool) -> None:
+        if location is not None:
+            location.offset = location.components[node.attributes["id"]]
         attributes = resolve_node_attributes(node, {}, structure_only=True)
         spec = COMPONENT_CONTRACT[node.name]
         if spec.get("binding"):

@@ -25,18 +25,27 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 import importlib.util
+import json
 from pathlib import Path
 import sys
 from typing import TYPE_CHECKING, Any, Literal, get_args
 import uuid
 
+from pydantic import ValidationError
+
+from framework.artifacts.a2mdx_contract import A2MdxLocation
+from framework.artifacts.custom_renderer import CustomArtifactDefinition
 from framework.content_layout import is_bytecode_only_directory
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
+from framework.content_sources.registry import extension_registry
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contributed_resources import contributed_resources
+from framework.security.redaction import redact_text
 
 if TYPE_CHECKING:
+    from pydantic import JsonValue
+
     from framework.artifacts.authored_content import AuthoredArtifactContent
     from framework.artifacts.catalog import Artifact
     from framework.database.base import ArtifactData
@@ -220,6 +229,9 @@ class ArtifactDefault:
     # contract. Other tag attributes remain transport metadata.
     content_attributes: frozenset[str] = field(default_factory=frozenset)
 
+    mdx_source: str | None = None
+    example_data: dict[str, JsonValue] | None = None
+
     @property
     def id(self) -> str:
         return artifact_id_for(self.name)
@@ -387,6 +399,54 @@ def is_llm_authored_artifact_type(name: str) -> bool:
     return default.llm_authored if default else True
 
 
+def _artifact_owner(directory: Path) -> str:
+    root = directory.parent.parent.resolve()
+    for loaded in extension_registry.list():
+        descriptor = loaded.descriptor
+        if descriptor.content_root is not None and descriptor.content_root.resolve() == root:
+            return f"Extension {descriptor.id!r}, artifact {directory.name!r}"
+    return f"Artifact {directory.name!r}"
+
+
+def _read_view_file(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        line = exc.object[: exc.start].count(b"\n") + 1
+        raise ValueError(f"{_artifact_owner(path.parent)} {path}:{line}: expected UTF-8") from None
+    except OSError as exc:
+        raise ValueError(f"{_artifact_owner(path.parent)} {path}: {exc.strerror}") from None
+
+
+def _load_packaged_view(directory: Path) -> CustomArtifactDefinition | None:
+    view = directory / "VIEW.a2mdx"
+    example = directory / "EXAMPLE.json"
+    has_view, has_example = view.exists(), example.exists()
+    if not has_view and not has_example:
+        return None
+    if not has_view or not has_example:
+        missing = example if has_view else view
+        raise ValueError(f"{_artifact_owner(directory)} needs both VIEW.a2mdx and EXAMPLE.json. Missing {missing}")
+
+    source = _read_view_file(view)
+    try:
+        data = json.loads(_read_view_file(example))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{_artifact_owner(directory)} {example}:{exc.lineno}: {exc.msg}") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{_artifact_owner(directory)} {example}:1: expected a JSON object")
+
+    location = A2MdxLocation()
+    try:
+        return CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": data}, context=location
+        )
+    except ValidationError as exc:
+        message = redact_text(exc.errors(include_input=False)[0]["msg"])
+        line = source.count("\n", 0, location.offset) + 1
+        raise ValueError(f"{_artifact_owner(directory)} {view}:{line} with {example.name}: {message}") from None
+
+
 def scan_artifact_root(base: Path, *, layer: ContentLayer = "framework") -> None:
     """Walk ``<base>/<type>/ARTIFACT.py`` and fire each ``@artifact`` decorator.
 
@@ -427,8 +487,15 @@ def scan_artifact_root(base: Path, *, layer: ContentLayer = "framework") -> None
                 data={"name": type_dir.name, "root": str(base), "layer": layer},
             )
             continue
+        view = _load_packaged_view(type_dir)
         _import_artifact_module(type_dir.name, artifact_py)
-        _DEFAULTS[type_dir.name]._content_source = ContentSource(layer, artifact_py)
+        default = _DEFAULTS[type_dir.name]
+        if view is not None:
+            default.mdx_source = view.mdx.source
+            default.example_data = view.example_data
+            # The A2MDX renderer and catalog constraint require complete payloads.
+            default.supports_streaming = False
+        default._content_source = ContentSource(layer, artifact_py)
 
 
 def register_default(default: ArtifactDefault) -> None:

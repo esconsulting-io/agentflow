@@ -521,6 +521,37 @@ class TestRegisterCachedToolArtifact:
 
 
 class TestFilesystemDiscovery:
+    @pytest.mark.parametrize(
+        ("view", "example", "error"),
+        [
+            ("", None, "Missing .*EXAMPLE.json"),
+            (None, "{}", "Missing .*VIEW.a2mdx"),
+            ("", "{\n]", "EXAMPLE.json:2: Expecting property name"),
+            ("", "[]", "EXAMPLE.json:1: expected a JSON object"),
+            ('<Unknown id="x" />', "{}", "VIEW.a2mdx:5 .*component 'Unknown' is not in the basic catalog"),
+            ('<Text id="x">{{/name}}</Text>', "{}", "VIEW.a2mdx:5 .*missing example data: /name"),
+            ('<Icon id="x" name="star" />', "{}", "VIEW.a2mdx:5 .*Icon requires a label"),
+        ],
+    )
+    def test_invalid_packaged_view_stops_discovery(
+        self, isolated_registries, monkeypatch, tmp_path, view, example, error
+    ):
+        from framework.artifacts.defaults import load_artifact_defaults
+        from framework.content_sources.registry import LoadedExtension, extension_registry
+        from framework.extensions import AgentFlowExtension
+
+        extension = AgentFlowExtension(id="card-pack", version="1.0.0", content_root=tmp_path)
+        monkeypatch.setattr(extension_registry, "list", lambda: (LoadedExtension("cards", extension),))
+        folder = tmp_path / "artifacts" / "fixture_card"
+        _write_artifact_py(folder, "raise AssertionError('invalid view registered')")
+        if view is not None:
+            (folder / "VIEW.a2mdx").write_text(f'@surface demo\n\n@root\n<Column id="root">\n{view}\n</Column>')
+        if example is not None:
+            (folder / "EXAMPLE.json").write_text(example)
+
+        with pytest.raises(ValueError, match=f"Extension 'card-pack', artifact 'fixture_card'.*{error}"):
+            load_artifact_defaults(root=folder.parent)
+
     def test_walks_root_and_imports_artifact_py(self, isolated_registries, tmp_path: Path):
         _write_artifact_py(
             tmp_path / "fixture_type",
@@ -546,6 +577,7 @@ def summarize(content):
 
         fixture = next(d for d in defaults if d.name == "fixture_type")
         assert fixture.label == "Fixture"
+        assert (fixture.mdx_source, fixture.example_data, fixture.supports_streaming) == (None, None, True)
         assert "teaching prompt" in fixture.body
 
     def test_underscore_folders_are_skipped(self, isolated_registries, tmp_path: Path):

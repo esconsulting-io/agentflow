@@ -17,6 +17,7 @@ from pydantic import Field
 from framework import tool
 from framework.artifacts import get_artifact, is_llm_authored_artifact_type
 from framework.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
+from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.specs import artifact_spec_body_problem
 from framework.context.tool_context import get_artifacts, get_auth_principal
 from framework.database.connection import get_database
@@ -125,6 +126,11 @@ async def load_artifact_spec(name: ArtifactType, full: bool = False) -> str:
         native = sorted(a.name for a in enabled if a.mdx_source is None and is_llm_authored_artifact_type(a.name))
         if native:
             related = f"Native formats available via load_artifact_spec: {', '.join(native)}.\n"
+
+    # A packaged view changes presentation only. Its teaching contract still belongs to ARTIFACT.py.
+    default = get_artifact_default(spec.name)
+    packaged = default is not None and default.id == spec.id and default.mdx_source is not None
+    if spec.mdx_source is not None and spec.example_data is not None and not packaged:
         body = build_custom_artifact_mdx_teaching_prompt(
             name=spec.name,
             label=spec.label,

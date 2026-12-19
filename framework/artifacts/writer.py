@@ -45,6 +45,7 @@ from framework.artifacts.custom_renderer import (
 from framework.artifacts.dataset_views import dataset_view_name
 from framework.artifacts.defaults import (
     ArtifactAfterCreate,
+    ArtifactDefault,
     artifact_server_managed_content_keys,
     get_artifact_default,
     is_llm_authored_artifact_type,
@@ -284,9 +285,18 @@ async def _validate_content_for_persistence(
     conversation_id: str,
     previous: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    if get_content_schema(artifact_type) is not None or get_artifact_default(artifact_type) is not None:
+    default = get_artifact_default(artifact_type)
+    if get_content_schema(artifact_type) is not None or default is not None:
         normalized = await _prepare_owned_content(artifact_type, content, previous=previous)
-        await _validate_a2mdx_assets_for_content(db, artifact_type, normalized, conversation_id=conversation_id)
+        if default is not None and default.mdx_source is not None:
+            _validate_custom_content(default, normalized)
+        await _validate_a2mdx_assets_for_content(
+            db,
+            artifact_type,
+            normalized,
+            conversation_id=conversation_id,
+            mdx_source=default.mdx_source if default is not None else None,
+        )
         return normalized
     spec = await get_artifact(
         db,
@@ -303,7 +313,7 @@ async def _validate_content_for_persistence(
     return normalized
 
 
-def _validate_custom_content(spec: Artifact, content: dict[str, Any]) -> dict[str, Any]:
+def _validate_custom_content(spec: Artifact | ArtifactDefault, content: dict[str, Any]) -> dict[str, Any]:
     try:
         if spec.mdx_source is not None and spec.example_data is not None:
             validate_custom_artifact_runtime_data(spec.example_data, content, mdx_source=spec.mdx_source)
@@ -1366,8 +1376,9 @@ class ArtifactWriter(ArtifactReader):
             await _prepare_owned_content(artifact.artifact_type, safe_content, previous=current_content)
             if get_content_schema(artifact.artifact_type) is not None
             or get_artifact_default(artifact.artifact_type) is not None
-            else _validate_custom_content(spec, safe_content)
+            else safe_content
         )
+        _validate_custom_content(spec, normalized_content)
         await _validate_a2mdx_assets_for_content(
             db,
             artifact.artifact_type,

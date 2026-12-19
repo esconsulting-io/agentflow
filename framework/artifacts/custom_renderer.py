@@ -11,7 +11,16 @@ import re
 from typing import Literal, cast
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from framework.artifacts.a2mdx_bindings import MISSING, iter_bindings, lookup_data_path, match_binding
 from framework.artifacts.a2mdx_components import (
@@ -22,6 +31,7 @@ from framework.artifacts.a2mdx_components import (
 )
 from framework.artifacts.a2mdx_contract import (
     COMPONENT_CONTRACT,
+    A2MdxLocation,
     A2MdxNode,
     validate_node_data,
     validate_tree_structure,
@@ -138,17 +148,25 @@ def _validate_json_value(value: JsonValue, *, path: str, example_arrays: bool = 
         raise ValueError(f"{path} must be a finite number")
 
 
-def _parse_a2mdx_blocks(source: str) -> _MdxBlocks:
+def _parse_a2mdx_blocks(source: str, location: A2MdxLocation | None = None) -> _MdxBlocks:
     if len(source.encode()) > CUSTOM_ARTIFACT_MDX_MAX_BYTES:
         raise ValueError(f"A2MDX source cannot exceed {CUSTOM_ARTIFACT_MDX_MAX_BYTES} bytes")
     directives = list(_DIRECTIVE_RE.finditer(source))
     names = [match.group(1) for match in directives]
     if names not in (["surface", "root"], ["surface", "data", "root"]):
+        if location is not None:
+            expected = ["surface", "data", "root"] if names[1:2] == ["data"] else ["surface", "root"]
+            location.offset = next(
+                (m.start() for i, m in enumerate(directives) if i >= len(expected) or m[1] != expected[i]),
+                len(source.rstrip()),
+            )
         raise ValueError("A2MDX directives must be exactly @surface, optional @data constants, then @root")
     if directives[0].start() != 0:
         raise ValueError("A2MDX source must begin with @surface")
     for directive in directives[1:]:
         if directive.group(2).strip():
+            if location is not None:
+                location.offset = directive.start()
             raise ValueError(f"@{directive.group(1)} must not declare arguments")
 
     surface_match = _SURFACE_ARGS_RE.fullmatch(directives[0].group(2))
@@ -169,17 +187,24 @@ def _parse_a2mdx_blocks(source: str) -> _MdxBlocks:
 
     data: dict[str, JsonValue] = {}
     if "data" in blocks:
+        if location is not None:
+            location.offset = source.index(blocks["data"], directives[1].end())
         try:
             data = json.loads(blocks["data"])
         except json.JSONDecodeError as exc:
+            if location is not None:
+                location.offset += exc.pos
             raise ValueError(f"@data constants must be valid JSON: {exc}") from exc
         if not isinstance(data, dict):
             raise ValueError("@data constants must be a JSON object")
         _validate_json_value(data, path="@data")
     root = blocks["root"]
+    if location is not None:
+        location.root_start = source.index(root, directives[-1].end())
+        location.offset = location.root_start
     if not root:
         raise ValueError("@root must contain one component tree")
-    forms, enum_bound_keys, tree = _validate_component_tree(root)
+    forms, enum_bound_keys, tree = _validate_component_tree(root, location)
     return _MdxBlocks(surface_id, root, forms, enum_bound_keys, data, tree)
 
 
@@ -317,7 +342,9 @@ def _register_form_member(
             raise ValueError("Form cannot contain more than 20 inputs")
 
 
-def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str, tuple[str, ...]], A2MdxNode]:
+def _validate_component_tree(
+    root: str, location: A2MdxLocation | None
+) -> tuple[dict[str, _FormNodes], dict[str, tuple[str, ...]], A2MdxNode]:
     """Validate the tree; return its forms and each data key bound to an enumerated catalog attribute."""
     matches = list(_TAG_RE.finditer(root))
     if not matches:
@@ -332,12 +359,18 @@ def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str
     component_count = 0
     cursor = 0
     for match in matches:
+        if location is not None:
+            location.offset = location.root_start + match.start()
         raw_text = _decode_entities(root[cursor : match.start()])
         text = raw_text.strip()
         if node_stack:
             node_stack[-1].text += raw_text
         if text:
+            if location is not None:
+                location.offset = location.root_start + cursor + len(raw_text) - len(raw_text.lstrip())
             _check_text_placement(stack)
+            if location is not None:
+                location.offset = location.root_start + match.start()
         cursor = match.end()
         closing, component, raw_attributes, self_closing = match.groups()
         if component not in _KNOWN_COMPONENTS:
@@ -352,6 +385,8 @@ def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str
         if component_id in ids:
             raise ValueError(f"A2MDX component id '{component_id}' is duplicated")
         ids.add(component_id)
+        if location is not None:
+            location.components[component_id] = location.offset
         _record_enum_bindings(component, attributes, enum_bound_keys)
         _check_component_placement(component, stack)
         _register_form_member(component, component_id, attributes, stack, forms)
@@ -375,12 +410,14 @@ def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str
             raise ValueError(f"{component} requires child components")
 
     if stack:
+        if location is not None:
+            location.offset = location.components[stack[-1][1]["id"]]
         raise ValueError(f"A2MDX component '<{stack[-1][0]}>' is not closed")
     if root[cursor:].strip():
         raise ValueError("A2MDX text must be inside a content component")
     if root_count != 1:
         raise ValueError("@root must contain exactly one top-level component")
-    validate_tree_structure(roots[0])
+    validate_tree_structure(roots[0], location)
     return forms, enum_bound_keys, roots[0]
 
 
@@ -389,7 +426,10 @@ _ComponentScope = tuple[dict[str, JsonValue], _ComponentPaths, tuple[str | int, 
 
 
 def _component_contexts(
-    document: _MdxBlocks, data: dict[str, JsonValue], content: dict[str, JsonValue]
+    document: _MdxBlocks,
+    data: dict[str, JsonValue],
+    content: dict[str, JsonValue],
+    location: A2MdxLocation | None = None,
 ) -> Iterator[tuple[str, dict[str, str], dict[str, JsonValue], _ComponentPaths, tuple[str | int, ...]]]:
     """Yield component bindings and canonical content paths, including each map detail instance."""
     root = document.root
@@ -402,6 +442,8 @@ def _component_contexts(
         for scope, _paths, _scope_path, _rendered in contexts:
             for binding in iter_bindings(text):
                 if lookup_data_path(scope, binding[1].strip()) is MISSING:
+                    if location is not None:
+                        location.offset = location.root_start + cursor + binding.start()
                     raise ValueError(f"A2MDX interpolation paths are missing example data: {binding[1].strip()}")
         cursor = match.end()
         closing, component, raw_attributes, self_closing = match.groups()
@@ -409,6 +451,8 @@ def _component_contexts(
             contexts = stack.pop()
             continue
         attributes = _parse_attributes(raw_attributes)
+        if location is not None:
+            location.offset = location.root_start + match.start()
         child_contexts = []
         for scope, paths, scope_path, rendered in contexts:
             child_rendered = validate_node_data(nodes[attributes["id"]], scope, bindings_rendered=rendered)
@@ -443,9 +487,13 @@ def _component_contexts(
 
 
 def _validate_component_values(
-    document: _MdxBlocks, data: dict[str, JsonValue], *, content: dict[str, JsonValue]
+    document: _MdxBlocks,
+    data: dict[str, JsonValue],
+    *,
+    content: dict[str, JsonValue],
+    location: A2MdxLocation | None = None,
 ) -> None:
-    for component, attributes, scope, paths, _scope_path in _component_contexts(document, data, content):
+    for component, attributes, scope, paths, _scope_path in _component_contexts(document, data, content, location):
         validate_component_values(component, attributes, scope)
         if component == "Button" and "call" in attributes:
             for attribute in ("input", "result"):
@@ -639,8 +687,8 @@ class CustomArtifactMdxDocument(BaseModel):
     catalog_id: Literal["basic"]
 
     @model_validator(mode="after")
-    def validate_document(self) -> CustomArtifactMdxDocument:
-        _parse_a2mdx_blocks(self.source)
+    def validate_document(self, info: ValidationInfo) -> CustomArtifactMdxDocument:
+        _parse_a2mdx_blocks(self.source, info.context if isinstance(info.context, A2MdxLocation) else None)
         return self
 
 
@@ -664,7 +712,10 @@ class CustomArtifactDefinition(BaseModel):
     example_data: dict[str, JsonValue]
 
     @model_validator(mode="after")
-    def validate_definition(self) -> CustomArtifactDefinition:
+    def validate_definition(self, info: ValidationInfo) -> CustomArtifactDefinition:
+        location = info.context if isinstance(info.context, A2MdxLocation) else None
+        if location is not None:
+            location.offset = 0
         component_keys = {key for keys in component_data_contracts(self.mdx.source).values() for key in keys}
         for key, value in self.example_data.items():
             _validate_json_value(value, path=f"example_data.{key}", example_arrays=key not in component_keys)
@@ -675,6 +726,8 @@ class CustomArtifactDefinition(BaseModel):
         for match in _TAG_RE.finditer(document.root):
             if match[1] or match[2] != "Map" or match[4]:
                 continue
+            if location is not None:
+                location.offset = location.root_start + match.start()
             closing = next(tag for tag in _TAG_RE.finditer(document.root, match.end()) if tag[1] and tag[2] == "Map")
             if document.root[match.end() : closing.start()].strip():
                 attributes = _parse_attributes(match[3])
@@ -683,7 +736,7 @@ class CustomArtifactDefinition(BaseModel):
                 key = _bound_key(attributes["markers"])
                 if key is not None and not self.example_data.get(key):
                     raise ValueError("Map detail layout requires at least one representative example marker")
-        _validate_component_values(document, data, content=self.example_data)
+        _validate_component_values(document, data, content=self.example_data, location=location)
         return self
 
 

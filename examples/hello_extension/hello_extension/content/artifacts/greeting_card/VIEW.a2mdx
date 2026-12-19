@@ -1,0 +1,6 @@
+@surface greeting-card catalog=basic
+@root
+<Card id="card" title="A personal greeting">
+  <Text id="message">{{/message}}</Text>
+  <Text id="language">Language: {{/language}}</Text>
+</Card>

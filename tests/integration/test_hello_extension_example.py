@@ -6,6 +6,7 @@ The catalog sync runs as a subprocess through ``scripts/sync_system_catalog.py``
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from uuid import uuid4
@@ -47,11 +48,11 @@ async def migrated_tenant():
             assert cleanup.database_dropped
 
 
-def _sync_catalog_with_example(tenant: str) -> None:
+def _sync_catalog_with_example(tenant: str, example_root: Path = _EXAMPLE_ROOT) -> None:
     env = {
         **os.environ,
         "TENANT": tenant,
-        "PYTHONPATH": os.pathsep.join((str(_REPO_ROOT), str(_EXAMPLE_ROOT))),
+        "PYTHONPATH": os.pathsep.join((str(_REPO_ROOT), str(example_root))),
         "AGENTFLOW_EXTENSION_MODULES": "hello_extension.extension",
     }
     completed = subprocess.run(
@@ -130,3 +131,26 @@ async def test_example_extension_converges_agent_tool_prompt_and_skill(migrated_
     assert "load_skill" in tools
     assert skills == ["greeting-etiquette"]
     assert "hello_role" in prompt_block_ids
+
+
+@pytest.mark.asyncio
+async def test_packaged_view_refresh_preserves_disabled_type(migrated_tenant: str, tmp_path: Path) -> None:
+    package = shutil.copytree(_EXAMPLE_ROOT / "hello_extension", tmp_path / "hello_extension")
+    view = package / "content/artifacts/greeting_card/VIEW.a2mdx"
+    query = text(
+        "SELECT mdx_source, example_data, supports_streaming, available FROM artifacts WHERE name='greeting_card'"
+    )
+    sample = {"language": "French", "message": "Bonjour, Camille !"}
+    async with tenant_context(migrated_tenant):
+        db = await get_database()
+        _sync_catalog_with_example(migrated_tenant, tmp_path)
+        async with db.async_session_factory() as session:
+            assert (await session.execute(query)).one() == (view.read_text(), sample, False, True)
+            await session.execute(text("UPDATE artifacts SET available=false WHERE name='greeting_card'"))
+            await session.commit()
+
+        revised = '@surface revised\n@root\n<Text id="msg">{{/message}}</Text>'
+        view.write_text(revised)
+        _sync_catalog_with_example(migrated_tenant, tmp_path)
+        async with db.async_session_factory() as session:
+            assert (await session.execute(query)).one() == (revised, sample, False, False)
