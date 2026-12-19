@@ -12,7 +12,7 @@ budget, printing the first-party import chain that pulled it in. ``lazy`` names 
 startup (with the reason); ``allowed`` is the ratchet of everything that may: a package that leaves startup is dropped
 by ``--update``, and nothing but a reviewed edit adds one.
 
-    python scripts/check_startup_imports.py            # check (cold-imports job, preflight)
+    python scripts/check_startup_imports.py            # check (schema-drift job, preflight)
     python scripts/check_startup_imports.py --update   # drop allowed packages that no longer load at startup
 """
 

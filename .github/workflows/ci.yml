@@ -315,13 +315,12 @@ jobs:
           echo "No protected deployment files changed."
 
   cold-imports:
-    # LAYER-2: every production module imported alone, with no first-party module loaded. The check runs one
-    # worker per core (about 38 core-minutes in all), so one 8-core runner finishes in about the time four 2-core
-    # shards did, with one environment sync instead of four and one check instead of four.
+    # LAYER-2: every production module imported alone, with no first-party module loaded. The check runs one import
+    # per core: the job takes about 85 s on 16 cores and 130 s on 8.
     name: cold imports
     needs: changes
     if: ${{ !cancelled() }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-8' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-16' || 'ubuntu-latest' }}
     permissions:
       contents: read
       id-token: write
@@ -353,15 +352,12 @@ jobs:
 
       - name: Sync project environment
         if: needs.changes.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        run: uv sync --locked
+        # The check starts by loading every package in one process; compiling them here, on all cores, is faster.
+        run: uv sync --locked --compile-bytecode
 
       - name: Cold-import every production module (LAYER-2)
         if: needs.changes.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_cold_imports.py
-
-      - name: Core startup imports only its budgeted third-party packages (LAYER-1 startup import budget)
-        if: needs.changes.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        run: uv run python scripts/check_startup_imports.py
 
   no-extras:
     # OBS-3 / C29: Core installs and serves with no optional extras, so a vendor (Datadog) stays optional.
@@ -728,6 +724,11 @@ jobs:
       - name: Sync project environment
         if: steps.receipt.outputs.covered != 'true'
         run: uv sync --locked
+
+      - name: Core startup imports only its budgeted third-party packages (LAYER-1 startup import budget)
+        # Here because it needs the same environment and this job has time to spare; `cold imports` has none.
+        if: steps.receipt.outputs.covered != 'true'
+        run: uv run python scripts/check_startup_imports.py
 
       - name: Migrate an empty database to head
         if: steps.receipt.outputs.covered != 'true'

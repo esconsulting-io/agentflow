@@ -16,7 +16,7 @@ This gate:
    import time, directly or transitively, on another (framework/ and app/ never load bundled content).
 4. Imports every production module alone, with no first-party module loaded, so every entry order into every cycle
    is tried, including cycles the static graph cannot see. ``scripts/cold_import_worker.py`` preloads only
-   third-party packages and forks once per module, which keeps the cost to minutes; it strips editable installs of
+   third-party packages and forks once per module, which keeps the cost down; it strips editable installs of
    other trees and proves each first-party module came from this checkout.
 
     python scripts/check_cold_imports.py               # static cycle ratchet + every module cold
@@ -31,7 +31,6 @@ from __future__ import annotations
 import argparse
 import ast
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 from fnmatch import fnmatchcase
 import json
@@ -361,49 +360,64 @@ def _worker_env() -> dict[str, str]:
     return env
 
 
-def _run_shard(modules: list[str]) -> tuple[dict[str, str | None], tuple[str, ...]]:
-    """Cold-import ``modules`` in one worker (``-I``: no PYTHONPATH, no user site; editable finders stripped)."""
-    result = subprocess.run(
+def start_worker() -> subprocess.Popen[str]:
+    """Start the process every cold import forks from (``-I``: no PYTHONPATH, no user site; editable finders stripped).
+
+    It loads the third-party packages at once and then waits for ``cold_import_all`` to send it the modules.
+    """
+    return subprocess.Popen(
         [sys.executable, "-I", str(_WORKER), str(_ROOT)],
-        input=json.dumps({"modules": modules}),
         cwd=_ROOT,
         env=_worker_env(),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=_IMPORT_TIMEOUT_SECONDS * max(1, len(modules)),
-        check=False,
     )
+
+
+def cold_import_all(worker: subprocess.Popen[str], modules: list[str], jobs: int) -> dict[str, str | None]:
+    """Import each module alone with no first-party module loaded; map module -> error tail, or None on success."""
+    try:
+        stdout, stderr = worker.communicate(
+            json.dumps({"modules": modules, "jobs": jobs}), timeout=_IMPORT_TIMEOUT_SECONDS * max(1, len(modules))
+        )
+    except subprocess.TimeoutExpired:
+        worker.kill()
+        raise
     outcomes: dict[str, str | None] = {}
-    removed: tuple[str, ...] = ()
-    for line in result.stdout.splitlines():
+    for line in stdout.splitlines():
         if not line.startswith("{"):
             continue
         record = json.loads(line)
         if "fatal" in record:
             raise RuntimeError(f"cold-import worker failed: {record['fatal']}")
         if "removed" in record:
-            removed = tuple(record["removed"])
+            if record["removed"]:
+                print(f"Ignored editable installs of another tree: {', '.join(sorted(record['removed']))}")
+            print(f"Third-party packages loaded in {record['preload_seconds']}s.")
         if "module" in record:
             outcomes[record["module"]] = record["error"]
     missing = [module for module in modules if module not in outcomes]
     if missing:
-        tail = "\n".join(result.stderr.strip().splitlines()[-6:])
-        raise RuntimeError(f"cold-import worker exited {result.returncode} before {missing[0]}:\n{tail}")
-    return outcomes, removed
-
-
-def cold_import_all(modules: list[str], jobs: int) -> dict[str, str | None]:
-    """Import each module alone with no first-party module loaded; map module -> error tail, or None on success."""
-    shards = [shard for shard in (modules[index::jobs] for index in range(max(1, jobs))) if shard]
-    outcomes: dict[str, str | None] = {}
-    removed: set[str] = set()
-    with ThreadPoolExecutor(max_workers=len(shards) or 1) as pool:
-        for shard_outcomes, shard_removed in pool.map(_run_shard, shards):
-            outcomes.update(shard_outcomes)
-            removed.update(shard_removed)
-    if removed:
-        print(f"Ignored editable installs of another tree: {', '.join(sorted(removed))}")
+        tail = "\n".join(stderr.strip().splitlines()[-6:])
+        raise RuntimeError(f"cold-import worker exited {worker.returncode} before {missing[0]}:\n{tail}")
     return outcomes
+
+
+def largest_first(modules: list[str], graph: dict[str, set[str]]) -> list[str]:
+    """``modules`` ordered by how many modules importing each one loads, so no long import is left for the end."""
+
+    def loaded(module: str) -> int:
+        seen = {module}
+        queue = [module]
+        while queue:
+            found = graph.get(queue.pop(), set()) - seen
+            seen |= found
+            queue.extend(found)
+        return len(seen)
+
+    return sorted(modules, key=loaded, reverse=True)
 
 
 def _shard(value: str) -> tuple[int, int]:
@@ -418,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--static-only", action="store_true", help="only run the import-cycle ratchet")
     parser.add_argument("--update", action="store_true", help="drop modules that are no longer in a cycle")
     parser.add_argument("--regenerate", action="store_true", help="rewrite the baseline from scratch (owner only)")
-    parser.add_argument("--jobs", type=int, default=max(2, os.cpu_count() or 2), help="parallel cold-import workers")
+    parser.add_argument("--jobs", type=int, default=max(2, os.cpu_count() or 2), help="cold imports to run at once")
     parser.add_argument(
         "--scope",
         choices=("all", "cycles"),
@@ -435,7 +449,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     modules = first_party_modules()
-    components = cycles(build_graph(modules))
+    worker = None if args.static_only or args.regenerate else start_worker()
+    graph = build_graph(modules)
+    components = cycles(graph)
     members = {member for component in components for member in component}
     baseline = load_baseline()
 
@@ -462,12 +478,12 @@ def main(argv: list[str] | None = None) -> int:
     if not check_layer_contracts(modules):
         failed = True
 
-    if not args.static_only:
+    if worker is not None:
         scope = set(modules) if args.scope == "all" else {*ENTRYPOINTS, *members} & set(modules)
         index, count = args.shard
         targets = sorted(module for module in scope if not is_host_run(module))[index - 1 :: count]
         started = time.monotonic()
-        outcomes = cold_import_all(targets, args.jobs)
+        outcomes = cold_import_all(worker, largest_first(targets, graph), args.jobs)
         broken = [(module, outcomes[module]) for module in targets if outcomes[module]]
         if broken:
             failed = True
@@ -477,7 +493,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("    " + error.replace("\n", "\n    "))
         else:
             print(f"Cold imports OK: {len(targets)} module(s), {args.scope} scope, shard {index}/{count}.")
-        print(f"Cold imports took {time.monotonic() - started:.0f}s with {args.jobs} worker(s).")
+        print(f"Cold imports took {time.monotonic() - started:.0f}s with {args.jobs} at once.")
 
     if failed:
         return 1

@@ -1,6 +1,6 @@
 """LAYER-1/startup-imports: core startup loads only the third-party packages its budget lists.
 
-Runs in the ``cold imports`` CI job, not in ``make rules``, because it runs the application's startup.
+Runs in the ``schema drift`` CI job, not in ``make rules``, because it runs the application's startup.
 ``scripts/check_startup_imports.py`` registers the bundled agents, loads the configured extensions, imports every
 discovered tool module and loads the artifact defaults in a fresh interpreter (the code-definition startup the app,
 the workers and every pytest process share), then compares the third-party packages it loaded with
@@ -17,7 +17,7 @@ RULE = Rule(
     id="LAYER-1/startup-imports",
     title="core startup loads a heavyweight package outside its budget",
     detector=External(
-        job="cold imports",
+        job="schema drift",
         command="uv run python scripts/check_startup_imports.py",
         baseline="verification/startup_imports.json",
     ),

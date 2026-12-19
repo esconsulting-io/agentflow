@@ -3393,7 +3393,7 @@ def render(rows: list["Event"]) -> str:
 ## LAYER-1/startup-imports: core startup loads a heavyweight package outside its budget
 
 - Mode: external
-- Detector: CI job `cold imports`: `uv run python scripts/check_startup_imports.py` (state: `verification/startup_imports.json`)
+- Detector: CI job `schema drift`: `uv run python scripts/check_startup_imports.py` (state: `verification/startup_imports.json`)
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: Every process pays for what startup imports at module scope: the app, each worker and every pytest run (the mutation gate starts one per suite). A feature's SDK imported eagerly costs seconds per process.

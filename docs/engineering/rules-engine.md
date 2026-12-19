@@ -141,7 +141,7 @@ GitHub Actions each new violation is also an annotation on the diff. Pre-commit 
 ## What runs where
 
 - CI job `rules` runs every rule except `external` ones. It is the single check to make required on `main`.
-- `external` rules keep their own jobs because they import or execute the application: `cold-imports` (one 8-core job),
+- `external` rules keep their own jobs because they import or execute the application: `cold-imports` (one 16-core job),
   `checkout-budget` (load profile), and `typecheck` (pyright). They are listed as rules so `--explain` and the
   catalog cover them.
 - Old entry points (`scripts/check_ratchet.py` and the other `scripts/check_*.py` gates) stay as thin wrappers until

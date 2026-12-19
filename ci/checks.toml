@@ -387,7 +387,7 @@ command = "uv run python scripts/check_cold_imports.py"
 [[checks]]
 name = "startup-imports"
 workflow = "ci.yml"
-ci_job = "cold-imports"
+ci_job = "schema-drift"
 ci_step = "Core startup imports only its budgeted third-party packages (LAYER-1 startup import budget)"
 scope = "code"
 services = "none"

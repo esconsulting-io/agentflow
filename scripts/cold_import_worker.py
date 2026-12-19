@@ -1,13 +1,15 @@
 """Cold-import worker for ``scripts/check_cold_imports.py`` (rulebook LAYER-2). Not run by hand.
 
-Run as ``python -I scripts/cold_import_worker.py <checkout>`` with ``{"modules": [...]}`` on stdin. For each module it
-forks a child that imports only that module and reports success or the error tail as one JSON line on stdout.
+Run as ``python -I scripts/cold_import_worker.py <checkout>`` with ``{"modules": [...], "jobs": n}`` on stdin. For each
+module it forks a child that imports only that module and reports success or the error tail as one JSON line on
+stdout. It starts them in the given order and keeps ``jobs`` of them running.
 
 Why fork: a fresh interpreter per module costs ~4 s, almost all of it third-party imports (litellm, SQLAlchemy,
 FastAPI ...), which makes every-module coverage ~50 CPU-minutes. Import order only matters among first-party modules
 (third-party packages never import ours), so the worker first imports the third-party modules that ``main`` pulls in,
 proves no first-party module came along, and forks from there. Each child still starts with no first-party module
-loaded, which is exactly the state a fresh interpreter importing that module would be in.
+loaded, which is exactly the state a fresh interpreter importing that module would be in. A child never forks another
+module's child, so no module sees what another one imported.
 
 Every child proves the checkout supplied each first-party module it loaded. An editable install of another tree adds
 a ``__editable__`` finder to ``sys.meta_path`` (and a path hook for namespace packages) that ``-I`` does not disable,
@@ -16,13 +18,17 @@ so the worker removes those before anything is imported.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import contextlib
+import gc
 import importlib
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import sys
+import time
 import traceback
 
 _TIMEOUT_SECONDS = 300
@@ -82,12 +88,13 @@ def _locations(module) -> list[str]:
 def foreign_first_party(root: Path, tops: frozenset[str]) -> list[str]:
     """First-party modules in ``sys.modules`` that were loaded from outside the checkout."""
     foreign = []
+    inside = f"{root}{os.sep}"
     for name, module in list(sys.modules.items()):
         if module is None or not _is_first_party(name, tops):
             continue
         for location in _locations(module):
-            resolved = Path(location).resolve()
-            if resolved != root and root not in resolved.parents:
+            resolved = os.path.realpath(location)  # runs for every module of every child: pathlib takes twice as long
+            if resolved != str(root) and not resolved.startswith(inside):
                 foreign.append(f"{name} imported from {resolved}, outside the checkout {root}")
                 break
     return foreign
@@ -108,19 +115,8 @@ def _child(module: str, root: Path, tops: frozenset[str], write_fd: int) -> None
     os._exit(1 if message else 0)
 
 
-def cold_import_in_fork(module: str, root: Path, tops: frozenset[str]) -> str | None:
-    read_fd, write_fd = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        os.close(read_fd)
-        _child(module, root, tops, write_fd)
-    os.close(write_fd)
-    chunks = []
-    while chunk := os.read(read_fd, 65536):
-        chunks.append(chunk)
-    os.close(read_fd)
-    _, status = os.waitpid(pid, 0)
-    message = b"".join(chunks).decode("utf-8", "replace").strip()
+def _outcome(message: str, status: int) -> str | None:
+    """Why a child that ended with ``status`` failed, or None."""
     if os.WIFSIGNALED(status):
         signal_number = os.WTERMSIG(status)
         timed_out = signal_number == signal.SIGALRM
@@ -131,6 +127,32 @@ def cold_import_in_fork(module: str, root: Path, tops: frozenset[str]) -> str | 
     return None
 
 
+def cold_imports(modules: list[str], jobs: int, root: Path, tops: frozenset[str]) -> Iterator[tuple[str, str | None]]:
+    """Import each module in its own fork of this process, ``jobs`` at a time; yield each outcome as it ends."""
+    waiting = iter(modules)
+    running: dict[int, tuple[str, int, list[bytes]]] = {}
+    while True:
+        while len(running) < jobs and (module := next(waiting, None)) is not None:
+            read_fd, write_fd = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(read_fd)
+                _child(module, root, tops, write_fd)
+            os.close(write_fd)
+            running[read_fd] = (module, pid, [])
+        if not running:
+            return
+        for read_fd in select.select(list(running), [], [])[0]:
+            module, pid, chunks = running[read_fd]
+            if chunk := os.read(read_fd, 65536):
+                chunks.append(chunk)
+                continue
+            os.close(read_fd)
+            del running[read_fd]
+            _, status = os.waitpid(pid, 0)
+            yield module, _outcome(b"".join(chunks).decode("utf-8", "replace").strip(), status)
+
+
 def _loaded_from_checkout(module, root: Path, prefix: Path) -> bool:
     for location in _locations(module):
         resolved = Path(location).resolve()
@@ -139,36 +161,33 @@ def _loaded_from_checkout(module, root: Path, prefix: Path) -> bool:
     return False
 
 
-def third_party_preload(root: Path, tops: frozenset[str], probe: str) -> list[str]:
-    """Names of the non-first-party modules that importing ``probe`` loads, found in a throwaway fork.
+def third_party_lookups(tops: frozenset[str], probe: str) -> Iterator[str]:
+    """Names of the modules outside the checkout that importing ``probe`` looks up, as a throwaway fork reaches them.
 
-    Modules executed from checkout files under another name (prompt discovery loads ``PROMPT.py`` files as
-    ``_prompts.<name>``) are first-party code and are never preloaded; the virtualenv may live inside the checkout.
+    The caller can import each one while the fork goes on. Modules executed from checkout files under another name
+    (prompt discovery loads ``PROMPT.py`` files as ``_prompts.<name>``) are never looked up, so never named.
     """
-    prefix = Path(sys.prefix).resolve()
     read_fd, write_fd = os.pipe()
     pid = os.fork()
     if pid == 0:
         os.close(read_fd)
+
+        class Recorder:
+            def find_spec(self, name: str, path=None, target=None):  # noqa: ANN001, ARG002 - importlib's protocol
+                if not _is_first_party(name, tops):
+                    os.write(write_fd, f"{name}\n".encode())
+                return None
+
+        sys.meta_path.insert(0, Recorder())
         # Whatever loaded before a failure still preloads; the per-module children report the failure itself.
         with contextlib.suppress(BaseException):
             importlib.import_module(probe)
-        names = [
-            name
-            for name, module in list(sys.modules.items())
-            if module is not None
-            and not _is_first_party(name, tops)
-            and not _loaded_from_checkout(module, root, prefix)
-        ]
-        os.write(write_fd, json.dumps(names).encode())
         os._exit(0)
     os.close(write_fd)
-    chunks = []
-    while chunk := os.read(read_fd, 65536):
-        chunks.append(chunk)
-    os.close(read_fd)
+    with os.fdopen(read_fd) as names:
+        for line in names:
+            yield line.rstrip("\n")
     os.waitpid(pid, 0)
-    return json.loads(b"".join(chunks) or b"[]")
 
 
 def fork_safe_preloads(names: list[str]) -> list[str]:
@@ -178,15 +197,15 @@ def fork_safe_preloads(names: list[str]) -> list[str]:
 
 def main(argv: list[str]) -> int:
     root = Path(argv[1]).resolve()
-    request = json.load(sys.stdin)
+    started = time.monotonic()
     removed = strip_editable_installs()
     sys.path.insert(0, str(root))
     tops = first_party_tops(root)
-    for name in fork_safe_preloads(third_party_preload(root, tops, request.get("probe", "main"))):
-        try:
-            importlib.import_module(name)
-        except BaseException:  # noqa: BLE001, S112 — the child imports it itself if it is really needed
-            continue
+    for name in third_party_lookups(tops, "main"):
+        if fork_safe_preloads([name]):
+            # Whatever fails here the child imports itself, if it needs it.
+            with contextlib.suppress(BaseException):
+                importlib.import_module(name)
     prefix = Path(sys.prefix).resolve()
     leaked = sorted(
         name
@@ -198,9 +217,14 @@ def main(argv: list[str]) -> int:
     if leaked:
         print(json.dumps({"fatal": f"preloading third-party modules imported first-party modules: {leaked[:10]}"}))
         return 1
-    print(json.dumps({"removed": removed}), flush=True)
-    for module in request["modules"]:
-        print(json.dumps({"module": module, "error": cold_import_in_fork(module, root, tops)}), flush=True)
+    # A collection in a child would otherwise walk, and so copy, the whole heap it inherited.
+    gc.collect()
+    gc.freeze()
+    print(json.dumps({"removed": removed, "preload_seconds": round(time.monotonic() - started, 1)}), flush=True)
+    # Read last: the caller works out what to import while the packages load.
+    request = json.load(sys.stdin)
+    for module, error in cold_imports(request["modules"], request["jobs"], root, tops):
+        print(json.dumps({"module": module, "error": error}), flush=True)
     return 0
 
 

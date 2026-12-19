@@ -108,7 +108,7 @@ def _run_worker(checkout: Path, modules: list[str], *, prelude: str = "") -> dic
         command = [sys.executable, "-I", "-c", bootstrap]
     env = {**os.environ, "OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES"}
     result = subprocess.run(
-        command, input=json.dumps({"modules": modules}), capture_output=True, text=True, env=env, check=False
+        command, input=json.dumps({"modules": modules, "jobs": 2}), capture_output=True, text=True, env=env, check=False
     )
     records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
     assert result.returncode == 0, result.stderr
@@ -131,6 +131,21 @@ def test_each_module_is_imported_with_no_first_party_module_loaded(tmp_path) -> 
 
     assert outcomes["pkg.b"] is None
     assert "partially initialized module 'pkg.a'" in (outcomes["pkg.a"] or "")
+
+
+def test_a_module_that_kills_its_process_is_reported_and_the_others_still_run(tmp_path) -> None:
+    checkout = _write(
+        tmp_path,
+        {
+            "dies.py": "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n",
+            "leaves.py": "import os\nos._exit(3)\n",
+            "fine.py": "",
+        },
+    )
+
+    outcomes = _run_worker(checkout, ["dies", "leaves", "fine"])
+
+    assert outcomes == {"dies": "killed by signal 9", "leaves": "exited with status 3", "fine": None}
 
 
 def test_cold_import_uses_the_checkout_not_site_packages(tmp_path) -> None:
@@ -258,10 +273,11 @@ def test_shards_partition_the_targets(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(check_cold_imports, "LAYER_CONTRACTS", ())
     seen: list[str] = []
 
-    def fake_cold_import_all(targets, _jobs):
+    def fake_cold_import_all(_worker, targets, _jobs):
         seen.extend(targets)
         return dict.fromkeys(targets)
 
+    monkeypatch.setattr(check_cold_imports, "start_worker", object)
     monkeypatch.setattr(check_cold_imports, "cold_import_all", fake_cold_import_all)
     for shard in ("1/3", "2/3", "3/3"):
         assert check_cold_imports.main(["--shard", shard]) == 0
