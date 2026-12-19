@@ -39,7 +39,7 @@ jobs:
         uses: ./.github/actions/code-changed
         with:
           # One glob for "anything except these paths": Bash's [[ == ]] reads !(a|b) as "not a or b".
-          non-code: "!(web/*|.github/workflows/web-*|.github/actions/install-web-dependencies/*|.github/actions/code-changed/*)"
+          non-code: "!(web/*|.github/workflows/web-*|.github/actions/install-web-dependencies/*|.github/actions/browser-image/*|.github/actions/code-changed/*)"
 
   static:
     name: web static checks
@@ -130,11 +130,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
-    container:
-      image: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
-      options: --shm-size=8g --user 1001:1001
-    env:
-      CI_VIEWPORT_LANE: functional
     # Each shard fills only its own output; GitHub joins them. Re-running one shard keeps the others' outputs.
     outputs:
       shard-1: ${{ steps.tests.outputs.shard-1 }}
@@ -156,13 +151,26 @@ jobs:
       - uses: ./.github/actions/install-web-dependencies
         env:
           GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+      - uses: ./.github/actions/browser-image
+        with:
+          image: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
+          tag: web-browser
       - name: Run this shard of the functional browser suite
         id: tests
         env:
+          CI_VIEWPORT_LANE: functional
           JOB_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/job/${{ job.check_run_id }}
           # The machine has 8 real cores; more workers only slow each other down.
           BROWSER_WORKERS: 75%
-        run: node scripts/ci/browser-shard.mjs ${{ matrix.shard }} 6
+          SHARD: ${{ matrix.shard }}
+        # A job `container:` can only download the full image, so the tests run in the cached one.
+        run: |
+          docker run --rm --init --shm-size=8g --user "$(id -u):$(id -g)" --workdir "$PWD" \
+            --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --volume "$RUNNER_TEMP:$RUNNER_TEMP" \
+            --volume "$RUNNER_TOOL_CACHE:$RUNNER_TOOL_CACHE:ro" --volume "$HOME/setup-pnpm:$HOME/setup-pnpm:ro" \
+            --env PATH --env HOME=/tmp --env CI --env CI_VIEWPORT_LANE --env JOB_URL --env BROWSER_WORKERS \
+            --env GITHUB_OUTPUT --env GITHUB_SHA --env GITHUB_RUN_ID --env GITHUB_EVENT_NAME \
+            web-browser node scripts/ci/browser-shard.mjs "$SHARD" 6
       # Artifact uploads are unavailable while the org storage quota is full, so print failure context to the log.
       - name: Print browser failure context
         if: failure()

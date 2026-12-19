@@ -80,7 +80,10 @@ test('CI reports static, unit and browser suites as separate checks', () => {
   }
   assert.ok(ci.jobs.static.steps.some((step: { run?: string }) => step.run === 'node scripts/ci/checks.mjs'));
   assert.ok(ci.jobs.unit.steps.some((step: { run?: string }) => step.run === 'pnpm test'));
-  assert.equal(ci.jobs['browser-shards'].env.CI_VIEWPORT_LANE, 'functional');
+  const shardSteps = ci.jobs['browser-shards'].steps as { id?: string; uses?: string; env?: Record<string, string>; with?: Record<string, string> }[];
+  assert.equal(shardSteps.find(step => step.id === 'tests')!.env!.CI_VIEWPORT_LANE, 'functional');
+  assert.equal(shardSteps.find(step => step.uses === './.github/actions/browser-image')!.with!.image,
+    workflow('web-responsive-nightly').jobs.responsive.container.image, 'both suites render with the same browser and fonts');
   assert.equal(ci.jobs.browser.name, 'web browser tests', 'branch protection and main-browser-status.mjs use this name');
 });
 
@@ -145,5 +148,5 @@ test('a PR that cannot affect the web app skips every suite, and an unknown answ
   for (const path of ['app/asgi.py', 'framework/web/x.py', 'docs/web/x.md', 'packages/sdk-ts/package.json', '.github/workflows/ci.yml',
     'webhooks.py']) assert.ok(skipped(path), path);
   for (const path of ['web/src/App.vue', 'web/package.json', 'web/.npmrc', '.github/workflows/web-ci.yml', '.github/workflows/web-deploy-dev.yml',
-    '.github/actions/install-web-dependencies/action.yml', '.github/actions/code-changed/action.yml']) assert.ok(!skipped(path), path);
+    '.github/actions/install-web-dependencies/action.yml', '.github/actions/browser-image/action.yml', '.github/actions/code-changed/action.yml']) assert.ok(!skipped(path), path);
 });

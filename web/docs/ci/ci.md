@@ -2,7 +2,7 @@
 
 One workflow, `Web CI` (`.github/workflows/web-ci.yml`), runs on every PR and before
 every deployment. Its `web changes` job skips the suites when a PR changes nothing
-under `web/`, in a `web-*` workflow, or in the `install-web-dependencies` or
+under `web/`, in a `web-*` workflow, or in the `install-web-dependencies`, `browser-image` or
 `code-changed` actions. A skipped job counts as passing for branch protection, and a
 failed `web changes` job runs everything. Three suites report separately, so a
 failure names its suite at a glance. All three can be required checks:
@@ -11,7 +11,7 @@ failure names its suite at a glance. All three can be required checks:
 |---|---|---|
 | `web static checks` | `ubicloud-standard-8` | Comment ratchet, lint rule contracts, ESLint, Stylelint, Vue types, the web-dev Worker build plus a Wrangler deploy dry run, scene and viewport coverage, a secret scan of the change (gitleaks, `.gitleaks.toml`) and `pnpm audit --prod --audit-level=high`. They run in parallel through `scripts/ci/checks.mjs`, so one failure never hides another; the job summary lists every check with its time. |
 | `web unit tests` | `ubicloud-standard-4` | `pnpm test`, the full unit suite. |
-| `web browser tests` | 6 × `ubicloud-standard-16`, then `ubicloud-standard-2` | The full functional Playwright suite, split over six `web browser shard` jobs in the pinned Playwright container (below). Runs before every deployment; on PRs only while main is red (below). `@responsive-only` cases run nightly. |
+| `web browser tests` | 6 × `ubicloud-standard-16`, then `ubicloud-standard-2` | The full functional Playwright suite, split over six `web browser shard` jobs in the pinned Playwright image (below). Runs before every deployment; on PRs only while main is red (below). `@responsive-only` cases run nightly. |
 
 ## Browser tests run after merge
 
@@ -41,6 +41,10 @@ are not exactly the collected ones, each once. `main browser status` reads only 
 
 Start with the `web browser tests` job when a test fails: it lists every failed test with its error and links to the shard,
 whose log has the page state. "Re-run failed jobs" repeats only the failed shards and this job.
+
+The shards run in the pinned Playwright image without Firefox, WebKit and the headed Chromium. `.github/actions/browser-image`
+makes that copy once and keeps it in the Actions cache, because downloading the full 1 GB image took up to a minute in every
+shard. Only files are removed, so the browser, libraries and fonts are those of the pinned image.
 
 Each shard builds the test app itself. A separate build job would delay every shard by its own setup, which takes longer
 than the build.

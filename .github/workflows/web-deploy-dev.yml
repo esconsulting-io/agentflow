@@ -10,6 +10,7 @@ on:
       - "web/**"
       - ".github/workflows/web-*.yml"
       - ".github/actions/install-web-dependencies/**"
+      - ".github/actions/browser-image/**"
 
 permissions:
   contents: read

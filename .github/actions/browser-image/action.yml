@@ -1,0 +1,46 @@
+name: Load the Playwright browser image
+description: Load the Chromium part of the pinned Playwright image from the cache as a local Docker image. The full image is about 1 GB and downloads slowly; only Firefox, WebKit and the headed Chromium are removed, so fonts and libraries stay the same.
+inputs:
+  image:
+    description: The Playwright image, pinned by digest.
+    required: true
+  tag:
+    description: The local Docker tag to create.
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        [[ "$IMAGE" =~ @sha256:([0-9a-f]{64})$ ]] || { echo '::error::Pin the Playwright image by digest.'; exit 1; }
+        echo "digest=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/browser-image
+        key: browser-image-v1-${{ steps.key.outputs.digest }}-${{ hashFiles('.github/actions/browser-image/action.yml') }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/browser-image"
+        docker pull --quiet "$IMAGE"
+        container=$(docker create "$IMAGE")
+        docker export "$container" |
+          tar --delete --wildcards 'ms-playwright/firefox-*' 'ms-playwright/webkit-*' 'ms-playwright/chromium-*' -f - |
+          zstd -T0 -3 --quiet -o "$RUNNER_TEMP/browser-image/rootfs.tar.zst"
+        docker rm "$container" > /dev/null
+        docker image inspect "$IMAGE" --format '{{range .Config.Env}}ENV {{.}}{{println}}{{end}}' |
+          grep -E '^ENV (LANG|LC_ALL|PLAYWRIGHT_BROWSERS_PATH)=' > "$RUNNER_TEMP/browser-image/env"
+        [[ $(wc -l < "$RUNNER_TEMP/browser-image/env") == 3 ]]
+    - shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+      run: |
+        changes=()
+        while read -r line; do changes+=(--change "$line"); done < "$RUNNER_TEMP/browser-image/env"
+        zstd --decompress --stdout "$RUNNER_TEMP/browser-image/rootfs.tar.zst" | docker import "${changes[@]}" - "$TAG" > /dev/null
