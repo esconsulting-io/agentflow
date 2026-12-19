@@ -13,8 +13,10 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
+from framework.settings.settings_service import get_settings_service
 from framework.utils.async_tasks import drain_background_tasks
 from tests.integration.test_conversation_system_prompt_frozen import (  # noqa: F401
+    _TIMEZONE,
     _Conversation,
     _newest_user_text,
     conversation,
@@ -62,6 +64,20 @@ async def _assign_catalog(agent_id: str, suffix: str) -> list[UUID]:
     return ids
 
 
+async def _store_timezone(user_id: str) -> None:
+    """Store the timezone the turns send, as a user's first turn does in the background.
+
+    That write clears the user's cached prompt blocks. Left to turn one it can also clear a sub-agent's blocks warmed by
+    the same turn, and turn two then rebuilds them.
+    """
+    settings = await get_settings_service()
+    stored = settings.capture_client_timezone(
+        user_id, client_timezone=_TIMEZONE, user_settings=await settings.get_settings(user_id)
+    )
+    assert stored is not None
+    await stored
+
+
 async def test_a_turn_runs_the_same_queries_for_a_larger_catalog_and_a_longer_conversation(
     conversation: _Conversation,  # noqa: F811
 ) -> None:
@@ -79,6 +95,7 @@ async def test_a_turn_runs_the_same_queries_for_a_larger_catalog_and_a_longer_co
         after = await capture_conversation_stream_wake_cursor(conversation_id)
         return counts, after.local_generation - before.local_generation
 
+    await _store_timezone(conversation.principal.user_id)
     conversation_id = await conversation.send("Turn one.")
     await drain_background_tasks()
     small, small_wakes = await turn("Turn two.")
