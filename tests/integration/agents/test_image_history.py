@@ -121,7 +121,12 @@ def provider_boundary(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-async def image_history_client(app_dependency_overrides, provider_boundary: None) -> AsyncIterator[AsyncClient]:
+async def image_history_client(
+    app_dependency_overrides, managed_catalog: Callable[[], None], provider_boundary: None
+) -> AsyncIterator[AsyncClient]:
+    # The shared tenant is already synced. Bootstrapping it again under ``provider_boundary``'s model policy would
+    # save that policy's models as the tenant's guardrail defaults, for every later test on this worker.
+    managed_catalog()
     tenant = os.environ["TENANT"]
     set_current_tenant(tenant)
     await close_database()
