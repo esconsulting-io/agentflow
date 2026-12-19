@@ -884,10 +884,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  test:
-    needs: [test-unit, test-integration]
-    if: ${{ always() }}
-    name: test
+  # The merged test report: job summary, artifact and pull request comment. Its own job, so the required `test` check
+  # does not wait for it.
+  test-report:
+    needs: [changes, test-unit, test-integration]
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    name: test report
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -907,45 +909,17 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: ci-test-{reports,skipped}-*
+          pattern: ci-test-reports-*
           path: test-reports/shards
 
-      # Each test job decides for itself whether the change needs tests. Fails unless they all decided the same.
-      - name: Compare the test jobs' decisions
-        id: decision
+      - name: Merge the reports there are
         continue-on-error: true
-        run: python -I scripts/ci_test_decision.py needed test-reports/shards --head "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-
-      - name: Merge shard reports
-        id: merge-reports
-        if: steps.decision.outputs.code != 'false'
-        continue-on-error: true
-        shell: bash
         run: |
-          set -euo pipefail
-
-          unit=test-reports/shards/ci-test-reports-unit
-          if [[ ! -f "$unit/pytest-junit.xml" ]]; then
-            echo "::error::The unit job recorded no JUnit report."
-            exit 1
-          fi
-          # Every integration shard must report, and together they must run each test exactly once.
-          mapfile -t shards < <(find test-reports/shards -maxdepth 1 -type d -name 'ci-test-reports-integration-*' | sort -V)
-          coverage_args=()
-          if [[ "${GITHUB_EVENT_NAME:-pull_request}" != pull_request ]]; then
-            coverage_args=(--no-coverage)
-          fi
-          if ! python -I scripts/preflight_partitions.py SERIAL "${coverage_args[@]}" "${shards[@]}"; then
-            echo "::error::The integration shards did not run every test exactly once."
-            exit 1
-          fi
-
-          python -I scripts/merge_ci_junit.py \
-            --output test-reports/pytest-junit.xml \
-            "$unit/pytest-junit.xml" "${shards[@]/%//pytest-junit.xml}"
+          mapfile -t reports < <(find test-reports/shards -name pytest-junit.xml | sort -V)
+          python -I scripts/merge_ci_junit.py --output test-reports/pytest-junit.xml "${reports[@]}"
 
       - name: Publish test summary
-        if: always() && steps.decision.outputs.code != 'false'
+        if: always()
         run: |
           python <<'PY'
           import os
@@ -1111,7 +1085,7 @@ jobs:
           PY
 
       - name: Upload test reports
-        if: always() && steps.decision.outputs.code != 'false'
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports
@@ -1122,7 +1096,7 @@ jobs:
           retention-days: 14
 
       - name: Post test report comment on PR
-        if: always() && steps.decision.outputs.code != 'false' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         # The comment is a convenience copy of the job summary; a GitHub API failure (rate limit, outage) must never
         # turn the required `test` check red.
         continue-on-error: true
@@ -1178,6 +1152,71 @@ jobs:
             } catch (error) {
               core.warning(`Skipping CI report PR comment: GitHub API ${error.status ?? "error"}: ${error.message}`);
             }
+
+  test:
+    needs: [test-unit, test-integration]
+    if: ${{ always() }}
+    name: test
+    # Nothing here needs a fast machine, and GitHub's own runner starts about 6 s sooner.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.python-version
+            /scripts/ci_test_decision.py
+            /scripts/merge_ci_junit.py
+            /scripts/preflight_partitions.py
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Download shard reports
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ci-test-{reports,skipped}-*
+          path: test-reports/shards
+
+      # Each test job decides for itself whether the change needs tests. Fails unless they all decided the same.
+      - name: Compare the test jobs' decisions
+        id: decision
+        continue-on-error: true
+        run: python -I scripts/ci_test_decision.py needed test-reports/shards --head "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Merge shard reports
+        id: merge-reports
+        if: steps.decision.outputs.code != 'false'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          unit=test-reports/shards/ci-test-reports-unit
+          if [[ ! -f "$unit/pytest-junit.xml" ]]; then
+            echo "::error::The unit job recorded no JUnit report."
+            exit 1
+          fi
+          # Every integration shard must report, and together they must run each test exactly once.
+          mapfile -t shards < <(find test-reports/shards -maxdepth 1 -type d -name 'ci-test-reports-integration-*' | sort -V)
+          coverage_args=()
+          if [[ "${GITHUB_EVENT_NAME:-pull_request}" != pull_request ]]; then
+            coverage_args=(--no-coverage)
+          fi
+          if ! python -I scripts/preflight_partitions.py SERIAL "${coverage_args[@]}" "${shards[@]}"; then
+            echo "::error::The integration shards did not run every test exactly once."
+            exit 1
+          fi
+
+          python -I scripts/merge_ci_junit.py \
+            --output test-reports/pytest-junit.xml \
+            "$unit/pytest-junit.xml" "${shards[@]/%//pytest-junit.xml}"
 
       - name: Enforce blocking shard results
         if: always()

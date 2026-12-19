@@ -1093,17 +1093,37 @@ ci_step = "Upload coverage for Bugspray merge risk"
 
 [[setup]]
 workflow = "ci.yml"
-ci_job = "test"
+ci_job = "test-report"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-report"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-report"
+ci_step = "Download shard reports"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-report"
+ci_step = "Merge the reports there are"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-report"
 ci_step = "Publish test summary"
 
 [[setup]]
 workflow = "ci.yml"
-ci_job = "test"
+ci_job = "test-report"
 ci_step = "Upload test reports"
 
 [[setup]]
 workflow = "ci.yml"
-ci_job = "test"
+ci_job = "test-report"
 ci_step = "Post test report comment on PR"
 
 [[setup]]
