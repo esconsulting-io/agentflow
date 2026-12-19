@@ -391,6 +391,14 @@ async def get_async_session():
 
 
 @contextlib.asynccontextmanager
+async def bound_tenant_session() -> AsyncIterator[AsyncSession]:
+    """Open a session only for the bound tenant. The caller owns transaction boundaries."""
+    require_current_tenant("An explicit tenant binding is required")
+    async with get_async_session() as session:
+        yield session
+
+
+@contextlib.asynccontextmanager
 async def tenant_session_scope(session: AsyncSession | None) -> AsyncIterator[AsyncSession]:
     """``session_scope`` against the current tenant: join the caller's session, or open one for the call (QRY-1)."""
     if session is not None:
@@ -516,6 +524,7 @@ async def get_readiness_database() -> database.PostgreSQLSessionPool:
 __all__ = [
     "DATABASE_CONNECTIVITY_ERRORS",
     "get_database",
+    "bound_tenant_session",
     "get_async_session",
     "close_database",
     "health_check_database",

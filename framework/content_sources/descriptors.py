@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+
 from framework.content_sources import SUPPORTED_CONTENT_SUBDIRS
 from framework.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
 
@@ -75,6 +77,7 @@ class AgentFlowExtension:
     files live under ``content_root/eval_question_sets``.
     ``tenant_chat_settings`` opts the installation into shared chat preferences;
     the default preserves user-owned preferences.
+    ``requires_core`` is an advisory PEP 440 version range for agentflow-backend.
     """
 
     id: str
@@ -87,8 +90,17 @@ class AgentFlowExtension:
     tenant_chat_settings: bool = False
     evaluation_question_sets: tuple[EvaluationQuestionSetContribution, ...] = ()
     internal_proxy_available: Callable[[], bool] | None = None
+    requires_core: str | None = None
 
     def __post_init__(self) -> None:
+        if self.requires_core is not None:
+            if not is_exact_str(self.requires_core):
+                raise InvalidExtensionError("requires_core must be a non-empty exact string")
+            try:
+                if not SpecifierSet(self.requires_core):
+                    raise InvalidSpecifier
+            except InvalidSpecifier as exc:
+                raise InvalidExtensionError("requires_core must be a PEP 440 version specifier") from exc
         if type(self.tenant_chat_settings) is not bool:
             raise InvalidExtensionError("extension tenant_chat_settings must be a boolean")
         if not isinstance(self.id, str) or not _KEBAB_NAME_RE.fullmatch(self.id):

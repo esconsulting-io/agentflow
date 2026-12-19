@@ -20,7 +20,8 @@
     "migrations:positional_or_keyword?",
     "tenant_chat_settings:positional_or_keyword?",
     "evaluation_question_sets:positional_or_keyword?",
-    "internal_proxy_available:positional_or_keyword?"
+    "internal_proxy_available:positional_or_keyword?",
+    "requires_core:positional_or_keyword?"
    ]
   },
   "framework.extensions.AuthPrincipal": {
@@ -1222,6 +1223,13 @@
     "detail:keyword_only"
    ]
   },
+  "app.extension_api.require_tenant_admin_principal": {
+   "kind": "async function",
+   "params": [
+    "current_principal:positional_or_keyword",
+    "detail:keyword_only"
+   ]
+  },
   "app.extension_api.security": {
    "kind": "callable",
    "params": [
@@ -2364,6 +2372,16 @@
     "hover:keyword_only?"
    ]
   },
+  "framework.extensions.api.persistence.bound_tenant_session": {
+   "kind": "callable",
+   "params": []
+  },
+  "framework.extensions.api.persistence.extension_migration_schema": {
+   "kind": "callable",
+   "params": [
+    "extension_id:positional_or_keyword"
+   ]
+  },
   "framework.extensions.api.persistence.get_async_session": {
    "kind": "callable",
    "params": []
@@ -2800,6 +2818,12 @@
     "minimum:keyword_only",
     "maximum:keyword_only",
     "field_name:keyword_only"
+   ]
+  },
+  "framework.extensions.api.validation.require_tenant_name": {
+   "kind": "callable",
+   "params": [
+    "name:positional_or_keyword"
    ]
   },
   "framework.extensions.api.validation.validate_exact_string": {

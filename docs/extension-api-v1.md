@@ -33,7 +33,27 @@ The unpublished grant facade now follows the adopted singular resolver and compo
 its removed plural candidate name has no compatibility alias. Core's internal file layout and arbitrary
 methods on returned host objects do not become public merely because a supported facade uses them.
 
+## Tenant and administration helpers
+
+- `framework.extensions.api.validation.require_tenant_name(name: str) -> str` returns the unchanged database
+  name or raises `ValueError`. Use 1–63 lowercase ASCII letters, digits, hyphens or underscores, starting with a
+  letter or digit. Validation grants no access.
+- `framework.extensions.api.persistence.bound_tenant_session()` is an async context manager yielding an
+  SQLAlchemy `AsyncSession`. It raises `RuntimeError` without an explicit task tenant, even with standalone
+  configuration. Use it inside an authorized tenant binding and close it before changing tenants.
+  Use `async with bound_tenant_session() as session, session.begin():` for a transaction. Existing
+  `get_async_session()` retains standalone fallback.
+- `framework.extensions.api.persistence.extension_migration_schema(extension_id: str) -> str` returns the
+  schema name Core assigns to that extension's migrations. Use it for extension-owned table metadata.
+- Await `app.extension_api.require_tenant_admin_principal(current_principal, detail=...)` with a verified
+  `AuthenticatedPrincipal` and a denial message. It returns `None` on success and raises HTTP 403
+  (`TENANT_ADMIN_REQUIRED`) on denial. It uses Core's existing admin permission and development bypass rules.
+  Check tenant membership and selected scope separately.
+
 ## Version and adoption contract
+
+Optionally declare `requires_core=">=0.17"` on `AgentFlowExtension`. See the
+[compatibility policy](compatibility.md#extension-contract) for warning behavior and older host limitations.
 
 Version 1 is the only supported major extension API contract today. Additive symbols do not require a major bump;
 consumers still need a Core release that actually supplies them. Breaking public names or semantics require a new API

@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+import tomllib
+
+from packaging.specifiers import SpecifierSet
+from packaging.version import InvalidVersion, Version
 
 from config.settings import settings as config_settings
 from framework.content_sources.discovery import _load_descriptors, _normalize_module_names
@@ -15,10 +21,39 @@ from framework.content_sources.registry import (
     extension_registry,
 )
 from framework.installation.contributions import extension_contribution_registry
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.security.redaction import redact_text
 
 _registration_in_progress: ContextVar[bool] = ContextVar("extension_registration_in_progress", default=False)
+_CORE_PROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
+
+
+def _core_version() -> Version | None:
+    try:
+        return Version(version("agentflow-backend"))
+    except (PackageNotFoundError, InvalidVersion, TypeError):
+        # The Core image runs from source with --no-install-project.
+        pass
+
+    try:
+        with _CORE_PROJECT.open("rb") as source:
+            project = tomllib.load(source).get("project")
+        if not isinstance(project, dict) or project.get("name") != "agentflow-backend":
+            return None
+        value = project.get("version")
+        return Version(value) if isinstance(value, str) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _check_core_version(extension_id: str, requirement: str) -> None:
+    installed = _core_version()
+    if installed is None:
+        get_logger(__name__).warning(f"Extension {extension_id} requires Core {requirement}, installed version unknown")
+        return
+    if not SpecifierSet(requirement).contains(installed, prereleases=True):
+        get_logger(__name__).warning(f"Extension {extension_id} requires Core {requirement}, running Core {installed}")
 
 
 def register_descriptors(candidates: tuple[LoadedExtension, ...], registry: ExtensionRegistry) -> list[LoadedExtension]:
@@ -51,6 +86,8 @@ def load_extensions(
 def _register_extensions(candidates: tuple[LoadedExtension, ...], registry: ExtensionRegistry) -> ExtensionLoadResult:
     pending = register_descriptors(candidates, registry)
     for loaded in pending:
+        if loaded.descriptor.requires_core is not None:
+            _check_core_version(loaded.descriptor.id, loaded.descriptor.requires_core)
         if loaded.descriptor.register is None:
             continue
         token = _registration_in_progress.set(True)

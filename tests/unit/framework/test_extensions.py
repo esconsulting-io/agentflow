@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 import sys
 from types import ModuleType
@@ -42,6 +43,7 @@ from framework.extensions import (
     register_streaming_tags,
     register_workflow_event_provider,
 )
+from framework.extensions.api.validation import require_tenant_name
 from framework.extensions.contributions import (
     ExtensionContributionError,
     ExtensionContributionRegistry,
@@ -436,6 +438,8 @@ def test_extension_scheduled_jobs_require_async_handlers() -> None:
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     (
+        ({"id": "demo", "version": "1.0.0", "register": lambda: None, "requires_core": "latest"}, "PEP 440"),
+        ({"id": "demo", "version": "1.0.0", "register": lambda: None, "requires_core": ""}, "non-empty exact string"),
         ({"id": "Contoso", "version": "1.0.0", "register": lambda: None}, "lowercase kebab-case"),
         ({"id": "contoso", "version": "latest", "register": lambda: None}, "semantic version"),
         ({"id": "contoso", "version": "1.0.0"}, "register, content_root, migrations"),
@@ -1581,3 +1585,52 @@ def test_invalid_scope_levels_stop_extension_loading(monkeypatch, levels, error)
         load_extensions([module.__name__], registry=ExtensionRegistry())
     assert "Failed to register AgentFlow extension 'places'" in str(exc.value)
     assert f"level 'a': {error}" in str(exc.value)
+
+
+def test_extension_tenant_names_are_exact() -> None:
+    assert require_tenant_name("a-b_2") == "a-b_2"
+    for invalid in ("Tenant", " tenant", "tenant ", "a.b", "a" * 64):
+        with pytest.raises(ValueError, match="Invalid tenant name"):
+            require_tenant_name(invalid)
+
+
+@pytest.mark.parametrize(
+    ("installed", "project_name", "requirement", "warning"),
+    [
+        ("0.17.0", "agentflow-backend", ">=0.17", None),
+        ("0.17.0.dev1", "agentflow-backend", ">=0.17", "running Core 0.17.0.dev1"),
+        ("0.18.0rc1", "agentflow-backend", ">=0.17", None),
+        ("0.16.9", "agentflow-backend", ">=0.17", "running Core 0.16.9"),
+        (None, "agentflow-backend", ">=0.18", None),
+        (None, "agentflow-backend", ">=0.19", "running Core 0.18.0"),
+        (None, "another-project", ">=0.18", "installed version unknown"),
+    ],
+)
+def test_core_range_is_advisory(monkeypatch, caplog, tmp_path, installed, project_name, requirement, warning):
+    def metadata_version(name):
+        if installed is None:
+            raise PackageNotFoundError(name)
+        return installed
+
+    source = tmp_path / "pyproject.toml"
+    source.write_text(f'[project]\nname = "{project_name}"\nversion = "0.18.0"\n')
+    project_file = Path(__file__).resolve().parents[3] / "pyproject.toml"
+    open_path = Path.open
+
+    def open_source(path, *args, **kwargs):
+        return open_path(source if path == project_file else path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_source)
+    monkeypatch.setattr("framework.installation.loader.version", metadata_version)
+    registered = []
+    module = ModuleType("range_extension")
+    module.extension = AgentFlowExtension(
+        id="demo", version="1.0.0", register=lambda: registered.append("demo"), requires_core=requirement
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    load_extensions([module.__name__], registry=ExtensionRegistry())
+    assert registered == ["demo"]
+    warnings = [
+        r.getMessage() for r in caplog.records if r.levelname == "WARNING" and "requires Core" in r.getMessage()
+    ]
+    assert warnings == ([f"Extension demo requires Core {requirement}, {warning}"] if warning else [])

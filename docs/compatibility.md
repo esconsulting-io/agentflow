@@ -39,9 +39,19 @@ Keep explicit `false` distinct. These fields never authorize a request.
 
 ## Extension contract
 
-- While Core is `0.x`, only `framework.extensions` (the `AgentFlowExtension` contract loaded from
-  `AGENTFLOW_EXTENSION_MODULES`) is supported. Importing anything else from Core is at your own risk and may break in
-  any minor.
+- Use the [documented v1 exports](extension-api-v1.md) for descriptors, capabilities and HTTP adapters.
+  Private dependencies can break in any minor.
+- `AgentFlowExtension(requires_core=">=0.17", ...)` requests a warning at registration when Core falls
+  outside the PEP 440 range or its version is unknown. Core first checks installed `agentflow-backend`
+  package metadata. If that version is missing or invalid, a source checkout or Core image uses
+  `[project].version` from the running source tree's `pyproject.toml` only when the project name is
+  `agentflow-backend`. Between releases, `main` reports the last released version. Omission or
+  `None` skips the check. Empty or malformed declarations are descriptor errors. Preview and development builds
+  participate in comparisons with their actual version, including pre-release ordering. For example,
+  `0.17.0.dev17+gabc123` falls below `>=0.17`, while `0.18.0rc1` satisfies it.
+- **Older Cores cannot load a descriptor that passes this keyword**, even with `None`. Package installation
+  may succeed, but importing the descriptor raises `TypeError` for an unexpected keyword. Omit the keyword
+  until all target Cores support it. The advisory check runs after import and cannot prevent missing imports.
 - `EXTENSION_API_VERSION` (`framework/extensions/contracts.py`) increases on any breaking change to that contract, and
   the release notes say what changed.
 - 1.0 requires a declared extension surface and the `agentflow.` package namespace; until then there is no 1.x
