@@ -21,7 +21,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from config import settings as config
 from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER
 from framework.budget import funder_runtime

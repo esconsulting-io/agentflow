@@ -12,7 +12,7 @@ import pytest
 from app.agent_chat_execution import execute_agent_chat
 from app.endpoints import agents as agents_endpoint, conversations as conversations_endpoint, evals as evals_endpoint
 from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from config import settings as config
 from framework.database import connection
 from framework.database.admission_retry import retrying_database_admission

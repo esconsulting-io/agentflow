@@ -9,7 +9,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.skills import get_skill_by_id, list_skills

@@ -1,7 +1,7 @@
 # path: tests/api/test_example.py
 from fastapi import FastAPI
 
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 
 
 async def test_route(api_client, admin_principal, app_dependency_overrides):

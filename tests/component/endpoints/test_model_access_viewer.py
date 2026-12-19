@@ -9,7 +9,7 @@ import pytest
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import llm
-from app.middleware import auth0_middleware
+from app.middleware.auth import dependencies as auth_dependencies
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
 from framework.utils.principal_ref import PrincipalRef
 
@@ -51,7 +51,7 @@ def test_anonymous_cannot_browse_saved_model_access(viewer_app):
 def test_unscoped_local_load_actor_remains_forbidden_even_with_dev_bypass(dev_auth_bypass, viewer_app, monkeypatch):
     app, factory = viewer_app
     monkeypatch.setenv("DEV_TENANT_NAME", "viewer-test")
-    principal = asyncio.run(auth0_middleware._get_dev_user())
+    principal = asyncio.run(auth_dependencies._get_dev_user())
     assert principal.token_scopes == ()
     app.dependency_overrides[llm.get_current_principal] = lambda: principal
     response = TestClient(app).get("/api/v1/llm/model-access")

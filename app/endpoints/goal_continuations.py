@@ -11,7 +11,7 @@ from app.authorization import authorize, machine_scope
 from app.endpoints.principal_guards import (
     MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from app.schemas.goals import GoalContinuationCallbackRequest, GoalOverviewResponse, goal_overview_response
 from framework.agents.goal_wake import wake_goal
 from framework.conversation_management.conversation_service import ConversationService
@@ -21,6 +21,7 @@ from framework.goal_runs.goal_service import GoalService
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.errors import GoalContinuationFollowUpEnqueueError, GoalNotFoundError, GoalServiceError
 from framework.goals.wake_types import WakeReason
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 
 router = APIRouter(prefix="/internal/goals/continuations", tags=["internal-goals"])

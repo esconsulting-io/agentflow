@@ -23,7 +23,7 @@ from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response, st
 from pydantic import AfterValidator, BaseModel
 
 from app.api_errors import ApiError, api_error_responses
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.agent_catalog.access import agent_is_accessible
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
@@ -33,6 +33,7 @@ from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.identity.authorization import AGENT_CONFIGURATION_DENIED_MESSAGE, principal_can_change_owned_resource
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_models import AgentConfig
 
 SummaryT = TypeVar("SummaryT", bound=BaseModel)

@@ -12,11 +12,11 @@ from starlette.requests import Request
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import authorization, search
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from framework.budget import contributions as extensions
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
+from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge_errors import SearchError
 from framework.plugins.budget_context import (

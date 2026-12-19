@@ -58,7 +58,7 @@ from app.endpoints.shared import (
     invalidate_agent_resource_runtime_cache,
     invalidate_tenant_runtime_caches,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from app.scope_headers import selected_scope_headers_present
 from framework.agent_catalog.access import visible_agent_associations
 from framework.agent_tool_requirements import RequiredResourceError, read_skill_dependency_graph
@@ -107,6 +107,7 @@ from framework.execution.runtime_partition import (
     selected_scope_partition,
 )
 from framework.icons.contracts import IconSelection
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache

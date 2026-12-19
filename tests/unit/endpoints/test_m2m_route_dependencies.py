@@ -12,7 +12,7 @@ from app.endpoints.llm import router as llm_router
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_CONVERSATIONS_SCOPE
 from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
 from app.endpoints.tools import router as tools_router
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

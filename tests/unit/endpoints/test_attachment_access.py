@@ -6,8 +6,8 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import attachment_access
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import ConversationPartData
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

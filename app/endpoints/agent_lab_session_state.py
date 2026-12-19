@@ -38,7 +38,6 @@ from app.endpoints.agent_lab_seed import (
 )
 from app.endpoints.attachments import AttachmentFileMetadataResponse
 from app.endpoints.shared import AgentRuntimeOverrides, _validate_attachment_id_list
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_catalog.access import agent_is_accessible
 from framework.agent_lab.conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
@@ -65,6 +64,7 @@ from framework.error_codes import ErrorCode
 from framework.evals.agent_lab_source_change import AgentLabSourceChangeReceipt
 from framework.evals.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
 from framework.evals.tool_behavior import ToolBehavior
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
     AgentLabProposal,

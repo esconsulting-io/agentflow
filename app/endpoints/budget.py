@@ -27,7 +27,6 @@ from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_selection import resolve_scoped_budget_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import LLM_BUDGET_PER_USER
 from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable, load_scoped_usage_summary
 from framework.budget.active_policy import (
@@ -60,6 +59,7 @@ from framework.budget.user_settings import list_user_monthly_budgets, set_user_m
 from framework.database.connection import get_current_tenant, get_database
 from framework.error_codes import ErrorCode
 from framework.identity.plugin_adapter import to_plugin_auth_principal
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import (

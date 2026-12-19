@@ -87,9 +87,6 @@ from app.endpoints.shared import (
     logger,
     require_conversation_agent_scope,
 )
-from app.middleware.auth0_middleware import (
-    AuthenticatedPrincipal,
-)
 from app.sse_admission import acquire_sse_slot_or_503
 from config.settings import settings as config_settings
 from framework.agent_chat_error_classifier import (
@@ -148,7 +145,7 @@ from framework.execution.scoped_runtime import (
 )
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.identity.display import authenticated_profile_observation, record_profiles
-from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
+from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.observability import runtime_events
 from framework.observability.usage_context import set_agent_id, set_agent_name

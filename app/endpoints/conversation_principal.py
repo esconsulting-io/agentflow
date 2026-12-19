@@ -4,7 +4,8 @@ from fastapi import Depends, Security
 
 from app.authorization import authorize, user_or_machine_scope
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, require_user_or_scoped_machine_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
+from framework.identity.principal import AuthenticatedPrincipal
 
 _CONVERSATION_API_ACCESS_DETAIL = (
     "Machine principals require the 'agentflow:conversations' scope for conversation APIs."

@@ -14,8 +14,9 @@ from app.endpoints.principal_guards import (
     MACHINE_SCHEDULED_JOBS_SCOPE,
     require_scoped_machine_principal,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.workers.scheduled_job_service import (

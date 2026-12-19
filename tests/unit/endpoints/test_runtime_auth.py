@@ -14,8 +14,12 @@ import pytest
 from app.endpoints import execution as execution_routes, request_context, runtime_auth
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
 from app.endpoints.shared import BaseAgentRequest
-from app.middleware import auth0_middleware
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import (
+    get_current_principal,
+    principals as auth_principals,
+    runtime_session as auth_runtime_session,
+    verifiers as auth_verifiers,
+)
 from config import settings as config_settings
 from framework.budget.contributions import restore_budget_contributions, snapshot_budget_contributions
 from framework.budget.providers import tenant_budget_context
@@ -28,6 +32,7 @@ from framework.execution.runtime_sessions import (
 )
 from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
 from framework.extensions import register_budget_primary_context_provider, runtime_session_service as runtime_sessions
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -451,7 +456,7 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     monkeypatch.setattr(runtime_sessions, "get_database", snapshot_service.database)
     monkeypatch.setattr(runtime_sessions, "record_profiles", snapshot_service.record_profiles)
     monkeypatch.setattr(runtime_sessions, "issue_runtime_snapshot_in_session", snapshot_service.issue)
-    monkeypatch.setattr(auth0_middleware, "load_runtime_snapshot", snapshot_service.load)
+    monkeypatch.setattr(auth_runtime_session, "load_runtime_snapshot", snapshot_service.load)
     return auth_provider
 
 
@@ -1613,10 +1618,10 @@ async def test_machine_chat_approval_authority_matches_legacy(configured_runtime
         response = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
     assert response.status_code == 200
     token = response.json()["accessToken"]
-    runtime = await auth0_middleware._build_runtime_session_principal(
-        await auth0_middleware._verify_runtime_session_token(token),
+    runtime = await auth_runtime_session._build_runtime_session_principal(
+        await auth_verifiers._verify_runtime_session_token(token),
     )
-    legacy = await auth0_middleware._get_machine_principal(
+    legacy = await auth_principals._get_machine_principal(
         Request({"type": "http", "headers": []}),
         "verified-token",
         claims={

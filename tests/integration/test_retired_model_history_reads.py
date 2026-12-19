@@ -11,7 +11,7 @@ from sqlalchemy import delete, text
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_lab, agent_lab_session_state, evaluation_configurations
-from app.middleware.auth0_middleware import get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, Conversation
 from framework.evaluation_runs.evaluation_run_service import EvaluationRunService

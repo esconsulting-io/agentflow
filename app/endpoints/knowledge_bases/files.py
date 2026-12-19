@@ -14,7 +14,7 @@ from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseDocumentResponse,
     KnowledgeBaseDocumentViewerLocator,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.citations.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
@@ -25,6 +25,7 @@ from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 
 
 class KnowledgeBaseDocumentPage(BaseModel):

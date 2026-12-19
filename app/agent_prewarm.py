@@ -14,12 +14,12 @@ from app.api_errors import ApiError
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_user_or_scoped_machine_principal_any
 from app.endpoints.shared import logger
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.prompt_composition import load_prompt_configs
 from framework.budget import BudgetContext
 from framework.context.tool_context import get_tenant_id, set_is_tenant_admin
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import agent_turn_reasoning, cheapest_supported_reasoning
 from framework.llm.tenant_resolution import resolve_tenant_model

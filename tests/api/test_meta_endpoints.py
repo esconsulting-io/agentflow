@@ -12,7 +12,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints.shared import set_agent_registry
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from app.middleware.public_routes import public_docs_enabled
 from framework.database.connection import set_current_tenant
 from framework.extensions.contributions import (

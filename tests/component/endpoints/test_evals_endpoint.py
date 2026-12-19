@@ -18,7 +18,6 @@ from app.api_errors import ApiError, api_error_handler
 from app.conversations import conversation_trace_service
 from app.endpoints import eval_question_set_listing, eval_run_responses, evals
 from app.endpoints.eval_question_sets import EvaluationQuestionCreateRequest
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_store import PendingJobItem
 from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
@@ -37,6 +36,7 @@ from framework.evals.run_models import (
 )
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import (
     get_default_enabled_model_ids,
     get_model_spec,

@@ -17,7 +17,7 @@ from app.candidate_setup import ResolvedSetup, SavedOn, require_promotable_setup
 from app.endpoints import agent_lab as lab, eval_run_responses, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.agents.agent_lab_source_changes import SourceChangeConflict, source_change_replay
 from framework.catalog.agent_catalog_access import AgentResourceNotVisible
 from framework.catalog.agent_definition_store import AgentDefinitionStore
@@ -34,6 +34,7 @@ from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationRunCreateRequest, exact_question_set_ids
 from framework.evaluation_runs.evaluation_run_service import EvaluationQuestionSetNotFoundError, EvaluationRunService
 from framework.evaluation_runs.reports import latest_candidate_attempts
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.models.candidate_config_overrides import (

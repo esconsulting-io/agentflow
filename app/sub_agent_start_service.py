@@ -64,9 +64,6 @@ from app.endpoints.shared import (
     logger,
     require_sub_agent,
 )
-from app.middleware.auth0_middleware import (
-    AuthenticatedPrincipal,
-)
 from app.runtime_call_ids import ensure_runtime_call_id_available
 from framework.batch.client_request_cancellation import begin_client_request_execution
 from framework.cancellation import OperationCancelled
@@ -92,6 +89,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.guardrails.prompt_block import prepare_prompt_guardrails
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.tracing import tag_span
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.prompts.prompt_config_service import PromptConfigReadTimeout

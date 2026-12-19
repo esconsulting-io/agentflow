@@ -15,7 +15,6 @@ from app.endpoints.agent_lab_promotion_receipts import promotion_receipt_fields
 from app.endpoints.shared import (
     AgentRuntimeOverrides,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_configuration_errors import AgentConfigurationConflict, AgentConfigurationTargetMissing
 from framework.agent_lab.agent_lab_resource_reads import (
     get_agent_lab_resource_options,
@@ -55,6 +54,7 @@ from framework.evals.evaluation_lab import (
     source_change_validation,
 )
 from framework.execution_contract import ExecutionType
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,

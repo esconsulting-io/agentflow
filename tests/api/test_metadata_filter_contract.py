@@ -7,7 +7,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints.knowledge_bases import search
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]

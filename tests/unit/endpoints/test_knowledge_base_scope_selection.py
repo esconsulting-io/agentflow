@@ -6,7 +6,7 @@ from starlette.requests import Request
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import authorization
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
+from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

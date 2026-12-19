@@ -15,10 +15,11 @@ from app.endpoints.mcp_server_contracts import _load_server
 from app.endpoints.mcp_server_provisioning import _discover, _import_mcp_discovery, _stored_catalog_discovery
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.shared import invalidate_agent_resource_runtime_cache
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import get_async_session
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,

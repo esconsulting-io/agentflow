@@ -14,7 +14,6 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints import integrations
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.connections.key_provider import get_key_provider
 from framework.connections.requirements import Connection
 from framework.connections.workspace_keys import (
@@ -26,6 +25,7 @@ from framework.connections.workspace_keys import (
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.decorators.tool import tool
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.probes import ProbeResult
 from framework.models.executable import EventType
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context

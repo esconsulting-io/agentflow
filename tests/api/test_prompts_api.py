@@ -24,7 +24,7 @@ from app.endpoints import (
     chat_preparation as chat_preparation_endpoints,
     prompts as prompts_endpoints,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents._turn_tools_mixin import TurnTools
 from framework.agents.agent import Agent
@@ -37,6 +37,7 @@ from framework.database.base import PromptBlockData
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions import RequestUserProfile
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.knowledge.kb_lookup import KnowledgeBaseLoadFailure

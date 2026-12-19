@@ -10,8 +10,8 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import llm, llm_chat_models
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget.errors import UserBudgetLimitReached
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.sse_capacity import install_sse_capacity
 

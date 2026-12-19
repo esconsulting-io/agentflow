@@ -15,8 +15,8 @@ from app.endpoints.conversation_principal import get_conversation_principal
 from app.endpoints.conversation_runs import create_run_event_stream, read_accessible_run
 from app.endpoints.conversation_views import conversation_run_to_response
 from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.conversation_stream import ConversationRunResponse
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
 from framework.streaming.run_contract import RUN_SSE_MEDIA
 

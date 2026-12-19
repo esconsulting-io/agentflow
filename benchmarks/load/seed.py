@@ -194,7 +194,7 @@ async def seed_evaluation_reads(agent_id: str) -> dict[str, str]:
     """Persist an explicitly cancelled run for database-only reads; dispatch no model calls."""
     from sqlalchemy import select
 
-    from app.middleware.auth0_middleware import _get_dev_user
+    from app.middleware.auth.dependencies import _get_dev_user
     from framework.database.connection import get_async_session
     from framework.database.migration_models import EvaluationQuestionSet
     from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn

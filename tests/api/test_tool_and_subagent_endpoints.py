@@ -16,7 +16,7 @@ from app.endpoints import (
     direct_runs as direct_run_endpoints,
 )
 from app.endpoints.shared import set_agent_registry
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework import conversation_part_store
 from framework.agents import prompt_composition
 from framework.agents.agent import Agent
@@ -27,6 +27,7 @@ from framework.database.base import ConversationData, ConversationOriginType, Co
 from framework.execution.recording import ExecutionService
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.llm.reasoning import ReasoningConfig

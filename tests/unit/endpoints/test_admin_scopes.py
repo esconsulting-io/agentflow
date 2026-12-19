@@ -10,8 +10,9 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import admin_scopes, budget
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from config import settings as config_settings
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,

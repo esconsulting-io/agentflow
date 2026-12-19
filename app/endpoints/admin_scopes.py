@@ -15,12 +15,13 @@ from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.budget import budget_mutation_metadata
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from config.settings import settings as config_settings
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.catalog_ownership import CatalogOwnershipError
 from framework.error_codes import ErrorCode
 from framework.identity.plugin_adapter import to_plugin_auth_principal
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.kb_lookup import load_knowledge_base_without_initialization
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import (

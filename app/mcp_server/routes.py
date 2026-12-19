@@ -21,8 +21,11 @@ from app.endpoints.request_context import resolve_request_tool_context_admin, se
 from app.endpoints.shared import get_agent_by_id
 from app.mcp_server.context import AGENT_MCP_SCOPE_KEY, AgentMcpRequestContext, bind_agent_mcp_runtime
 from app.mcp_server.server import agent_mcp_session_manager
-from app.middleware.auth0_middleware import _apply_tenant_context, build_user_principal
-from config.settings import AUTH0_CLAIM_NAMESPACE, settings
+from app.middleware.auth.claims import place_tenant_claim, tenant_claim_path
+from app.middleware.auth.principals import build_user_principal
+from app.middleware.auth.tenant import _apply_tenant_context
+from app.middleware.auth.trust import user_trusted_issuers
+from config.settings import settings
 from framework.agent_mcp.contract import (
     ASK_AGENT_TOOL,
     GET_AGENT_RUN_TOOL,
@@ -160,13 +163,14 @@ def _verify(request: Request, *, public_id: str, resource: str) -> McpAccessClai
 
 
 def _user_claims(claims: McpAccessClaims) -> dict[str, Any]:
-    """Auth0-shaped claims for the token's identity snapshot, so the principal matches the user's REST principal."""
-    user_claims: dict[str, Any] = {
-        "iss": (settings.AGENT_MCP_AUTH0_ISSUER or "").strip(),
-        "sub": claims.subject,
-        f"{AUTH0_CLAIM_NAMESPACE}tenant": claims.tenant,
-        "permissions": list(claims.permissions),
-    }
+    """User-token-shaped claims for the token's identity snapshot, so the principal matches the user's REST principal.
+
+    The tenant goes where the upstream issuer's tenant claim path reads it.
+    """
+    issuer = (settings.AGENT_MCP_AUTH0_ISSUER or "").strip()
+    user_claims: dict[str, Any] = {"iss": issuer, "sub": claims.subject, "permissions": list(claims.permissions)}
+    entry = user_trusted_issuers().entry_for(issuer)
+    place_tenant_claim(user_claims, claims.tenant, tenant_claim_path(entry.tenant_claim if entry is not None else None))
     if claims.email is not None:
         user_claims["email"] = claims.email
     if claims.name is not None:

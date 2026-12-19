@@ -20,11 +20,11 @@ from app.endpoints import (
     mcp_server_provisioning as mcp_provisioning_module,
     mcp_servers as mcp_endpoint_module,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.credential_binding import secret_associated_data
 from framework.database.connection import tenant_context
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.mcp import client as mcp_client_module, oauth_config
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.connection import McpSessionInfo

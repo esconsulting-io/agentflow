@@ -192,7 +192,7 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
         from fastapi import FastAPI
 
         from app.endpoints.llm_decisions import router
-        from app.middleware.auth0_middleware import get_current_principal
+        from app.middleware.auth import get_current_principal
 
         app = FastAPI()
         app.include_router(router, prefix="/api/v1")

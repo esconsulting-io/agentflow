@@ -7,8 +7,8 @@ from fastapi import HTTPException, Response
 import pytest
 
 from app.endpoints import _podcast_voice_catalog as voice_catalog
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.first_party import podcast_audio, xai_tts_service
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

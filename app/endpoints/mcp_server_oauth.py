@@ -29,13 +29,13 @@ from app.endpoints.mcp_server_provisioning import (
     _invalidate_mcp_catalog_caches,
     invalidate_tool_registry_after_committed_mcp_mutation,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import local_development_features_enabled
 from framework.agents.mcp_user_connections import member_can_connect_server
 from framework.database.connection import get_database, tenant_context
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,

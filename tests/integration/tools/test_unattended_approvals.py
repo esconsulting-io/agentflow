@@ -275,11 +275,11 @@ async def test_a_workflow_run_signed_for_its_owner_can_carry_the_saved_approval_
 
     from app.agent_tool_preflight import _bind_tool_approval_policies
     from app.endpoints.shared import BaseAgentRequest
-    from app.middleware import auth0_middleware
-    from config.settings import AUTH0_CLAIM_NAMESPACE
+    from app.middleware.auth import principals as auth_principals
+    from config.settings import AUTH_CLAIM_NAMESPACE
     from framework.context.tool_context import set_tool_approval_policies
 
-    workflow_principal = await auth0_middleware._get_machine_principal(
+    workflow_principal = await auth_principals._get_machine_principal(
         Request({"type": "http", "headers": []}),
         "verified-token",
         claims={
@@ -287,9 +287,9 @@ async def test_a_workflow_run_signed_for_its_owner_can_carry_the_saved_approval_
             "iss": "https://issuer.example/",
             "tenant": processing_tenant,
             "scope": "agentflow:agent:chat agentflow:delegate",
-            f"{AUTH0_CLAIM_NAMESPACE}actor_user_id": "auth0|automation-owner",
-            f"{AUTH0_CLAIM_NAMESPACE}actor_issuer": "https://issuer.example/",
-            f"{AUTH0_CLAIM_NAMESPACE}actor_provider": "auth0",
+            f"{AUTH_CLAIM_NAMESPACE}actor_user_id": "auth0|automation-owner",
+            f"{AUTH_CLAIM_NAMESPACE}actor_issuer": "https://issuer.example/",
+            f"{AUTH_CLAIM_NAMESPACE}actor_provider": "auth0",
         },
     )
     assert workflow_principal.delegated_actor is not None
@@ -313,10 +313,10 @@ async def _workflow_principal(tenant: str, actor_subject: str):
     """The API's run-as-owner credential: a machine token signed on behalf of the owner (built by the middleware)."""
     from starlette.requests import Request
 
-    from app.middleware import auth0_middleware
-    from config.settings import AUTH0_CLAIM_NAMESPACE
+    from app.middleware.auth import principals as auth_principals
+    from config.settings import AUTH_CLAIM_NAMESPACE
 
-    return await auth0_middleware._get_machine_principal(
+    return await auth_principals._get_machine_principal(
         Request({"type": "http", "headers": []}),
         "verified-token",
         claims={
@@ -324,9 +324,9 @@ async def _workflow_principal(tenant: str, actor_subject: str):
             "iss": "https://issuer.example/",
             "tenant": tenant,
             "scope": "agentflow:agent:chat agentflow:delegate",
-            f"{AUTH0_CLAIM_NAMESPACE}actor_user_id": actor_subject,
-            f"{AUTH0_CLAIM_NAMESPACE}actor_issuer": "https://issuer.example/",
-            f"{AUTH0_CLAIM_NAMESPACE}actor_provider": "auth0",
+            f"{AUTH_CLAIM_NAMESPACE}actor_user_id": actor_subject,
+            f"{AUTH_CLAIM_NAMESPACE}actor_issuer": "https://issuer.example/",
+            f"{AUTH_CLAIM_NAMESPACE}actor_provider": "auth0",
         },
     )
 
@@ -492,7 +492,8 @@ async def test_a_person_cannot_send_pre_authorizations(processing_tenant: str) -
 async def test_the_contract_endpoint_reports_what_an_owner_can_pre_authorize(processing_tenant: str) -> None:
     from app.asgi import app
     from app.endpoints.approval import ToolApprovalContractsRequest, get_tool_approval_contracts
-    from app.middleware.auth0_middleware import _require_delegated_principal_scopes, get_current_principal
+    from app.middleware.auth import get_current_principal
+    from app.middleware.auth.dependencies import _require_delegated_principal_scopes
     from framework.approvals.tool_pre_authorization import approval_fingerprint
 
     owner_workflow = await _workflow_principal(processing_tenant, "auth0|owner")

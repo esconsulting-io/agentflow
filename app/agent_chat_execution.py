@@ -107,9 +107,6 @@ from app.endpoints.principal_guards import (
 from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, BaseAgentRequest, logger
 from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
 from app.evaluation_tool_behavior import validate_saved_tool_mocks
-from app.middleware.auth0_middleware import (
-    AuthenticatedPrincipal,
-)
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from app.runtime_call_ids import ensure_runtime_call_id_available
 from framework.agent_registry_errors import AgentRegistryUnavailable
@@ -144,6 +141,7 @@ from framework.execution.scoped_runtime import (
     runtime_model_policy_overlay,
 )
 from framework.guardrails.prompt_block import prepare_prompt_guardrails
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.reasoning import (
     ReasoningNotSupportedError,
 )

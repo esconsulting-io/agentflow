@@ -13,9 +13,10 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_assignment_routes, knowledge_bases_catalog as catalog
 from app.endpoints.knowledge_bases import authorization
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.agent_tool_requirements import RequiredResourceError
 from framework.database.base import AgentRef
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.models.agent_models import AgentConfig
 from framework.plugins.contracts import ScopeRef

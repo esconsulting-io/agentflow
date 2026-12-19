@@ -42,7 +42,7 @@ def test_customer_and_operator_routes_require_a_verified_principal():
     from fastapi.routing import APIRoute
 
     from app.asgi import app
-    from app.middleware.auth0_middleware import get_current_principal, get_current_user
+    from app.middleware.auth import get_current_principal, get_current_user
 
     alternate = {
         ("GET", "/"),  # Liveness banner; no tenant data.

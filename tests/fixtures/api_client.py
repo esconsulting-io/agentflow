@@ -107,7 +107,7 @@ class _PrincipalClient(AsyncClient):
 
 @contextmanager
 def _authenticated_app(app: FastAPI) -> Iterator[_PrincipalOverride]:
-    from app.middleware.auth0_middleware import get_current_principal, get_current_user, get_optional_user
+    from app.middleware.auth import get_current_principal, get_current_user, get_optional_user
 
     override = _PrincipalOverride()
     with restored_dependency_overrides(app) as overrides:

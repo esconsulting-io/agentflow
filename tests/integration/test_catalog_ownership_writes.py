@@ -25,7 +25,7 @@ async def test_selected_scope_saves_without_activation_and_preserves_ownership(
 
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints import artifact_types, catalog_scope, skills
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from framework.database.migration_models import ArtifactInstance, ArtifactModel, SkillModel
     from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
     from tests.fixtures.principals import authenticated_principal_fixture

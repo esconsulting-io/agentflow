@@ -18,7 +18,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.batch import refresh
 from framework.batch.job_store import get_status, recover_stale_batch_jobs
 from framework.database.connection import get_async_session, tenant_asyncpg_connection

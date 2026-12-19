@@ -4,8 +4,8 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints.knowledge_bases import create_from_files, create_from_url
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import set_current_tenant
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

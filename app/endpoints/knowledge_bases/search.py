@@ -14,11 +14,12 @@ from app.endpoints.knowledge_bases.authorization import (
 from app.endpoints.knowledge_bases.catalog_access import knowledge_base_catalog_access
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSearchResponse
 from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.database.connection import get_async_session
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_catalog_reads import readable_kb_records
 from framework.knowledge.kb_lookup import resolve_knowledge_base_record

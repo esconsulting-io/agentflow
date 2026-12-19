@@ -4,7 +4,8 @@ from fastapi import Depends, Query
 
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseTemplateResponse, KnowledgeBaseTemplateSource
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.kb_templates import load_kb_templates
 
 # Code-managed KB recipes.

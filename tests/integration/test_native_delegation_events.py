@@ -26,7 +26,7 @@ from app.endpoints import (
     execution as execution_routes,
 )
 from app.endpoints.scope_selection import principal_with_verified_scope
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from config import settings
 from framework import conversation_part_store
 from framework.agents.delegation_events import inspect_delegation_event_target

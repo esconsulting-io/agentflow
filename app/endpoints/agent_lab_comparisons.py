@@ -17,12 +17,13 @@ from app.api_errors import ApiError
 from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints import agent_lab_session_state
 from app.endpoints.execution_principal import get_execution_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.budget.contributed_context import resolve_budget_context
 from framework.conversation_management.conversation_service import ConversationService
 from framework.error_codes import ErrorCode
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.identity.plugin_adapter import to_plugin_auth_principal
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_lab_comparisons import (
     AgentLabComparisonList,
     AgentLabComparisonReceipt,

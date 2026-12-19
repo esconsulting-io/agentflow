@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.shared import get_agent_registry
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from config.settings import local_development_features_enabled, settings
 from framework.agent_catalog.access import agent_is_accessible
 from framework.connections.availability import ConnectionAvailability, agent_connection_availability
@@ -45,6 +45,7 @@ from framework.connections.store import (
 from framework.database.connection import get_database, tenant_context
 from framework.error_codes import ErrorCode
 from framework.execution_contract import ExecutionType
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,

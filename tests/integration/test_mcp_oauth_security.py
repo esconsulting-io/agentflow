@@ -605,7 +605,7 @@ async def test_pending_credential_serializes_for_admin_and_self_without_exposing
 ):
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints.mcp_servers import router
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture
 
     credential = await _grant(server, status="pending_projection")

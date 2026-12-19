@@ -40,11 +40,7 @@ from app.endpoints.shared import (
     get_agent_by_id,
     logger,
 )
-from app.middleware.auth0_middleware import (
-    AuthenticatedPrincipal,
-    get_current_principal,
-    security,
-)
+from app.middleware.auth import get_current_principal, security
 from app.runtime_call_ids import ensure_runtime_call_id_available
 from app.sub_agent_start_service import adopt_direct_root, start_sub_agent
 from framework import conversation_part_store
@@ -75,6 +71,7 @@ from framework.execution_contract import (
     build_execution_part_id,
     terminal_outcome_from_metadata,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.installation.tool_runtime_policy import require_tool_runtime_enabled
 from framework.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
 from framework.models.executable import Event, EventType

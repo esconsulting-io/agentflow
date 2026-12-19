@@ -10,7 +10,7 @@ from app.api_errors import ApiError
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.scope_payload import scope_path_payload
 from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from app.scope_headers import (
     AGENTFLOW_SCOPE_PATH_HEADER,
     IncompleteSelectedScopeHeaders,
@@ -21,6 +21,7 @@ from config.settings import settings as config_settings
 from framework.budget.contributed_context import resolve_budget_context
 from framework.error_codes import ErrorCode
 from framework.identity.plugin_adapter import to_plugin_auth_principal
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import (
     PluginProviderUnavailableError,
     ScopePath,

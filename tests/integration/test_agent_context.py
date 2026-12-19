@@ -14,7 +14,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_context, agents as agents_endpoint, skills as skills_endpoint
 from app.endpoints.shared import BaseAgentRequest
 from app.eval_improvement import API_PREFIX
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework.context.tool_context import get_conversation_id
 from framework.database.lease_accounting import request_lease_accounting
 from framework.identity.principal import AuthenticatedPrincipal

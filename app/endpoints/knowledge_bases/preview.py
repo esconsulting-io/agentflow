@@ -27,9 +27,10 @@ from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBasePreviewResponse,
     KnowledgeBaseWebsitePreviewResponse,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.chunking import (
     ChunkingOverrides,
     get_supported_chunking_strategies,

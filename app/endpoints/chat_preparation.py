@@ -25,7 +25,6 @@ from app.endpoints.shared import (
     logger,
     prompt_block_payloads_for_principal,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_part_store
 from framework.agent_lab.tool_behavior import apply_lab_tool_behavior
 from framework.agents.conversation_system_prompts import (
@@ -90,6 +89,7 @@ from framework.goals.turn_context import (
     GOAL_MODE_PROMPT_BLOCK_NAME,
     add_goal_prompt_blocks,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.automatic_search import automatic_knowledge_search
 from framework.knowledge.kb_retrieval_options import RetrievalOptions, resolve_agent_retrieval_options
 from framework.knowledge.query_media import build_retrieval_query_text

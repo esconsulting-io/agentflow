@@ -11,10 +11,11 @@ from pydantic import BaseModel, Field
 
 from app.api_errors import ApiError
 from app.authorization import RESOURCE_ACCESS, authorize
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.agents.nonblocking_questions import answer_nonblocking_question
 from framework.chat_runs.question_manager import get_question_manager
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.question_models import QuestionPermissionError
 
 router = APIRouter(

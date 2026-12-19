@@ -830,7 +830,7 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
 
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints import artifact_types, catalog_scope
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from framework.plugins.contracts import ScopeOption
     from tests.fixtures.principals import authenticated_principal_fixture
 

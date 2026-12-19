@@ -11,9 +11,9 @@ import pytest
 
 from app.api_errors import ApiError
 from app.endpoints import batches
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_listing import JobListPosition
 from framework.batch.models import CompletionRequest, OperationJobResponse
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

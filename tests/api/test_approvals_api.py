@@ -7,9 +7,9 @@ from httpx import AsyncClient
 import pytest
 
 from app.endpoints import approval as approval_endpoints
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.artifact_service import ArtifactService
 from framework.database.connection import tenant_context
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.approval_models import (
     ApprovalDecisionOutcome,
     ApprovalRequest,

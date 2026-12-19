@@ -39,7 +39,6 @@ from app.endpoints.sse_event_shapes import (
     CONVERSATION_STREAM_RECOVERY_MODE,
     conversation_stream_complete_event,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.conversation_stream import (
     CONVERSATION_STREAM_RESPONSES,
     ConversationStreamEvent,
@@ -72,6 +71,7 @@ from framework.database.conversation_stream_notifications import (
 from framework.database.conversation_stream_signatures import pending_execution_signature
 from framework.error_codes import ErrorCode
 from framework.guardrails.settlement import recover_stale_settlements, run_has_pending_settlement
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability import runtime_events
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text

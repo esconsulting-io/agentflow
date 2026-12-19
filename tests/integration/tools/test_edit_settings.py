@@ -22,7 +22,7 @@ import pytest
 import pytest_asyncio
 
 from app.endpoints import settings as settings_endpoint
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.providers import tenant_budget_context
 from framework.catalog.agent_definition_store import AgentDefinitionStore

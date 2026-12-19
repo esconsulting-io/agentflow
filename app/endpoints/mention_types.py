@@ -42,7 +42,7 @@ from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.endpoints.shared import REQUEST_ID_LIST_MAX_ITEMS, invalidate_agent_resource_runtime_cache
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
+from app.middleware.auth import get_current_user, security
 from framework.agent_catalog.access import visible_agent_associations
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.base import AgentRef
@@ -52,6 +52,7 @@ from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.icons.contracts import IconSelection
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.mentions.assignments import assigned_mention_type_keys, selection_with
 from framework.mentions.catalog import (
     find_mention_type_by_id,

@@ -7,8 +7,9 @@ from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseChunkResponse
 from app.endpoints.knowledge_bases.serialization import document_to_chunk
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 
 
 @router.get(

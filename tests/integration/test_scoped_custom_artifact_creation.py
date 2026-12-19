@@ -198,7 +198,7 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
 
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints import artifact_types, skills
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, resource_id, path = await _create_scoped_catalog_resource(scoped_draft, kind)

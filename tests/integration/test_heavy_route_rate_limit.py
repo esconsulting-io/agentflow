@@ -9,7 +9,8 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from redis.asyncio import Redis
 
-from app.middleware import auth0_middleware as auth, rate_limit
+from app.middleware import rate_limit
+from app.middleware.auth import claims as auth_claims
 from tests.fixtures.prerequisites import require_env
 from tests.fixtures.signed_tokens import legacy_auth0  # noqa: F401 - pytest fixture
 
@@ -26,7 +27,7 @@ async def test_principal_burst_preserves_shared_tenant_capacity(monkeypatch, leg
         return redis
 
     def user_token(subject):
-        return legacy_auth0.token({"sub": subject, f"{auth.AUTH0_KEY_PREFIX}tenant": tenant})
+        return legacy_auth0.token({"sub": subject, f"{auth_claims.CLAIM_KEY_PREFIX}tenant": tenant})
 
     monkeypatch.setattr(rate_limit, "get_shared_redis", redis_client)
     monkeypatch.setattr(rate_limit, "HEAVY_ROUTE_PRINCIPAL_RPM", 2)

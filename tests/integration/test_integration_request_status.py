@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints.integration_action_completion import router as completion_router
 from app.endpoints.integration_actions import router
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.base import ConversationGrantData
 from framework.database.conversation_grant_store import ConversationGrantStore

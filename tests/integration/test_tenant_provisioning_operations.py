@@ -9,7 +9,7 @@ import pytest
 
 from app.endpoints import tenant_provisioning as endpoint
 from app.endpoints.tenant_provisioning import internal_router, router
-from app.middleware.auth0_middleware import get_current_principal
+from app.middleware.auth import get_current_principal
 from config.settings import settings
 from framework.database import tenant_provisioning_jobs as jobs
 from framework.database.tenant_provisioning import TenantProvisioner

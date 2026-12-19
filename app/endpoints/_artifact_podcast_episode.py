@@ -13,7 +13,6 @@ from pydantic.alias_generators import to_camel
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
 from app.endpoints.artifact_action_helpers import RequireArtifact
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
 from framework.artifacts.progress import ArtifactProgressContractError, require_artifact_progress_state
 from framework.context.usage import LLMUsageContext
@@ -21,6 +20,7 @@ from framework.database.base import ArtifactData
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.first_party import podcast_audio
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.security.redaction import redact_text

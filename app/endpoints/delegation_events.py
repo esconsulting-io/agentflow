@@ -10,7 +10,7 @@ from app.authorization import authorize, user_or_machine_scope
 from app.endpoints.cancellation import tenant_admin_cancellation_authority
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_CANCELLATIONS_SCOPE
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.agents.delegation_events import (
     cancel_delegation_event_target,
     deliver_delegation_event,
@@ -26,6 +26,7 @@ from framework.execution.delegation_event_contract import (
     DelegationEventReceipt,
     DelegationEventState,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.plugins.registry import PluginProviderNotFoundError
 from framework.utils.validation import is_unpadded_str

@@ -122,7 +122,7 @@ from app.endpoints.shared import (
     RecordedAgentRuntimeOverrides,
 )
 from app.evaluation_tool_behavior import available_mock_tool_page, validate_saved_tool_mocks
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.middleware.auth import get_current_principal, security
 from framework.agent_lab.conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_CANDIDATES_KEY,
@@ -165,6 +165,7 @@ from framework.evals.tool_behavior import (
 )
 from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import decode_named_cursor, encode_named_cursor
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,

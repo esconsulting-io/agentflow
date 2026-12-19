@@ -11,9 +11,10 @@ import sqlalchemy as sa
 
 import app.endpoints.usage as usage_endpoint
 from app.endpoints.usage import get_usage_latency_stages
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.database import PostgreSQLSessionPool
 from framework.database.errors import DatabaseBusyError
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

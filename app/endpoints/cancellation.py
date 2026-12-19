@@ -29,7 +29,7 @@ from app.endpoints.principal_guards import (
     is_tenant_admin_user_principal,
     require_user_or_scoped_machine_principal,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from framework import conversation_part_store
 from framework.batch.client_request_cancellation import cancel_client_request_scope, prepare_client_request_scope
 from framework.batch.job_cancellation import cancel_processing_sub_agent, mark_cancelled
@@ -64,6 +64,7 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import request_id_var
 from framework.models.approval_models import ApprovalRequest
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope

@@ -8,7 +8,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints import conversation_topics as endpoint
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.conversation_topics.models import Classification, Topic, TopicSettings, classification_format
 
 

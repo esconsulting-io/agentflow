@@ -28,7 +28,7 @@ from app.endpoints.shared import (
     _validate_origin_metadata,
     _validate_origin_string,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from app.schemas.conversation_stream import (
     CONVERSATION_LAST_MESSAGE_AT_DESCRIPTION,
     ConversationMarkerResponse,
@@ -86,6 +86,7 @@ from framework.guardrails.review import (
     guardrail_review_from_run_metadata,
 )
 from framework.identity.display import PrincipalDisplay
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.approval_models import ApprovalTimelineState
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware

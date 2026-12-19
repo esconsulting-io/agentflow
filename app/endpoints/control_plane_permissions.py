@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from app.api_errors import ApiError
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 
 
 def has_resource_scope_for_machine(

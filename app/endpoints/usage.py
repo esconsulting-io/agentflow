@@ -104,7 +104,7 @@ from app.endpoints.usage_skills import (
     skill_usage_page,
 )
 from app.endpoints.usage_stage_reads import UsageStageRead, stage_reads as _stage_reads
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from config.settings import (
     USAGE_METRICS_DEADLINE_SECONDS,
     USAGE_METRICS_SHARED_GATE,
@@ -150,6 +150,7 @@ from framework.error_codes import ErrorCode
 from framework.execution_contract import EXECUTION_RESPONSE_PART_ID_SUFFIX
 from framework.identity.channel_reporting import load_channel_principal_displays
 from framework.identity.display import PrincipalDisplay, load_principal_displays
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import listing_context
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.tracing import start_span

@@ -26,13 +26,14 @@ from app.endpoints.knowledge_bases.processors import (
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
 from app.endpoints.shared import invalidate_tenant_runtime_caches
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.agent_tool_requirements import RequiredToolError
 from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.citations.document_source import FILE_SOURCE_TYPES
 from framework.database.connection import get_database
 from framework.document_parsing.image_text_policy import ImageTextConfig
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge import kb_registry
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.index_state import reindex_required_change

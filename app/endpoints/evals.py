@@ -66,7 +66,7 @@ from app.evaluation_work import (
     load_evaluation_run_setup,
     read_evaluation_work_page,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.middleware.auth import get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from config.settings import (
     AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS,
@@ -156,6 +156,7 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
 from framework.llm.model_registry import (
     is_supported_model,

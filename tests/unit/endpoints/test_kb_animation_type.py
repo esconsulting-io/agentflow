@@ -12,7 +12,7 @@ from app.endpoints.knowledge_bases import (
     update as update_endpoint,
 )
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

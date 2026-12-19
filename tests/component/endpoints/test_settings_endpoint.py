@@ -10,9 +10,9 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import settings as settings_endpoint
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.content_sources.registry import ExtensionRegistry, LoadedExtension
 from framework.extensions import AgentFlowExtension
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.settings.settings_service import SettingsService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

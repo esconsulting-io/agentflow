@@ -54,7 +54,7 @@ RULE = Rule(
         "floats), or in config/settings.py `_int_env(NAME, default, ge=..., le=...)` / `_float_env(...)`. Model a "
         "limit where 0 means off as `int | None` (`_optional_positive_int_env`)."
     ),
-    example="config/settings.py:40",
+    example="config/settings.py:37",
     rationale=(
         "A bare int(os.getenv(...)) accepts negatives, zero and (for float) inf/nan, so a typo becomes a disabled "
         "limit or an instant timeout instead of a startup error."

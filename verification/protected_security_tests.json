@@ -531,5 +531,12 @@
   "sandbox-channel-stderr-flood-cannot-block-a-result": "test_a_stderr_flood_cannot_block_a_result",
   "sandbox-channel-runaway-cpu-is-killed-at-the-deadline": "test_runaway_cpu_is_killed_at_the_call_deadline",
   "sandbox-channel-memory-exhaustion-ends-the-worker-not-the-host": "test_memory_exhaustion_ends_the_worker_and_not_the_host",
-  "sandbox-channel-worker-runs-under-resource-limits": "test_the_worker_runs_under_its_resource_limits"
+  "sandbox-channel-worker-runs-under-resource-limits": "test_the_worker_runs_under_its_resource_limits",
+  "oidc-discovery-issuer-must-match-exactly": "test_discovery_requires_the_document_issuer_to_equal_the_configured_issuer_exactly",
+  "oidc-discovery-failure-never-falls-back": "test_a_discovery_failure_is_503_and_never_falls_back_to_another_key_set",
+  "oidc-trust-refuses-hmac-over-the-public-key": "test_an_hs256_token_is_refused_even_when_signed_with_the_public_key",
+  "auth-default-tenant-refuses-another-token-tenant": "test_a_token_tenant_that_differs_from_the_default_tenant_is_refused",
+  "auth-legacy-auth0-principal-ids-unchanged": "test_legacy_auth0_trust_keeps_the_exact_afp_v1_principal_ids",
+  "auth-deprecated-setting-and-replacement-conflict": "test_a_deprecated_setting_and_its_replacement_in_the_environment_fail_naming_both",
+  "auth-issuer-belongs-to-one-verifier": "test_a_new_trust_list_naming_another_verifiers_issuer_fails_naming_both"
 }

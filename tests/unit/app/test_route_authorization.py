@@ -33,7 +33,7 @@ def _allowlisted() -> set[tuple[str, str]]:
 
 
 def _verifies_principal(dependant) -> bool:
-    from app.middleware.auth0_middleware import get_current_principal, get_current_user
+    from app.middleware.auth import get_current_principal, get_current_user
 
     return dependant.call in (get_current_principal, get_current_user) or any(
         _verifies_principal(child) for child in dependant.dependencies
@@ -90,7 +90,7 @@ def test_authorize_refuses_an_unregistered_policy():
 def test_authorize_marks_the_policy_and_keeps_the_route_auth_dependency():
     from fastapi import Depends, FastAPI
 
-    from app.middleware.auth0_middleware import get_current_principal
+    from app.middleware.auth import get_current_principal
 
     app = FastAPI()
 

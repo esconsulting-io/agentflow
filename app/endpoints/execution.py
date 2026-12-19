@@ -19,7 +19,8 @@ from app.endpoints.failed_turn_retry import (
 )
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.middleware.auth import get_current_principal, security
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 
 router = APIRouter(

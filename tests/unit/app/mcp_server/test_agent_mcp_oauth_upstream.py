@@ -9,7 +9,7 @@ import pytest
 
 from app.mcp_server.oauth.config import load_oauth_server_config
 from app.mcp_server.oauth.upstream import Auth0Tokens, resolve_upstream_user
-from app.middleware import auth0_middleware
+from app.middleware.auth import principals as auth_principals, routing as auth_routing
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.utils.principal_ref import PrincipalRef
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import AUTH0_ISSUER, TENANT
@@ -34,9 +34,9 @@ def auth0_user(monkeypatch: pytest.MonkeyPatch) -> None:
         identity = PrincipalRef(provider="auth0", issuer=AUTH0_ISSUER, subject=claims["sub"], kind="human")
         return AuthenticatedPrincipal(identity=identity, tenant_name=TENANT, email=None, name=None)
 
-    monkeypatch.setattr(auth0_middleware, "verify_token_for_request", verify)
+    monkeypatch.setattr(auth_routing, "verify_token_for_request", verify)
     monkeypatch.setattr("app.mcp_server.oauth.upstream.verify_token_for_request", verify)
-    monkeypatch.setattr(auth0_middleware, "build_user_principal", build)
+    monkeypatch.setattr(auth_principals, "build_user_principal", build)
     monkeypatch.setattr("app.mcp_server.oauth.upstream.build_user_principal", build)
 
 

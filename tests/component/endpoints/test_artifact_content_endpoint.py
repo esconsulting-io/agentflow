@@ -15,11 +15,11 @@ from app.endpoints import (
     artifact_action_helpers,
     artifacts,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents import artifact_follow_up as follow_up
 from framework.database.base import ArtifactContentConflict, ArtifactData
 from framework.exceptions import OptimisticLockError
 from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

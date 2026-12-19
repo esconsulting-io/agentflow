@@ -15,11 +15,12 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from app.api_errors import ApiError
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.artifacts.html_safety import HTML_CANVAS_IMAGE_HOSTS
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.goals.feature_policy import is_goal_feature_enabled
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     MODEL_CAPABILITIES_CONTRACT_VERSION,

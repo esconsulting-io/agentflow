@@ -64,7 +64,7 @@ from app.endpoints.shared import (
     logger,
     prompt_block_payloads_for_principal,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
+from app.middleware.auth import get_current_user, security
 from framework.agents._turn_tools_mixin import TurnTools
 from framework.agents.agent import Agent
 from framework.agents.catalog import (
@@ -109,6 +109,7 @@ from framework.extensions import RequestUserProfile
 from framework.file_inputs.attachment_images import resolve_attachment_images
 from framework.file_inputs.user_content import build_user_content
 from framework.identity.authorization import principal_can_see_tool, principal_is_tenant_admin
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.kb_retrieval_options import resolve_agent_retrieval_options
 from framework.knowledge.runtime_scope import runtime_principal_can_read_owner

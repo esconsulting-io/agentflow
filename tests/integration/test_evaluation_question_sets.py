@@ -15,7 +15,7 @@ from sqlalchemy import text
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints.eval_question_set_routes import list_evaluation_question_sets
 from app.endpoints.evals import router
-from app.middleware.auth0_middleware import get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.content_sources.registry import LoadedExtension, extension_registry
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner

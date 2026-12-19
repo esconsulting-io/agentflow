@@ -11,7 +11,7 @@ import pytest
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_assignment_routes, agents, prompt_blocks, prompts
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework.database.prompt_block_ownership import PromptBlockOwnershipError
 from framework.plugins.contracts import PluginProviderUnavailableError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

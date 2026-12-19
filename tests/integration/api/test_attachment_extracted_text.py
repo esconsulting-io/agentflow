@@ -27,7 +27,7 @@ from sqlalchemy import text
 
 from app.asgi import app
 from app.endpoints import shared as shared_endpoint
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.attachments import get_attachment_metadata, parsers as attachment_parsers, reader as attachment_reader
 from framework.attachments.extracted_text import extracted_text_key
 from framework.attachments.ingestion import ingest_file

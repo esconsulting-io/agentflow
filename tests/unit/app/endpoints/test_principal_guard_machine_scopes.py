@@ -6,7 +6,7 @@ from app.endpoints.principal_guards import (
     MACHINE_EVAL_CHAT_SCOPE,
     require_user_or_scoped_machine_principal_any,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

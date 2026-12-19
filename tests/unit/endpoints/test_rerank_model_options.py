@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import llm
-from app.middleware.auth0_middleware import get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.llm.provider_model_access import ProviderModelAccess
 from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS

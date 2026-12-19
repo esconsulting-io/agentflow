@@ -10,7 +10,7 @@ from sqlalchemy import event, text, update
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import prompts
 from app.endpoints.shared import AgentPromptBlocksUpdateRequest
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.agents.agent_factory import AgentFactory
 from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.database.connection import get_database

@@ -470,7 +470,7 @@ async def test_cold_registry_build_needs_no_catalog_revision_marker(owned_tenant
 
     from app.asgi import app
     from app.endpoints import agents, shared
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from tests.fixtures.principals import authenticated_principal_fixture
 

@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse, Response
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints.mcp_onboarding import router
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.mcp import client as mcp_client
 from tests.fixtures.mcp_wire import route_mcp_client_to
 from tests.fixtures.principals import authenticated_principal_fixture

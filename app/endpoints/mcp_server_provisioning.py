@@ -6,9 +6,9 @@ from fastapi import status
 
 from app.api_errors import ApiError
 from app.endpoints.shared import get_agent_registry
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import require_resolved_tenant_name
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
 from framework.mcp.errors import McpClientError, McpReauthRequiredError

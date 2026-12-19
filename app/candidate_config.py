@@ -18,7 +18,6 @@ from app.api_errors import ApiError
 from app.candidate_setup import AddedToolEffects, added_tool_effects, resolve_candidate_setup
 from app.endpoints.eval_request_models import EvaluationRerunRequest
 from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_available_resource_ids
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
@@ -34,6 +33,7 @@ from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.question_sets import find_packaged_question_set
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
     LLMGenerationConfig,

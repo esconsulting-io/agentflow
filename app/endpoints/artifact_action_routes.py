@@ -14,9 +14,10 @@ from app.endpoints import (
     _podcast_voice_catalog as _voice_catalog,
 )
 from app.endpoints.artifact_action_helpers import require_artifact
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.artifacts.defaults import ArtifactBackendActionMethod
 from framework.first_party.podcast_audio import REGENERATE_AUDIO_ROUTE
+from framework.identity.principal import AuthenticatedPrincipal
 
 
 @dataclass(frozen=True, slots=True)

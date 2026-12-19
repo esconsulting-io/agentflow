@@ -214,7 +214,7 @@ def _user(*, admin: bool = True):
 
 
 async def test_prompt_block_admin_guard_rejects_non_admin_user():
-    from app.middleware.auth0_middleware import get_current_principal
+    from app.middleware.auth import get_current_principal
 
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)

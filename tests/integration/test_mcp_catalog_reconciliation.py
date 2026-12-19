@@ -725,7 +725,7 @@ async def test_assigned_definition_change_stays_unapproved_until_exact_digest_is
 
         from app.api_errors import ApiError, api_error_handler
         from app.endpoints.mcp_catalog_review import router
-        from app.middleware.auth0_middleware import get_current_user
+        from app.middleware.auth import get_current_user
         from tests.fixtures.principals import authenticated_principal_fixture
 
         principal = authenticated_principal_fixture(

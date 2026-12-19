@@ -13,8 +13,9 @@ from app.authorization import authorize, resource_writer
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.tools.customer_toolkit_service import (
     CustomerToolkitError,
     export_customer_toolkit,

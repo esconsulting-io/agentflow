@@ -37,7 +37,7 @@ from app.eval_improvement import (
     ApplicationEvalImprovement,
     register_eval_improvement,
 )
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agent_catalog import shared_registry
 from framework.agents.configuration_service import AgentConfigurationService

@@ -31,7 +31,7 @@ from app.endpoints import chat_preparation, shared as shared_endpoint
 from app.endpoints.agent_lab_session_state import AgentLabCandidate, _create_agent_lab_candidate_conversation
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework import file_views, request_capture
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.agent import Agent

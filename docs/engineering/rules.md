@@ -320,7 +320,7 @@ Violation (`tests/api/test_example.py`):
 ```python
 from app import asgi
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 
 
 def test_route(monkeypatch, principal):
@@ -338,7 +338,7 @@ Compliant (`tests/api/conftest.py`):
 
 ```python
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 
 
 def install(principal):
@@ -350,7 +350,7 @@ Compliant (`tests/api/test_example.py`):
 ```python
 from fastapi import FastAPI
 
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 
 
 async def test_route(api_client, admin_principal, app_dependency_overrides):
@@ -1507,7 +1507,7 @@ def has_endpoint() -> bool:
 - Waiver: none
 - Why: A bare int(os.getenv(...)) accepts negatives, zero and (for float) inf/nan, so a typo becomes a disabled limit or an instant timeout instead of a startup error.
 - Fix: Give the setting bounds: a `Settings` field with `Field(ge=..., le=...)` (and `allow_inf_nan=False` for floats), or in config/settings.py `_int_env(NAME, default, ge=..., le=...)` / `_float_env(...)`. Model a limit where 0 means off as `int | None` (`_optional_positive_int_env`).
-- Good example in the tree: `config/settings.py:40`
+- Good example in the tree: `config/settings.py:37`
 
 Violation (`framework/rules_fixture.py`):
 
@@ -3200,7 +3200,7 @@ class ProviderError(Exception):
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-5/broad-catch-4xx:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Catch the specific exceptions that mean the client is wrong and map only those to 4xx. An outage or bug behind a broad catch is a 503 (or re-raised), never 401/403/404: a 401 makes clients re-authenticate in a loop.
-- Good example in the tree: `app/middleware/auth0_middleware.py:606`
+- Good example in the tree: `app/middleware/auth/routing.py:125`
 
 Violation (`framework/rules_fixture.py`):
 

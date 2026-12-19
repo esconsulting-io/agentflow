@@ -9,7 +9,6 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import conversation_goals, conversation_views, conversations
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalStartRequest
 from framework.budget import tenant_budget_context
 from framework.database import clock as database_clock
@@ -17,6 +16,7 @@ from framework.goals import feature_policy
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

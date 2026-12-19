@@ -14,7 +14,7 @@ import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints.knowledge_bases import router
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase

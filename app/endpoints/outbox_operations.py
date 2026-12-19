@@ -10,8 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from app.api_errors import ApiError
 from app.authorization import authorize, machine_only_scope
 from app.endpoints.principal_guards import require_scoped_machine_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.workers.outbox_recovery import (
     OutboxRecoveryConflict,
     OutboxRecoveryNotFound,

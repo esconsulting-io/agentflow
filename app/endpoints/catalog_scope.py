@@ -7,15 +7,12 @@ from fastapi import Depends, Request, status
 
 from app.api_errors import ApiError
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_verified_scope_selection
-from app.middleware.auth0_middleware import (
-    AuthenticatedPrincipal,
-    get_current_principal,
-    get_current_user,
-)
+from app.middleware.auth import get_current_principal, get_current_user
 from framework.agent_tool_requirements import RequiredToolError
 from framework.catalog_ownership import CatalogOwnershipError
 from framework.context.tool_context import set_auth_principal
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopePath
 from framework.plugins.scope_lifecycle import ScopeWriteValidationError
 

@@ -11,7 +11,6 @@ import pytest
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import integrations
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.connections.key_provider import ConnectionSecretDecryptionError
 from framework.connections.workspace_keys import (
     INTEGRATION_STATUS_CONFIGURED,
@@ -25,6 +24,7 @@ from framework.context.tool_context import get_auth_principal, get_bearer_token,
 from framework.database.connection import get_current_tenant
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations import probes
 from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
 from framework.integrations.native_provisioners import (

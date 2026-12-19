@@ -14,7 +14,7 @@ from app.endpoints.conversation_cursor import keyset_page, scoped_keyset_cursor
 from app.endpoints.conversation_views import ConversationRunListResponse, conversation_run_to_response
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.batch.job_store import get_batch_queue_depth
 from framework.batch.provider_batch_recovery import (
     ProviderBatchRecoveryConflictError,
@@ -27,6 +27,7 @@ from framework.conversation_management.conversation_service import ConversationS
 from framework.database.admin_audit_store import count_audit_events, list_audit_events
 from framework.database.base import ConversationRunStatus
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import (
     decode_keyset_cursor,
     decode_timestamp_cursor,

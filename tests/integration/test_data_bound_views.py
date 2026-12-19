@@ -43,7 +43,6 @@ from app.endpoints import (
 )
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_part_store
 from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.defaults import get_artifact_default
@@ -67,6 +66,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ArtifactInstance, TenantConfigModel
 from framework.dataset_store import resolve_dataset
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.mention_resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
 from framework.result_cache.sources import CACHED_RESULTS_TABLE, get_sources
 from framework.streaming.artifact_middleware import INLINE_REVISION_UNSUPPORTED, ArtifactMiddleware

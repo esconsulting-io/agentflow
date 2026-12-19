@@ -37,7 +37,7 @@ import sqlalchemy as sa
 
 from app.asgi import app
 from app.endpoints import usage as usage_endpoints
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from config.settings import LLM_BUDGET_PER_TENANT
 from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
 from framework.database.connection import get_database, tenant_context

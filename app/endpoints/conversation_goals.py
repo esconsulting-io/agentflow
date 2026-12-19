@@ -20,7 +20,6 @@ from app.endpoints.conversation_principal import (
 from app.endpoints.conversation_views import _require_conversation_mutation_access, goal_overview_for_snapshot
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import (
     GoalActionRequest,
     GoalEventsResponse,
@@ -58,6 +57,7 @@ from framework.goals.knowledge_base_context import (
     goal_knowledge_base_scope_payload,
 )
 from framework.goals.models import GoalSnapshot
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 

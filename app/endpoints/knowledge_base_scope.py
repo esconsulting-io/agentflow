@@ -11,12 +11,12 @@ from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, 
 from app.endpoints.knowledge_bases.authorization import resolve_knowledge_base_scope, visible_knowledge_base_ids
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.shared import logger
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import set_knowledge_base_scope
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.kb_catalog_reads import active_kb_scope_rows

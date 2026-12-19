@@ -1,0 +1,540 @@
+"""Caller-auth configuration: trusted-issuer entries, renamed settings, overlaps and the production guard."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from app.middleware.auth.principals import AUTH_SERVICE_PROVIDER
+from config.auth_issuers import (
+    M2M_ISSUERS_SETTING,
+    RESERVED_PROVIDER_LABELS,
+    USER_ISSUERS_SETTING,
+    IssuerEntry,
+    MachineClaimRule,
+    parse_issuer_entries,
+    parse_tenant_claim,
+)
+from config.auth_settings import (
+    IssuerOverlap,
+    check_renamed_auth_settings,
+    resolve_claim_names,
+    validate_auth_configuration,
+)
+import config.settings as settings_module
+from config.settings import Settings
+from framework.evals.actor import EVAL_ACTOR_PROVIDER
+from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, LOCAL_DEV_PROVIDER
+from framework.utils.principal_ref import SLACK_BOT_PROVIDER, TEAMS_BOT_PROVIDER
+
+ISSUER = "https://idp.example.test/realms/acme"
+
+
+def _user_entries(entries: list[dict], *, local_development: bool = False, production_like: bool = False):
+    return parse_issuer_entries(
+        json.dumps(entries),
+        setting_name=USER_ISSUERS_SETTING,
+        machine=False,
+        local_development=local_development,
+        production_like=production_like,
+    )
+
+
+def _m2m_entries(entries: list[dict], *, shared: frozenset[str] = frozenset()):
+    return parse_issuer_entries(
+        json.dumps(entries),
+        setting_name=M2M_ISSUERS_SETTING,
+        machine=True,
+        shared_issuers=shared,
+        local_development=False,
+        production_like=False,
+    )
+
+
+def _entry(**fields) -> dict:
+    return {"issuer": ISSUER, "audiences": ["agentflow-api"], "provider": "keycloak", **fields}
+
+
+# --- issuer entries ---------------------------------------------------------------------------------------------------
+
+
+def test_an_issuer_entry_parses_every_field():
+    (entry,) = _user_entries(
+        [
+            _entry(
+                jwks_url="https://keys.example.test/certs",
+                algorithms=["RS256", "ES256"],
+                tenant_claim=["https://example.test/", "tenant"],
+            )
+        ]
+    )
+
+    assert entry == IssuerEntry(
+        issuer=ISSUER,
+        audiences=("agentflow-api",),
+        provider="keycloak",
+        algorithms=("RS256", "ES256"),
+        jwks_url="https://keys.example.test/certs",
+        discovery=False,
+        tenant_claim=("https://example.test/", "tenant"),
+        machine_when=None,
+    )
+
+
+def test_an_issuer_entry_defaults_to_rs256_and_the_issuers_well_known_key_set():
+    (entry,) = _user_entries([_entry()])
+
+    assert (entry.algorithms, entry.jwks_url, entry.discovery, entry.tenant_claim) == (("RS256",), None, False, None)
+
+
+@pytest.mark.parametrize(
+    "raw, message",
+    [
+        ("not json", "must be valid JSON"),
+        ("{}", "must be a non-empty JSON array"),
+        ("[]", "must be a non-empty JSON array"),
+        (json.dumps([_entry(unknown=True)]), "Extra inputs are not permitted"),
+        (json.dumps([_entry(jwks_url=None)]), "omit optional fields instead of setting them to null: jwks_url"),
+        ('[{"issuer": "https://a.test", "issuer": "https://b.test", "audiences": ["x"], "provider": "p"}]', "dupl"),
+        (json.dumps([_entry(audiences=[])]), "audiences"),
+        (json.dumps([_entry(audiences=["api", "api"])]), "audiences must not repeat"),
+        (json.dumps([_entry(audiences=[" api"])]), "audiences must be non-empty strings without surrounding"),
+        (json.dumps([_entry(audiences="api")]), "audiences"),
+        (json.dumps([_entry(discovery="true")]), "discovery"),
+        (json.dumps([_entry(provider="Auth0")]), "provider must match"),
+        (json.dumps([_entry(provider="")]), "provider must match"),
+        (json.dumps([_entry(provider="agentflow-auth")]), "reserved for AgentFlow's own identities"),
+        (json.dumps([_entry(provider="slack")]), "reserved for AgentFlow's own identities"),
+        (json.dumps([_entry(provider="agentflow-dev")]), "reserved for AgentFlow's own identities"),
+        (json.dumps([_entry(algorithms=["HS256"])]), "rejected: HS256"),
+        (json.dumps([_entry(algorithms=["RS256", "none"])]), "rejected: none"),
+        (json.dumps([_entry(algorithms=["RS256", "RS256"])]), "algorithms must not repeat"),
+        (json.dumps([_entry(jwks_url="https://keys.test/certs", discovery=True)]), "sets both jwks_url and discovery"),
+        (json.dumps([_entry(jwks_url="ftp://keys.test/certs")]), "jwks_url must be an absolute http(s) URL"),
+        (json.dumps([_entry(jwks_url="https://user:pw@keys.test/certs")]), "jwks_url must be an absolute http(s)"),
+        (json.dumps([_entry(jwks_url="https://[broken/certs")]), "jwks_url must be an absolute http(s) URL"),
+        (json.dumps([_entry(jwks_url="https://keys.test:port/certs")]), "jwks_url must be an absolute http(s) URL"),
+        (json.dumps([_entry(issuer="https://[broken")]), "issuer must be an absolute http(s) URL"),
+        (json.dumps([_entry(issuer="http://idp.example.test")]), "issuer must use https"),
+        (json.dumps([_entry(issuer="https://idp.example.test?x=1")]), "must not have a query string"),
+        (json.dumps([_entry(issuer=" https://idp.example.test")]), "issuer must be an absolute http(s) URL"),
+        (json.dumps([_entry(tenant_claim=[])]), "tenant_claim"),
+        (json.dumps([_entry(tenant_claim=["a", "b", "c", "d", "e"])]), "tenant_claim"),
+        (json.dumps([_entry(tenant_claim=["agentflow", ""])]), "path of 1 to 4 non-empty claim keys"),
+        (json.dumps([_entry(), _entry(issuer=f"{ISSUER}/")]), "lists an issuer more than once"),
+    ],
+)
+def test_malformed_issuer_entries_fail_naming_the_variable(raw, message):
+    with pytest.raises(RuntimeError, match=USER_ISSUERS_SETTING) as error:
+        parse_issuer_entries(
+            raw, setting_name=USER_ISSUERS_SETTING, machine=False, local_development=False, production_like=False
+        )
+
+    assert message in str(error.value)
+
+
+def test_machine_when_is_only_accepted_in_the_m2m_list():
+    with pytest.raises(RuntimeError, match="machine_when"):
+        _user_entries([_entry(machine_when="all")])
+
+
+def test_an_http_issuer_is_accepted_only_for_loopback_in_local_development():
+    entry = _entry(issuer="http://localhost:8080/realms/acme")
+
+    assert _user_entries([entry], local_development=True)[0].issuer == "http://localhost:8080/realms/acme"
+    with pytest.raises(RuntimeError, match="issuer must use https"):
+        _user_entries([entry], local_development=False)
+    with pytest.raises(RuntimeError, match="issuer must use https"):
+        _user_entries([_entry(issuer="http://idp.example.test")], local_development=True)
+
+
+@pytest.mark.parametrize(
+    "jwks_url, production_like, accepted",
+    [
+        ("http://keycloak:8080/realms/acme/protocol/openid-connect/certs", True, True),
+        ("http://10.1.2.3/certs", True, True),
+        ("http://keys.example.test/certs", True, False),
+        ("http://8.8.8.8/certs", True, False),
+        ("http://keys.example.test/certs", False, True),
+    ],
+)
+def test_an_http_jwks_url_in_production_is_accepted_only_for_a_private_host(jwks_url, production_like, accepted):
+    def parse():
+        return _user_entries([_entry(jwks_url=jwks_url)], production_like=production_like)
+
+    if accepted:
+        assert parse()[0].jwks_url == jwks_url
+    else:
+        with pytest.raises(RuntimeError, match="jwks_url must use https in production-like environments"):
+            parse()
+
+
+def test_an_m2m_only_issuer_treats_every_token_as_a_machine_credential():
+    (entry,) = _m2m_entries([_entry()])
+
+    assert entry.machine_when == "all"
+
+
+def test_an_issuer_shared_with_the_user_list_must_say_which_tokens_are_machine_credentials():
+    shared = frozenset({ISSUER})
+
+    with pytest.raises(RuntimeError, match="must set machine_when"):
+        _m2m_entries([_entry()], shared=shared)
+    with pytest.raises(RuntimeError, match='cannot use machine_when "all"'):
+        _m2m_entries([_entry(machine_when="all")], shared=shared)
+    (claim_rule,) = _m2m_entries(
+        [_entry(machine_when={"claim": "azp_type", "in": ["service", "daemon"]})], shared=shared
+    )
+    (auth0_rule,) = _m2m_entries([_entry(machine_when="auth0_client_credentials")], shared=shared)
+
+    assert claim_rule.machine_when == MachineClaimRule(claim="azp_type", values=frozenset({"service", "daemon"}))
+    assert auth0_rule.machine_when == "auth0_client_credentials"
+
+
+@pytest.mark.parametrize(
+    "machine_when",
+    ["sometimes", {"claim": "azp_type"}, {"claim": "azp_type", "in": []}, {"claim": "", "in": ["x"]}],
+)
+def test_malformed_machine_when_rules_are_rejected(machine_when):
+    with pytest.raises(RuntimeError, match=M2M_ISSUERS_SETTING):
+        _m2m_entries([_entry(machine_when=machine_when)])
+
+
+@pytest.mark.parametrize(
+    "raw, path",
+    [('["tenant"]', ("tenant",)), ('["agentflow", "tenant"]', ("agentflow", "tenant")), ('["a.b/c"]', ("a.b/c",))],
+)
+def test_the_tenant_claim_is_a_literal_key_path(raw, path):
+    assert parse_tenant_claim(raw) == path
+
+
+@pytest.mark.parametrize("raw", ['"tenant"', "[]", '[""]', '["a", 1]', '["a","b","c","d","e"]', "tenant"])
+def test_a_malformed_tenant_claim_fails_naming_the_variable(raw):
+    with pytest.raises(RuntimeError, match="AGENTFLOW_AUTH_TENANT_CLAIM"):
+        parse_tenant_claim(raw)
+
+
+# --- renamed settings -------------------------------------------------------------------------------------------------
+
+
+def _import_settings(**environment: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", "import config.settings"],
+        cwd=Path(__file__).parents[3],
+        env={**os.environ, "PYTHON_DOTENV_DISABLED": "1", **environment},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.protected_behavior("auth-deprecated-setting-and-replacement-conflict")
+@pytest.mark.parametrize(
+    "legacy, replacement",
+    [
+        ("AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", USER_ISSUERS_SETTING),
+        ("AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", M2M_ISSUERS_SETTING),
+        ("AUTH0_ALGORITHMS", USER_ISSUERS_SETTING),
+        ("AUTH0_ALGORITHMS", M2M_ISSUERS_SETTING),
+        ("AUTH0_M2M_REQUIRED_SCOPE", "AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE"),
+        ("AUTH0_M2M_DELEGATION_REQUIRED_SCOPE", "AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE"),
+    ],
+)
+def test_a_deprecated_setting_and_its_replacement_in_the_environment_fail_naming_both(legacy, replacement):
+    check_renamed_auth_settings({legacy})
+    check_renamed_auth_settings({replacement})
+
+    with pytest.raises(RuntimeError) as error:
+        check_renamed_auth_settings({legacy, replacement, "UNRELATED"})
+
+    assert legacy in str(error.value)
+    assert replacement in str(error.value)
+
+
+@pytest.mark.parametrize("legacy_name", ["AUTH0_M2M_DELEGATION_REQUIRED_SCOPE", "auth0_m2m_delegation_required_scope"])
+def test_startup_fails_when_a_scope_is_set_under_both_names_even_at_its_default(legacy_name):
+    """Present, not "differs from the default"; Settings reads names case-insensitively, so the check does too."""
+    result = _import_settings(
+        **{legacy_name: "agentflow:delegate", "AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE": "agentflow:delegate"}
+    )
+
+    assert result.returncode != 0
+    assert (
+        "AUTH0_M2M_DELEGATION_REQUIRED_SCOPE is deprecated and replaced by AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE"
+        in result.stderr
+    )
+
+
+def test_auth0_algorithms_may_stay_while_one_deprecated_trust_list_remains():
+    check_renamed_auth_settings({"AUTH0_ALGORITHMS", USER_ISSUERS_SETTING, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES"})
+
+    with pytest.raises(RuntimeError, match="applies only to the deprecated"):
+        check_renamed_auth_settings({"AUTH0_ALGORITHMS", USER_ISSUERS_SETTING, M2M_ISSUERS_SETTING})
+
+
+def test_a_deprecated_scope_name_still_configures_its_replacement_and_survives_a_settings_rebuild():
+    configured = Settings(_env_file=None, AUTH0_M2M_REQUIRED_SCOPE="agentflow:service")
+    rebuilt = Settings(_env_file=None, **configured.model_dump())
+
+    assert configured.AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE == "agentflow:service"
+    assert rebuilt.AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE == "agentflow:service"
+
+
+@pytest.mark.parametrize("value", ["", " agentflow:service", "agentflow:service "])
+def test_new_scope_settings_reject_empty_or_padded_values(value):
+    with pytest.raises(ValueError, match="AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE"):
+        Settings(_env_file=None, AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE=value)
+
+
+_UNSET_CLAIM_NAMES = dict.fromkeys(
+    [
+        "AGENTFLOW_AUTH_CLAIM_NAMESPACE",
+        "AUTH0_CLAIM_NAMESPACE",
+        "AGENTFLOW_AUTH_CLAIM_KEY",
+        "AUTH0_CLAIM_KEY",
+        "AGENTFLOW_AUTH_FALLBACK_CLAIM_KEY",
+        "AUTH0_LEGACY_CLAIM_KEY",
+        "AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES",
+        "AUTH0_LEGACY_CLAIM_NAMESPACES",
+    ]
+)
+
+
+def test_unset_claim_names_keep_the_defaults():
+    names = resolve_claim_names(_UNSET_CLAIM_NAMES)
+
+    assert (names.namespace, names.key, names.fallback_key, names.fallback_namespaces) == (
+        "https://useagentflow.co/",
+        "agentflow",
+        None,
+        (),
+    )
+    assert names.deprecated_names_in_use == ()
+
+
+@pytest.mark.parametrize(
+    "legacy, replacement, value, field, expected",
+    [
+        ("AUTH0_CLAIM_NAMESPACE", "AGENTFLOW_AUTH_CLAIM_NAMESPACE", "https://claims.test/", "namespace", None),
+        ("AUTH0_CLAIM_KEY", "AGENTFLOW_AUTH_CLAIM_KEY", "custom", "key", None),
+        ("AUTH0_LEGACY_CLAIM_KEY", "AGENTFLOW_AUTH_FALLBACK_CLAIM_KEY", "legacy", "fallback_key", None),
+        (
+            "AUTH0_LEGACY_CLAIM_NAMESPACES",
+            "AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES",
+            "https://a.test/,https://b.test/",
+            "fallback_namespaces",
+            ("https://a.test/", "https://b.test/"),
+        ),
+    ],
+)
+def test_each_renamed_claim_setting_accepts_either_name_but_not_both(legacy, replacement, value, field, expected):
+    expected = value if expected is None else expected
+
+    by_legacy = resolve_claim_names({**_UNSET_CLAIM_NAMES, legacy: value})
+    by_replacement = resolve_claim_names({**_UNSET_CLAIM_NAMES, replacement: value})
+
+    assert getattr(by_legacy, field) == getattr(by_replacement, field) == expected
+    assert by_legacy.deprecated_names_in_use == (legacy,)
+    assert by_replacement.deprecated_names_in_use == ()
+    with pytest.raises(RuntimeError) as error:
+        resolve_claim_names({**_UNSET_CLAIM_NAMES, legacy: value, replacement: value})
+    assert legacy in str(error.value)
+    assert replacement in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("AGENTFLOW_AUTH_CLAIM_NAMESPACE", "useagentflow"),
+        ("AGENTFLOW_AUTH_CLAIM_NAMESPACE", "https://[broken/"),
+        ("AGENTFLOW_AUTH_CLAIM_NAMESPACE", " https://claims.test/"),
+        ("AGENTFLOW_AUTH_CLAIM_KEY", ""),
+        ("AGENTFLOW_AUTH_CLAIM_KEY", "agentflow "),
+        ("AGENTFLOW_AUTH_FALLBACK_CLAIM_KEY", ""),
+        ("AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES", "https://a.test"),
+        ("AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES", "https://a.test/,https://a.test/"),
+    ],
+)
+def test_malformed_claim_names_fail_naming_the_variable(name, value):
+    with pytest.raises(RuntimeError, match=name):
+        resolve_claim_names({**_UNSET_CLAIM_NAMES, name: value})
+
+
+def test_startup_fails_when_a_claim_name_is_set_under_both_names():
+    result = _import_settings(AUTH0_CLAIM_KEY="a", AGENTFLOW_AUTH_CLAIM_KEY="a")
+
+    assert result.returncode != 0
+    assert "AUTH0_CLAIM_KEY is deprecated and replaced by AGENTFLOW_AUTH_CLAIM_KEY" in result.stderr
+
+
+# --- verifier overlaps ------------------------------------------------------------------------------------------------
+
+
+def _configuration(**values) -> SimpleNamespace:
+    fields = {
+        "model_fields_set": set(),
+        "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS": None,
+        "AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS": None,
+        "AGENTFLOW_AUTH_TENANT_CLAIM": None,
+        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": None,
+        "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES": None,
+        "AUTH_SERVICE_ISSUER": None,
+        "AGENTFLOW_RUNTIME_SESSION_ISSUER": None,
+        "AGENT_MCP_PUBLIC_BASE_URL": None,
+        "AGENT_MCP_SERVER_ENABLED": False,
+        "AGENT_MCP_AUTH0_ISSUER": None,
+    }
+    return SimpleNamespace(**{**fields, **values})
+
+
+def _validate(configuration: SimpleNamespace) -> tuple[IssuerOverlap, ...]:
+    return validate_auth_configuration(configuration, local_development=False, production_like=False)
+
+
+@pytest.mark.protected_behavior("auth-issuer-belongs-to-one-verifier")
+@pytest.mark.parametrize(
+    "list_setting, other_setting",
+    [
+        (USER_ISSUERS_SETTING, "AUTH_SERVICE_ISSUER"),
+        (USER_ISSUERS_SETTING, "AGENTFLOW_RUNTIME_SESSION_ISSUER"),
+        (M2M_ISSUERS_SETTING, "AGENT_MCP_PUBLIC_BASE_URL"),
+    ],
+)
+def test_a_new_trust_list_naming_another_verifiers_issuer_fails_naming_both(list_setting, other_setting):
+    configuration = _configuration(**{list_setting: json.dumps([_entry()]), other_setting: f"{ISSUER}/"})
+
+    with pytest.raises(RuntimeError) as error:
+        _validate(configuration)
+
+    assert list_setting in str(error.value)
+    assert other_setting in str(error.value)
+
+
+def test_a_deprecated_trust_list_naming_the_broker_issuer_only_warns():
+    configuration = _configuration(
+        AUTH0_USER_TRUSTED_ISSUER_AUDIENCES=f"{ISSUER}/|agentflow-api",
+        AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES=f"{ISSUER}/|agentflow-api",
+        AUTH_SERVICE_ISSUER=ISSUER,
+    )
+
+    assert _validate(configuration) == tuple(
+        IssuerOverlap(setting=setting, other_setting="AUTH_SERVICE_ISSUER", issuer=ISSUER)
+        for setting in ("AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES")
+    )
+
+
+def test_one_issuer_may_be_in_the_user_and_m2m_lists_with_a_machine_rule():
+    configuration = _configuration(
+        AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS=json.dumps([_entry()]),
+        AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS=json.dumps([_entry(machine_when={"claim": "azp_type", "in": ["svc"]})]),
+    )
+
+    assert _validate(configuration) == ()
+
+
+def test_an_m2m_issuer_shared_with_the_deprecated_user_list_must_set_a_machine_rule():
+    configuration = _configuration(
+        AUTH0_USER_TRUSTED_ISSUER_AUDIENCES=f"{ISSUER}|agentflow-api",
+        AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS=json.dumps([_entry()]),
+    )
+
+    with pytest.raises(RuntimeError, match="must set machine_when"):
+        _validate(configuration)
+
+
+def test_every_provider_label_agentflow_gives_its_own_identities_is_reserved():
+    own_labels = {
+        AUTH_SERVICE_PROVIDER,
+        LOCAL_DEV_PROVIDER,
+        EVALUATION_SERVICE_IDENTITY.provider,
+        EVAL_ACTOR_PROVIDER,
+        "agentflow-operator",
+        "slack",
+        SLACK_BOT_PROVIDER,
+        "teams",
+        TEAMS_BOT_PROVIDER,
+    }
+
+    assert own_labels == RESERVED_PROVIDER_LABELS
+
+
+@pytest.mark.parametrize(
+    "mcp_issuer, deprecated_user_list, accepted",
+    [
+        (f"{ISSUER}/", False, True),
+        ("https://other.example.test/", False, False),
+        ("https://other.example.test/", True, True),
+    ],
+    ids=["trusted", "untrusted", "deprecated-user-list"],
+)
+def test_the_agent_mcp_login_issuer_must_be_a_trusted_user_issuer(mcp_issuer, deprecated_user_list, accepted):
+    lists = (
+        {"AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": f"{ISSUER}|agentflow-api"}
+        if deprecated_user_list
+        else {"AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS": json.dumps([_entry()])}
+    )
+    configuration = _configuration(AGENT_MCP_SERVER_ENABLED=True, AGENT_MCP_AUTH0_ISSUER=mcp_issuer, **lists)
+
+    if accepted:
+        assert _validate(configuration) == ()
+    else:
+        with pytest.raises(RuntimeError, match="AGENT_MCP_AUTH0_ISSUER"):
+            _validate(configuration)
+
+
+def test_the_agent_mcp_login_issuer_is_not_checked_while_the_agent_mcp_server_is_disabled():
+    configuration = _configuration(
+        AGENT_MCP_SERVER_ENABLED=False,
+        AGENT_MCP_AUTH0_ISSUER="https://other.example.test/",
+        AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS=json.dumps([_entry()]),
+    )
+
+    assert _validate(configuration) == ()
+
+
+def test_an_invalid_tenant_claim_fails_startup_validation():
+    with pytest.raises(RuntimeError, match="AGENTFLOW_AUTH_TENANT_CLAIM"):
+        _validate(_configuration(AGENTFLOW_AUTH_TENANT_CLAIM="tenant"))
+
+
+# --- production guard -------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _production(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings_module, "production_like_environment", lambda: True)
+    monkeypatch.setattr(settings_module.settings, "LOCAL_DEVELOPMENT", False)
+    monkeypatch.setattr(settings_module.settings, "ENCRYPTION_KEY", "configured")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", True)
+    monkeypatch.setattr(settings_module.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", None)
+    monkeypatch.setattr(settings_module.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", None)
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS", None)
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS", None)
+
+
+@pytest.mark.usefixtures("_production")
+def test_production_accepts_the_generic_trusted_issuer_lists(monkeypatch):
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS", json.dumps([_entry()]))
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS", json.dumps([_entry()]))
+
+    settings_module._validate_production_security_config()
+
+
+@pytest.mark.usefixtures("_production")
+def test_production_without_trusted_issuers_names_the_generic_settings():
+    with pytest.raises(RuntimeError) as error:
+        settings_module._validate_production_security_config()
+
+    assert "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS (or the deprecated AUTH0_USER_TRUSTED_ISSUER_AUDIENCES)" in str(
+        error.value
+    )
+    assert "AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS (or the deprecated AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES)" in str(
+        error.value
+    )

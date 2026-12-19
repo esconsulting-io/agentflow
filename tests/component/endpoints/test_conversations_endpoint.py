@@ -33,7 +33,6 @@ from app.endpoints import (
     conversation_views,
     conversations,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_lab.conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_CANDIDATES_KEY,
@@ -76,6 +75,7 @@ from framework.goals.metadata import (
     GOAL_METADATA_ACTIVE_VERSION_KEY,
 )
 from framework.goals.models import GoalCriterionData, GoalEventData, GoalEvidence, GoalRunData, GoalSnapshot
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.context_snapshot import build_context_usage_snapshot
 from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 from framework.utils.datetime_utils import utc_now_naive

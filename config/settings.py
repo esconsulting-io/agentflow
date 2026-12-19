@@ -6,14 +6,20 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 import math
 import os
 import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_core import PydanticUseDefault
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic_settings import NoDecode, SettingsConfigDict
 
+from config.auth_settings import (
+    AuthSettings,
+    check_renamed_auth_settings,
+    resolve_claim_names,
+    validate_auth_configuration,
+)
 from config.env_types import StrictEnvBool, env_bool as _env_bool
 from config.master_key import parse_master_key
 
@@ -22,10 +28,6 @@ from config.master_key import parse_master_key
 load_dotenv()
 
 _HOSTNAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
-# JWT algorithms accepted for JWKS-verified tokens (AUTH0_ALGORITHMS, AUTH_SERVICE_ALGORITHMS).
-_ASYMMETRIC_JWT_ALGORITHMS = frozenset(
-    {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES256K", "ES384", "ES512", "EdDSA"}
-)
 
 # Set this as early as possible in the application lifecycle
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -545,56 +547,38 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
     "The index must be the zero-based index of the best candidate."
 )
 
-# Auth0 custom-claim namespace + key. Override via env vars when AgentFlow
-# is deployed with a different Auth0 configuration.
-AUTH0_CLAIM_NAMESPACE = os.getenv("AUTH0_CLAIM_NAMESPACE", "https://useagentflow.co/")
-AUTH0_CLAIM_KEY = os.getenv("AUTH0_CLAIM_KEY", "agentflow")
-if not AUTH0_CLAIM_NAMESPACE.strip():
-    raise RuntimeError(
-        "AUTH0_CLAIM_NAMESPACE must be a non-empty URL-like prefix. "
-        "An empty namespace would prevent custom claim parsing and 403 every "
-        "authenticated request downstream."
-    )
-if not AUTH0_CLAIM_KEY.strip():
-    raise RuntimeError("AUTH0_CLAIM_KEY must be a non-empty claim key.")
-
-
-def _auth0_legacy_claim_key_env() -> str | None:
-    """Read the optional second claim-object key accepted alongside ``AUTH0_CLAIM_KEY``; unset accepts none."""
-    name = "AUTH0_LEGACY_CLAIM_KEY"
-    raw = os.getenv(name)
-    if raw is None:
-        return None
-    if not raw or raw != raw.strip():
-        raise RuntimeError(f"{name} must be a non-empty claim key without surrounding whitespace when set")
-    return raw
-
-
-def _auth0_legacy_claim_namespaces_env() -> tuple[str, ...]:
-    """Read optional extra claim namespaces accepted alongside ``AUTH0_CLAIM_NAMESPACE``; unset accepts none."""
-    name = "AUTH0_LEGACY_CLAIM_NAMESPACES"
-    raw = os.getenv(name)
-    if raw is None:
-        return ()
-    namespaces = raw.split(",")
-    for namespace in namespaces:
-        parsed = urlsplit(namespace)
-        if (
-            namespace != namespace.strip()
-            or parsed.scheme not in {"http", "https"}
-            or not parsed.netloc
-            or not namespace.endswith("/")
-        ):
-            raise RuntimeError(
-                f"{name} must be a comma-separated list of http(s) claim namespaces, each ending in '/', when set"
-            )
-    if len(set(namespaces)) != len(namespaces):
-        raise RuntimeError(f"{name} cannot contain duplicate namespaces")
-    return tuple(namespaces)
-
-
-AUTH0_LEGACY_CLAIM_KEY = _auth0_legacy_claim_key_env()
-AUTH0_LEGACY_CLAIM_NAMESPACES = _auth0_legacy_claim_namespaces_env()
+AUTH_CLAIM_NAMES = resolve_claim_names(
+    {
+        # Namespace prefix of AgentFlow's custom JWT claims, such as {namespace}tenant: an http(s) URL, normalized to
+        # end in "/". Unset uses https://useagentflow.co/.
+        "AGENTFLOW_AUTH_CLAIM_NAMESPACE": os.getenv("AGENTFLOW_AUTH_CLAIM_NAMESPACE"),
+        # Deprecated name of AGENTFLOW_AUTH_CLAIM_NAMESPACE (any non-empty prefix); setting both fails startup.
+        "AUTH0_CLAIM_NAMESPACE": os.getenv("AUTH0_CLAIM_NAMESPACE"),
+        # Key of the object claim holding AgentFlow's custom claims, such as {"agentflow": {"tenant": ...}}. Unset
+        # uses agentflow.
+        "AGENTFLOW_AUTH_CLAIM_KEY": os.getenv("AGENTFLOW_AUTH_CLAIM_KEY"),
+        # Deprecated name of AGENTFLOW_AUTH_CLAIM_KEY; setting both fails startup.
+        "AUTH0_CLAIM_KEY": os.getenv("AUTH0_CLAIM_KEY"),
+        # Second claim-object key, read only for claims the AGENTFLOW_AUTH_CLAIM_KEY object lacks; unset reads none.
+        "AGENTFLOW_AUTH_FALLBACK_CLAIM_KEY": os.getenv("AGENTFLOW_AUTH_FALLBACK_CLAIM_KEY"),
+        # Deprecated name of AGENTFLOW_AUTH_FALLBACK_CLAIM_KEY; setting both fails startup.
+        "AUTH0_LEGACY_CLAIM_KEY": os.getenv("AUTH0_LEGACY_CLAIM_KEY"),
+        # Extra claim namespaces (comma-separated http(s) URLs, each ending in "/"), read only for claims the primary
+        # namespace lacks; unset reads none.
+        "AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES": os.getenv("AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES"),
+        # Deprecated name of AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES; setting both fails startup.
+        "AUTH0_LEGACY_CLAIM_NAMESPACES": os.getenv("AUTH0_LEGACY_CLAIM_NAMESPACES"),
+    }
+)
+AUTH_CLAIM_NAMESPACE = AUTH_CLAIM_NAMES.namespace
+AUTH_CLAIM_KEY = AUTH_CLAIM_NAMES.key
+AUTH_FALLBACK_CLAIM_KEY = AUTH_CLAIM_NAMES.fallback_key
+AUTH_FALLBACK_CLAIM_NAMESPACES = AUTH_CLAIM_NAMES.fallback_namespaces
+# Deprecated aliases of the claim names above, kept for extensions until ES-1136.
+AUTH0_CLAIM_NAMESPACE = AUTH_CLAIM_NAMESPACE
+AUTH0_CLAIM_KEY = AUTH_CLAIM_KEY
+AUTH0_LEGACY_CLAIM_KEY = AUTH_FALLBACK_CLAIM_KEY
+AUTH0_LEGACY_CLAIM_NAMESPACES = AUTH_FALLBACK_CLAIM_NAMESPACES
 
 
 # ============ CONTENT PACKS ============
@@ -723,7 +707,7 @@ AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS = _positive_int_env("AGENTFLOW_DATA_VIEW
 DEFAULT_MAX_REQUEST_BODY_BYTES = 104 * 1024 * 1024
 
 
-class Settings(BaseSettings):
+class Settings(AuthSettings):
     """Environment-based settings that can override defaults."""
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -1255,68 +1239,6 @@ class Settings(BaseSettings):
         ),
     )
 
-    # Auth0 Configuration (for multi-tenant settings)
-    AUTH0_DOMAIN: str | None = Field(
-        default=None,
-        description=(
-            "Auth0 tenant domain; gives the fallback issuer for Auth0 tokens without an iss claim when AUTH0_ISSUER is "
-            "unset."
-        ),
-    )
-    AUTH0_ISSUER: str | None = Field(
-        default=None,
-        description=(
-            "Fallback issuer for verified Auth0 tokens without an iss claim; takes precedence over AUTH0_DOMAIN."
-        ),
-    )
-    AUTH0_ALGORITHMS: Annotated[list[str], NoDecode] = Field(
-        default=["RS256"],
-        description=(
-            "Asymmetric JWT algorithms accepted for Auth0 tokens, as a JSON list, bracketed list or comma-separated "
-            "string."
-        ),
-    )
-    AUTH0_USER_TRUSTED_ISSUER_AUDIENCES: str | None = Field(
-        default=None,
-        description=(
-            "Trusted Auth0 user-token issuer|audience[;audience] entries, comma-separated; required in production-like "
-            "environments using built-in admin auth."
-        ),
-    )
-    AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES: str | None = Field(
-        default=None,
-        description=(
-            "Trusted M2M token issuer|audience[;audience] entries, comma-separated; required in production-like "
-            "environments while legacy M2M auth is on."
-        ),
-    )
-    AUTH0_M2M_REQUIRED_SCOPE: str | None = Field(
-        default=None, description="Scope every accepted M2M token must carry; None requires no scope."
-    )
-    AUTH0_M2M_DELEGATION_REQUIRED_SCOPE: str = Field(
-        default="agentflow:delegate",
-        description="Additional scope an M2M token must carry when it asserts signed actor claims to act for a user.",
-    )
-    AUTH_SERVICE_ISSUER: str | None = Field(
-        default=None,
-        description=(
-            "Issuer of AgentFlow Auth service JWTs; matching tokens are verified with the auth service JWKS, others "
-            "use Auth0. None disables it."
-        ),
-    )
-    AUTH_SERVICE_AUDIENCE: str | None = Field(
-        default=None,
-        description="Accepted audiences for AgentFlow Auth service JWTs, separated by commas, semicolons or spaces.",
-    )
-    AUTH_SERVICE_JWKS_URL: str | None = Field(
-        default=None,
-        description=(
-            "JWKS URL for AgentFlow Auth service JWTs; None derives {AUTH_SERVICE_ISSUER}/.well-known/jwks.json."
-        ),
-    )
-    AUTH_SERVICE_ALGORITHMS: Annotated[list[str], NoDecode] = Field(
-        default=["RS256"], description="Asymmetric JWT algorithms accepted for AgentFlow Auth service tokens."
-    )
     # Agent-as-MCP-server: each opted-in agent is served at {AGENT_MCP_PUBLIC_BASE_URL}/mcp/x/{public_id}.
     # AgentFlow is the OAuth authorization server for those URLs (issuer = AGENT_MCP_PUBLIC_BASE_URL) and signs
     # its own audience-bound access tokens; Auth0 (AGENT_MCP_AUTH0_*) is only the upstream user login.
@@ -1812,57 +1734,6 @@ class Settings(BaseSettings):
                 raise ValueError("CORS_ALLOWED_ORIGIN_REGEX must be a valid regular expression") from exc
         return value
 
-    @field_validator("AUTH0_ALGORITHMS", mode="before")
-    @classmethod
-    def _parse_auth0_algorithms(cls, value: Any) -> list[str]:
-        """Allow AUTH0_ALGORITHMS as JSON array, bracketed list, or comma-separated string."""
-        if value is None or value == "":
-            return ["RS256"]
-        if isinstance(value, list):
-            parsed = [str(item).strip() for item in value if str(item).strip()]
-            if parsed:
-                return parsed
-            raise ValueError("AUTH0_ALGORITHMS list cannot be empty")
-        if isinstance(value, str):
-            raw = value.strip()
-            if not raw:
-                return ["RS256"]
-
-            # Accept values like: ['RS256'] or ["RS256"] or [RS256]
-            if raw.startswith("[") and raw.endswith("]"):
-                inner = raw[1:-1].strip()
-                if not inner:
-                    raise ValueError("AUTH0_ALGORITHMS list cannot be empty")
-                parts = [part.strip().strip("'\"") for part in inner.split(",")]
-                parsed = [part for part in parts if part]
-                if parsed:
-                    return parsed
-                raise ValueError("AUTH0_ALGORITHMS list cannot be empty")
-
-            # Accept comma-separated values like: RS256,HS256
-            parts = [part.strip().strip("'\"") for part in raw.split(",")]
-            parsed = [part for part in parts if part]
-            if parsed:
-                return parsed
-            raise ValueError("AUTH0_ALGORITHMS value is invalid")
-
-        raise ValueError("AUTH0_ALGORITHMS must be a list or string")
-
-    @field_validator("AUTH0_ALGORITHMS", "AUTH_SERVICE_ALGORITHMS")
-    @classmethod
-    def _require_asymmetric_algorithms(cls, value: list[str], info: ValidationInfo) -> list[str]:
-        """Tokens are verified with JWKS public keys, so only asymmetric algorithms are meaningful.
-
-        Rejecting HS*/none closes algorithm-confusion attacks where a public key is used as an HMAC secret.
-        """
-        rejected = [algorithm for algorithm in value if algorithm not in _ASYMMETRIC_JWT_ALGORITHMS]
-        if rejected:
-            raise ValueError(
-                f"{info.field_name} allows only asymmetric algorithms "
-                f"({', '.join(sorted(_ASYMMETRIC_JWT_ALGORITHMS))}); rejected: {', '.join(rejected)}"
-            )
-        return value
-
     @field_validator("HTML_CANVAS_IMAGE_HOSTS", mode="before")
     @classmethod
     def _parse_html_canvas_image_hosts(cls, value: object) -> object:
@@ -1893,7 +1764,9 @@ def production_like_environment() -> bool:
     return settings.ENVIRONMENT.strip().lower() in PRODUCTION_LIKE_ENVIRONMENTS
 
 
-# Invalid installation configuration must fail startup in every environment.
+# Invalid installation configuration must fail startup in every environment. A deprecated auth setting set together with
+# its replacement fails first, naming both (Settings reads variable names case-insensitively).
+check_renamed_auth_settings({name.upper() for name in os.environ})
 settings = Settings()
 
 # Guard: DEV_AUTH_BYPASS must never be enabled in production
@@ -1911,11 +1784,17 @@ def _validate_production_security_config() -> None:
         raise RuntimeError("LOCAL_DEVELOPMENT=true is not allowed in production-like environments")
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
+    # User auth: a custom admin provider or a trusted user issuer list. Machine auth: a trusted M2M issuer list while
+    # legacy M2M auth is on. The deprecated AUTH0_* lists still count.
     required: dict[str, object] = {"ENCRYPTION_KEY": settings.ENCRYPTION_KEY}
     if settings.AGENTFLOW_ADMIN_AUTH_PROVIDER == DEFAULT_PROVIDER_ID:
-        required["AUTH0_USER_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
+        required["AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS (or the deprecated AUTH0_USER_TRUSTED_ISSUER_AUDIENCES)"] = (
+            settings.AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS or settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
+        )
     if settings.AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
-        required["AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES
+        required["AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS (or the deprecated AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES)"] = (
+            settings.AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS or settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES
+        )
     missing = [name for name, value in required.items() if not value]
     if missing:
         raise RuntimeError(
@@ -1924,3 +1803,8 @@ def _validate_production_security_config() -> None:
 
 
 _validate_production_security_config()
+# Trusted-issuer JSON, overlaps between verifier families and the tenant claim fail startup in every environment;
+# overlaps involving only a deprecated AUTH0_* list are reported as warnings at application startup.
+AUTH_ISSUER_OVERLAP_WARNINGS = validate_auth_configuration(
+    settings, local_development=local_development_features_enabled(), production_like=production_like_environment()
+)

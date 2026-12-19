@@ -18,7 +18,7 @@ import sqlalchemy as sa
 
 from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints import execution as execution_routes, shared as shared_endpoint, tools as tools_endpoint
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.conversation_management.conversation_service import ConversationService

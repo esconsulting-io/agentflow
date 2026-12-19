@@ -17,7 +17,7 @@ import pytest
 import pytest_asyncio
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.artifacts.specs import MAX_ARTIFACT_SPEC_BODY_CHARS
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.tools.background_children import BackgroundChildren

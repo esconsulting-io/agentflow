@@ -24,7 +24,6 @@ from app.endpoints.detached_stream import (
 )
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.sse_event_shapes import stream_detached_event
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.conversation_stream import ConversationRunResponse
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.conversation_access import verify_conversation_access
@@ -34,6 +33,7 @@ from framework.database.base import (
     ConversationRunStatus,
 )
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.streaming.response import create_sse_response
 from framework.streaming.run_contract import RUN_SSE_MEDIA
 from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired

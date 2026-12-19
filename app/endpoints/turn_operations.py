@@ -22,7 +22,7 @@ from app.endpoints.shared import (
     ClientSessionContext,
     ClientTimezone,
 )
-from app.middleware.auth0_middleware import security
+from app.middleware.auth import security
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.conversation_management.conversation_service import ConversationService
 from framework.error_codes import ErrorCode

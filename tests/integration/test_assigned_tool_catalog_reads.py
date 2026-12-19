@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import event, text
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import Agent, AgentTools, ToolModel

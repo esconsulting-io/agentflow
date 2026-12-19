@@ -20,8 +20,8 @@ import pytest
 
 from app.compare_variant_turns import compare_variant_root_call_id
 from app.endpoints import conversation_views, conversations
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

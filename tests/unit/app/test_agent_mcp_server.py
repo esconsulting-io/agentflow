@@ -22,7 +22,8 @@ from app.endpoints import agent_mcp_exposure
 from app.mcp_server import routes, tools
 from app.mcp_server.context import AgentMcpRequestContext
 from app.mcp_server.server import agent_mcp_server
-from app.middleware import auth0_middleware
+from app.middleware.auth import dependencies as auth_dependencies, principals as auth_principals, tenant as auth_tenant
+import config.settings as config_settings
 from framework.agent_mcp.contract import default_server_name
 from framework.agent_mcp.exposure_service import AgentMcpExposure, validate_enabled_tools
 from framework.agent_mcp.tokens import mint_access_token
@@ -111,7 +112,7 @@ def mcp_client(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _State]:
     monkeypatch.setattr(routes.settings, "AGENT_MCP_AUTH0_ISSUER", AUTH0_ISSUER)
     monkeypatch.setattr(routes.settings, "AGENT_MCP_ALLOWED_ORIGINS", "https://claude.ai")
     # Real principal construction; only tenant DB binding and its DB-backed enrichments are stubbed.
-    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _name: None)
+    monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda _name: None)
 
     async def no_service_tier() -> None:
         return None
@@ -119,8 +120,8 @@ def mcp_client(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _State]:
     async def same_budget_context(*, principal, context):
         return context
 
-    monkeypatch.setattr(auth0_middleware, "get_tenant_service_tier", no_service_tier)
-    monkeypatch.setattr(auth0_middleware, "attach_budget_guardrail_identity", same_budget_context)
+    monkeypatch.setattr(auth_tenant, "get_tenant_service_tier", no_service_tier)
+    monkeypatch.setattr(auth_principals, "attach_budget_guardrail_identity", same_budget_context)
 
     async def fake_grant_lookup(*, public_id: str, grant_id: str):
         state.grant_lookups.append((public_id, grant_id))
@@ -419,12 +420,12 @@ async def test_shared_protocol_server_does_not_cache_another_exposures_identity(
 async def test_rest_api_rejects_agent_mcp_tokens(monkeypatch):
     monkeypatch.setattr(routes.settings, "AGENT_MCP_PUBLIC_BASE_URL", BASE_URL)
     monkeypatch.setattr(routes.settings, "AGENT_MCP_TOKEN_SECRET", SecretStr("s" * 48))
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ISSUER", None)
+    monkeypatch.setattr(config_settings.settings, "AUTH_SERVICE_ISSUER", None)
     monkeypatch.setattr(
-        auth0_middleware.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", f"{AUTH0_ISSUER}|https://api.agentflow.test"
+        config_settings.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", f"{AUTH0_ISSUER}|https://api.agentflow.test"
     )
     with pytest.raises(HTTPException) as rejected:
-        await auth0_middleware.get_current_user(
+        await auth_dependencies.get_current_user(
             Request({"type": "http", "headers": []}),
             HTTPAuthorizationCredentials(scheme="Bearer", credentials=_token()),
         )

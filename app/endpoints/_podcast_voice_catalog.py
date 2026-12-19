@@ -7,10 +7,10 @@ from pydantic import BaseModel
 
 from app.api_errors import ApiError
 from app.endpoints._artifact_podcast_episode import _audio_failure_copy, _tool_api_error, _tool_error_status
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.first_party import podcast_audio, xai_tts_service
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.http_client import create_http_client

@@ -9,7 +9,6 @@ import pytest
 
 from app.endpoints import goal_continuations
 from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
 from framework.agents.goal_continuation_runner import goal_wake_follow_up_part_id
 from framework.agents.goal_follow_up_context import GoalFollowUpContext
@@ -26,6 +25,7 @@ from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
 from framework.goals.service_support import GoalContinuationRequestRecord
 from framework.goals.turn_context import add_goal_prompt_blocks
+from framework.identity.principal import AuthenticatedPrincipal
 import framework.workers.agent_jobs as processor_module
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401

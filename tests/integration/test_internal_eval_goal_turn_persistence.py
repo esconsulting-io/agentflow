@@ -34,7 +34,6 @@ from app.endpoints.principal_guards import (
     MACHINE_EVAL_AGENTS_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.internal_evals import EvalGoalTurnResponse
 from config import settings as config_settings
 from framework.agents.goal_turn_contract import goal_turn_is_declared
@@ -47,6 +46,7 @@ from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.goal_runs.goal_service import GoalService
 from framework.goals import feature_policy
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.utils import redis_pool
 from framework.utils.principal_ref import PrincipalRef

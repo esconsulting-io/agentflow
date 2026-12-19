@@ -11,8 +11,8 @@ import pytest
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import llm
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget.providers import tenant_budget_context
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import (
     ModelSpec,
     ReasoningCapabilities,

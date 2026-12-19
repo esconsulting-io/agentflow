@@ -209,14 +209,23 @@ async def create_public_resource_session() -> aiohttp.ClientSession:
 _JWKS_TIMEOUT_SECONDS = 10.0
 
 
-async def fetch_jwks(url: str) -> dict[str, Any]:
-    """GET a JWKS document with the shared pool: the ``fetch`` every ``AsyncJwksCache`` owner passes in."""
+async def _fetch_json_object(url: str, *, label: str) -> dict[str, Any]:
     response = await get_shared_http_client().get(url, timeout=_JWKS_TIMEOUT_SECONDS)
     response.raise_for_status()
     payload = response.json()
     if not isinstance(payload, dict):
-        raise ValueError("JWKS response is not a JSON object")
+        raise ValueError(f"{label} response is not a JSON object")
     return payload
+
+
+async def fetch_jwks(url: str) -> dict[str, Any]:
+    """GET a JWKS document with the shared pool: the ``fetch`` every ``AsyncJwksCache`` owner passes in."""
+    return await _fetch_json_object(url, label="JWKS")
+
+
+async def fetch_openid_configuration(url: str) -> dict[str, Any]:
+    """GET an OpenID Connect discovery document with the shared pool: the ``OidcDiscoveryCache`` fetch."""
+    return await _fetch_json_object(url, label="OpenID configuration")
 
 
 def get_shared_http_client() -> Any:

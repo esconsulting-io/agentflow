@@ -19,7 +19,7 @@ from jwt.algorithms import RSAAlgorithm
 from pydantic import SecretStr
 import pytest
 
-from app.middleware import auth0_middleware
+from app.middleware.auth import trust as auth_trust
 import config.settings as config_settings
 from framework.execution.runtime_session_tokens import (
     RUNTIME_SESSION_TOKEN_USE,
@@ -38,7 +38,8 @@ def _signing_key() -> rsa.RSAPrivateKey:
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-def _jwks() -> dict:
+def signing_jwks() -> dict:
+    """The public JWKS that verifies every token these fixtures sign."""
     public_jwk = json.loads(RSAAlgorithm.to_jwk(_signing_key().public_key()))
     public_jwk.update({"kid": _KID, "use": "sig", "alg": "RS256"})
     return {"keys": [public_jwk]}
@@ -65,17 +66,17 @@ def legacy_auth0(monkeypatch: pytest.MonkeyPatch) -> Iterator[LegacyAuth0Issuer]
     """Trust one legacy Auth0 issuer for user and machine tokens and serve its JWKS locally."""
     issuer = LegacyAuth0Issuer()
     trusted = f"{issuer.issuer}|{issuer.audience}"
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", trusted)
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", trusted)
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_ALGORITHMS", ["RS256"])
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_REQUIRED_SCOPE", None)
+    monkeypatch.setattr(config_settings.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", trusted)
+    monkeypatch.setattr(config_settings.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", trusted)
+    monkeypatch.setattr(config_settings.settings, "AUTH0_ALGORITHMS", ["RS256"])
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE", None)
     monkeypatch.setattr(config_settings.settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", True)
-    jwks = _jwks()
+    jwks = signing_jwks()
 
     async def fetch_jwks(_url: str) -> dict:
         return jwks
 
-    monkeypatch.setattr(auth0_middleware, "fetch_jwks", fetch_jwks)
+    monkeypatch.setattr(auth_trust, "fetch_jwks", fetch_jwks)
     monkeypatch.setattr(jwks_clients, "by_key", {})
     yield issuer
 

@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import delete, event, func, select, text
 
 from app.endpoints import artifact_types, knowledge_bases, skills
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework.agents.agent import Agent as RuntimeAgent
 from framework.agents.agent_factory import AgentFactory
 from framework.context.tool_context import current_auth_principal, set_auth_principal

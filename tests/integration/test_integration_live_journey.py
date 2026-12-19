@@ -19,7 +19,7 @@ import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints.integration_assignments import router as assignment_router
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework import conversation_part_store
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_tools import tenant_tools

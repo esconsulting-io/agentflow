@@ -24,7 +24,6 @@ from app.endpoints.knowledge_bases_catalog import KNOWLEDGE_BASE_ASSIGNMENT_WRIT
 from app.endpoints.prompts import PROMPT_BLOCKS_WRITE_GATE
 from app.endpoints.skills import SKILL_ASSIGNMENT_WRITE_GATE, SKILL_WRITE_GATE
 from app.endpoints.tools import TOOL_WRITE_GATE
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.agent_lab_source_changes import PreparedChanges, prepare_changes, saved_then_rolled_back
 from framework.agents.configuration_service import validate_tool_ids
 from framework.catalog.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
@@ -39,6 +38,7 @@ from framework.database.migration_models import ArtifactModel, SkillModel
 from framework.database.proposed_assignments import proposed_setup_scope
 from framework.error_codes import ErrorCode
 from framework.execution_contract import ExecutionType
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.models.candidate_config_overrides import (
     CandidateConfigOverrides,

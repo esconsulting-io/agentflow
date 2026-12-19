@@ -68,11 +68,7 @@ from app.endpoints.principal_guards import (
     require_tenant_admin_principal,
 )
 from app.endpoints.shared import SuccessResponse
-from app.middleware.auth0_middleware import (
-    AuthenticatedPrincipal,
-    get_current_principal,
-    get_current_user,
-)
+from app.middleware.auth import get_current_principal, get_current_user
 from app.sse_admission import acquire_sse_slot_or_503
 from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
@@ -86,6 +82,7 @@ from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
 from framework.execution_contract import ERROR_CLASSIFICATION_KEYS, ExecutionType
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm import tenant_resolution
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.llm_config import (

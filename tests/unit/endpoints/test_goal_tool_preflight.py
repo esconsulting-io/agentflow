@@ -10,8 +10,8 @@ import pytest
 from app import agent_start_service as execution_module, agent_tool_preflight
 from app.agent_tool_preflight import _resolve_and_validate_tools, _resolve_selected_tools_for_request
 from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.execution.runtime_context import RuntimeContext
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 GOAL_TOOL = "checkpoint_goal"

@@ -32,7 +32,7 @@ from app.endpoints import (
     chat_preparation as prep_mod,
 )
 from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework import conversation_part_store
 from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
 from framework.conversation_management.conversation_service import ConversationService
@@ -42,6 +42,7 @@ from framework.execution.request_lock import RequestLockLease
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import ExecutionType
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.memory.auto_recall import AutoRecallOutcome

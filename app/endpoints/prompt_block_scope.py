@@ -7,10 +7,10 @@ from fastapi import Request
 
 from app.api_errors import ApiError
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_verified_scope_selection
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import set_auth_principal
 from framework.database.prompt_block_ownership import PromptBlockOwnershipError
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import PluginProviderUnavailableError
 
 

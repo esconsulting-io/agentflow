@@ -10,11 +10,12 @@ from fastapi import Depends, Query
 from app.api_errors import ApiError
 from app.endpoints.eval_question_sets import EvaluationQuestionSetListResponse, evaluation_question_set_response
 from app.endpoints.principal_guards import require_user_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.error_codes import ErrorCode
 from framework.evals.question_sets import packaged_question_set_count, packaged_question_set_page
 from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import (
     decode_keyset_cursor,
     decode_timestamptz_cursor,

@@ -21,16 +21,14 @@ from app.api_errors import ApiError
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
-from app.middleware.auth0_middleware import (
-    AuthenticatedPrincipal,
-    selected_scope_from_headers,
-)
+from app.middleware.auth.headers import selected_scope_from_headers
 from framework.budget.contributed_context import resolve_budget_context
 from framework.conversation_access import verify_conversation_access
 from framework.conversation_management.conversation_service import ConversationService
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
 from framework.identity.plugin_adapter import to_plugin_auth_principal
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.access_policy import can_read_knowledge_base, can_write_knowledge_base
 from framework.knowledge.kb_lookup import load_knowledge_base_for_runtime, load_knowledge_base_without_initialization
 from framework.knowledge.knowledge_base import KnowledgeBase

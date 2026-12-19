@@ -32,7 +32,7 @@ from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.request_context import (
     set_request_tool_context,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
+from app.middleware.auth import get_current_user, security
 from framework.artifacts import get_artifact as lookup_artifact
 from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
 from framework.artifacts.artifact_service import (
@@ -69,6 +69,7 @@ from framework.error_codes import ErrorCode
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.observability.enhanced_logger import get_logger

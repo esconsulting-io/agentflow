@@ -285,7 +285,7 @@ async def test_attachment_page_handle_is_admitted_only_with_the_complete_owned_p
 
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints.document_viewer import router
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture
 
     application = FastAPI()

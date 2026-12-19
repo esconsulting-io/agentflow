@@ -49,7 +49,7 @@ async def test_multi_kb_search_serializes_the_fused_contract(app_dependency_over
     strict response model validating the handler's own payload. A metadata
     field fusion emits that the contract does not declare fails here as a 500."""
     from app.asgi import app
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
 
     marker = uuid.uuid4().hex[:8]
     contents = {
@@ -141,7 +141,7 @@ async def test_multi_kb_search_has_one_shape_and_fails_whole_for_any_unreadable_
     """Fails when a one-KB selection answers in a different shape, when an unreadable or unknown KB is silently
     dropped instead of failing the whole request with 404, or when a non-UUID or repeated KB id is accepted."""
     from app.asgi import app
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
 
     marker = uuid.uuid4().hex[:8]
     principal = authenticated_principal_fixture(

@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select, text
 
 from app.endpoints import evals as evals_endpoint
-from app.middleware.auth0_middleware import get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.agent_catalog import shared_registry
 from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry

@@ -27,7 +27,6 @@ from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
     principal_has_scope,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_part_store
 from framework.agent_catalog import shared_registry as agent_registry_provider
 from framework.agent_catalog.access import agent_is_accessible
@@ -70,6 +69,7 @@ from framework.error_codes import ErrorCode
 from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
 from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import AgentInvocationMode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.dependency_metadata import normalize_tool_integration_dependencies
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions
 from framework.llm.model_registry import (

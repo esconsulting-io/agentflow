@@ -22,7 +22,7 @@ import sqlalchemy as sa
 
 from app.asgi import app
 from app.endpoints import document_viewer
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.database.connection import (
     _tenant_database_registry,
     get_async_session,

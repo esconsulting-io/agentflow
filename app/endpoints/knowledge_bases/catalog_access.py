@@ -7,8 +7,8 @@ from fastapi import Request
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied
 from app.endpoints.knowledge_bases.authorization import knowledge_base_owner_scope_path, resolve_knowledge_base_scope
 from app.endpoints.principal_guards import is_tenant_admin_principal, is_tenant_admin_user_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.execution.scoped_runtime import runtime_resource_decisions
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.access_policy import read_policy_sql_predicate
 from framework.plugins.contracts import ScopeRef
 

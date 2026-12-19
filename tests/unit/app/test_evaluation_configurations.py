@@ -10,7 +10,7 @@ import pytest
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import evaluation_configurations as direct
-from app.middleware.auth0_middleware import get_current_principal
+from app.middleware.auth import get_current_principal
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

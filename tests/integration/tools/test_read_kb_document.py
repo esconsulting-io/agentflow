@@ -27,7 +27,6 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config import settings as config
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
@@ -41,6 +40,7 @@ from framework.conversation_management.conversation_service import ConversationS
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.execution.runtime_context import RuntimeContext
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.run_access import KB_DOCUMENT_NOT_FOUND_MESSAGE
@@ -445,7 +445,7 @@ async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_
 
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints.document_viewer import router
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
 
     application = FastAPI()
     application.include_router(router, prefix="/api/v1")
@@ -547,7 +547,7 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
 
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints.document_viewer import router
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
 
     application = FastAPI()
     application.include_router(router, prefix="/api/v1")

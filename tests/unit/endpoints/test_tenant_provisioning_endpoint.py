@@ -169,7 +169,7 @@ def _internal_client(principal: AuthenticatedPrincipal):
     from fastapi.testclient import TestClient
 
     from app.api_errors import ApiError, api_error_handler
-    from app.middleware.auth0_middleware import get_current_principal
+    from app.middleware.auth import get_current_principal
 
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)

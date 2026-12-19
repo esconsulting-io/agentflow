@@ -11,7 +11,7 @@ from sqlalchemy import event, text
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import integration_assignments
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_async_session, get_database

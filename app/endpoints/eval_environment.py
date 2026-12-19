@@ -5,9 +5,9 @@ from app.endpoints.principal_guards import (
     MACHINE_EVAL_CHAT_SCOPE,
     require_scoped_machine_principal,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.error_codes import ErrorCode
 from framework.evals.environment_registry import eval_environment_registry
+from framework.identity.principal import AuthenticatedPrincipal
 
 
 def validate_eval_environment_header(eval_environment: str | None) -> str | None:

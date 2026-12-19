@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import cancellation
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

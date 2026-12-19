@@ -10,7 +10,8 @@ import pytest
 
 from app.api_errors import ApiError, api_error_handler
 import app.endpoints.document_viewer as document_viewer
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.sources import slide_deck
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory

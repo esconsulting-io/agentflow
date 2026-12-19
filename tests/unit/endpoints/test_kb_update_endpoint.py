@@ -11,7 +11,7 @@ from starlette.requests import Request
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import list_get as list_get_endpoint, update as update_endpoint
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.kb_persistence import apply_config_changes, build_kb_config_dict
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
 from tests.fixtures.knowledge_bases import make_knowledge_base

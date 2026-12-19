@@ -17,7 +17,14 @@ import jwt
 import pytest
 from starlette.requests import Request
 
-from app.middleware import auth0_middleware, rate_limit
+from app.middleware import rate_limit
+from app.middleware.auth import (
+    claims as auth_claims,
+    dependencies as auth_dependencies,
+    routing as auth_routing,
+    tenant as auth_tenant,
+)
+import config.settings as config_settings
 from framework.security.jwks import AsyncJwksCache
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.signed_tokens import LEGACY_AUTH0_ISSUER
@@ -71,8 +78,8 @@ async def _no_redis() -> None:
 
 
 def _patch_tenant_binding(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _name: None)
-    monkeypatch.setattr(auth0_middleware, "set_tenant_context", lambda _name: None)
+    monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda _name: None)
+    monkeypatch.setattr(auth_tenant, "set_tenant_context", lambda _name: None)
 
 
 _AUTH_SERVICE_ISSUER = "https://auth.example.com/"
@@ -101,12 +108,12 @@ class _VerifierSpies:
 
 
 def _configure_auth_service(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ISSUER", _AUTH_SERVICE_ISSUER)
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_AUDIENCE", _AUTH_SERVICE_AUDIENCE)
+    monkeypatch.setattr(config_settings.settings, "AUTH_SERVICE_ISSUER", _AUTH_SERVICE_ISSUER)
+    monkeypatch.setattr(config_settings.settings, "AUTH_SERVICE_AUDIENCE", _AUTH_SERVICE_AUDIENCE)
     monkeypatch.setattr(
-        auth0_middleware.settings, "AUTH_SERVICE_JWKS_URL", f"{_AUTH_SERVICE_ISSUER}.well-known/jwks.json"
+        config_settings.settings, "AUTH_SERVICE_JWKS_URL", f"{_AUTH_SERVICE_ISSUER}.well-known/jwks.json"
     )
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ALGORITHMS", ["RS256"])
+    monkeypatch.setattr(config_settings.settings, "AUTH_SERVICE_ALGORITHMS", ["RS256"])
 
 
 def _credentials(token: str) -> HTTPAuthorizationCredentials:
@@ -125,7 +132,7 @@ async def test_user_token_verified_exactly_once_across_middleware_and_principal(
         "sub": "auth0|user-1",
         "email": "user@example.com",
         "name": "User Name",
-        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        f"{auth_claims.CLAIM_KEY_PREFIX}tenant": "tenant-good",
     }
 
     token = legacy_auth0.token(user_claims)
@@ -134,12 +141,12 @@ async def test_user_token_verified_exactly_once_across_middleware_and_principal(
     status = await _drive_middleware(scope)
     assert status == 204
     # The limiter resolved (and cached) the verified tenant.
-    assert scope["state"][auth0_middleware._VERIFIED_TOKEN_STATE] == token
-    assert scope["state"][auth0_middleware._VERIFIED_TOKEN_KIND_STATE] == "user"
+    assert scope["state"][auth_routing._VERIFIED_TOKEN_STATE] == token
+    assert scope["state"][auth_routing._VERIFIED_TOKEN_KIND_STATE] == "user"
 
     request = Request(scope, _receive)
     try:
-        principal = await auth0_middleware.get_current_principal(request, _credentials(token))
+        principal = await auth_dependencies.get_current_principal(request, _credentials(token))
     finally:
         clear_context()
 
@@ -170,7 +177,7 @@ async def test_machine_token_verified_exactly_once_across_middleware_and_princip
         "sub": "svc-client@clients",
         "gty": "client-credentials",
         "azp": "svc-client-id",
-        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        f"{auth_claims.CLAIM_KEY_PREFIX}tenant": "tenant-good",
     }
 
     token = legacy_auth0.token(machine_claims)
@@ -178,11 +185,11 @@ async def test_machine_token_verified_exactly_once_across_middleware_and_princip
 
     status = await _drive_middleware(scope)
     assert status == 204
-    assert scope["state"][auth0_middleware._VERIFIED_TOKEN_KIND_STATE] == "machine"
+    assert scope["state"][auth_routing._VERIFIED_TOKEN_KIND_STATE] == "machine"
 
     request = Request(scope, _receive)
     try:
-        principal = await auth0_middleware.get_current_principal(request, _credentials(token))
+        principal = await auth_dependencies.get_current_principal(request, _credentials(token))
     finally:
         clear_context()
 
@@ -223,11 +230,11 @@ async def test_auth_service_token_verified_exactly_once_across_middleware_and_pr
 
     status = await _drive_middleware(scope)
     assert status == 204
-    assert scope["state"][auth0_middleware._VERIFIED_TOKEN_KIND_STATE] == "auth_service"
+    assert scope["state"][auth_routing._VERIFIED_TOKEN_KIND_STATE] == "auth_service"
 
     request = Request(scope, _receive)
     try:
-        principal = await auth0_middleware.get_current_principal(request, _credentials(token))
+        principal = await auth_dependencies.get_current_principal(request, _credentials(token))
     finally:
         clear_context()
 
@@ -258,7 +265,7 @@ async def test_user_token_verified_exactly_once_with_get_current_user(legacy_aut
         "sub": "auth0|user-1",
         "email": "user@example.com",
         "name": "User Name",
-        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        f"{auth_claims.CLAIM_KEY_PREFIX}tenant": "tenant-good",
     }
 
     token = legacy_auth0.token(user_claims)
@@ -268,7 +275,7 @@ async def test_user_token_verified_exactly_once_with_get_current_user(legacy_aut
 
     request = Request(scope, _receive)
     try:
-        principal = await auth0_middleware.get_current_user(request, _credentials(token))
+        principal = await auth_dependencies.get_current_user(request, _credentials(token))
     finally:
         clear_context()
 
@@ -296,7 +303,7 @@ async def test_dependency_token_differs_from_cache_verifies_fresh(legacy_auth0, 
     user_claims = {
         "sub": "auth0|user-1",
         "name": "User Name",
-        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        f"{auth_claims.CLAIM_KEY_PREFIX}tenant": "tenant-good",
     }
 
     # Pre-seed the request-scoped cache for a DIFFERENT token.
@@ -304,16 +311,16 @@ async def test_dependency_token_differs_from_cache_verifies_fresh(legacy_auth0, 
         "type": "http",
         "headers": [],
         "state": {
-            auth0_middleware._VERIFIED_TOKEN_STATE: "some.other.token",
-            auth0_middleware._VERIFIED_TOKEN_KIND_STATE: "machine",
-            auth0_middleware._VERIFIED_TOKEN_CLAIMS_STATE: {"sub": "stale@clients"},
+            auth_routing._VERIFIED_TOKEN_STATE: "some.other.token",
+            auth_routing._VERIFIED_TOKEN_KIND_STATE: "machine",
+            auth_routing._VERIFIED_TOKEN_CLAIMS_STATE: {"sub": "stale@clients"},
         },
     }
     request = Request(scope, _receive)
 
     token = legacy_auth0.token(user_claims)
     try:
-        principal = await auth0_middleware.get_current_principal(request, _credentials(token))
+        principal = await auth_dependencies.get_current_principal(request, _credentials(token))
     finally:
         clear_context()
 
@@ -330,8 +337,8 @@ async def test_dependency_token_differs_from_cache_verifies_fresh(legacy_auth0, 
     )
     assert spies.calls == {"user": 1, "machine": 0, "auth_service": 0}
     # Cache now reflects the freshly verified token.
-    assert scope["state"][auth0_middleware._VERIFIED_TOKEN_STATE] == token
-    assert scope["state"][auth0_middleware._VERIFIED_TOKEN_KIND_STATE] == "user"
+    assert scope["state"][auth_routing._VERIFIED_TOKEN_STATE] == token
+    assert scope["state"][auth_routing._VERIFIED_TOKEN_KIND_STATE] == "user"
 
 
 @pytest.mark.protected_behavior("security-0231")
@@ -345,14 +352,14 @@ async def test_non_heavy_route_dependency_verifies_once_on_cache_miss(legacy_aut
     user_claims = {
         "sub": "auth0|user-1",
         "name": "User Name",
-        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        f"{auth_claims.CLAIM_KEY_PREFIX}tenant": "tenant-good",
     }
 
     # Fresh scope with no pre-populated state (mimics a non-heavy route).
     request = Request({"type": "http", "headers": []}, _receive)
     token = legacy_auth0.token(user_claims)
     try:
-        principal = await auth0_middleware.get_current_principal(request, _credentials(token))
+        principal = await auth_dependencies.get_current_principal(request, _credentials(token))
     finally:
         clear_context()
 
@@ -378,10 +385,10 @@ async def test_forged_token_cannot_mint_bucket_and_dependency_still_401s(legacy_
     identity = await rate_limit._bucket_identity(request)
     assert identity == "ip:203.0.113.7"
     # Failed verification is NEVER cached as success.
-    assert getattr(request.state, auth0_middleware._VERIFIED_TOKEN_STATE, None) is None
+    assert getattr(request.state, auth_routing._VERIFIED_TOKEN_STATE, None) is None
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_principal(request, _credentials(token))
+        await auth_dependencies.get_current_principal(request, _credentials(token))
     clear_context()
     assert exc_info.value.status_code == 401
 
@@ -410,9 +417,9 @@ async def test_verified_tenant_from_token_never_raises_on_malformed_token(legacy
     _patch_tenant_binding(monkeypatch)
 
     request = Request(_heavy_scope(token), _receive)
-    assert await auth0_middleware.verified_tenant_from_token(request, token) is None
+    assert await auth_dependencies.verified_tenant_from_token(request, token) is None
     # A failed/undecodable verification is never cached as a success.
-    assert getattr(request.state, auth0_middleware._VERIFIED_TOKEN_STATE, None) is None
+    assert getattr(request.state, auth_routing._VERIFIED_TOKEN_STATE, None) is None
 
 
 @pytest.mark.protected_behavior("security-0227")
@@ -421,7 +428,7 @@ async def test_bucket_identity_uses_cached_verified_tenant(legacy_auth0, monkeyp
     spies = _VerifierSpies(monkeypatch)
     user_claims = {
         "sub": "auth0|user-1",
-        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        f"{auth_claims.CLAIM_KEY_PREFIX}tenant": "tenant-good",
     }
 
     request = Request(_heavy_scope(legacy_auth0.token(user_claims)), _receive)

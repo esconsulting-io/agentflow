@@ -10,7 +10,7 @@ from app.endpoints.scope_selection import (
     resolve_scoped_budget_principal,
     resolve_scoped_personal_principal,
 )
-from app.middleware.auth0_middleware import get_current_principal, security
+from app.middleware.auth import get_current_principal, security
 from app.scope_headers import selected_scope_headers_present
 from config.settings import settings as config_settings
 from framework.database.connection import tenant_context

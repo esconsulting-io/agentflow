@@ -4,7 +4,7 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import knowledge_base_scope
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import llm
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.providers.chat import project_chat_output
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

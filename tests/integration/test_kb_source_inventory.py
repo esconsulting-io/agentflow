@@ -5,8 +5,8 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from framework.database.connection import get_async_session, get_database
+from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
 from tests.fixtures.api_client import authenticated_client

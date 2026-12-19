@@ -58,7 +58,7 @@ async def test_expired_cache_cleanup_processes_all_tenants_with_context_reset(mo
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
     _worker_tenants_are(monkeypatch, {"tenant-z", "tenant-a"})
     monkeypatch.setattr("framework.database.connection.set_current_tenant", fake_set_current_tenant)
-    monkeypatch.setattr("app.middleware.auth0_middleware.set_current_tenant", fake_set_current_tenant)
+    monkeypatch.setattr("app.middleware.auth.tenant.set_current_tenant", fake_set_current_tenant)
     monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: FakeCache())
     monkeypatch.setattr("app.lifespan.get_result_cache", lambda: FakeCache())
 
@@ -98,7 +98,7 @@ async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkey
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
     _worker_tenants_are(monkeypatch, {"tenant-c", "tenant-a", "tenant-b"})
     monkeypatch.setattr("framework.database.connection.set_current_tenant", fake_set_current_tenant)
-    monkeypatch.setattr("app.middleware.auth0_middleware.set_current_tenant", fake_set_current_tenant)
+    monkeypatch.setattr("app.middleware.auth.tenant.set_current_tenant", fake_set_current_tenant)
     monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: FakeCache())
     monkeypatch.setattr("app.lifespan.get_result_cache", lambda: FakeCache())
     monkeypatch.setattr(lifespan_module.logger, "error", logger_error)

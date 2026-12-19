@@ -22,7 +22,9 @@ import httpx
 import jwt
 
 from app.mcp_server.oauth.config import OAuthServerConfig
-from app.middleware.auth0_middleware import _extract_token_scopes, build_user_principal, verify_token_for_request
+from app.middleware.auth.claims import _extract_token_scopes
+from app.middleware.auth.principals import build_user_principal
+from app.middleware.auth.routing import verify_token_for_request
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text

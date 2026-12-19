@@ -51,13 +51,13 @@ from app.endpoints.mcp_server_provisioning import (
     _refresh_mcp_catalog_after_credential_change,
     invalidate_tool_registry_after_committed_mcp_mutation,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.database.catalog_locks import acquire_locks
 from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.mcp.client import McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
 from framework.mcp.errors import McpClientError, McpTokenRefreshError

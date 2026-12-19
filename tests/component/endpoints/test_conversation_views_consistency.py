@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import conversation_inspection, conversations
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.turn_input import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
@@ -18,6 +17,7 @@ from framework.conversations import history_rebuilder
 from framework.conversations.history_reads import ConversationHistoryReader
 from framework.database.base import ConversationData, ConversationPartData
 from framework.database.conversation_timeline_store import ConversationTimelineData
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

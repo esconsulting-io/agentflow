@@ -25,7 +25,7 @@ from app.endpoints.usage_models import (
     UsageTotals,
     UsageUserBreakdownResponse,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.billing.usage_cache_metrics import (
     CacheUsageFields,
     UsageRange as RangeLiteral,
@@ -40,6 +40,7 @@ from framework.billing.usage_report_queries import (
 from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope
 

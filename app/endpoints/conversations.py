@@ -106,7 +106,7 @@ from app.endpoints.shared import (
     conversation_access_policy_to_grants,
     require_conversation_agent_scope,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from app.schemas.conversation_stream import ConversationMetadataResponse
 from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.markers import iter_artifact_markers
@@ -145,6 +145,7 @@ from framework.execution_contract import RootTurnAuthorityLost
 from framework.first_party.builtins.cached_result import read_visible_cached_tool_result
 from framework.guardrails.review import index_runs_by_message_id
 from framework.identity.display import load_principal_displays
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.llm_parameter_receipts import get_final_saved_agent_definition
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span

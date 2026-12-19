@@ -10,12 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.source_files import SourceFileState, read_source_file_page
 
 

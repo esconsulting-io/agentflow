@@ -31,7 +31,7 @@ from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.prompt_block_scope import bind_prompt_block_scope, prompt_block_scope_write_errors
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.middleware.auth import get_current_principal, security
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog.agent_definition_store import AgentDefinitionStore
@@ -50,6 +50,7 @@ from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import effective_memory_policy
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_models import AgentConfig
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import set_agent_id, set_agent_name

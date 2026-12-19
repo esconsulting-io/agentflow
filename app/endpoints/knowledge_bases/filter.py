@@ -21,13 +21,14 @@ from app.endpoints.knowledge_bases.metadata_schema import (
     MultiKnowledgeBaseMetadataResponse,
     describe_metadata,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.database.connection import get_async_session, tenant_asyncpg_connection
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.kb_catalog_reads import readable_active_kb_ids
 from framework.knowledge.vectordb.reads import sample_chunk_metadata
 

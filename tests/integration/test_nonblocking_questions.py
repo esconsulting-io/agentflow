@@ -22,7 +22,7 @@ from sqlalchemy import text
 
 from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints import questions as questions_endpoint
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework import conversation_part_store
 from framework.agents import nonblocking_questions
 from framework.agents.agent import Agent

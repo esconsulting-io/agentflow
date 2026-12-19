@@ -441,7 +441,7 @@ async def test_principal_tenant_binding_resolves_cached_result():
     bind the tool-context tenant so ``ResultCache.get`` resolves instead of
     failing closed → 404 for every tenant.
     """
-    from app.middleware import auth0_middleware
+    from app.middleware.auth import tenant as auth_tenant
 
     tenant = _env_tenant()
     payload = {"items": [{"id": 1, "name": "alice"}], "total": 1}
@@ -468,7 +468,7 @@ async def test_principal_tenant_binding_resolves_cached_result():
         clear_context()
         assert await get_result_cache().get(conversation_id, cache_id) is None
 
-        auth0_middleware._apply_tenant_context(
+        auth_tenant._apply_tenant_context(
             tenant,
             invalid_detail="irrelevant",
         )

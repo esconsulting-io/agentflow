@@ -55,7 +55,7 @@ from app.endpoints.shared import (
     invalidate_tenant_runtime_caches,
 )
 from app.endpoints.tool_permissions import has_tool_scope_for_machine
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from config.settings import DEFAULT_TOOL_TIMEOUT
 from framework.agent_catalog.access import visible_agent_associations
 from framework.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
@@ -90,6 +90,7 @@ from framework.identity.authorization import (
     principal_can_change_owned_resource,
     principal_can_see_tool,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.availability import (
     ToolIntegrationAvailabilitySnapshot,
     build_tool_integration_availability_snapshot,

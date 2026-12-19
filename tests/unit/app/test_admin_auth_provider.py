@@ -9,7 +9,13 @@ from pydantic import SecretStr
 import pytest
 from starlette.requests import Request
 
-from app.middleware import auth0_middleware as auth
+from app.middleware.auth import (
+    claims as auth_claims,
+    dependencies as auth_dependencies,
+    routing as auth_routing,
+    tenant as auth_tenant,
+    verifiers as auth_verifiers,
+)
 import config.settings as settings_module
 from framework.plugins.contracts import AuthPrincipal
 from framework.plugins.registry import plugin_registry
@@ -28,10 +34,10 @@ def configured(monkeypatch):
     )
     provider = AsyncMock()
     provider.authenticate.return_value = principal
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "example")
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", True)
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "example")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", True)
     monkeypatch.setattr(plugin_registry, "get_admin_auth_provider", lambda _name: provider)
-    monkeypatch.setattr(auth, "set_current_tenant", lambda _tenant: None)
+    monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda _tenant: None)
     return provider
 
 
@@ -42,15 +48,17 @@ def request():
 @pytest.mark.protected_behavior("security-0134")
 async def test_provider_identity_scopes_and_verification_cache(configured):
     req = request()
-    assert await auth.verified_tenant_from_token(req, "opaque") == "control"
-    principal = await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
+    assert await auth_dependencies.verified_tenant_from_token(req, "opaque") == "control"
+    principal = await auth_dependencies._get_current_user(
+        req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+    )
     assert principal.identity.provider == "example"
     assert principal.identity.issuer == "https://identity.example"
     assert principal.identity.subject == "person-1"
     assert principal.tenant_name == "control"
     assert principal.token_scopes == ("agentflow:conversations",)
     configured.authenticate.assert_awaited_once()
-    await auth.verify_token_for_request(req, "different")
+    await auth_routing.verify_token_for_request(req, "different")
     assert configured.authenticate.await_count == 2
 
 
@@ -64,7 +72,7 @@ async def test_rejection_has_no_legacy_fallback(configured, result, status):
             update={"principal_type": "machine"} if result == "machine" else {"tenant_name": None}
         )
     with pytest.raises(HTTPException) as error:
-        await auth._get_current_principal(
+        await auth_dependencies._get_current_principal(
             request(), HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
         )
     assert error.value.status_code == status
@@ -76,7 +84,7 @@ async def test_provider_failure_is_retryable_and_not_cached(configured):
     configured.authenticate.side_effect = RuntimeError("offline")
     for _ in range(2):
         with pytest.raises(HTTPException) as error:
-            await auth.verify_token_for_request(req, "opaque")
+            await auth_routing.verify_token_for_request(req, "opaque")
         assert error.value.status_code == 503
     assert configured.authenticate.await_count == 2
 
@@ -85,7 +93,7 @@ async def test_provider_failure_is_retryable_and_not_cached(configured):
 async def test_provider_denial_status_is_preserved(configured):
     configured.authenticate.side_effect = HTTPException(403, "Access denied")
     with pytest.raises(HTTPException) as error:
-        await auth.verify_token_for_request(request(), "opaque")
+        await auth_routing.verify_token_for_request(request(), "opaque")
     assert error.value.status_code == 403
 
 
@@ -99,7 +107,7 @@ async def test_mapping_receives_verified_provider_principal(configured, monkeypa
         configured.authenticate.return_value = configured.authenticate.return_value.model_copy(
             update={"tenant_name": None}
         )
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
     mapping_provider = AsyncMock()
     mapping_provider.resolve_tenant_mapping.return_value = TenantMapping(
         provider="example",
@@ -120,7 +128,7 @@ async def test_mapping_receives_verified_provider_principal(configured, monkeypa
     resolver.resolve_validated_scope_path.return_value = ScopePath(
         segments=tuple(ScopeOption(ref=ref, display_name=ref.scope_id) for ref in path)
     )
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")
     monkeypatch.setattr(plugin_registry, "get_scope_resolver", lambda _name: resolver)
     req = Request(
         {
@@ -142,7 +150,9 @@ async def test_mapping_receives_verified_provider_principal(configured, monkeypa
             ],
         }
     )
-    principal = await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
+    principal = await auth_dependencies._get_current_user(
+        req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+    )
     assert principal.tenant_name == "product"
     passed = mapping_provider.resolve_tenant_mapping.call_args.kwargs["principal"]
     assert passed == configured.authenticate.return_value
@@ -152,11 +162,11 @@ async def test_mapping_receives_verified_provider_principal(configured, monkeypa
 @pytest.mark.protected_behavior("security-0122")
 def test_custom_provider_production_config_does_not_require_auth0(configured, monkeypatch):
     monkeypatch.setattr(settings_module, "production_like_environment", lambda: True)
-    monkeypatch.setattr(auth.settings, "LOCAL_DEVELOPMENT", False)
-    monkeypatch.setattr(auth.settings, "ENCRYPTION_KEY", SecretStr("ab" * 32))
-    monkeypatch.setattr(auth.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", ())
-    monkeypatch.setattr(auth.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", ())
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", False)
+    monkeypatch.setattr(settings_module.settings, "LOCAL_DEVELOPMENT", False)
+    monkeypatch.setattr(settings_module.settings, "ENCRYPTION_KEY", SecretStr("ab" * 32))
+    monkeypatch.setattr(settings_module.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", ())
+    monkeypatch.setattr(settings_module.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", ())
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", False)
     settings_module._validate_production_security_config()
 
 
@@ -169,32 +179,34 @@ async def test_missing_provider_fails_closed(configured, monkeypatch):
 
     monkeypatch.setattr(plugin_registry, "get_admin_auth_provider", unavailable)
     with pytest.raises(HTTPException) as error:
-        await auth.verify_token_for_request(request(), "opaque")
+        await auth_routing.verify_token_for_request(request(), "opaque")
     assert error.value.status_code == 503
 
 
 @pytest.mark.protected_behavior("security-0138")
 async def test_runtime_token_keeps_own_trust_and_scopes(configured, runtime_session_signer):
     token = runtime_session_signer({"sub": "runtime-session", "scope": "agentflow:agent:chat"})
-    kind, claims = await auth.verify_token_for_request(request(), token)
+    kind, claims = await auth_routing.verify_token_for_request(request(), token)
     assert kind == "runtime"
-    assert auth._extract_token_scopes(claims) == ["agentflow:agent:chat"]
+    assert auth_claims._extract_token_scopes(claims) == ["agentflow:agent:chat"]
     configured.authenticate.assert_not_awaited()
 
 
 @pytest.mark.protected_behavior("security-0127")
 async def test_old_direct_trust_is_disabled(configured):
     with pytest.raises(HTTPException) as error:
-        await auth._verify_token_against_trust_entries("old", trust_entries=[], principal_label="user")
+        await auth_verifiers._verify_token_against_trust_entries("old", trust_entries=[], principal_label="user")
     assert error.value.status_code == 401
 
 
 @pytest.mark.protected_behavior("security-0139")
 async def test_selected_tenant_without_scope_headers_is_denied(configured, monkeypatch):
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
     req = Request({"type": "http", "headers": [(b"snc-tenant", b"product")]})
     with pytest.raises(HTTPException) as error:
-        await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
+        await auth_dependencies._get_current_user(
+            req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+        )
     assert error.value.status_code == 403
 
 
@@ -202,27 +214,31 @@ async def test_selected_tenant_without_scope_headers_is_denied(configured, monke
 @pytest.mark.parametrize("provider_id", ["default", "example"])
 async def test_signed_machine_trust_is_independent_of_admin_provider(monkeypatch, legacy_auth0, provider_id):
     token = legacy_auth0.machine_token({"sub": "service@clients"})
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", provider_id)
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", provider_id)
     provider = AsyncMock()
     monkeypatch.setattr(plugin_registry, "get_admin_auth_provider", lambda _name: provider)
     verified_request = request()
-    kind, claims = await auth.verify_token_for_request(verified_request, token)
+    kind, claims = await auth_routing.verify_token_for_request(verified_request, token)
     assert kind == "machine"
     assert claims["sub"] == "service@clients"
     provider.authenticate.assert_not_awaited()
     # This is a service credential, never a browser/user principal.
     with pytest.raises(HTTPException) as error:
-        await auth._get_current_user(request(), HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+        await auth_dependencies._get_current_user(
+            request(), HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        )
     assert error.value.status_code == 403
     # A cached machine credential must not bypass the user endpoint's trust policy.
-    monkeypatch.setattr(auth.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", "https://users.example/|api")
+    monkeypatch.setattr(settings_module.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", "https://users.example/|api")
     for req in (request(), verified_request):
         with pytest.raises(HTTPException) as error:
-            await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+            await auth_dependencies._get_current_user(
+                req, HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+            )
         assert error.value.status_code == (403 if provider_id == "example" else 401)
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", False)
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", False)
     with pytest.raises(HTTPException) as error:
-        await auth.verify_token_for_request(request(), token)
+        await auth_routing.verify_token_for_request(request(), token)
     assert error.value.status_code == 401
     assert error.value.detail == "Direct legacy machine authentication is disabled."
 
@@ -230,10 +246,10 @@ async def test_signed_machine_trust_is_independent_of_admin_provider(monkeypatch
 @pytest.mark.protected_behavior("security-0123")
 async def test_default_provider_keeps_signed_user_auth(monkeypatch, legacy_auth0):
     token = legacy_auth0.token({"sub": "person"})
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
     provider = AsyncMock()
     monkeypatch.setattr(plugin_registry, "get_admin_auth_provider", lambda _name: provider)
-    kind, claims = await auth.verify_token_for_request(request(), token)
+    kind, claims = await auth_routing.verify_token_for_request(request(), token)
     assert kind == "user"
     assert claims["sub"] == "person"
     provider.authenticate.assert_not_awaited()
@@ -248,7 +264,7 @@ async def test_provider_invalid_jwt_is_unauthorized(configured, exception_name):
 
     configured.authenticate.side_effect = getattr(jwt, exception_name)("invalid test credential")
     with pytest.raises(HTTPException) as error:
-        await auth.verify_token_for_request(request(), "invalid")
+        await auth_routing.verify_token_for_request(request(), "invalid")
     assert error.value.status_code == 401
     assert error.value.detail == "Invalid or expired admin credentials."
 
@@ -259,7 +275,7 @@ async def test_provider_key_network_failure_remains_retryable(configured):
 
     configured.authenticate.side_effect = jwt.PyJWKClientConnectionError("offline")
     with pytest.raises(HTTPException) as error:
-        await auth.verify_token_for_request(request(), "opaque")
+        await auth_routing.verify_token_for_request(request(), "opaque")
     assert error.value.status_code == 503
 
 
@@ -268,7 +284,7 @@ def mapped_admin(configured, monkeypatch):
     from framework.plugins.contracts import TenantMapping
 
     configured.authenticate.return_value = configured.authenticate.return_value.model_copy(update={"tenant_name": None})
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
     mapper = AsyncMock()
     mapper.resolve_tenant_mapping.return_value = TenantMapping(
         provider="example",
@@ -293,8 +309,10 @@ def mapped_admin(configured, monkeypatch):
 @pytest.mark.protected_behavior("security-0130")
 async def test_optional_tenant_uses_verified_mapping_once(configured, mapped_admin):
     mapper, req = mapped_admin
-    assert await auth.verified_tenant_from_token(req, "opaque") == "product"
-    principal = await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
+    assert await auth_dependencies.verified_tenant_from_token(req, "opaque") == "product"
+    principal = await auth_dependencies._get_current_user(
+        req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+    )
     assert principal.tenant_name == "product"
     assert principal.identity.provider == "example"
     assert principal.token_scopes == ("agentflow:conversations",)
@@ -319,7 +337,7 @@ async def test_optional_tenant_mapping_must_match_requested_scope(configured, ma
     else:
         mapper.resolve_tenant_mapping.return_value = mapping.model_copy(update={"tenant_name": "other"})
     with pytest.raises(HTTPException) as error:
-        await auth.verify_token_for_request(req, "opaque")
+        await auth_routing.verify_token_for_request(req, "opaque")
     assert error.value.status_code == 403
 
 
@@ -330,7 +348,7 @@ async def test_optional_tenant_mapping_outage_is_retryable(configured, mapped_ad
     mapper, req = mapped_admin
     mapper.resolve_tenant_mapping.side_effect = PluginProviderUnavailableError("offline")
     with pytest.raises(HTTPException) as error:
-        await auth.verify_token_for_request(req, "opaque")
+        await auth_routing.verify_token_for_request(req, "opaque")
     assert error.value.status_code == 503
 
 
@@ -344,12 +362,12 @@ async def test_optional_tenant_mapping_outage_is_retryable(configured, mapped_ad
 )
 def test_production_still_requires_enabled_legacy_trust(configured, monkeypatch, provider_id, machine_enabled, missing):
     monkeypatch.setattr(settings_module, "production_like_environment", lambda: True)
-    monkeypatch.setattr(auth.settings, "LOCAL_DEVELOPMENT", False)
+    monkeypatch.setattr(settings_module.settings, "LOCAL_DEVELOPMENT", False)
     monkeypatch.setenv("ENCRYPTION_KEY", "configured")
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", provider_id)
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", machine_enabled)
-    monkeypatch.setattr(auth.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", ())
-    monkeypatch.setattr(auth.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", ())
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", provider_id)
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", machine_enabled)
+    monkeypatch.setattr(settings_module.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", ())
+    monkeypatch.setattr(settings_module.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", ())
     with pytest.raises(RuntimeError, match=missing):
         settings_module._validate_production_security_config()
 
@@ -371,8 +389,8 @@ def test_production_still_requires_enabled_legacy_trust(configured, monkeypatch,
 async def test_descendant_tenant_mapping_rejects_unverified_ancestry(configured, monkeypatch, failure):
     from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
 
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")
     path = [
         {"provider": "example", "scopeType": "product", "scopeId": "one"},
         {"provider": "example", "scopeType": "hq", "scopeId": "headquarters"},
@@ -426,7 +444,9 @@ async def test_descendant_tenant_mapping_rejects_unverified_ancestry(configured,
         }
     )
     with pytest.raises(HTTPException) as error:
-        await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
+        await auth_dependencies._get_current_user(
+            req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+        )
     assert error.value.status_code == 403
     expected = (
         "Requested tenant override is not authorized for the selected scope."
@@ -451,15 +471,15 @@ async def test_admin_tenant_mapping_outage_is_retryable_and_rejection_is_forbidd
     mapper, req = mapped_admin
     mapper.resolve_tenant_mapping.side_effect = failure
     with pytest.raises(HTTPException) as error:
-        await auth.verify_token_for_request(req, "opaque")
+        await auth_routing.verify_token_for_request(req, "opaque")
     assert (error.value.status_code, error.value.detail) == (status, "Admin tenant mapping could not be verified.")
 
 
 def _scoped_override(monkeypatch):
     from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
 
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")
     path = [
         {"provider": "example", "scopeType": "product", "scopeId": "one"},
         {"provider": "example", "scopeType": "hq", "scopeId": "headquarters"},
@@ -492,7 +512,9 @@ async def test_scope_ancestry_outage_is_retryable_and_rejection_is_forbidden(con
     resolver, mapper, req = _scoped_override(monkeypatch)
     resolver.resolve_validated_scope_path.side_effect = failure
     with pytest.raises(HTTPException) as error:
-        await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
+        await auth_dependencies._get_current_user(
+            req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+        )
     assert (error.value.status_code, error.value.detail) == (status, "Selected scope ancestry could not be verified.")
     mapper.resolve_tenant_mapping.assert_not_awaited()
 
@@ -506,7 +528,9 @@ async def test_tenant_override_outage_is_retryable_and_rejection_is_forbidden(co
     _resolver, mapper, req = _scoped_override(monkeypatch)
     mapper.resolve_tenant_mapping.side_effect = failure
     with pytest.raises(HTTPException) as error:
-        await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
+        await auth_dependencies._get_current_user(
+            req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+        )
     assert (error.value.status_code, error.value.detail) == (
         status,
         "Requested tenant override could not be verified.",

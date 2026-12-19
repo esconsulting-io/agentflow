@@ -34,7 +34,7 @@ from app.endpoints import (
     evals as evals_endpoint,
 )
 from app.eval_improvement import ApplicationEvalImprovement
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework import outbox_service
 from framework.agent_catalog import shared_registry
 from framework.batch import job_items, job_store
@@ -90,7 +90,7 @@ from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
 from framework.evaluation_runs import evaluation_run_service, reports as run_reports
 from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
+from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm import litellm_service as llm
 from framework.llm.billing import dispatch_admission, usage_recording

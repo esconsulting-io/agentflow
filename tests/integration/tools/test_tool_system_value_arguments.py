@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from app.api_errors import ApiError, api_error_handler
 from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints import execution as execution_routes, shared as shared_endpoint, tools as tools_endpoint
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import ConversationMemoryManager

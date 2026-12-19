@@ -381,7 +381,7 @@ async def test_http_completion_replays_live_root_and_rejects_runtime_sessions(ca
     from app.endpoints.integration_action_completion import router
     from app.endpoints.integration_actions import router as integration_actions_router
     from app.endpoints.mcp_connections import router as mcp_connections_router
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 
     app = FastAPI()
@@ -463,7 +463,7 @@ async def test_member_connect_admission_requires_reachable_assignment(card):
     assert not await member_can_connect_server(server_id, card.principal)
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints import mcp_server_oauth
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
 
     oauth_server = await McpService.create_server(
         name=f"unassigned_oauth_{uuid4().hex[:8]}",
@@ -638,7 +638,7 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
             from app.endpoints.integration_action_completion import router as completion_router
             from app.endpoints.integration_actions import router as states_router
             from app.endpoints.integration_assignments import router as assignment_router
-            from app.middleware.auth0_middleware import get_current_user
+            from app.middleware.auth import get_current_user
             from framework.integrations.action_completion import bind_integration_action_flow
 
             request_id = actions[0]["id"]

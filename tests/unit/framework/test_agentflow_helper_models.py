@@ -7,7 +7,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 import app.endpoints.llm as llm_endpoint
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework.agents.conversation_title_service import ConversationTitleService
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (

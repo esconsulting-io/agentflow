@@ -16,12 +16,13 @@ from app.api_errors import ApiError, legacy_detail_message
 from app.authorization import CALLER_OWNED, READ_ONLY, TENANT_ADMIN, authorize
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
 from framework.approvals.tool_pre_authorization import approval_contract
 from framework.artifacts.artifact_service import ArtifactService
 from framework.database.base import PendingApprovalPosition
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,

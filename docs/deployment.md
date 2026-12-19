@@ -559,11 +559,13 @@ so attempted changes fail with a clear message.
 | `BATCH_WORKER_MAX_BACKGROUND_TASKS` | Optional | workers | Process-wide maximum for long-lived asynchronously dispatched batch operations across all tenant workers. Defaults to `20`. PostgreSQL claims remain authoritative; local capacity only defers admission. |
 | `BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT` | Optional | workers | Per-process limit for one tenant across all job operations. Defaults to the process limit. A quota-bound tenant leaves free slots available to other tenants. |
 | `DEV_AUTH_BYPASS` | Local only | API | Must never be true in production. |
-| `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` | Production | API | Trusted issuer/audience CSV for user JWTs (`issuer\|audience[;audience]`). Load-bearing for `/api/v1` routes. |
-| `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES` | Production | API | Trusted issuer/audience CSV for machine-to-machine JWTs. Load-bearing for internal service calls. |
-| `AUTH0_M2M_REQUIRED_SCOPE` | M2M | API | Required scope claim on M2M tokens. |
-| `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | M2M delegation | API | Additional scope required when a verified M2M token carries signed namespaced `actor_user_id`, `actor_issuer`, and `actor_provider` claims. Defaults to `agentflow:delegate`. |
-| `AUTH_SERVICE_ISSUER`, `AUTH_SERVICE_AUDIENCE`, `AUTH_SERVICE_JWKS_URL` | Migration | API | Optional AgentFlow Auth service JWT verifier. Matching issuers are verified against the auth-service JWKS; other issuers keep the legacy Auth0 path. |
+| `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` | Production | API | JSON array of trusted user-token issuers (`issuer`, `audiences`, `provider`, optional `jwks_url`/`discovery`, `algorithms`, `tenant_claim`); see [authentication](authentication.md). Load-bearing for `/api/v1` routes unless an admin authentication provider is selected. Replaces the deprecated `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES`. |
+| `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` | Production | API | The same entries plus `machine_when`, for machine-to-machine tokens. Load-bearing for internal service calls while `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` is true. Replaces the deprecated `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES`. |
+| `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE` | M2M | API | Required scope on machine tokens. Replaces the deprecated `AUTH0_M2M_REQUIRED_SCOPE`. |
+| `AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE` | M2M delegation | API | Additional scope required when a verified machine token carries signed namespaced `actor_user_id`, `actor_issuer`, and `actor_provider` claims. Defaults to `agentflow:delegate`. Replaces the deprecated `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE`. |
+| `AGENTFLOW_AUTH_TENANT_CLAIM`, `AGENTFLOW_AUTH_DEFAULT_TENANT` | Optional | API | Claim path of the tenant in user and machine tokens, and the tenant for tokens without one (a different token tenant is refused). |
+| `AGENTFLOW_AUTH_CLAIM_NAMESPACE`, `AGENTFLOW_AUTH_CLAIM_KEY`, `AGENTFLOW_AUTH_FALLBACK_CLAIM_KEY`, `AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES` | Optional | API | Where AgentFlow's custom claims live in tokens. Replace the deprecated `AUTH0_CLAIM_*` and `AUTH0_LEGACY_CLAIM_*`. |
+| `AUTH_SERVICE_ISSUER`, `AUTH_SERVICE_AUDIENCE`, `AUTH_SERVICE_JWKS_URL` | Deprecated | API | AgentFlow Auth broker JWT verifier. Matching issuers are verified against the broker JWKS; other issuers use the trusted issuer lists. |
 | `DD_TRACE_ENABLED`, `DD_LLMOBS_ENABLED`, `DD_LLMOBS_ML_APP` | Optional | API | Use lowercase `DD_LLMOBS_ML_APP`. |
 | `AGENTFLOW_OBSERVABILITY_BACKEND`, `AGENTFLOW_{METRICS,TRACING,LOG_TRACE_CORRELATION,LLM_TRACING}_ENABLED` | Optional | API, worker | Backend choice and per-signal switches; see [observability](observability.md). Datadog needs the `[datadog]` extra. |
 
@@ -948,9 +950,11 @@ DEV_AUTH_BYPASS=true
 DEV_TENANT_NAME=agentflow
 ```
 
-Production user calls use Auth0 bearer tokens. Internal machine-to-machine
-calls use Auth0 M2M tokens plus the configured scope, and may pass the target
-tenant/user context through the existing internal headers.
+Production user calls use bearer tokens from an issuer in
+`AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`. Internal machine-to-machine calls use
+tokens from an issuer in `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` plus
+`AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE`, and may pass the target tenant/user context
+through the existing internal headers. See [authentication](authentication.md).
 
 ## Canonical Commands
 

@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import mcp_servers
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.database.connection import get_async_session
 from framework.mcp import oauth_config, service as mcp_service
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult

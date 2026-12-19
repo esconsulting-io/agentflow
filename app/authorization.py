@@ -33,7 +33,7 @@ from fastapi.params import Depends as DependsParam
 
 from app.api_errors import ApiError
 from app.endpoints.control_plane_permissions import has_resource_scope_for_machine
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.error_codes import ErrorCode
 from framework.identity.authorization import (
     is_dev_bypass_principal,
@@ -43,6 +43,7 @@ from framework.identity.authorization import (
     principal_is_signed_in_member,
     principal_is_tenant_admin,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 
 POLICY_MARKER: Final = "__agentflow_authorization_policy__"
 

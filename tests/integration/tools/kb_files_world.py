@@ -33,7 +33,6 @@ from botocore.response import StreamingBody
 import httpx
 import pytest
 
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config import settings as config
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import runtime_authority
@@ -44,6 +43,7 @@ from framework.database.connection import close_database, get_async_session, get
 from framework.database.migration_models import Agent
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.executable import Event, EventType
 from framework.storage.s3_service import get_s3_service
 from framework.tools.runtime_context import build_tool_runtime_context

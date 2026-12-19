@@ -12,10 +12,10 @@ from app.api_errors import ApiError
 from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
 from app.endpoints.knowledge_bases.authorization import resolve_history_for_rewrite
 from app.endpoints.knowledge_bases.processors import validate_kb_config
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
+from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.api_client import authenticated_client

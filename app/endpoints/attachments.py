@@ -35,7 +35,7 @@ from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id, require_conversation_agent_scope
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.artifacts.attachment_formats import attachment_source_tags
 from framework.attachments import (
     MAX_ATTACHMENT_FILE_SIZE_BYTES,
@@ -53,6 +53,7 @@ from framework.conversation_management.conversation_service import ConversationS
 from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.image_formats import VISION_FILE_TYPES
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.models.enums import FileType

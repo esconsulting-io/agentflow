@@ -14,7 +14,6 @@ from app.endpoints.agent_lab_models import AGENT_LAB_PROMPT_MAX_CHARS, AGENT_LAB
 from app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
 from app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
 from app.endpoints.shared import AgentRuntimeOverrides
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.citations.egress import expand_visible_citation_parts
 from framework.context.saved_agent_definition import SavedAgentDefinition
@@ -28,6 +27,7 @@ from framework.error_codes import ErrorCode
 from framework.evals.evaluation_lab import EvaluationLabSource
 from framework.evals.tool_behavior import ToolBehavior
 from framework.identity.authorization import principal_can_author_agent_resources
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.llm_parameter_receipts import get_final_request_receipt
 from framework.model_requests.parameters import response_format_digest
 from framework.models.agent_models import AgentConfig

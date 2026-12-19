@@ -18,7 +18,7 @@ import sqlalchemy as sa
 
 from app.endpoints.batches import router as batch_router
 from app.endpoints.cancellation import router as cancellation_router
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework import conversation_part_store, outbox_service
 from framework.agents.agent import Agent
 from framework.batch.async_job_recovery import recover_stale_async_jobs

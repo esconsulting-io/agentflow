@@ -23,7 +23,7 @@ HTTP POST /api/v1/agents/{agent_id}/chat  (router in app/endpoints/execution.py)
 TracingMiddleware + SelectiveGZipMiddleware + CORS   (mounted in app/asgi.py)
   |
   v
-Security(get_current_principal)        (app/middleware/auth0_middleware.py)
+Security(get_current_principal)        (app/middleware/auth/)
   |-- JWT verified via JWKS (user token OR client-credentials machine token)
   |-- User and machine principals resolved from verified JWT claims
   |-- Service-delegated user exchange requires the route's signed scope
@@ -215,7 +215,7 @@ change the owner encoded in existing accounting evidence.
   only remove entries with zero active leases and zero checked-out pool
   connections. Registry removal is serialized; engine disposal runs after the
   lock is released.
-- **Where it gets set.** `app/middleware/auth0_middleware.py`
+- **Where it gets set.** `app/middleware/auth/` (`principals.py`, `tenant.py`)
   extracts the `tenant` claim from the Auth0 JWT custom claims (user
   principals) or matches a machine token's `tenant` claim against the
   `x-agentflow-tenant` header (machine principals; `snc-tenant` is also

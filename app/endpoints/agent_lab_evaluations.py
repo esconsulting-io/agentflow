@@ -19,7 +19,7 @@ from app.endpoints import agent_lab as lab, agent_lab_session_state, eval_run_re
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import AgentRuntimeOverrides
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.catalog.evaluation_config_integrity import configuration_fingerprint, require_configuration_fingerprint
 from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
@@ -30,6 +30,7 @@ from framework.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSo
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationJudgeCreateRequest
 from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.llm_parameter_receipts import get_parameters
 from framework.model_requests.parameters import response_format_digest
 from framework.models.candidate_config_overrides import (

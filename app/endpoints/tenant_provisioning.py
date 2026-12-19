@@ -20,12 +20,13 @@ from app.endpoints.principal_guards import (
     require_scoped_machine_principal,
     require_tenant_admin_principal,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from config.settings import settings
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.database.tenant_provisioning_jobs import enqueue_provisioning, provisioning_operation_status
 from framework.database.tenant_provisioning_state import ProvisioningBusy
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()

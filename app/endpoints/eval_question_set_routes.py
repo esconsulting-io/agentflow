@@ -25,7 +25,7 @@ from app.endpoints.eval_question_sets import (
 from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
 from app.endpoints.evals_question_set_access import require_question_set_editor
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.agent_lab.evaluation_dataset_sources import DatasetSourceChanged
 from framework.conversations.access_control_service import ConversationAccessDenied
 from framework.error_codes import ErrorCode
@@ -38,6 +38,7 @@ from framework.evals.question_set_persistence import (
 from framework.evals.question_sets import find_packaged_question_set
 from framework.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
 from framework.evaluation_runs.evaluation_run_service import EvaluationQuestionSetConflictError, EvaluationRunService
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
 
 router = APIRouter()

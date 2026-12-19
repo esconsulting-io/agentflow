@@ -343,7 +343,11 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     from app.asgi import app as asgi_app
     from app.endpoints import conversation_inspection
     from app.endpoints.principal_guards import principal_has_scope
-    from app.middleware import auth0_middleware as auth
+    from app.middleware.auth import (
+        principals as auth_principals,
+        runtime_session as auth_runtime_session,
+        verifiers as auth_verifiers,
+    )
     from config import settings as config_settings
     from framework.context.tool_context import set_auth_principal
     from framework.database import connection
@@ -405,9 +409,9 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     monkeypatch.setattr(runtime_session_service.config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", provider)
     monkeypatch.setattr(
-        auth.settings, "AGENTFLOW_RUNTIME_SESSION_SECRET", SecretStr("test-runtime-session-secret-32-bytes")
+        config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_SECRET", SecretStr("test-runtime-session-secret-32-bytes")
     )
-    monkeypatch.setattr(auth.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "agentflow:*")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "agentflow:*")
     registry_snapshot = plugin_registry.snapshot()
     plugin_registry.register_provider("scope_resolver", provider, _PersistedScopeResolver())
     try:
@@ -418,7 +422,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
                 scope_id="one",
                 override_document={"settings": {"capabilities": {"memoryEnabled": False}}},
             )
-        old = await auth._get_machine_principal(
+        old = await auth_principals._get_machine_principal(
             Request({"type": "http", "headers": []}),
             "verified-external-token",
             claims={
@@ -469,10 +473,10 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
             if account == "one":
                 issued_tokens["owner"] = result.accessToken
             issue_counts.append(len(issue_statements))
-            claims = await auth._verify_runtime_session_token(result.accessToken)
+            claims = await auth_verifiers._verify_runtime_session_token(result.accessToken)
             assert claims["exp"] == result.expiresAt
             assert claims["exp"] - claims["iat"] == min(lifetime, 300)
-            principal = await auth._build_runtime_session_principal(claims)
+            principal = await auth_runtime_session._build_runtime_session_principal(claims)
             assert principal.user_id == old.user_id == identity.user_id
             assert principal.credential_identity == old.credential_identity
             assert principal.auth0_client_id == old.auth0_client_id == "client-id"
@@ -526,7 +530,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
             from fastapi import HTTPException
 
             with pytest.raises(HTTPException) as caught:
-                await auth._verify_runtime_session_token(tampered)
+                await auth_verifiers._verify_runtime_session_token(tampered)
             assert caught.value.status_code == 401
         assert partitions[0] != partitions[1]
         assert issue_counts[0] > 0

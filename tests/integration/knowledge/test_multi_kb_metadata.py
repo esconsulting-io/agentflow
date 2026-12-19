@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.endpoints.knowledge_bases import filter as metadata_routes, list_get
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
+from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import stored_config

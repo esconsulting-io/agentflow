@@ -12,8 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_
 from app.api_errors import ApiError
 from app.endpoints.control_plane_permissions import has_resource_scope_for_machine
 from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.mcp.oauth_config import validate_mcp_oauth_configuration
 from framework.mcp.service import McpService
 from framework.mcp_contract import (

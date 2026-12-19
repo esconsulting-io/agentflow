@@ -35,7 +35,7 @@ from app.endpoints import (
     tools as tools_endpoint,
 )
 from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.database_registry import DatabaseBackedRegistry

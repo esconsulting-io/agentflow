@@ -22,7 +22,7 @@ import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import mcp_servers
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from config.settings import settings
 from framework.database.connection import get_database
 from framework.mcp.client import McpDiscoveryResult

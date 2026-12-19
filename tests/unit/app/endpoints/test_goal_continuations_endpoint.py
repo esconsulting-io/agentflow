@@ -11,7 +11,6 @@ import pytest
 from app.authorization import declared_policies
 from app.endpoints import goal_continuations
 from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
 from framework.agents.goal_wake import WakeResult
 from framework.database import clock as database_clock
@@ -19,6 +18,7 @@ from framework.goals.errors import GoalContinuationFollowUpEnqueueError, GoalNot
 from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
 from framework.goals.service_support import GoalContinuationRequestRecord
 from framework.goals.wake_types import WakeReason
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

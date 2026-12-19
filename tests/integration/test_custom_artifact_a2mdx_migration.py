@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import artifact_type_versions as versions, artifact_types as types, artifacts
-from app.middleware.auth0_middleware import get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.artifacts.custom_renderer import CustomArtifactDefinition, validate_custom_artifact_runtime_data
 from framework.artifacts.history import artifact_definition_document
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant

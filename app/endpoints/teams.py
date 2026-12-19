@@ -12,11 +12,12 @@ from pydantic import ValidationError
 from app.api_errors import ApiError
 from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.middleware.auth import get_current_principal, security
 from app.teams_operations import current_user_email, enroll_current_user, get_bot, save_bot
 from framework.database.connection import tenant_context, validate_tenant_name
 from framework.database.errors import ConstraintViolation
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.teams.client import require_connector_url, validate_activity_token
 from framework.teams.events import normalize_teams_channel_message
 from framework.teams.jobs import TeamsTurnJob, queue_teams_turn

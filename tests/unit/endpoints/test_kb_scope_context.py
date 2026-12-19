@@ -14,7 +14,7 @@ from app.endpoints.knowledge_bases.authorization import (
     resolve_knowledge_base_scope,
     visible_knowledge_base_ids,
 )
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
+from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.knowledge import knowledge_base_scope_service as scope_service_module
 from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
 from framework.plugins.contracts import ScopeRef

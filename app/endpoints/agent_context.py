@@ -43,7 +43,7 @@ from app.endpoints.tools import (
     ToolSummary,
     _load_summaries as load_tool_summaries,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, security
+from app.middleware.auth import security
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.system_context import PromptPart
@@ -53,6 +53,7 @@ from framework.database.session import DbRow
 from framework.execution.scoped_runtime import merge_runtime_effective_settings
 from framework.execution_contract import ExecutionType
 from framework.identity.authorization import principal_can_author_agent_resources
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import get_model_spec, sort_model_ids_for_display
 from framework.llm.reasoning import supported_reasoning_efforts_payload
 from framework.llm.tenant_model_policy import TenantModelPolicy

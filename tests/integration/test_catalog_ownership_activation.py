@@ -94,7 +94,7 @@ async def test_tenant_root_saves_do_not_require_scoped_ownership_activation(
 
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints import artifact_types, catalog_scope, skills
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from framework.database.migration_models import ArtifactInstance, ArtifactModel, SkillModel
     from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
     from tests.fixtures.principals import authenticated_principal_fixture
@@ -292,7 +292,7 @@ async def test_inactive_http_saves_return_exact_denial_without_audit_or_files(
 
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints import artifact_types, catalog_scope, skills
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from framework.database.migration_models import CatalogOwnershipActivation
     from framework.plugins.contracts import ScopeOption, ScopePath
     from tests.fixtures.principals import authenticated_principal_fixture

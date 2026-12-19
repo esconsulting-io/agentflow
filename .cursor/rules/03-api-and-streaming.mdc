@@ -327,9 +327,11 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
 - Internal self-cancel paths (for example SSE disconnect cleanup) can use admin wildcard ownership (`tenant=None`, `user_id=None`) when cancelling their own root call
 
 ## Auth
-- Auth0 middleware in `app/middleware/`
+- Bearer-token authentication in `app/middleware/auth/` (`app/middleware/auth0_middleware.py` is a deprecated
+  re-export); operator reference in `docs/authentication.md`
 - Endpoint dependencies enforce authentication and authorization. `app/middleware/public_routes.py` controls whether the app mounts Swagger, ReDoc and OpenAPI at startup through `AGENTFLOW_ENABLE_PUBLIC_DOCS` and the environment.
-- Machine-token verification can use `AUTH0_M2M_ISSUER`, `AUTH0_M2M_AUDIENCE`, and optional
-  `AUTH0_M2M_REQUIRED_SCOPE`, falling back to the user issuer/audience where configured.
+- User and machine tokens are verified against the issuer entries in `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` and
+  `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` (deprecated: `AUTH0_*_TRUSTED_ISSUER_AUDIENCES`), with optional
+  `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE`. Each entry's `provider` labels its principal IDs.
 - `DEV_AUTH_BYPASS` is guarded in `config/settings.py` and cannot be enabled in production-like environments.
 - FastAPI `Depends()` injection for auth context (B008 and ARG001 ruff ignores configured for this)

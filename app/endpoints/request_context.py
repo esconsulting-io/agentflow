@@ -3,9 +3,9 @@
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import set_full_context
 from framework.database.connection import set_current_tenant
+from framework.identity.principal import AuthenticatedPrincipal
 
 
 async def resolve_request_tool_context_admin(current_user: AuthenticatedPrincipal) -> bool:

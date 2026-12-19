@@ -41,7 +41,7 @@ from app.endpoints.shared import (
     invalidate_agent_resource_runtime_cache,
     invalidate_tenant_runtime_caches,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from app.scope_headers import selected_scope_headers_present
 from framework.agent_catalog.access import visible_agent_associations
 from framework.agent_tool_requirements import (
@@ -79,6 +79,7 @@ from framework.domain_errors import CatalogDraftError
 from framework.error_codes import ErrorCode
 from framework.first_party.brand.brand_profile_service import is_managed_brand_skill
 from framework.identity.authorization import principal_can_administer_agent_resources
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.skills import (

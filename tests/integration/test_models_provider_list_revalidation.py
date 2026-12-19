@@ -19,7 +19,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import meta
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.llm import provider_metadata_http, provider_model_access as access
 from framework.llm.model_registry import get_supported_model_ids
 from framework.observability.enhanced_logger import get_logger

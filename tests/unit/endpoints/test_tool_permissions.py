@@ -4,7 +4,7 @@ import pytest
 
 from app.api_errors import ApiError
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

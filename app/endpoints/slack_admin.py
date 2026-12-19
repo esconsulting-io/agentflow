@@ -13,10 +13,11 @@ from app.api_errors import ApiError
 from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.endpoints.shared import invalidate_agent_runtime_cache
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from config.agent_identity import MAIN_AGENT_NAME
 from config.settings import settings
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.slack_provisioning import SlackBotUsername, SlackProvisioningStatus
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text

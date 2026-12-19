@@ -51,7 +51,7 @@ from app.endpoints.shared import (
     invalidate_runtime_caches_after_commit,
     validate_resource_uuid_ids,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from config.agent_execution import DEFAULT_MAX_TURNS
 from config.agent_identity import is_main_agent
 from framework.agent_catalog.access import agent_is_accessible
@@ -99,6 +99,7 @@ from framework.identity.authorization import (
     principal_can_administer_agent_resources,
     principal_can_change_owned_resource,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.llm.llm_config import (
     build_llm_config,

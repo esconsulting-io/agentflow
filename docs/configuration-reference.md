@@ -14,6 +14,12 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 |---|---|---|---|---|
 | `AGENTFLOW_ADMIN_AUTH_PROVIDER` | str | `'default'` |  | Extension provider for administrator authentication; default selects the builtin provider. |
 | `AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL` | bool | `False` | development | Permit HTTP completion callbacks in addition to HTTPS. |
+| `AGENTFLOW_AUTH_DEFAULT_TENANT` | str \| None | `None` |  | Tenant for user and machine tokens without a tenant claim; a token whose tenant claim differs is refused. None requires the claim. |
+| `AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE` | str | `'agentflow:delegate'` |  | Extra scope a machine token must carry when it asserts signed actor claims to act for a user. |
+| `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE` | str \| None | `None` |  | Scope every accepted machine token must carry; None requires no scope. |
+| `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` | str \| None | `None` |  | JSON array of trusted machine-token issuers: the user entry fields plus machine_when (docs/authentication.md); replaces AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES. |
+| `AGENTFLOW_AUTH_TENANT_CLAIM` | str \| None | `None` |  | JSON array of literal claim keys locating the tenant in user and machine tokens, such as ["tenant"] or ["agentflow","tenant"]; None keeps the namespaced and claim-object tenant lookup. |
+| `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` | str \| None | `None` |  | JSON array of trusted user-token issuers: {issuer, audiences, provider, jwks_url?, discovery?, algorithms?, tenant_claim?} (docs/authentication.md); replaces AUTH0_USER_TRUSTED_ISSUER_AUDIENCES. |
 | `AGENTFLOW_BACKGROUND_SERVICE_TIER` | Optional[Literal['auto', 'default', 'flex', 'priority']] | `None` |  | Provider service tier for background and capability LLM calls when the tenant sets none; None leaves the provider default. |
 | `AGENTFLOW_BILLING_RECONCILIATION_SCOPES_FILE` | str \| None | `None` |  | Path to a JSON file mapping tenants to provider billing accounts for daily provider cost reconciliation; None configures no scopes. |
 | `AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS` | int | `64` |  | Maximum connections for the budget authority Redis pool. |
@@ -65,17 +71,17 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS` | int | `4` |  | Minimum completed user turns before the sliding prior-turn Anthropic cache breakpoint is placed. |
 | `ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL` | Optional[Literal['5m', '1h']] | `None` |  | Anthropic prompt-cache TTL for system prompt and tool-schema breakpoints (5m or 1h); None uses 5m. |
 | `APPROVAL_REDIS_POLL_INTERVAL_SECONDS` | float | `0.5` |  | Seconds between Redis polls while coordinating tool approvals across workers. |
-| `AUTH0_ALGORITHMS` | list[str] | `['RS256']` |  | Asymmetric JWT algorithms accepted for Auth0 tokens, as a JSON list, bracketed list or comma-separated string. |
-| `AUTH0_DOMAIN` | str \| None | `None` |  | Auth0 tenant domain; gives the fallback issuer for Auth0 tokens without an iss claim when AUTH0_ISSUER is unset. |
-| `AUTH0_ISSUER` | str \| None | `None` |  | Fallback issuer for verified Auth0 tokens without an iss claim; takes precedence over AUTH0_DOMAIN. |
-| `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | str | `'agentflow:delegate'` |  | Additional scope an M2M token must carry when it asserts signed actor claims to act for a user. |
-| `AUTH0_M2M_REQUIRED_SCOPE` | str \| None | `None` |  | Scope every accepted M2M token must carry; None requires no scope. |
-| `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES` | str \| None | `None` |  | Trusted M2M token issuer\|audience[;audience] entries, comma-separated; required in production-like environments while legacy M2M auth is on. |
-| `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` | str \| None | `None` |  | Trusted Auth0 user-token issuer\|audience[;audience] entries, comma-separated; required in production-like environments using built-in admin auth. |
-| `AUTH_SERVICE_ALGORITHMS` | list[str] | `['RS256']` |  | Asymmetric JWT algorithms accepted for AgentFlow Auth service tokens. |
-| `AUTH_SERVICE_AUDIENCE` | str \| None | `None` |  | Accepted audiences for AgentFlow Auth service JWTs, separated by commas, semicolons or spaces. |
-| `AUTH_SERVICE_ISSUER` | str \| None | `None` |  | Issuer of AgentFlow Auth service JWTs; matching tokens are verified with the auth service JWKS, others use Auth0. None disables it. |
-| `AUTH_SERVICE_JWKS_URL` | str \| None | `None` |  | JWKS URL for AgentFlow Auth service JWTs; None derives {AUTH_SERVICE_ISSUER}/.well-known/jwks.json. |
+| `AUTH0_ALGORITHMS` | list[str] | `['RS256']` |  | Deprecated by the per-entry algorithms of AGENTFLOW_AUTH_*_TRUSTED_ISSUERS: asymmetric JWT algorithms for AUTH0_*_TRUSTED_ISSUER_AUDIENCES issuers, as a JSON list, bracketed list or comma-separated string. |
+| `AUTH0_DOMAIN` | str \| None | `None` |  | Deprecated, no replacement: Auth0 tenant domain giving the fallback issuer for tokens without an iss claim when AUTH0_ISSUER is unset. |
+| `AUTH0_ISSUER` | str \| None | `None` |  | Deprecated, no replacement: fallback issuer for verified Auth0 tokens without an iss claim; takes precedence over AUTH0_DOMAIN. |
+| `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | str | `'agentflow:delegate'` |  | Deprecated by AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE. |
+| `AUTH0_M2M_REQUIRED_SCOPE` | str \| None | `None` |  | Deprecated by AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE. |
+| `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES` | str \| None | `None` |  | Deprecated by AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS: trusted machine-token issuer\|audience[;audience] entries, comma-separated, labelled provider auth0. |
+| `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` | str \| None | `None` |  | Deprecated by AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS: trusted user-token issuer\|audience[;audience] entries, comma-separated, labelled provider auth0. |
+| `AUTH_SERVICE_ALGORITHMS` | list[str] | `['RS256']` |  | Deprecated, no replacement: asymmetric JWT algorithms of broker tokens. |
+| `AUTH_SERVICE_AUDIENCE` | str \| None | `None` |  | Deprecated, no replacement: accepted AgentFlow Auth broker audiences (comma, semicolon or space). |
+| `AUTH_SERVICE_ISSUER` | str \| None | `None` |  | Deprecated, no replacement: issuer of AgentFlow Auth broker JWTs, verified with the broker JWKS. None disables it. |
+| `AUTH_SERVICE_JWKS_URL` | str \| None | `None` |  | Deprecated, no replacement: AgentFlow Auth broker JWKS URL; None derives {AUTH_SERVICE_ISSUER}/.well-known/jwks.json. |
 | `AWS_REGION` | str | `'us-east-1'` |  | AWS region of the Secrets Manager client used for platform secrets. |
 | `BATCH_WORKER_MAX_BACKGROUND_TASKS` | int | `20` |  | Process-wide limit on long-lived batch job tasks one worker process runs concurrently. |
 | `BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT` | int \| None | `None` |  | Per-tenant limit on concurrent long-lived batch job tasks in one worker process; None inherits BATCH_WORKER_MAX_BACKGROUND_TASKS. |
@@ -177,6 +183,10 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 |---|---|---|---|---|
 | `AGENTFLOW_AGENT_PACKAGES` | string | `"agents"` |  | The default installation composes bundled agents; an explicit empty value is extension-only. |
 | `AGENTFLOW_ALLOW_NO_DATABASE` | bool | `False` | operational | Health/docs-only mode: start the API with no database configuration; readiness stays unhealthy. |
+| `AGENTFLOW_AUTH_CLAIM_KEY` | string | `unset` |  | Key of the object claim holding AgentFlow's custom claims, such as {"agentflow": {"tenant": ...}}. Unset uses agentflow. |
+| `AGENTFLOW_AUTH_CLAIM_NAMESPACE` | string | `unset` |  | Namespace prefix of AgentFlow's custom JWT claims, such as {namespace}tenant: an http(s) URL, normalized to end in "/". Unset uses https://useagentflow.co/. |
+| `AGENTFLOW_AUTH_FALLBACK_CLAIM_KEY` | string | `unset` |  | Second claim-object key, read only for claims the AGENTFLOW_AUTH_CLAIM_KEY object lacks; unset reads none. |
+| `AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES` | string | `unset` |  | Extra claim namespaces (comma-separated http(s) URLs, each ending in "/"), read only for claims the primary namespace lacks; unset reads none. |
 | `AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS` | positive int | `"500"` |  |  |
 | `AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS` | positive int | `"1000"` |  |  |
 | `AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS` | positive int | `"1000"` |  |  |
@@ -195,8 +205,10 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `AGENTFLOW_WEB_BASE_URL` | string | `unset` |  | Web app origin for conversation deep links (``<origin>/agent/c/<id>``); None when links are not configured. |
 | `AGENT_LAB_TRACE_PHASE_RETENTION_DAYS` | positive int | `"21"` |  | Waterfall/debug rows are profiling data, not conversation history. Datadog carries long-tail operational observability; this sidecar keeps short-term UI debugging data on its own retention clock. |
 | `ASYNC_STALE_RECOVERY_MAX_ATTEMPTS` | positive int | `"3"` |  |  |
-| `AUTH0_CLAIM_KEY` | string | `"agentflow"` |  |  |
-| `AUTH0_CLAIM_NAMESPACE` | string | `"https://useagentflow.co/"` |  | Auth0 custom-claim namespace + key. Override via env vars when AgentFlow is deployed with a different Auth0 configuration. |
+| `AUTH0_CLAIM_KEY` | string | `unset` |  | Deprecated name of AGENTFLOW_AUTH_CLAIM_KEY; setting both fails startup. |
+| `AUTH0_CLAIM_NAMESPACE` | string | `unset` |  | Deprecated name of AGENTFLOW_AUTH_CLAIM_NAMESPACE (any non-empty prefix); setting both fails startup. |
+| `AUTH0_LEGACY_CLAIM_KEY` | string | `unset` |  | Deprecated name of AGENTFLOW_AUTH_FALLBACK_CLAIM_KEY; setting both fails startup. |
+| `AUTH0_LEGACY_CLAIM_NAMESPACES` | string | `unset` |  | Deprecated name of AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES; setting both fails startup. |
 | `CLIENT_REQUEST_FENCE_RETENTION_DAYS` | positive int | `"7"` |  | The client_request_fence_reaper deletes closed client-request admissions and then fences with no admission left, once older than this. A client that reuses a client_call_id after the window gets a fresh, un-stopped fence. |
 | `DB_ADMISSION_TIMEOUT_SECONDS` | float | `1.0` |  |  |
 | `DB_MAX_CONNECTIONS_PER_PROCESS` | string | `unset` |  | Optional per-process PostgreSQL connection ceiling. When set, startup fails if the worst case computed from DB_POOL_SIZE, DB_MAX_OVERFLOW, MAX_TENANT_DATABASE_INSTANCES, DB_PROCESS_ADMISSION_LIMIT and DB_TENANT_REGISTRY_ENABLED (framework/database/connection_budget.py) exceeds it. Unset: the worst case is only logged. |

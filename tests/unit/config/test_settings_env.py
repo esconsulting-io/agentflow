@@ -308,7 +308,7 @@ def test_goals_are_on_for_every_tenant_unless_an_allowlist_restricts_them(value,
 
 
 _LEGACY_CLAIM_PROBE = (
-    "from app.middleware.auth0_middleware import parse_special_keys; "
+    "from app.middleware.auth.claims import parse_special_keys; "
     "print(parse_special_keys({"
     "'https://legacy.example.com/tenant': 'contoso', 'legacy': {'role': 'admin'}"
     '})["agentflow"])'

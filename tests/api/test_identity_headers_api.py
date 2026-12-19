@@ -6,7 +6,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.middleware import auth0_middleware
+from app.middleware.auth import dependencies as auth_dependencies
 from framework.goals import feature_policy
 
 pytestmark = [pytest.mark.api]
@@ -17,7 +17,7 @@ _HEADER_TENANT = "identity_header_selected_tenant"
 
 @pytest.fixture(autouse=True)
 def _dev_bypass(dev_auth_bypass, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(auth0_middleware, "local_development_features_enabled", lambda: True)
+    monkeypatch.setattr(auth_dependencies, "local_development_features_enabled", lambda: True)
     monkeypatch.setenv("DEV_TENANT_NAME", _DEV_TENANT)
     # Goals report enabled only for the header-selected tenant, exposing which tenant the request bound.
     monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({_HEADER_TENANT}))

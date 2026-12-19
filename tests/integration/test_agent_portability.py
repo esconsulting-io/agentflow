@@ -19,7 +19,7 @@ from app.endpoints import (
     prompt_blocks,
     tools,
 )
-from app.middleware.auth0_middleware import get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.agent_catalog.shared_registry import set_agent_registry
 from framework.artifacts.defaults import artifact_id_for
 from framework.bootstrap.database_registry import DatabaseBackedRegistry

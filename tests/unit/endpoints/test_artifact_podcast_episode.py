@@ -8,9 +8,9 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints import _artifact_podcast_episode as podcast_actions
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.progress import ArtifactProgressContractError
 from framework.database.base import ArtifactData
+from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

@@ -12,7 +12,7 @@ from starlette.requests import Request
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import admin_scopes, budget
-from app.middleware.auth0_middleware import get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.budget.active_policy import ActiveBudgetPolicy
 from framework.budget.policy import BudgetPolicyDocument
 from tests.fixtures.principals import authenticated_principal_fixture

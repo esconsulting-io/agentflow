@@ -11,10 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api_errors import ApiError
 from app.authorization import HUMAN_MEMBER, authorize, resource_writer
 from app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_requests import dismiss_integration_action
 from framework.integrations.request_status import load_integration_request_snapshots
 from framework.integrations.states import IntegrationActionKind, IntegrationState, resolve_integration_states

@@ -24,7 +24,7 @@ from app.endpoints.principal_guards import (
     require_scoped_machine_principal,
 )
 from app.endpoints.shared import BaseAgentRequest, get_agent_registry
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.middleware.auth import get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from app.schemas.goals import GoalOverviewResponse, GoalStartRequest
 from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
@@ -45,6 +45,7 @@ from framework.evals.context import EvalChatContext, eval_environment_scope
 from framework.goal_runs.goal_service import GoalService
 from framework.goals.errors import GoalServiceError
 from framework.goals.wake_types import WakeReason
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES

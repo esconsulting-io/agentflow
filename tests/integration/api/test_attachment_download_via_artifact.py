@@ -15,7 +15,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework.artifacts.artifact_service import ArtifactService
 from framework.attachments import save_attachment_metadata
 from framework.conversation_management.conversation_service import ConversationService

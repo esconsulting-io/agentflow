@@ -32,7 +32,6 @@ from app.endpoints.conversation_views import (
     _to_iso,
     get_conversation_debug_principal,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_lab.conversations import is_agent_lab_candidate_conversation
 from framework.artifacts.child_drafts import withhold_artifact_drafts
 from framework.citations.egress import expand_visible_citation_parts
@@ -49,6 +48,7 @@ from framework.database.base import AGENT_LAB_ORIGIN_TYPE
 from framework.database.connection import get_database
 from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.streaming.artifact_draft_projection import (

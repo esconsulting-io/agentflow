@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 from app import agent_start_service as execution
 from app.endpoints import budget, conversations, usage
-from app.middleware.auth0_middleware import get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.budget.contributions import BudgetReportingEntitlement
 from framework.context.tool_context import set_auth_principal
 from framework.conversation_visibility import ConversationReadVisibility

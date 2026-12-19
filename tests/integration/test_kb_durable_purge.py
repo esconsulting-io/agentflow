@@ -250,7 +250,7 @@ async def test_deletion_status_is_tenant_bound_and_exposes_only_requester_or_sig
 
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints.knowledge_bases import router
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     kb, _ = source_kb

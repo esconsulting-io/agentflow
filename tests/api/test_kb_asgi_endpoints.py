@@ -28,15 +28,11 @@ from app.endpoints.knowledge_bases import (
     list_get as list_get_endpoints,
     search as knowledge_base_search,
 )
-from app.middleware import auth0_middleware
-from app.middleware.auth0_middleware import (
-    RUNTIME_SESSION_TOKEN_USE,
-    AuthenticatedPrincipal,
-    get_current_principal,
-    get_current_user,
-)
+from app.middleware.auth import get_current_principal, get_current_user, tenant as auth_tenant
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.base import AgentRef
+from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge import kb_registry
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.base import Document as KBDocument
@@ -565,7 +561,7 @@ def _set_dependency_override(overrides, dep, value) -> None:
     async def _override():
         # The real auth dependencies bind the principal's tenant for the request; an override skips that.
         if isinstance(value, AuthenticatedPrincipal):
-            auth0_middleware._apply_tenant_context(value.tenant_name, invalid_detail="invalid test tenant")
+            auth_tenant._apply_tenant_context(value.tenant_name, invalid_detail="invalid test tenant")
         return value
 
     overrides[dep] = _override

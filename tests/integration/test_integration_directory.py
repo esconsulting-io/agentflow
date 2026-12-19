@@ -529,7 +529,7 @@ async def test_member_http_states_and_dismiss_contract(directory_world):
     import httpx
 
     from app.endpoints.integration_actions import router
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
 
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
@@ -733,7 +733,7 @@ async def test_custom_topic_update_invalidates_rendered_directory_after_commit(d
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints.integration_actions import router
     from app.endpoints.mcp_servers import router as mcp_router
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
 
     item = await server(directory_world)
     installed = await server(directory_world, name="linear", endpoint="https://mcp.linear.app/mcp")
@@ -844,7 +844,7 @@ async def test_catalog_install_records_provenance_atomically_and_preserves_custo
 
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints.mcp_servers import router
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from config.settings import settings
 
     monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "https://api.example.com/api/v1/mcp/oauth/callback")

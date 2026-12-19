@@ -19,7 +19,6 @@ from app.endpoints.agent_lab_models import AgentLabSeedAudit
 from app.endpoints.agent_lab_session_state import _agent_lab_tool_definition
 from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_resource_options
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
@@ -33,6 +32,7 @@ from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import ExecutionType
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import supported_reasoning_efforts_payload
 from framework.models.agent_lab_recommendations import (

@@ -11,7 +11,7 @@ import pytest
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints.knowledge_bases import create_from_files, create_from_url, router, update
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth import get_current_user
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.plugins.knowledge_scope import KnowledgeBaseOwnerError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

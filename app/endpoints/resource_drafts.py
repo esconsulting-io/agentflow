@@ -9,12 +9,12 @@ from app.api_errors import ApiError, api_error_responses
 from app.authorization import AGENT_RESOURCE_ADMIN, authorize
 from app.endpoints import agents, guardrails
 from app.knowledge_base_authoring import create_knowledge_base_definition
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.resource_drafts import ResourceDraftAlreadyCreated, ResourceDraftCreation, ResourceDraftKind
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.catalog_authoring.catalog_draft_service import require_catalog_draft
 from framework.domain_errors import CatalogDraftError
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.authoring import KnowledgeBaseCreateDefinition
 from framework.security.redaction import redact_text
 

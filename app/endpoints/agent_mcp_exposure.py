@@ -14,7 +14,7 @@ from app.authorization import AGENT_RESOURCE_ADMIN, HUMAN_USER, authorize
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.mcp_server.delegation import end_upstream_session
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from config.settings import settings
 from framework.agent_mcp.contract import (
     AGENT_MCP_TOOL_NAMES,
@@ -34,6 +34,7 @@ from framework.agent_mcp.exposure_service import (
 from framework.agent_mcp.grant_service import list_user_connected_apps, revoke_user_connected_app
 from framework.database.admin_audit_store import record_audit_event
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.utils.principal_ref import normalize_issuer
 from framework.utils.validation import is_exact_str

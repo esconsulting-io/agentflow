@@ -23,7 +23,7 @@ from app.endpoints.conversation_compression_jobs import (
 from app.endpoints.execution import router
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import get_agent_by_id, logger
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.agents.conversation_system_prompts import (
     core_memory_withdrawal_revision,
@@ -36,6 +36,7 @@ from framework.conversations import history_rebuilder
 from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay, effective_memory_policy
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.security.redaction import exception_log_data, redact_text

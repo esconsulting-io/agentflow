@@ -236,8 +236,8 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
     import httpx
 
     from app.mcp_server.oauth import routes, upstream
-    from app.middleware import auth0_middleware
-    from config.settings import AUTH0_CLAIM_NAMESPACE, settings
+    from app.middleware.auth import principals as auth_principals, routing as auth_routing
+    from config.settings import AUTH_CLAIM_NAMESPACE, settings
     from framework.agent_mcp.tokens import hash_opaque_token, new_opaque_token, pkce_s256_challenge, verify_access_token
     from framework.identity.authorization import scope_values_include_scope
     from framework.knowledge.access_policy import can_read_knowledge_base
@@ -293,7 +293,7 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
             raise HTTPException(status_code=503, detail="Identity verifier unavailable")
         return "user", {
             "sub": "auth0|another-user" if current_state == "user_changed" else grant.user_id,
-            f"{AUTH0_CLAIM_NAMESPACE}permissions": ["agentflow:agent:chat"],
+            f"{AUTH_CLAIM_NAMESPACE}permissions": ["agentflow:agent:chat"],
         }
 
     async def build(claims, *, raw_token, request):
@@ -304,9 +304,9 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
         return authenticated_principal_fixture(user_id=claims["sub"], tenant_name=tenant)
 
     monkeypatch.setattr(upstream, "auth0_transport", httpx.MockTransport(auth0))
-    monkeypatch.setattr(auth0_middleware, "verify_token_for_request", verify)
+    monkeypatch.setattr(auth_routing, "verify_token_for_request", verify)
     monkeypatch.setattr("app.mcp_server.oauth.upstream.verify_token_for_request", verify)
-    monkeypatch.setattr(auth0_middleware, "build_user_principal", build)
+    monkeypatch.setattr(auth_principals, "build_user_principal", build)
     monkeypatch.setattr("app.mcp_server.oauth.upstream.build_user_principal", build)
     request_data = {"grant_type": grant_type, "client_id": "safety-client", "resource": f"{base_url}/mcp/x/{public_id}"}
     if grant_type == "authorization_code":
@@ -477,7 +477,7 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
     import httpx
 
     from app.endpoints import agent_mcp_exposure
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth import get_current_user
     from config.settings import settings
     from framework.utils.principal_ref import PrincipalRef
     from tests.fixtures.principals import authenticated_principal_fixture

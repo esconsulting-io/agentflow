@@ -21,7 +21,7 @@ from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
 from app.endpoints.files import UPLOAD_FORMATS_DESCRIPTION, submit_uploaded_batch_file
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_next_offset, legacy_offset
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_listing import JobListPosition, list_jobs
@@ -52,6 +52,7 @@ from framework.batch.provider_batches import (
 from framework.cancellation import cancel_call
 from framework.conversation_management.conversation_service import ConversationService
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.listing_cursor import (
     decode_keyset_cursor,

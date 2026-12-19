@@ -36,7 +36,7 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_icon_request,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from app.resource_draft_context import resource_draft_creation
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.agents.resource_drafts import ResourceDraftAlreadyCreated
@@ -45,6 +45,7 @@ from framework.database._sqlstate import constraint_name
 from framework.database.errors import ConstraintViolation
 from framework.domain_errors import CatalogDraftError
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.sources.image_text import default_file_image_text_config
 from framework.knowledge.upload_staging import (
     ARCHIVE_ENTRY_INVALID_DETAIL,

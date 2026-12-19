@@ -19,7 +19,6 @@ from app.api_errors import ApiError, legacy_detail_message
 from app.conversation_access import require_conversation_access
 from app.endpoints.artifact_action_helpers import RequireArtifact, queue_goal_progress_for_artifact_state_actions
 from app.endpoints.artifact_response import ArtifactResponse, artifact_to_response
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.artifacts.json_contract import json_values_equal
@@ -46,6 +45,7 @@ from framework.artifacts.tool_action_execution import (
 from framework.database.base import ArtifactData
 from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.artifact_actions import execute_artifact_tool

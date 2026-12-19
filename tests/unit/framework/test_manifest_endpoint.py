@@ -410,7 +410,7 @@ def test_manifest_reads_bind_catalog_scope_and_admit_the_agent_chat_scope() -> N
     path = "/agents/{agent_id}/manifest"
     from app.endpoints.catalog_scope import get_catalog_inspection_principal
     from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-    from app.middleware.auth0_middleware import get_current_principal
+    from app.middleware.auth import get_current_principal
 
     (route,) = [route for route in manifest_endpoint.router.routes if route.path == path]
 

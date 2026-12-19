@@ -24,7 +24,7 @@ from app.endpoints.knowledge_bases.catalog_access import (
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, KnowledgeBaseSummary
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.resource_models import ResourceAgentRef
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth import get_current_user
 from framework.agent_catalog.access import visible_agent_associations
 from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
 from framework.database.agent_assignment_store import AgentAssignmentStore
@@ -32,6 +32,7 @@ from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.session import DbRow
 from framework.error_codes import ErrorCode
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.access_policy import can_write_knowledge_base
 from framework.knowledge.kb_catalog_reads import read_catalog_rows
 from framework.knowledge.knowledge_base import KnowledgeBase

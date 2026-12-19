@@ -64,7 +64,7 @@ RULES = [
             "behind a broad catch is a 503 (or re-raised), never 401/403/404: a 401 makes clients re-authenticate in "
             "a loop."
         ),
-        example="app/middleware/auth0_middleware.py:606",
+        example="app/middleware/auth/routing.py:125",
         fixtures="err_5_broad_catch_4xx",
     ),
     Rule(

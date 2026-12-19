@@ -16,16 +16,14 @@ from app.api_errors import ApiError
 from app.auth_failures import auth_rejection
 from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE, MACHINE_TENANT_ADMIN_SCOPE
-from app.middleware.auth0_middleware import (
-    AuthenticatedPrincipal,
-    get_current_principal,
-)
+from app.middleware.auth import get_current_principal
 from config.settings import settings as config_settings
 from framework.budget import BudgetContext
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_session_tokens import RuntimeSessionError
 from framework.extensions import runtime_session_service as runtime_sessions
 from framework.identity.authorization import scope_values_include_scope
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,

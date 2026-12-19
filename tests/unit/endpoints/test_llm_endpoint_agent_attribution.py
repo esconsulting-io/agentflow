@@ -22,7 +22,7 @@ import pytest
 
 from app.api_errors import ApiError, api_error_handler
 import app.endpoints.llm as llm_endpoint
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.middleware.auth import get_current_principal, get_current_user
 from framework.context.tool_context import clear_context
 from framework.llm.model_registry import ResponsesAPIRequiredError
 from framework.llm.reasoning import ReasoningNotSupportedError

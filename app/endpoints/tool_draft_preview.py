@@ -16,12 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, Validat
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import authorize, resource_author
 from app.endpoints import tools
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth import get_current_principal
 from framework.catalog_authoring.catalog_draft_service import require_catalog_draft
 from framework.conversations.access_control_service import ConversationAccessDenied
 from framework.domain_errors import CatalogDraftError
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolValidationError
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.tool_data import ToolData
 from framework.tools.draft import ToolDraftContent
 from framework.tools.draft_preview import ToolDraftPreviewReceipt

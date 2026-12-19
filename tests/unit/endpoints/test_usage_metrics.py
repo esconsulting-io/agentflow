@@ -21,7 +21,6 @@ from app.endpoints.usage import (
 )
 from app.endpoints.usage_events import _csv_safe_cell
 from app.endpoints.usage_metric_queries import _sub_agent_calls_cte, _tool_call_rows_cte
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
 from framework.database import PostgreSQLSessionPool
 from framework.database.connection import set_current_tenant
@@ -32,6 +31,7 @@ from framework.execution_contract import (
     EXECUTION_RESPONSE_PART_ID_SUFFIX,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.slack.identity import slack_bot_identity
 from framework.teams.identity import teams_bot_identity
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
