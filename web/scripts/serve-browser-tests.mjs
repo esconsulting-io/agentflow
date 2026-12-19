@@ -36,7 +36,12 @@ const server = await preview({
   build: { outDir },
   preview: { host: '127.0.0.1', port: localPort, strictPort: true },
 });
+const longerThanAnySuiteRunMs = 60 * 60_000;
+server.httpServer.keepAliveTimeout = longerThanAnySuiteRunMs;
 server.printUrls();
 for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.once(signal, () => server.httpServer.close(() => process.exit(0)));
+  process.once(signal, () => {
+    server.httpServer.close(() => process.exit(0));
+    server.httpServer.closeAllConnections();
+  });
 }
