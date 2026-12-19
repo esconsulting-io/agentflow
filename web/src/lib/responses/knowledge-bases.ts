@@ -69,7 +69,11 @@ export interface KnowledgeBaseOwnerScope {
   scope_id: string;
 }
 
-export type KnowledgeBaseScopeRelation = "tenant" | "local" | "inherited" | "out_of_scope";
+export type KnowledgeBaseScopeRelation = import("@es-agentflow/sdk").KnowledgeBaseDetail["scope_relation"];
+
+export const KNOWLEDGE_BASE_SCOPE_RELATIONS = Object.keys({
+  tenant: true, local: true, inherited: true, out_of_scope: true,
+} satisfies Record<KnowledgeBaseScopeRelation, true>) as KnowledgeBaseScopeRelation[];
 
 export type KnowledgeBaseRefreshProgress = import("@es-agentflow/sdk").KnowledgeBaseRefreshProgress;
 
@@ -295,12 +299,7 @@ export function parseKnowledgeBaseSummary(value: unknown): KnowledgeBaseSummary 
     created_at: requireNullableStringField(raw, "created_at"),
     updated_at: requireNullableStringField(raw, "updated_at"),
     owner_scope: ownerScope === null ? null : parseKnowledgeBaseOwnerScope(ownerScope),
-    scope_relation: requireEnumField(raw, "scope_relation", [
-      "tenant",
-      "local",
-      "inherited",
-      "out_of_scope",
-    ] as const),
+    scope_relation: requireEnumField(raw, "scope_relation", KNOWLEDGE_BASE_SCOPE_RELATIONS),
   };
 }
 

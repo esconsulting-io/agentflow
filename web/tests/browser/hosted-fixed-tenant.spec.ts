@@ -1,26 +1,36 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { specialistId } from '../fixtures/sdk-agents-api';
 import { connect } from './sdk-workspace-fixture';
 
-for (const role of ['admin', 'member'] as const) test(`fixed hosted mode admits only a verified tenant-wide ${role} session`, async ({ page, context }) => {
-  const requests: { path: string; tenant?: string; headers: Record<string, string> }[] = [];
+type Mode = 'fixed' | 'token';
+const tenant = 'standalone_dev_a';
+
+async function openOnCoreAlone(context: BrowserContext, page: Page, mode: Mode, options: { role?: 'admin' | 'member'; tenantName?: string; query?: string; path?: string } = {}) {
+  const requests: { path: string; status: number; headers: Record<string, string> }[] = [];
+  page.on('response', response => {
+    const path = new URL(response.url()).pathname;
+    if (path.includes('/api/agentflow/')) requests.push({ path, status: response.status(), headers: response.request().headers() });
+  });
   await page.route('**/api/runtime-config', async route => {
     const response = await route.fetch(), config = await response.json();
-    await route.fulfill({ json: { ...config, agentflow: { ...config.agentflow, tenantMode: 'fixed', tenant: 'standalone_dev_a', tenantSwitching: false } } });
+    await route.fulfill({ json: mode === 'token' ? config : { ...config, agentflow: { ...config.agentflow, tenantMode: 'fixed', tenant, tenantSwitching: false } } });
   });
   await page.route('**/api/agentflow/api/v1/**', async route => {
-    const request = route.request(), path = new URL(request.url()).pathname, headers = request.headers();
-    requests.push({ path, tenant: headers['x-agentflow-tenant'], headers });
-    if (path.endsWith('/standalone/access/tenants')) return route.fulfill({ json: [{ tenant: 'standalone_dev_a', role }] });
-    if (path.endsWith('/settings') && request.method() === 'GET') return route.fulfill({ json: { user_id: 'fixture-actor', tenant_name: 'standalone_dev_a', settings: {} } });
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path.includes('/api/v1/standalone/')) return route.fulfill({ status: 404, json: { detail: 'Not Found' } });
+    if (path.endsWith('/settings') && request.method() === 'GET') return route.fulfill({ json: { user_id: 'fixture-actor', tenant_name: options.tenantName ?? tenant, settings: {} } });
     await route.fallback();
   });
-  const { api } = await connect(context, page, 'tenant=other&provider=standalone&scopeType=team&scopeId=forged', api => Object.assign(api.sub, { available: true }));
-  if (role === 'member') {
-    await expect(page.getByText('Your account does not have the tenant-wide access this site requires.', { exact: true })).toBeVisible();
-    expect(requests.every(value => value.path.endsWith('/standalone/access/tenants'))).toBe(true);
-    return;
-  }
+  const { api } = await connect(context, page, options.query ?? '', api => {
+    Object.assign(api.sub, { available: true });
+    api.scopeProviders.length = 0;
+    if (options.role === 'member') api.failures.set('GET /api/v1/admin/scopes/providers', 403);
+  }, options.path);
+  return { api, requests };
+}
+
+for (const mode of ['fixed', 'token'] as const) test(`${mode} mode opens the tenant on Core alone without any standalone request or scope screen`, async ({ page, context }) => {
+  const { api, requests } = await openOnCoreAlone(context, page, mode, { query: 'tenant=other&provider=standalone&scopeType=team&scopeId=forged' });
   await expect(page.getByRole('link', { name: 'SDK Specialist', exact: true })).toBeVisible();
   const available = page.getByRole('switch', { name: 'Available: SDK Specialist', exact: true });
   await expect(available).toBeEnabled();
@@ -35,12 +45,37 @@ for (const role of ['admin', 'member'] as const) test(`fixed hosted mode admits 
   expect(api.calls.some(call => call.method === 'PUT' && call.path.includes('/scopes/'))).toBe(false);
   await expect(page.getByRole('combobox', { name: 'Tenant', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Change (tenant|workspace)/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Switch product and scope/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Manage scopes', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Expand navigation', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sign out', exact: true }).first()).toBeVisible();
   await page.goto('/configuration/scopes?tenant=other&scopeType=team&scopeId=forged');
   await expect(page.getByRole('link', { name: 'SDK Specialist', exact: true })).toBeVisible();
-  await expect(page).toHaveURL(/\/configuration\/agents/);
-  expect(requests.filter(value => !value.path.endsWith('/standalone/access/tenants')).every(value => value.tenant === 'standalone_dev_a')).toBe(true);
-  expect(requests.some(value => /\/scopes\/(providers|options)/.test(value.path))).toBe(false);
+  await expect(page).toHaveURL(/\/configuration\/agents$/);
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.filter(value => value.path.includes('/standalone/'))).toEqual([]);
+  expect(requests.filter(value => /\/scopes\/(options|path)/.test(value.path))).toEqual([]);
+  expect(requests.every(value => value.headers['x-agentflow-tenant'] === (mode === 'fixed' ? tenant : undefined))).toBe(true);
   expect(requests.every(value => Object.keys(value.headers).every(name => !name.startsWith('x-agentflow-scope-')))).toBe(true);
+});
+
+const refusals = [
+  { name: 'a fixed site refuses a tenant member', mode: 'fixed', role: 'member', message: 'Your account does not have the tenant-wide access this site requires.', asked: ['/settings', '/admin/scopes/providers'] },
+  { name: 'a fixed site refuses an identity from another tenant', mode: 'fixed', tenantName: 'someone_else', message: 'Your account does not have the tenant-wide access this site requires.', asked: ['/settings'] },
+  { name: 'token mode refuses a tenant member', mode: 'token', role: 'member', message: 'You need tenant admin access to manage agents here. Ask a tenant admin for access, then sign in again.', asked: ['/admin/scopes/providers'] },
+] as const;
+for (const { name, mode, message, asked, ...options } of refusals) test(`${name} on Core alone and loads nothing`, async ({ page, context }) => {
+  const { requests } = await openOnCoreAlone(context, page, mode, options);
+  await expect(page.getByText(message, { exact: true })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Agents', exact: true })).toHaveCount(0);
+  expect([...new Set(requests.map(value => value.path.replace('/api/agentflow/api/v1', '')))].sort()).toEqual([...asked].sort());
+});
+
+test('token mode keeps a hierarchy that is not the standalone extension and hides scope management', async ({ page, context }) => {
+  await connect(context, page, '', api => { Object.assign(api.scopeProviders[0], { id: 'directory', provider_id: 'directory' }); }, '/configuration/scopes');
+  await expect(page.getByText('Choose a product or scope to open the workspace.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/configuration\/agents$/);
+  await expect(page.getByRole('heading', { name: 'Scopes', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Manage scopes', exact: true })).toHaveCount(0);
 });

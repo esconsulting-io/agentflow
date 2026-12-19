@@ -23,7 +23,7 @@ from framework.plugins.contracts import (
     ScopeRef,
     TenantMapping as PluginTenantMapping,
 )
-from framework.plugins.registry import ProviderKind, plugin_registry
+from framework.plugins.registry import DEFAULT_PROVIDER_ID, ProviderKind, plugin_registry
 from framework.scoping.resource_binding_writes import ScopedResourceBinding
 from framework.scoping.scoped_config_override_service import (
     ScopedConfigConflictError,
@@ -566,6 +566,24 @@ async def scope_api_client(app_dependency_overrides, monkeypatch: pytest.MonkeyP
         )
 
     plugin_registry.restore(registry_snapshot)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_id", ["teams", DEFAULT_PROVIDER_ID])
+async def test_provider_list_is_refused_to_a_caller_without_the_admin_permission(
+    scope_api_client: SimpleNamespace, app_dependency_overrides, monkeypatch: pytest.MonkeyPatch, provider_id: str
+) -> None:
+    """The web app reads this refusal as "not a tenant admin", with or without a scope hierarchy."""
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", provider_id)
+    assert (await scope_api_client.client.get("/api/v1/admin/scopes/providers")).status_code == 200
+
+    app_dependency_overrides[get_current_principal] = lambda: _admin_user().model_copy(
+        update={"token_scopes": ("agentflow:invoke",)}
+    )
+    response = await scope_api_client.client.get("/api/v1/admin/scopes/providers")
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "tenant_admin_required"
 
 
 @pytest.mark.asyncio

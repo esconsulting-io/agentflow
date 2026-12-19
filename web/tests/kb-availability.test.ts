@@ -7,7 +7,7 @@ import {KbAvailabilitySessionError,KbAvailabilityWriteError} from '../src/lib/kb
 import {kbCatalogWire} from './fixtures/knowledge-base-catalog.ts';
 const signal=()=>new AbortController().signal;
 function gate(){let release!:()=>void,enter!:()=>void;return{waiting:new Promise<void>(resolve=>release=resolve),entered:new Promise<void>(resolve=>enter=resolve),enter:()=>enter(),release:()=>release()};}
-function fixture(tenantHeader='x-agentflow-tenant'){
+function fixture(tenantHeader='x-agentflow-tenant',tenantLevel=false){
  const wire=kbCatalogWire(),scope:ScopePath={provider_id:'standalone',scope:{...wire.owner_scope},path:[{...wire.owner_scope}],resolved:true,segments:[]};
  const state={wire:structuredClone(wire) as Record<string,unknown>,role:'admin',owner:'fictitious-user',bearer:'Bearer fictitious-availability',lost:false,readbackFails:false,patchStatus:200,hold:null as ReturnType<typeof gate>|null,version:123456,calls:[] as {path:string;method:string;body:unknown;headers:Headers}[]};
  const patches=()=>state.calls.filter(call=>call.method==='PATCH');
@@ -24,7 +24,7 @@ function fixture(tenantHeader='x-agentflow-tenant'){
   if(state.readbackFails&&patches().length)return Response.json({detail:'Fictitious read failure'},{status:503});return Response.json(state.wire);
  };
  const client=fixtureSession({endpoint:'https://availability.invalid/api/agentflow',extra_headers:{[tenantHeader]:'fictitious-tenant'},strategy:{headers:async()=>({Authorization:state.bearer}),refresh:async()=>{throw Error('Unexpected auth refresh');}}});
- const repository=createSdkKbAvailabilityRepository({client,session:client,providerId:'standalone',scope,fetch:fetcher});return{state,repository,patches,scope};
+ const repository=createSdkKbAvailabilityRepository({client,session:client,providerId:'standalone',scope:tenantLevel?null:scope,fetch:fetcher});return{state,repository,patches,scope};
 }
 test('KB availability reads actual Core catalog metadata and current admin membership without losing AgentRefs',async()=>{
  const f=fixture(),value=await f.repository.read(String(f.state.wire.id),signal());assert.equal(value.available,true);assert.equal(value.canChange,true);assert.equal(value.updatedAt,'2026-11-19T15:00:01.123456Z');assert.deepEqual(value.agents,[{id:'33333333-3333-4333-8333-333333333333',name:'Fictitious assistant'}]);const membership=f.state.calls.find(call=>call.path.endsWith('/standalone/access/tenants'))!;assert.equal(membership.headers.has('x-agentflow-tenant'),false);assert.equal(membership.headers.has('X-AgentFlow-Scope-Id'),false);assert(f.state.calls.filter(call=>call.path.includes('/knowledge-bases/')).every(call=>call.headers.get('X-AgentFlow-Scope-Id')===f.scope.scope.scope_id));f.repository.retire();
@@ -60,4 +60,26 @@ test('KB availability detached contexts finish an already confirmed original-sco
  const f=fixture(),before=await f.repository.read(String(f.state.wire.id),signal()),held=gate();f.state.hold=held;const changing=f.repository.change(before,false,signal());await held.entered;
  try{f.repository.detach();await assert.rejects(f.repository.read(before.id,signal()),KbAvailabilitySessionError);}finally{held.release();}
  const result=await changing;assert.equal(result.current?.available,false);assert.equal(f.patches().length,1);assert(f.state.calls.filter(call=>call.path.includes('/knowledge-bases/')).every(call=>call.headers.get('X-AgentFlow-Scope-Id')===before.ownerScope?.scope_id));
+});
+function tenantOwned(tenantLevel:boolean){const f=fixture('x-agentflow-tenant',tenantLevel);f.state.wire.owner_scope=null;f.state.wire.scope_relation='tenant';return f;}
+test('KB availability lets a tenant admin with no scope selected change a tenant-owned knowledge base',async()=>{
+ const f=tenantOwned(true),before=await f.repository.read(String(f.state.wire.id),signal());assert.equal(before.canChange,true);
+ const result=await f.repository.change(before,false,signal());assert.equal(result.current?.available,false);assert.deepEqual(f.patches().map(call=>call.body),[{available:false}]);assert.equal(f.patches()[0]!.headers.has('X-AgentFlow-Scope-Id'),false);f.repository.retire();
+});
+test('KB availability does not let a tenant member change a tenant-owned knowledge base that Core marks editable',async()=>{
+ const f=tenantOwned(true);f.state.role='member';const value=await f.repository.read(String(f.state.wire.id),signal());assert.equal(value.canChange,false);
+ await assert.rejects(f.repository.change({...value,canChange:true},false,signal()),error=>error instanceof KbAvailabilityWriteError&&error.kind==='forbidden');assert.equal(f.patches().length,0);f.repository.retire();
+});
+test('KB availability shows a tenant-owned knowledge base read-only to an admin with a scope selected and keeps the session open',async()=>{
+ const f=tenantOwned(false),value=await f.repository.read(String(f.state.wire.id),signal());assert.equal(value.canChange,false);assert.equal(value.ownerScope,null);
+ await assert.rejects(f.repository.change({...value,canChange:true},false,signal()),error=>error instanceof KbAvailabilityWriteError&&error.kind==='forbidden');assert.equal(f.patches().length,0);
+ assert.equal((await f.repository.read(value.id,signal())).available,true);f.repository.retire();
+});
+test('KB availability reports a Core refusal to change a tenant-owned knowledge base as forbidden',async()=>{
+ const f=tenantOwned(true),before=await f.repository.read(String(f.state.wire.id),signal());f.state.patchStatus=403;
+ await assert.rejects(f.repository.change(before,false,signal()),error=>error instanceof KbAvailabilityWriteError&&error.kind==='forbidden');assert.equal(f.patches().length,1);assert.equal(f.state.wire.available,true);f.repository.retire();
+});
+test('KB availability rejects a scope relation outside the Core contract',async()=>{
+ for(const relation of ['unknown','TENANT','',null,undefined]){const f=tenantOwned(true);f.state.wire.scope_relation=relation;await assert.rejects(f.repository.read(String(f.state.wire.id),signal()),/Unverified catalog scope/);f.repository.retire();}
+ const f=tenantOwned(false);f.state.wire.scope_relation='local';await assert.rejects(f.repository.read(String(f.state.wire.id),signal()),KbAvailabilitySessionError);
 });

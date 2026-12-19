@@ -1,4 +1,5 @@
-import { hasSessionAuthorization } from "./local-session.ts";
+import { hasSessionAuthorization, isLocalSession } from "./local-session.ts";
+import { hostedTenantContext, readTenantAdmin } from "./hosted-tenant.ts";
 import { parseBatchJob, parseBatchOutput } from "./responses/evaluations.ts";
 import {
  getSettingsApiV1SettingsGet, getKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdGet,
@@ -36,19 +37,24 @@ export function createSdkKbCatalogSession(options:{client:WorkspaceSession;sessi
     return response;
    });
   }
-  const membership=forTenant(null,false)();
-  const [settings,tenants]:unknown[]=await Promise.all([
+  async function listTenants():Promise<unknown>{
+   const membership=forTenant(null,false)();
+   return (await membership.client.get({...membership,url:'/api/v1/standalone/access/tenants'})).data;
+  }
+  const coreTenant=isLocalSession(options.client)||hostedTenantContext(options.client)!==null;
+  const [settings,authority]:unknown[]=await Promise.all([
    getSettingsApiV1SettingsGet(forTenant(tenant,true)()).then(result=>result.data),
-   membership.client.get({...membership,url:'/api/v1/standalone/access/tenants'}).then(result=>result.data),
+   coreTenant?readTenantAdmin(forTenant(tenant,false)()):listTenants(),
   ]);active(signal);
   if(!kbAvailabilityRecord(settings)||!identityText(settings.user_id)||!identityText(settings.tenant_name)){retire();throw new KbAvailabilitySessionError();}const identity=JSON.stringify([settings.tenant_name,settings.user_id]);if(tenant!==null&&settings.tenant_name!==tenant||owner!==null&&owner!==identity){retire();throw new KbAvailabilitySessionError();}owner=identity;
+  const tenants=coreTenant?[{tenant:settings.tenant_name,role:authority===true?'admin':'member'}]:authority;
   if(!Array.isArray(tenants)||tenants.some(value=>!kbAvailabilityRecord(value)||!identityText(value.tenant)||!['admin','member'].includes(String(value.role)))||new Set(tenants.map(value=>value.tenant)).size!==tenants.length)throw Error('Current tenant authority could not be verified.');const admin=tenants.some(value=>value.tenant===settings.tenant_name&&value.role==='admin');
   const request=forTenant(settings.tenant_name,true);
   const batches={
    async retrieve(id:string){return parseBatchJob((await getBatchStatusApiV1BatchesBatchIdGet({...request(),path:{batch_id:id}})).data);},
    async output(id:string,query:{limit:number}){return parseBatchOutput((await getBatchOutputApiV1BatchesBatchIdOutputGet({...request(),path:{batch_id:id},query:{format:'json',offset:0,...query},parseAs:'json'})).data);},
   };
-  const parse=(raw:unknown)=>{active(signal);const value=parseKbAvailabilitySnapshot(raw,identity,admin,scope);if(scope&&(value.ownerScope===null||!scope.path.some(ref=>ref.provider===value.ownerScope?.provider&&ref.scope_type===value.ownerScope.scope_type&&ref.scope_id===value.ownerScope.scope_id))){retire();throw new KbAvailabilitySessionError();}return value;};
+  const parse=(raw:unknown)=>{active(signal);const value=parseKbAvailabilitySnapshot(raw,identity,admin,scope);if(scope&&(value.ownerScope===null?value.scopeRelation!=='tenant':!scope.path.some(ref=>ref.provider===value.ownerScope?.provider&&ref.scope_type===value.ownerScope.scope_type&&ref.scope_id===value.ownerScope.scope_id))){retire();throw new KbAvailabilitySessionError();}return value;};
   const readRaw=async(id:string)=>{const raw:unknown=(await getKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdGet({...request(),path:{knowledge_base_id:id}})).data,value=parse(raw);if(value.id!==id)throw Error('Knowledge base identity did not match.');return{raw,value};};const read=async(id:string)=>(await readRaw(id)).value;return{request,batches,parse,read,readRaw,scope,assertActive:()=>active(signal),owner:identity,get outcome(){return rejection??(dispatched?'uncertain':'rejected');}};
  }
  async function run<T>(signal:AbortSignal,work:(captured:Awaited<ReturnType<typeof operation>>)=>Promise<T>):Promise<T>{return track(signal,async()=>{try{const result=await work(await operation(signal));active(signal);return result;}catch(error){active(signal);throw error;}});}

@@ -291,9 +291,21 @@ AGENTFLOW_TENANT_SWITCHING=false
 
 Run `corepack pnpm dev --port 5173 --strictPort` and use the already registered localhost origin. The site opens
 Chat, has no tenant/scope selection and retains sign-out. The Worker pins the configured tenant and removes
-hierarchical scope selectors. The backend must confirm the signed-in user is an admin of that tenant; this mode
-does not grant access or support scoped member identities. Normal token/standalone modes retain their current
-extension-backed tenant and scope flows. `dev:local` remains a separate no-auth mode.
+hierarchical scope selectors. This mode does not grant access or support scoped member identities. `dev:local`
+remains a separate no-auth mode.
+
+What each mode needs from the backend:
+
+| `AGENTFLOW_TENANT_MODE` | Backend | Tenant and scope |
+| --- | --- | --- |
+| `fixed` | AgentFlow Core | The configured tenant, at tenant level |
+| `token` | AgentFlow Core | The token's own tenant. A scope hierarchy is offered only when Core reports a scope provider |
+| `standalone` | AgentFlow Core with the standalone extension | Chosen from `/api/v1/standalone/access/tenants` |
+
+`fixed` and `token` make no `/api/v1/standalone/*` request while a tenant is open without a hierarchy. Core's own
+answers decide access: `GET /api/v1/settings` must name a tenant, which in `fixed` mode is the configured one, and
+`GET /api/v1/admin/scopes/providers` is refused to anyone who is not a tenant admin. Any refusal, mismatch or
+unreadable answer keeps the workspace closed. Scope management appears only with the standalone extension.
 
 ## App-owned Vue artifacts
 

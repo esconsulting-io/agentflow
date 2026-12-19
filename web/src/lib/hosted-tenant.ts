@@ -1,8 +1,7 @@
-import { getSettingsApiV1SettingsGet, type AuthStrategy } from '@es-agentflow/sdk';
+import { getSettingsApiV1SettingsGet, listScopeProvidersApiV1AdminScopesProvidersGet, type AuthStrategy } from '@es-agentflow/sdk';
 import { scopedCoreSession } from './scoped-core-session.ts';
-import type { WorkspaceSession } from './core-session.ts';
+import type { coreSession, WorkspaceSession } from './core-session.ts';
 import type { ScopeProvider } from "./responses/resources/admin_scopes.ts";
-import { createSdkTenantAccess } from "./sdk-tenant-access.ts";
 import type { ScopeDirectory, WorkspaceContext } from "./workspace-scope.ts";
 
 const provider: ScopeProvider = {
@@ -19,7 +18,27 @@ const directory: ScopeDirectory = {
     return context;
   },
 };
-const sessions = new WeakMap<AuthStrategy, { tenant: string; endpoint: string }>();
+const sessions = new WeakMap<AuthStrategy, { tenant: string | null; endpoint: string }>();
+
+export async function readTenantAdmin(request: ReturnType<ReturnType<typeof coreSession>>): Promise<boolean> {
+  try {
+    const { data } = await listScopeProvidersApiV1AdminScopesProvidersGet(request);
+    if (!Array.isArray(data?.providers)) throw new Error("Tenant access could not be verified.");
+    return true;
+  } catch (error) {
+    if ((error as { status_code?: number } | null)?.status_code === 403) return false;
+    throw error;
+  }
+}
+
+async function readTenantName(request: ReturnType<ReturnType<typeof coreSession>>): Promise<string> {
+  const { data: identity } = await getSettingsApiV1SettingsGet(request);
+  if (!identity || typeof identity !== "object" || !("tenant_name" in identity) || !("user_id" in identity) ||
+      typeof identity.tenant_name !== "string" || !identity.tenant_name || typeof identity.user_id !== "string" || !identity.user_id) {
+    throw new Error("The tenant identity could not be verified.");
+  }
+  return identity.tenant_name;
+}
 
 export async function authorizeHostedTenant(client: WorkspaceSession, tenant: string) {
   sessions.delete(client.auth);
@@ -28,19 +47,18 @@ export async function authorizeHostedTenant(client: WorkspaceSession, tenant: st
       !/^Bearer \S+$/i.test(new Headers(await client.auth.headers()).get("authorization") ?? "")) {
     throw new Error("An authenticated fixed-tenant session is required.");
   }
-  const access = createSdkTenantAccess({ client });
-  try {
-    const tenants = await access.list(new AbortController().signal);
-    if (!tenants.some(value => value.tenant === tenant && value.role === "admin")) {
-      throw new Error("This site requires tenant-wide administrative access.");
-    }
-    const request = scopedCoreSession(client, null)(new AbortController().signal);
-    const { data: identity } = await getSettingsApiV1SettingsGet(request());
-    if (!identity || typeof identity !== 'object' || !('tenant_name' in identity) || !('user_id' in identity) || identity.tenant_name !== tenant || typeof identity.user_id !== "string" || !identity.user_id) {
-      throw new Error("The site's tenant identity could not be verified.");
-    }
-    sessions.set(client.auth, { tenant, endpoint: client.endpoint });
-  } finally { access.clear(); }
+  const request = scopedCoreSession(client, null)(new AbortController().signal);
+  if (await readTenantName(request()) !== tenant) throw new Error("The site's tenant identity could not be verified.");
+  if (!await readTenantAdmin(request())) throw new Error("This site requires tenant-wide administrative access.");
+  sessions.set(client.auth, { tenant, endpoint: client.endpoint });
+}
+
+export async function openTokenTenant(client: WorkspaceSession, providers: readonly ScopeProvider[], signal: AbortSignal): Promise<WorkspaceContext | null> {
+  if (providers.length || new Headers(client.transport.extra_headers).has("x-agentflow-tenant")) return null;
+  await readTenantName(scopedCoreSession(client, null)(signal)());
+  signal.throwIfAborted();
+  sessions.set(client.auth, { tenant: null, endpoint: client.endpoint });
+  return context;
 }
 
 export function hostedTenantContext(client: WorkspaceSession): WorkspaceContext | null {

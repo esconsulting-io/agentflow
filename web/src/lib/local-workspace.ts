@@ -2,6 +2,7 @@ import { workspaceSession, type WorkspaceSession } from './core-session.ts';
 import type { ScopeProvider } from "./responses/resources/admin_scopes.ts";
 import type { AuthenticatedWorkspace, RuntimeConfig } from "./types";
 import { createSdkScopeDirectory, type ScopeDirectory, type WorkspaceContext } from "./workspace-scope.ts";
+import { hostedTenantContext } from "./hosted-tenant.ts";
 import { createLocalAuthStrategy, isLocalSession } from "./local-session.ts";
 
 const provider: ScopeProvider = {
@@ -21,7 +22,18 @@ export const localDirectory: ScopeDirectory = {
 };
 
 export function createSessionScopeDirectory(session: WorkspaceSession, client: WorkspaceSession, fetcher?: typeof fetch): ScopeDirectory {
-  return isLocalSession(session) ? localDirectory : createSdkScopeDirectory(client, fetcher);
+  if (isLocalSession(session)) return localDirectory;
+  const directory = createSdkScopeDirectory(client, fetcher), flat = hostedTenantContext(session);
+  if (!flat) return directory;
+  return {
+    async providers(signal) { await directory.providers(signal); return [flat.provider]; },
+    async options(_provider, _index, _parents, signal) { signal.throwIfAborted(); return []; },
+    async resolve(provider, target, signal) {
+      if (provider.provider_id !== flat.provider.provider_id || target !== null) throw new Error("This site has no scope selection.");
+      await directory.resolve(provider, null, signal);
+      return flat;
+    },
+  };
 }
 
 export function createLocalWorkspace(config: RuntimeConfig, origin: string): AuthenticatedWorkspace {

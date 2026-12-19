@@ -5,6 +5,12 @@ no-auth development: Auth0 and backend tenant-admin verification remain required
 tenant overrides and removes hierarchical selectors. A flat UI context never grants permission. Scoped members
 continue to use the normal extension-backed standalone flow.
 
+The admin check uses Core alone, so a fixed site needs no extension. Core answers `GET /api/v1/settings` for the
+token's own tenant even when the request names another, so the returned tenant is compared first. Core then lists
+scope providers to tenant admins only, so a successful `GET /api/v1/admin/scopes/providers` proves the role and a 403
+refuses it. Repositories repeat the admin check for each operation, so a revoked grant stops the next change. A token site
+without a scope hierarchy opens the same flat context for the token's own tenant, after Core confirms that identity.
+
 The shared conversation package owns artifact selection, layout, close actions, existing permission decisions and
 lifecycle. A site supplies a trusted Vue render function for exact artifact types and validates model-produced
 payloads as data. It owns any resource-specific mutation through the authenticated SDK. Unknown types retain

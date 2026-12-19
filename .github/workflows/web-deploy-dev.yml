@@ -172,6 +172,8 @@ jobs:
             exit 1
           fi
 
+          # web-dev serves the standalone extension's tenant and scope screens, so its API must have these routes.
+          # Fixed and token sites run on Core alone: do not copy this check to their deployments.
           curl --fail --silent --show-error --max-time 15 "$AGENTFLOW_API_URL/openapi.json" |
             jq -e '
               .paths |

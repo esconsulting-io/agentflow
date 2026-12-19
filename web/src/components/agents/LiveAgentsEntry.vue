@@ -20,14 +20,15 @@ import type { SelectChangeRequestDetail, SelectElement } from "@esconsulting-io/
 import type { AuthenticatedWorkspace } from "../../lib/types";
 import type { AgentsRepository } from "../../lib/agents";
 import { agentsContextKey, agentsPath } from "../../lib/agents";
-import { scopesPath } from "../../lib/standalone-access";
+import { scopesPath, standaloneProvider } from "../../lib/standalone-access";
 import { contextUrl, createSdkScopeDirectory, loadConfiguredScopeProvider } from "../../lib/workspace-scope";
 import type { WorkspaceContext } from "../../lib/workspace-scope";
 import { createSdkAgentsRepository } from "../../lib/sdk-agents-repository";
 import { canManageAgents, hiddenSections, withAccess } from "../../lib/agents/access";
 import { accessDenied } from "../../lib/agents/aggregate-save";
 import { workspaceAccessDenied, workspaceRefused } from "../../lib/workspace-scope";
-import { hostedTenantContext, hostedTenantDirectory } from "../../lib/hosted-tenant";
+import { hostedTenantContext, hostedTenantDirectory, openTokenTenant } from "../../lib/hosted-tenant";
+import type { ScopeProvider } from "../../lib/responses/resources/admin_scopes.ts";
 import { isLocalSession } from "../../lib/local-session";
 import { localContext, localDirectory } from "../../lib/local-workspace";
 import { createSdkKnowledgeBasesRepository } from "../../lib/sdk-knowledge-bases-repository";
@@ -96,6 +97,7 @@ const standalone = props.workspace.tenantMode === 'standalone' && !props.workspa
 const hostedFixed = props.workspace.tenantMode === "fixed";
 const localDevelopment = isLocalSession(props.workspace.agentflow);
 const singleTenant = props.workspace.tenantMode === "single" || hostedFixed;
+const tokenTenant = props.workspace.tenantMode === "token" && !props.workspace.tenantAccess;
 const id = useId();
 const tenantAccess = standalone ? createSdkTenantAccess({ client: props.workspace.agentflow }) : null;
 const tenant = shallowRef<AuthorizedTenant | null>(null), tenants = ref<AuthorizedTenant[]>([]), tenantChoice = ref('');
@@ -148,7 +150,8 @@ const loading = ref(true), error = ref<string | null>(null), heading = ref<HTMLE
 const denied = ref(false);
 /** The directory itself answered and only the linked workspace refused: the user can still choose another one (review F5). */
 const canChoose = ref(false);
-const managingScopes = ref(window.location.pathname === scopesPath);
+const managingScopes = ref(window.location.pathname === scopesPath && !tokenTenant);
+const scopeManagement = ref(!tokenTenant);
 let agentsLocation: string = agentsPath;
 let request: AbortController | null = null;
 function commit(selection: WorkspaceContext) {
@@ -206,9 +209,9 @@ function commit(selection: WorkspaceContext) {
   evaluationsRepository.value = createSdkEvaluationsRepository({
     client: client.value, admin: tenantAdmin.value, expectedTenant,
   });
-  if (!singleTenant) window.history.replaceState(window.history.state, "", contextUrl(new URL(window.location.href), context));
+  if (!context.singleTenant) window.history.replaceState(window.history.state, "", contextUrl(new URL(window.location.href), context));
   active.value = context;
-  repository.value = singleTenant ? { ...next, contextKey: agentsContextKey("") } : next;
+  repository.value = context.singleTenant ? { ...next, contextKey: agentsContextKey("") } : next;
 }
 function selectTenant(value: string) {
   authorityCache.retire();
@@ -226,6 +229,34 @@ function selectTenant(value: string) {
   directory.value = createSdkScopeDirectory(verified.client, authorityCache.seedFetch(fetch), { cache: true });
   modelAccessRepository.value = createSdkModelAccessRepository({ client: verified.client, tenantId: verified.tenant.tenant, authorityCache });
 }
+function openFlat(context: WorkspaceContext) {
+  const url = new URL(window.location.href);
+  for (const key of ["tenant", "provider", "scopeType", "scopeId"]) url.searchParams.delete(key);
+  if (url.pathname === scopesPath) url.pathname = agentsPath;
+  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  managingScopes.value = false;
+  commit(context);
+}
+async function openTokenWorkspace(current: AbortController): Promise<boolean> {
+  let providers: ScopeProvider[];
+  try { providers = await directory.value.providers(current.signal); }
+  catch (cause) {
+    if (current !== request || current.signal.aborted) return true;
+    managingScopes.value = window.location.pathname === scopesPath;
+    if (managingScopes.value) return true;
+    if (accessDenied(cause)) throw cause;
+    return false;
+  }
+  if (current !== request || current.signal.aborted) return true;
+  const flat = await openTokenTenant(client.value, providers, current.signal);
+  if (current !== request || current.signal.aborted) return true;
+  scopeManagement.value = providers.some(provider => provider.provider_id === standaloneProvider);
+  if (flat) { openFlat(flat); return true; }
+  if (window.location.pathname !== scopesPath) return false;
+  managingScopes.value = scopeManagement.value;
+  if (!scopeManagement.value) window.history.replaceState(window.history.state, "", agentsPath);
+  return scopeManagement.value;
+}
 async function restore() {
   request?.abort(); const current = request = new AbortController(); loading.value = true; error.value = null; denied.value = false; canChoose.value = false;
   const params = new URLSearchParams(window.location.search), requested = params.get("provider");
@@ -233,14 +264,10 @@ async function restore() {
   let resolving = false;
   try {
     if (singleTenant) {
-      const url = new URL(window.location.href);
-      for (const key of ["tenant", "provider", "scopeType", "scopeId"]) url.searchParams.delete(key);
-      if (url.pathname === scopesPath) url.pathname = agentsPath;
-      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
-      managingScopes.value = false;
-      commit(hostedFixed ? hostedTenantContext(client.value)! : localContext);
+      openFlat(hostedFixed ? hostedTenantContext(client.value)! : localContext);
       return;
     }
+    if (tokenTenant && await openTokenWorkspace(current)) return;
     if (tenantAccess && !tenant.value) {
       const options = await tenantAccess.list(current.signal);
       if (current !== request || current.signal.aborted) return;
@@ -352,7 +379,7 @@ function initialActionLabel() { return window.location.pathname === chatConfigur
 function openScopes() { agentsLocation = window.location.pathname + window.location.search + window.location.hash; request?.abort(); window.history.pushState(null, "", scopesPath); managingScopes.value = true; }
 function backToAgents() { window.history.pushState(null, "", agentsLocation); updatePage(); }
 function updatePage() {
-  if (singleTenant && window.location.pathname === scopesPath) {
+  if ((singleTenant || !scopeManagement.value) && window.location.pathname === scopesPath) {
     window.history.replaceState(window.history.state, "", agentsPath);
     managingScopes.value = false;
     void restore();
@@ -389,7 +416,7 @@ holdStartupWhile(() => loading.value && !managingScopes.value);
 
 <template>
   <ScopeManagementPage v-if="managingScopes && workspace.scopeAdmin && !standalone" :admin="workspace.scopeAdmin" :directory="directory" :tenant-label="workspace.tenantLabel" :can-change-tenant="!!workspace.tenantAccess" @back="backToAgents" @change-tenant="emit('changeTenant')" @sign-out="emit('signOut')" />
-  <AgentsWorkspace v-else-if="repository && active && knowledgeBasesRepository && modelAccessRepository && costRepository && usageRepository && toolsRepository && artifactsRepository && mentionsRepository && guardrailsRepository && skillsRepository" :repository="repository" :evaluations-repository="evaluationsRepository ?? undefined" :experiments-repository="experimentsRepository ?? undefined" :explorer-repository="explorerRepository ?? undefined" :analytics-repository="analyticsRepository" :topics-repository="topicsRepository" :chat-repository="chatRepository??undefined" :chat-configuration-repository="chatConfiguration??undefined" :knowledge-bases-repository="knowledgeBasesRepository" :kb-recovery-repository="kbRecoveryRepository??undefined" :kb-availability-repository="kbAvailabilityRepository??undefined" :kb-replacement-repository="kbReplacementRepository??undefined" :kb-configuration-repository="kbConfigurationRepository??undefined" :kb-index-repository="kbIndexRepository??undefined" :model-access-repository="modelAccessRepository" :cost-repository="costRepository" :usage-repository="usageRepository" :child-scope-report-read="childScopeReportRead" :tools-repository="toolsRepository" :artifacts-repository="artifactsRepository" :mentions-repository="mentionsRepository" :guardrails-repository="guardrailsRepository" :skills-repository="skillsRepository" :memory-catalog-repository="memoryCatalogRepository??undefined" :memory-capability-repository="memoryCapabilityRepository??undefined" :personal-repository="personalRepository??undefined" :wiki-repository="wikiRepository??undefined" :files-repository="filesRepository??undefined" :brand-assets-repository="brandAssetsRepository??undefined" :brand-profile-repository="brandProfileRepository??undefined" :tenant-id="tenant?.tenant ?? workspace.tenantLabel" :tenant-label="workspace.tenantLabel" :can-change-tenant="!!workspace.tenantAccess" :can-manage-scopes="!!workspace.scopeAdmin && !standalone" :active-context="active" :scope-directory="directory" @open-scopes="openScopes" @apply-context="commit" @change-workspace="leaveWorkspace" @change-tenant="changeTenant" @sign-out="emit('signOut')" />
+  <AgentsWorkspace v-else-if="repository && active && knowledgeBasesRepository && modelAccessRepository && costRepository && usageRepository && toolsRepository && artifactsRepository && mentionsRepository && guardrailsRepository && skillsRepository" :repository="repository" :evaluations-repository="evaluationsRepository ?? undefined" :experiments-repository="experimentsRepository ?? undefined" :explorer-repository="explorerRepository ?? undefined" :analytics-repository="analyticsRepository" :topics-repository="topicsRepository" :chat-repository="chatRepository??undefined" :chat-configuration-repository="chatConfiguration??undefined" :knowledge-bases-repository="knowledgeBasesRepository" :kb-recovery-repository="kbRecoveryRepository??undefined" :kb-availability-repository="kbAvailabilityRepository??undefined" :kb-replacement-repository="kbReplacementRepository??undefined" :kb-configuration-repository="kbConfigurationRepository??undefined" :kb-index-repository="kbIndexRepository??undefined" :model-access-repository="modelAccessRepository" :cost-repository="costRepository" :usage-repository="usageRepository" :child-scope-report-read="childScopeReportRead" :tools-repository="toolsRepository" :artifacts-repository="artifactsRepository" :mentions-repository="mentionsRepository" :guardrails-repository="guardrailsRepository" :skills-repository="skillsRepository" :memory-catalog-repository="memoryCatalogRepository??undefined" :memory-capability-repository="memoryCapabilityRepository??undefined" :personal-repository="personalRepository??undefined" :wiki-repository="wikiRepository??undefined" :files-repository="filesRepository??undefined" :brand-assets-repository="brandAssetsRepository??undefined" :brand-profile-repository="brandProfileRepository??undefined" :tenant-id="tenant?.tenant ?? workspace.tenantLabel" :tenant-label="workspace.tenantLabel" :can-change-tenant="!!workspace.tenantAccess" :can-manage-scopes="!!workspace.scopeAdmin && !standalone && scopeManagement" :active-context="active" :scope-directory="directory" @open-scopes="openScopes" @apply-context="commit" @change-workspace="leaveWorkspace" @change-tenant="changeTenant" @sign-out="emit('signOut')" />
   <main v-else class="live-workspace-entry" aria-labelledby="live-workspace-title">
     <AcornSurfaceHeader><AcornHeading size="sm" slot="heading"><h1 id="live-workspace-title" ref="heading" tabindex="-1">{{ workspace.tenantLabel || 'Choose your workspace' }}</h1></AcornHeading><div slot="actions"><AcornButton v-if="workspace.tenantAccess" variant="ghost" size="sm"><button type="button" @click="emit('changeTenant')">Change tenant</button></AcornButton><AcornButton variant="ghost" size="sm"><button type="button" @click="emit('signOut')">Sign out</button></AcornButton></div></AcornSurfaceHeader>
     <AcornBox class="live-workspace-inset"><AcornStack>
@@ -402,7 +429,7 @@ holdStartupWhile(() => loading.value && !managingScopes.value);
       <AcornButton v-if="error && !denied" variant="secondary" size="sm"><button type="button" @click="restore">Retry workspaces</button></AcornButton>
       <AcornButton v-if="error && !denied" variant="secondary" size="sm"><button type="button" @click="leaveWorkspace">Choose another workspace</button></AcornButton>
       <AcornForm v-if="standalone && !tenant && !loading" layout="vertical" control-size="sm"><form @submit.prevent="openTenant"><AcornStack><AcornFormField label="Tenant"><AcornSelect :value="tenantChoice || null" controlled @select-change-request="chooseTenant"><select :id="`${id}-tenant`" data-acorn-select-control><option value="" disabled>Choose a tenant</option><option v-for="option in tenants" :key="option.tenant" :value="option.tenant">{{ option.tenant }}</option></select></AcornSelect></AcornFormField><AcornButton variant="primary"><button type="submit" :disabled="!tenantChoice">Open tenant</button></AcornButton></AcornStack></form></AcornForm>
-      <AcornButton v-if="workspace.scopeAdmin && !standalone && !loading && !denied" variant="secondary" size="sm"><button type="button" @click="openScopes">Manage scopes</button></AcornButton>
+      <AcornButton v-if="workspace.scopeAdmin && !standalone && scopeManagement && !loading && !denied" variant="secondary" size="sm"><button type="button" @click="openScopes">Manage scopes</button></AcornButton>
       <ScopePickerForm v-if="!loading && !error && (!standalone || tenant)" :directory="directory" initial :allow-provider-selection="standalone" :initial-action-label="initialActionLabel()" @apply="commit" @denied="refusedByDirectory" />
     </AcornStack></AcornBox>
   </main>
