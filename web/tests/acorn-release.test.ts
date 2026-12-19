@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { load } from 'js-yaml';
 import { checkAcornRelease, validateAcornLock, validateAcornManifest } from '../scripts/ci/acorn-release.mjs';
 
 const agentflow = '@esconsulting-io/acorn-ui-agentflow', core = '@esconsulting-io/acorn-ui-core', lint = '@esconsulting-io/acorn-ui-lint';
@@ -19,6 +20,8 @@ type Fixture = {
   runtime: Provenance & { packages: PackageRecord[] };
   lintRecord: Provenance & PackageRecord;
 };
+type Step = { run?: string; uses?: string; if?: string };
+type Workflow = { runs: { steps: Step[] }; jobs: Record<string, { steps: Step[] }> };
 function fixture(version = '1.2.3-canary.1'): Fixture {
   const names = [agentflow, core, lint];
   const records = names.map(name => ({ name, version, integrity: 'sha512-' + createHash('sha512').update(name).digest('base64') }));
@@ -133,7 +136,27 @@ test('the pre-install CLI rejects source adoption in an empty checkout without r
   assert.match(result.stderr, /exact published registry version/);
 });
 
-test('the deploy script checks the Acorn release before publishing', () => {
+test('normal workflows enforce registry consumption while the explicit source integration cannot deploy', () => {
   const scripts = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).scripts;
   assert.ok(scripts.deploy.indexOf('pnpm acorn:check-release') >= 0 && scripts.deploy.indexOf('pnpm acorn:check-release') < scripts.deploy.indexOf('wrangler deploy'));
+  const yaml = (path: string) => load(readFileSync(new URL('../../' + path, import.meta.url), 'utf8')) as Workflow;
+  const installer = yaml('.github/actions/install-web-dependencies/action.yml').runs.steps;
+  const preflight = installer.findIndex(step => step.run === 'node scripts/ci/acorn-release.mjs');
+  const cache = installer.findIndex(step => step.uses === 'actions/cache@v4');
+  const install = installer.findIndex(step => step.run === 'pnpm install --frozen-lockfile');
+  const lock = installer.findIndex(step => step.run === 'node scripts/ci/acorn-release.mjs --lockfile');
+  assert.ok(preflight >= 0 && preflight < cache && cache < install && install < lock);
+  for (const file of ['web-deploy-dev', 'web-ci', 'web-responsive-nightly']) {
+    const workflow = yaml(`.github/workflows/${file}.yml`);
+    const steps = Object.values(workflow.jobs).flatMap(job => job.steps ?? []);
+    assert.ok(steps.some(step => step.uses === './.github/actions/install-web-dependencies'));
+    assert.ok(!JSON.stringify(workflow).includes('prepare-acorn-candidate'));
+    assert.ok(!JSON.stringify(workflow).includes('ACORN_REPOSITORY_READ_TOKEN'));
+  }
+  const deploy = yaml('.github/workflows/web-deploy-dev.yml').jobs.deploy.steps;
+  const guard = deploy.findIndex(step => step.run === 'node scripts/ci/acorn-release.mjs --lockfile');
+  const publish = deploy.findIndex(step => step.run?.includes('wrangler deploy'));
+  assert.ok(guard >= 0 && guard < publish);
+  assert.equal(deploy[guard].if, deploy[publish].if);
+  assert.ok(!existsSync(new URL('../../.github/workflows/acorn-integration.yml', import.meta.url)));
 });

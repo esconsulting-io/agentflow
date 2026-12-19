@@ -157,7 +157,7 @@ compares that prefix plus `command` to the whole inner shell block. Preflight ru
 Comparison ignores formatting between shell words and treats `$VAR` and `${VAR}` alike.
 GitHub expressions are compared literally. The checker never executes the commands.
 
-* `always` includes the migration lock and no-extras checks even for docs. The code and quickstart
+* `always` includes the migration lock check even for docs. The code and quickstart
   exclusions are shell globs, including slashes. Quickstart still runs for a root README change.
   As in the change detection action, an empty or very large diff runs the code jobs. Lint requires
   `[scope.code]` and `[scope.quickstart]` to equal the `non-code` globs in `ci.yml` and
@@ -179,6 +179,9 @@ GitHub expressions are compared literally. The checker never executes the comman
   GitHub's `*`, which does not match `/`, so it matches only root files. `scripts/sdk/prepare-release.mjs`
   passes plain git pathspecs (`package-lock.json`, `packages/sdk-ts`, `cli`, ...), which are anchored at the
   repository root. `web/package.json` and `web/pnpm-lock.yaml` change neither.
+* `web-ci.yml` is the reverse: it runs on every PR, and its `web changes` job skips the web suites unless the PR
+  changes `web/`, a `web-*` workflow or the actions they use. See [`web/docs/ci/ci.md`](../web/docs/ci/ci.md). A change
+  to a `web-*` workflow still counts as code for Core CI, whose secret scan covers `.github/`.
 * The budget paths, mutation catalog and registered suite change paths select the other checks.
   Full mode runs all six mutation shards and every PR suite. Collection includes the on-demand
   `live-e2e` suite, which needs paid providers and is outside PR execution.

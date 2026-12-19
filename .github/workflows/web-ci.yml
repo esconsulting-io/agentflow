@@ -1,0 +1,152 @@
+name: Web CI
+
+# Runs on every PR so its checks can be required. The `web changes` job decides whether the web app is affected; when it
+# is not, the other jobs are skipped by `if`, which reports success. web-deploy-dev.yml calls this workflow on main.
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # PR pushes replace the previous run; every main revision keeps its own run.
+  group: web-ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: web
+
+jobs:
+  changes:
+    name: web changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    outputs:
+      # 'false' only when no changed path can affect the web app. Empty (a called run, or this job failed) runs everything.
+      web: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+      - id: diff
+        uses: ./.github/actions/code-changed
+        with:
+          # One glob for "anything except these paths": Bash's [[ == ]] reads !(a|b) as "not a or b".
+          non-code: "!(web/*|.github/workflows/web-*|.github/actions/install-web-dependencies/*|.github/actions/code-changed/*)"
+
+  static:
+    name: web static checks
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
+    runs-on: ubicloud-standard-8
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: web/.node-version
+      - uses: ./.github/actions/install-web-dependencies
+        env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+      - name: Install the secret scanner
+        run: |
+          version=8.30.1
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_x64.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Lint, types, build, coverage, secrets and dependency audit
+        env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+        run: node scripts/ci/checks.mjs
+
+  unit:
+    name: web unit tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
+    runs-on: ubicloud-standard-4
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: web/.node-version
+      - uses: ./.github/actions/install-web-dependencies
+        env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+      - name: Run the full unit suite
+        run: pnpm test
+
+  main-status:
+    name: main browser status
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.web != 'false' }}
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run-browser: ${{ steps.status.outputs.run-browser }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: web/scripts/ci
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: web/.node-version
+      - id: status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/main-browser-status.mjs
+
+  browser:
+    name: web browser tests
+    needs: [changes, main-status]
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' && (github.event_name != 'pull_request' || needs.main-status.result != 'success' || needs.main-status.outputs.run-browser == 'true') }}
+    runs-on: ubicloud-standard-30
+    timeout-minutes: 30
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
+      options: --shm-size=8g --user 1001:1001
+    env:
+      CI_VIEWPORT_LANE: functional
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: web/.node-version
+      - uses: ./.github/actions/install-web-dependencies
+        env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+      - name: Run the full functional browser suite
+        run: pnpm test:browser --fully-parallel --workers=100% --grep-invert=@responsive-only --reporter=line,./scripts/browser-timing-reporter.mjs
+      # Artifact uploads are unavailable while the org storage quota is full, so print failure context to the log.
+      - name: Print browser failure context
+        if: failure()
+        run: find test-results -name error-context.md -exec sh -c 'echo "::group::$1"; cat "$1"; echo "::endgroup::"' _ {} \; 2>/dev/null || true
+      - name: Verify the tested checkout remained unchanged
+        if: always()
+        run: node --input-type=module -e "import { assertCleanCandidate } from './scripts/ci/checks.mjs'; assertCleanCandidate()"

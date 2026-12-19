@@ -195,13 +195,13 @@ Whether a signed-in user may manage agents is read from their access token the w
 
 Keep the Wrangler compatibility flags `enable_request_signal` and `request_signal_passthrough` enabled so client cancellation reaches the incoming request signal and the proxy's upstream fetch.
 
-## ES dev tenant switching
+## web-dev tenant switching
 
-Set `AGENTFLOW_TENANT_SWITCHING=true` on the ES dev Worker when its Auth0 client and API are ready for [the ES access extension](https://github.com/esconsulting-io/honeycomb-agentflow-extensions/pull/6). The Worker then forwards an exact `snc-tenant` selector. The extension checks it against the verified user's grants and admitted tenants.
+Set `AGENTFLOW_TENANT_SWITCHING=true` on the web-dev Worker when its Auth0 client and API are ready for [the ES access extension](https://github.com/esconsulting-io/honeycomb-agentflow-extensions/pull/6). The Worker then forwards an exact `snc-tenant` selector. The extension checks it against the verified user's grants and admitted tenants.
 
 The app loads the allowed tenant list after sign-in. Admins use the existing Agents workspace in the selected tenant. Members browse the authorized hierarchy and exchange their Auth0 token for a scoped session before seeing the agent catalog. A member with only Team access can browse the Team’s ancestors but cannot open them as workspaces. Changing tenants aborts pending requests and clears the prior scope and catalog.
 
-For connected ES dev QA, sign in through the approved SPA with one test user who is an admin in tenant A and a member in tenant B. Use the extension’s scope-grants API to prepare the assignments. Open A, switch to B without another sign-in, and open an assigned Team. Check sibling denial and revoke the grant before reopening the Team. Use a separate approved ES Super Admin to verify access to an ungranted admitted tenant and confirm the audit event in that tenant.
+For connected web-dev QA, sign in through the approved SPA with one test user who is an admin in tenant A and a member in tenant B. Use the extension’s scope-grants API to prepare the assignments. Open A, switch to B without another sign-in, and open an assigned Team. Check sibling denial and revoke the grant before reopening the Team. Use a separate approved ES Super Admin to verify access to an ungranted admitted tenant and confirm the audit event in that tenant.
 
 ## MCP OAuth connections
 
@@ -217,15 +217,17 @@ Run hierarchy administration from the extensions checkout using its [operator in
 
 ## Cloudflare
 
-### ES dev
+### web-dev
 
-The ES dev workflow deploys automatically after a PR merges to `main`. After a failed deployment, resolve the cause and merge a fresh revision to `main` so the workflow validates and deploys it on its first attempt. A newer merge supersedes the previous run.
+`.github/workflows/web-deploy-dev.yml` deploys the Worker `agentflow-web-dev` to `https://web-dev.useagentflow.co`. It runs after a merge to `main` that changes `web/`, a `web-*` workflow or the `install-web-dependencies` action. After a failed deployment, resolve the cause and merge a fresh revision so the workflow validates and deploys it on its first attempt. A newer web deployment run supersedes the previous one; a later merge that only changes Core does not.
+
+`https://standalone-dev.useagentflow.co` and the Worker `agentflow-standalone-app-es-dev` belong to the old [agentflow-standalone-app](https://github.com/esconsulting-io/agentflow-standalone-app) repository. Never deploy to them, rename them or detach their domain from here.
 
 After an ES dev API outage, check that the [ES dev API schema](https://api-dev.useagentflow.co/openapi.json) returns HTTP 200 and lists the tenant access, scope grants, products, and scopes endpoints before merging the next release revision. The deployment runs this check before publishing the Worker.
 
-The `es-dev` GitHub environment uses `ES_DEV_WORKER_ORIGIN=https://standalone-dev.useagentflow.co`, `AGENTFLOW_API_URL=https://api-dev.useagentflow.co`, and the ES Cloudflare account and standalone SPA client IDs. Set `CLOUDFLARE_API_TOKEN` in the environment. For the first deployment, the token needs permission to create the Worker in the ES account. Scope Workers Routes Write, Zone Read, and DNS Read to `useagentflow.co`.
+The `web-dev` GitHub environment deploys from `main` only. It uses `WEB_DEV_WORKER_ORIGIN=https://web-dev.useagentflow.co`, `AGENTFLOW_API_URL=https://api-dev.useagentflow.co`, and the ES Cloudflare account and standalone SPA client IDs. `CLOUDFLARE_API_TOKEN` and `GH_PACKAGES_TOKEN` are organization secrets. For the first deployment, the Cloudflare token needs permission to create the Worker in the ES account. Scope Workers Routes Write, Zone Read, and DNS Read to `useagentflow.co`.
 
-The standalone SPA uses `agentflow-dev.us.auth0.com` and the `https://api.useagentflow.co` audience. Add `https://standalone-dev.useagentflow.co/auth/callback` to Allowed Callback URLs and `https://standalone-dev.useagentflow.co` to Allowed Logout URLs and Allowed Web Origins. Keep the localhost entries for local testing.
+The standalone SPA uses `agentflow-dev.us.auth0.com` and the `https://api.useagentflow.co` audience. Add `https://web-dev.useagentflow.co/auth/callback` to Allowed Callback URLs and `https://web-dev.useagentflow.co` to Allowed Logout URLs and Allowed Web Origins. Keep the `standalone-dev` and localhost entries.
 
 The workflow verifies that the custom domain is available or already attached to this Worker in the active `useagentflow.co` zone. It checks the API routes for tenant discovery, scope creation, and grants, then verifies the live Auth0 and tenant-switching configuration after publishing.
 
@@ -237,7 +239,7 @@ pnpm deploy:dry-run
 pnpm deploy
 ```
 
-The Worker name is `agentflow-standalone-app`. Add `GH_PACKAGES_TOKEN` with read access to both private package organizations to any remote build that runs `pnpm install`.
+`pnpm deploy` without `CLOUDFLARE_ENV` publishes the preview-mode Worker `agentflow-web`. Add `GH_PACKAGES_TOKEN` with read access to both private package organizations to any remote build that runs `pnpm install`.
 
 ## Table guidance
 

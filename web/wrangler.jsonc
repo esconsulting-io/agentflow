@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "agentflow-standalone-app",
+  "name": "agentflow-web",
   "main": "./src/worker.ts",
   "compatibility_date": "2026-10-28",
   "compatibility_flags": ["enable_request_signal", "request_signal_passthrough"],
@@ -16,13 +16,13 @@
     "APP_PREVIEW_MODE": "true"
   },
   "env": {
-    "es-dev": {
-      "name": "agentflow-standalone-app-es-dev",
+    "web-dev": {
+      "name": "agentflow-web-dev",
       "workers_dev": false,
       "preview_urls": false,
       "routes": [
         {
-          "pattern": "standalone-dev.useagentflow.co",
+          "pattern": "web-dev.useagentflow.co",
           "custom_domain": true
         }
       ],

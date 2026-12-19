@@ -27,6 +27,6 @@ Writes are not automatically replayed after an uncertain outcome. Recover using 
 
 Install the frozen lockfile and run unit tests, typecheck/build and the complete local browser suite. Local browser tests replace identity and API boundaries with fixtures; they do not establish live sign-in, backend authorization, persistence or provider access. Check the exact candidate revision and dependency pins in the PR’s hosted CI and review.
 
-Main automatically deploys the ES dev Worker on every push, including a documentation-only merge. Coordinate approved merge timing with the infrastructure owner. A stored setting or successful plan does not prove guarded inventory, database headroom, worker recovery, deployment or provider OAuth completion.
+Main automatically deploys the web-dev Worker on every push that changes `web/`, including a documentation-only merge. Coordinate approved merge timing with the infrastructure owner. A stored setting or successful plan does not prove guarded inventory, database headroom, worker recovery, deployment or provider OAuth completion.
 
 After approved dev deployment, verify the deployed commit/Worker version and hosted configuration before authenticated smoke checks. Keep the OpenAI test pending until the user is ready to enter a dev key directly in the deployed form. Do not advance canonical E2E/approval statuses from fixture success or from deployment alone.

@@ -1,6 +1,6 @@
 # Agent instructions
 
-Follow the branch explicitly requested by the user. Acorn consumer release PRs target `main`; merging starts the automatic deployment and requires the owner's deployment approvals.
+Follow the branch explicitly requested by the user. Acorn consumer release PRs target `main`; merging starts the automatic deployment to `https://web-dev.useagentflow.co` (`.github/workflows/web-deploy-dev.yml`) and requires the owner's deployment approvals.
 
 ## Acorn releases
 
@@ -10,6 +10,10 @@ Follow the branch explicitly requested by the user. Acorn consumer release PRs t
 - Follow [the Acorn release procedure](README.md#acorn-release-and-adoption). A producer publication does not update or deploy this consumer. Validate a fresh registry-only install and the app's checks before merging its adoption PR.
 - Normal PR, main, nightly and deployment jobs enforce `pnpm acorn:check-release`. Do not bypass the guard, reconstruct unpublished archives during a release, or require Acorn source access to install the app.
 - To test unreleased Acorn work here, publish an exact Acorn canary and pin it, or use `pnpm acorn:link` in a local checkout. Do not commit source substitutions to the release path.
+
+## Deployment boundary
+
+`standalone-dev.useagentflow.co` and the Worker `agentflow-standalone-app-es-dev` belong to the old `agentflow-standalone-app` repository. Never deploy to them, rename them or detach them from this repository.
 
 ## Application work
 

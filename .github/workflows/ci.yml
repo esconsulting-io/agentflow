@@ -354,6 +354,8 @@ jobs:
   no-extras:
     # OBS-3 / C29: Core installs and serves with no optional extras, so a vendor (Datadog) stays optional.
     name: install without extras
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:

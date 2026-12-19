@@ -1,0 +1,55 @@
+name: Install exact web dependencies
+description: Reuse a complete web/node_modules tree while retaining frozen-lockfile validation. Needs Node and pnpm on PATH.
+runs:
+  using: composite
+  steps:
+    - name: Reject unpublished or patched Acorn dependencies before restoring or installing packages
+      shell: bash
+      working-directory: web
+      run: node scripts/ci/acorn-release.mjs
+    - name: Identify the dependency runtime
+      id: runtime
+      shell: bash
+      working-directory: web
+      run: |
+        echo "key=node-$(node --version)-abi-$(node -p 'process.versions.modules')-pnpm-$(pnpm --version)" >> "$GITHUB_OUTPUT"
+        echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+    - name: Restore the exact node_modules tree
+      id: modules
+      uses: actions/cache@v4
+      with:
+        path: web/node_modules
+        # Main seeds this exact key. Actions keeps PR writes scoped to the PR ref. Every file that can change what pnpm
+        # installs is in the key, including hook files that the Acorn check rejects today.
+        key: web-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime.outputs.key }}-${{ hashFiles('web/package.json', 'web/pnpm-lock.yaml', 'web/pnpm-workspace.yaml', 'web/.npmrc', 'web/patches/**', 'web/.pnpmfile.cjs', 'web/.pnpmfile.mjs', 'web/pnpmfile.js') }}
+    - name: Restore the pnpm store when the exact tree is missing
+      if: steps.modules.outputs.cache-hit != 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.runtime.outputs.store }}
+        key: web-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+        restore-keys: web-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
+    - name: Validate and install locked dependencies
+      shell: bash
+      working-directory: web
+      # Restoring a tree never replaces checking the manifest against the lockfile.
+      run: pnpm install --frozen-lockfile
+    - name: Verify the locked Acorn registry releases and publication records
+      shell: bash
+      working-directory: web
+      run: node scripts/ci/acorn-release.mjs --lockfile
+    - name: Verify the installed Acorn files match the published packages
+      shell: bash
+      working-directory: web
+      run: node scripts/ci/acorn-installed.mjs
+    - name: Verify the installed SDK supports agent settings and authenticated MCP completion
+      shell: bash
+      working-directory: web
+      run: pnpm sdk:check-contract
+    - name: Record exact dependency cache outcome
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.modules.outputs.cache-hit }}
+      run: |
+        printf 'CI_WEB_MODULES_CACHE hit=%s\n' "${CACHE_HIT:-false}"
+        printf 'Exact web/node_modules cache hit: `%s`\n\nFrozen installation ran after restore.\n' "${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"

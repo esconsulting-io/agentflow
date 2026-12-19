@@ -1,9 +1,10 @@
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { githubApi } from './github-api.mjs';
 
 export function browserVerdict(jobs) {
-  const browser = jobs.filter(job => /browser/i.test(job.name));
+  const browser = jobs.filter(job => /browser tests/i.test(job.name));
   if (!browser.length || browser.some(job => !['success', 'failure', 'timed_out'].includes(job.conclusion))) return null;
   return browser.every(job => job.conclusion === 'success') ? 'green' : 'red';
 }
@@ -18,15 +19,13 @@ export async function mainBrowserState(runs, jobsFor) {
 
 async function main() {
   const env = process.env;
-  const api = async path => {
-    const response = await fetch(`${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/${path}`, {
-      headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: 'application/vnd.github+json' },
+  const { workflow_runs: runs } = await githubApi('actions/workflows/web-deploy-dev.yml/runs?branch=main&event=push&status=completed&per_page=10')
+    .catch(error => {
+      const workflowNotOnMainYet = error.status === 404;
+      if (workflowNotOnMainYet) return { workflow_runs: [] };
+      throw error;
     });
-    if (!response.ok) throw Error(`Cannot read main's browser results: GitHub HTTP ${response.status}.`);
-    return response.json();
-  };
-  const { workflow_runs: runs } = await api('actions/workflows/deploy-es-dev.yml/runs?branch=main&event=push&status=completed&per_page=10');
-  const { verdict, run } = await mainBrowserState(runs, async id => (await api(`actions/runs/${id}/jobs?filter=latest&per_page=100`)).jobs);
+  const { verdict, run } = await mainBrowserState(runs, async id => (await githubApi(`actions/runs/${id}/jobs?filter=latest&per_page=100`)).jobs);
   const runBrowser = verdict !== 'green';
   const message = verdict === 'green'
     ? `Main's browser suite passed at ${run.head_sha.slice(0, 8)} (${run.html_url}). Browser tests run after merge.`

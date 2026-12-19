@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { load } from 'js-yaml';
 import { checkAcornRelease } from '../scripts/ci/acorn-release.mjs';
 import { checkInstalledAcorn } from '../scripts/ci/acorn-installed.mjs';
 
@@ -160,6 +161,12 @@ test('linking a local Acorn checkout leaves nothing to commit and cannot pass th
   await assert.rejects(installed(c), source);
 });
 
-test('the static checks compare the installed Acorn packages with the registry', () => {
+test('every dependency install compares Acorn with the registry before the app is used', () => {
+  const yaml = (path: string) => load(readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')) as
+    { runs: { steps: { run?: string }[] }; jobs: Record<string, { steps: { run?: string }[] }> };
+  const commands = yaml('.github/actions/install-web-dependencies/action.yml').runs.steps.map(step => step.run);
+  assert.ok(commands.indexOf('node scripts/ci/acorn-installed.mjs') > commands.indexOf('pnpm install --frozen-lockfile'));
+  const build = yaml('.github/workflows/web-deploy-dev.yml').jobs['build-worker'].steps.map(step => step.run);
+  assert.ok(build.indexOf('node scripts/ci/acorn-installed.mjs') > build.indexOf('pnpm build'));
   assert.match(readFileSync(new URL('../scripts/ci/checks.mjs', import.meta.url), 'utf8'), /'scripts\/ci\/acorn-installed\.mjs'/);
 });

@@ -324,7 +324,7 @@ name = "no-vendors"
 workflow = "ci.yml"
 ci_job = "no-extras"
 ci_step = "No vendor package is installed"
-scope = "always"
+scope = "code"
 services = "none"
 command = '''
 .venv/bin/python - <<'PY'
@@ -339,7 +339,7 @@ name = "health"
 workflow = "ci.yml"
 ci_job = "no-extras"
 ci_step = "Import the app and answer /health"
-scope = "always"
+scope = "code"
 services = "redis"
 command = '''
 .venv/bin/python -c "import app.asgi"
