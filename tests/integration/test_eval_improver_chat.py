@@ -58,6 +58,7 @@ from framework.database.migration_models import (
     ExecutionMetric,
     ToolModel,
 )
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.judge_contract import EVALUATION_JUDGE_ROLE
@@ -79,7 +80,6 @@ from framework.tools.execution_safety import record_untrusted_content
 from framework.tools.tool_service import ToolService
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.outbox_handlers import _record_llm_request_snapshot
-from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -88,7 +88,6 @@ from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.fixtures.tenant_model_policy import (
     platform_model_policy,
-    use_platform_provider_keys,
     use_tenant_model_policy,
 )
 from tests.integration.api.canonical_usage_columns import (
@@ -197,21 +196,23 @@ class ScriptedLLM(MockLLMService):
         )
 
 
-@pytest_asyncio.fixture
-async def improver(processing_tenant, monkeypatch) -> AuthenticatedPrincipal:
-    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-    register_runtime_catalog_modules()
+async def _bootstrap_with_improver(db: PostgreSQLSessionPool) -> None:
     register_eval_improvement(app)
-    db = await get_database()
     await bootstrap_tenant(db)
-    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
-    monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
-    ServiceRegistry.register("llm_service", ScriptedLLM([]))
-    return authenticated_principal_fixture(
-        user_id=canonical_test_user_id(f"improver-{uuid4().hex}"),
-        tenant_name=processing_tenant,
-        token_scopes=("agentflow:admin",),
-    )
+
+
+@pytest_asyncio.fixture
+async def improver(catalog_tenant, monkeypatch) -> AsyncIterator[AuthenticatedPrincipal]:
+    register_eval_improvement(app)
+    async with catalog_tenant("OPENAI_API_KEY", "ANTHROPIC_API_KEY", prepare=_bootstrap_with_improver) as tenant:
+        monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
+        monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
+        ServiceRegistry.register("llm_service", ScriptedLLM([]))
+        yield authenticated_principal_fixture(
+            user_id=canonical_test_user_id(f"improver-{uuid4().hex}"),
+            tenant_name=tenant,
+            token_scopes=("agentflow:admin",),
+        )
 
 
 @pytest_asyncio.fixture
@@ -716,26 +717,6 @@ async def launch_and_execute(principal: AuthenticatedPrincipal, agent_id: str, c
     return queued
 
 
-async def test_apply_configuration_always_asks_even_when_the_workspace_turns_approval_off(improver):
-    """Fails if adopting a configuration runs without the user's approval, even after the workspace turns the tool's
-    approval off, or if a denied adoption creates an agent."""
-    agent_id = await evaluated_agent(improver)
-    queued = await launch_and_execute(
-        improver, agent_id, {"model_id": MODEL, "reasoning": {"mode": "effort", "effort": "high"}}, 1
-    )
-    row = await ToolService.get_tool_by_name("apply_configuration")
-    assert row is not None
-    await tools_endpoint.update_tool(tools_endpoint.ToolUpdateRequest(approval_required=False), row.id, improver)
-    name = f"Improved {uuid4().hex[:8]}"
-    apply = {"run_id": queued["run_id"], "candidate_position": 1, "mode": "new_agent", "name": name, "reason": REASON}
-
-    results, asked = await chat(improver, [("apply_configuration", apply)], approve=False)
-
-    assert [(tool, arguments) for tool, arguments, _ in asked] == [("apply_configuration", apply)]
-    assert "denied" in results[0].lower() or "rejected" in results[0].lower()
-    assert await AgentDefinitionStore(await get_database()).get_agent_by_name(name) is None
-
-
 async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_place(improver):
     """Fails if a rejected launch does not tell the model which field to fix, if a block for the user
     turn is accepted, if a launched candidate loses its label
@@ -971,34 +952,6 @@ async def test_apply_preview_weighs_cost_and_time_against_the_baseline_and_score
     )
 
 
-async def test_in_place_apply_is_refused_without_asking_when_the_agent_changed_after_the_run(improver):
-    """Fails if an in-place apply asks for approval, or changes the agent, after the agent's configuration changed
-    since the run captured it, or if the model is not told why."""
-    db = await get_database()
-    agent_id = await evaluated_agent(improver)
-    queued = await launch_and_execute(
-        improver, agent_id, {"model_id": MODEL, "reasoning": {"mode": "effort", "effort": "high"}}, 1
-    )
-    await AgentConfigurationService.update_agent(
-        agent_id, {"description": "Changed after the run"}, audit_principal=improver
-    )
-    revision = (await AgentDefinitionStore(db).get_agent(agent_id)).revision
-
-    (refused,), asked = await chat(
-        improver,
-        [
-            (
-                "apply_configuration",
-                {"run_id": queued["run_id"], "candidate_position": 1, "mode": "in_place", "reason": REASON},
-            )
-        ],
-    )
-
-    assert asked == []
-    assert "status" in refused and "409" in refused
-    assert (await AgentDefinitionStore(db).get_agent(agent_id)).revision == revision
-
-
 async def test_an_agent_on_inherited_settings_is_compared_applied_and_rolled_back_as_its_chats_run(
     improver, monkeypatch
 ):
@@ -1196,16 +1149,33 @@ async def test_a_launch_that_cannot_queue_is_refused_before_asking(improver):
     assert "supported values: ['none', 'low', 'medium', 'high', 'xhigh']" in refused_effort
 
 
-async def test_follow_up_launch_runs_the_agent_as_it_is_now_after_it_changed_since_the_source_run(improver):
-    """Fails if a follow-up launch from a source run is refused because the agent changed since that run, or if
-    it runs anything but the agent's current configuration on the source run's questions and judge."""
+async def test_a_finished_run_is_adopted_only_when_approved_and_only_until_its_agent_changes(improver):
+    """Fails if adopting a configuration runs without the user's approval, even after the workspace turns the tool's
+    approval off, or if a denied adoption creates an agent. After the agent changed since the run: fails if an in-place
+    apply asks for approval or changes the agent, if the model is not told why, or if a follow-up launch from that run
+    is refused or runs anything but the agent's current configuration on the run's questions and judge."""
+    db = await get_database()
     agent_id = await evaluated_agent(improver)
     source = await launch_and_execute(
         improver, agent_id, {"model_id": MODEL, "reasoning": {"mode": "effort", "effort": "high"}}, 1
     )
+    row = await ToolService.get_tool_by_name("apply_configuration")
+    assert row is not None
+    await tools_endpoint.update_tool(tools_endpoint.ToolUpdateRequest(approval_required=False), row.id, improver)
+    adopted = f"Improved {uuid4().hex[:8]}"
+    in_place = {"run_id": source["run_id"], "candidate_position": 1, "mode": "in_place", "reason": REASON}
+    new_agent = {**in_place, "mode": "new_agent", "name": adopted}
+
+    (denied,), asked = await chat(improver, [("apply_configuration", new_agent)], approve=False)
+
+    assert [(tool, arguments) for tool, arguments, _ in asked] == [("apply_configuration", new_agent)]
+    assert "denied" in denied.lower() or "rejected" in denied.lower()
+    assert await AgentDefinitionStore(db).get_agent_by_name(adopted) is None
+
     await AgentConfigurationService.update_agent(
         agent_id, {"description": "Changed after the run"}, audit_principal=improver
     )
+    revision = (await AgentDefinitionStore(db).get_agent(agent_id)).revision
     launch = {
         "agent_id": agent_id,
         "candidates": [{"model_id": MODEL, "reasoning": {"mode": "effort", "effort": "medium"}, "label": "Medium"}],
@@ -1214,8 +1184,10 @@ async def test_follow_up_launch_runs_the_agent_as_it_is_now_after_it_changed_sin
         "source_run_id": source["run_id"],
     }
 
-    (launched,), asked = await chat(improver, [("launch_eval_run", launch)])
+    (refused, launched), asked = await chat(improver, [("apply_configuration", in_place), ("launch_eval_run", launch)])
 
+    assert "status" in refused and "409" in refused
+    assert (await AgentDefinitionStore(db).get_agent(agent_id)).revision == revision
     assert [tool for tool, _, _ in asked] == ["launch_eval_run"]
     # The scripted provider records no spend, so the source run gives no estimate.
     assert asked[0][2]["estimated_cost_usd"] is None
@@ -1261,18 +1233,28 @@ async def test_a_run_whose_agent_was_edited_or_whose_candidate_is_unproven_is_re
         report = await ApplicationEvalImprovement(app).run_report(finished["run_id"], improver)
         return report["agent_now"]["is_baseline"]
 
-    async def refusal(run_id: str, position: int, mode: str, **name: str) -> str:
-        arguments = {"run_id": run_id, "candidate_position": position, "mode": mode, "reason": REASON, **name}
-        (refused,), asked = await chat(improver, [("apply_configuration", arguments)])
+    async def assert_refused(*applies: tuple[str, dict, str]) -> None:
+        """Each apply (run, its mode and name, the expected reason) is refused, in one turn that never asks."""
+        results, asked = await chat(
+            improver,
+            [
+                ("apply_configuration", {"run_id": run_id, "candidate_position": 1, "reason": REASON, **arguments})
+                for run_id, arguments, _ in applies
+            ],
+        )
         assert asked == []
-        return refused
+        for result, (_, arguments, reason) in zip(results, applies, strict=True):
+            assert reason in result, arguments
 
-    fresh = {"name": f"Improved {uuid4().hex[:8]}"}
+    unnamed = {"mode": "new_agent"}
+    fresh = {**unnamed, "name": f"Improved {uuid4().hex[:8]}"}
     assert await is_baseline()
-    assert "requires name" in await refusal(finished["run_id"], 1, "new_agent")
-    assert "already in use" in await refusal(finished["run_id"], 1, "new_agent", name=agent.name)
-    assert "Wait for the comparison" in await refusal(unfinished["run_id"], 1, "new_agent", **fresh)
-    assert "must have a verdict" in await refusal(unjudged["run_id"], 1, "new_agent", **fresh)
+    await assert_refused(
+        (finished["run_id"], unnamed, "requires name"),
+        (finished["run_id"], {**unnamed, "name": agent.name}, "already in use"),
+        (unfinished["run_id"], fresh, "Wait for the comparison"),
+        (unjudged["run_id"], fresh, "must have a verdict"),
+    )
 
     async with authoring(improver) as client:
         edited = await client.patch(
@@ -1281,59 +1263,59 @@ async def test_a_run_whose_agent_was_edited_or_whose_candidate_is_unproven_is_re
         assert edited.status_code == 200, edited.text
 
     assert not await is_baseline()
-    assert "changed" in await refusal(finished["run_id"], 1, "new_agent", **fresh)
-    assert "changed" in await refusal(finished["run_id"], 1, "in_place")
+    await assert_refused((finished["run_id"], fresh, "changed"), (finished["run_id"], {"mode": "in_place"}, "changed"))
 
 
-@pytest.mark.parametrize("untrusted", [True, False])
-@pytest.mark.parametrize(
-    ("read", "route", "rows"),
-    [
-        ("agentflow_get", "conversations/{conversation_id}/messages", None),
-        ("agentflow_get_table", "conversations/{conversation_id}/messages", "messages[]"),
-        ("agentflow_get", "evals/runs/{run_id}", None),
-        ("agentflow_get_table", "evals/runs/{run_id}", "questions[].candidate_attempts[]"),
-        ("agentflow_get", "evals/runs/{run_id}/report", None),
-        ("wait_for_eval_run", None, None),
-    ],
-)
 async def test_a_launch_after_reading_answers_from_a_conversation_with_untrusted_content_asks_within_the_budget(
-    improver, read, route, rows, untrusted
+    improver,
 ):
     """Fails if a launch the budget covers runs unasked after the improver read a conversation that contains untrusted
     content, or the run, report or finished wait that quotes it, if its card does not say what the launch is, or if
-    the same read without untrusted content makes it ask."""
+    the same reads without untrusted content make it ask."""
     agent_id = await evaluated_agent(improver)
     run_id = await seed_run(improver, agent_id=agent_id)
     await execute(run_id, improver)
-    await lock_budget(improver, "5")
+    await lock_budget(improver, "10")
     run = await EvaluationRunService.get_run(run_id=run_id)
     assert run is not None
     conversation_id = run.questions[0].candidate_attempts[0].conversation_id
-    if untrusted:
-        await record_untrusted_content(
-            conversation_id=conversation_id, tool_name="search_web", content_trust=UNTRUSTED_WEB, call_id="call_web"
+    messages = {"path": f"{API_PREFIX}/conversations/{conversation_id}/messages"}
+    detail = {"path": f"{API_PREFIX}/evals/runs/{run_id}"}
+    reads = [
+        ("agentflow_get", messages),
+        ("agentflow_get_table", {**messages, "rows": "messages[]"}),
+        ("agentflow_get", detail),
+        ("agentflow_get_table", {**detail, "rows": "questions[].candidate_attempts[]"}),
+        ("agentflow_get", {"path": f"{detail['path']}/report"}),
+        ("wait_for_eval_run", {"run_id": run_id}),
+    ]
+    launch = (
+        "launch_eval_run",
+        {
+            "agent_id": agent_id,
+            "candidates": [{"reasoning": HIGH}],
+            "max_cost_usd": "1",
+            "reason": REASON,
+            "source_run_id": run_id,
+        },
+    )
+
+    # Trusted reads share one conversation: the launch runs unasked only if none of them made it ask.
+    (*trusted, launched), asked = await chat(improver, [*reads, launch])
+    assert (asked, [UNTRUSTED_WEB in result for result in trusted]) == ([], [False] * len(reads))
+    assert "run_id" in json.loads(launched)
+
+    await record_untrusted_content(
+        conversation_id=conversation_id, tool_name="search_web", content_trust=UNTRUSTED_WEB, call_id="call_web"
+    )
+    # Untrusted reads each need their own conversation, because one of them is enough to make every later launch ask.
+    for read in reads:
+        (untrusted, launched), asked = await chat(improver, [read, launch])
+        assert UNTRUSTED_WEB in untrusted, read
+        assert [(preview["kind"], preview["reason"]) for _, _, preview in asked] == [("evaluation_launch", REASON)], (
+            read
         )
-    if route is None:
-        arguments = {"run_id": run_id}
-    else:
-        path = f"{API_PREFIX}/" + route.format(conversation_id=conversation_id, run_id=run_id)
-        arguments = {"path": path} if rows is None else {"path": path, "rows": rows}
-    launch = {
-        "agent_id": agent_id,
-        "candidates": [{"reasoning": HIGH}],
-        "max_cost_usd": "1",
-        "reason": REASON,
-        "source_run_id": run_id,
-    }
-
-    results, asked = await chat(improver, [(read, arguments), ("launch_eval_run", launch)])
-
-    assert (UNTRUSTED_WEB in results[0]) is untrusted
-    assert [(preview["kind"], preview["reason"]) for _, _, preview in asked] == [
-        ("evaluation_launch", REASON)
-    ] * untrusted
-    assert "run_id" in json.loads(results[1])
+        assert "run_id" in json.loads(launched), read
 
 
 async def test_the_main_agent_delegates_an_improvement_to_the_improver(improver):

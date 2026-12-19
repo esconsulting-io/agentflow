@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 import json
 import os
 from types import SimpleNamespace
@@ -28,11 +29,13 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.database.job_control import job_identity
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.job_admission import JobMetadata
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.tenant_discovery import build_tenant_database_url
 from framework.utils.encryption import get_encryption_service
+from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.guardrail_conversations import bound_session_tenant
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
@@ -41,6 +44,7 @@ from tests.fixtures.session_database import (
     clone_migrated_tenant,
     prepared_rollback_base,
     prepared_template,
+    prepared_templates,
     rollback_scope,
 )
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
@@ -48,6 +52,8 @@ from tests.integration.tools.background_children import background_children
 
 _PROCESSING_TENANT_PREFIX = "processing-test-"
 _OWNED_TENANT_PREFIX = "owned-test-"
+
+CatalogPreparation = Callable[[PostgreSQLSessionPool], Awaitable[object]]
 
 
 @pytest_asyncio.fixture
@@ -224,6 +230,17 @@ async def disposable_processing_tenant() -> AsyncIterator[str]:
         await _drop_tenant_database(provisioner, tenant)
 
 
+async def _prepare_catalog(prepare: CatalogPreparation, template: str) -> None:
+    """Prepare ``template`` and close this process's connections to it, so it can be copied."""
+    try:
+        async with tenant_context(template):
+            await prepare(await get_database())
+    finally:
+        entry = _tenant_database_registry.detach_for_testing(template)
+        if entry is not None:
+            await entry.close()
+
+
 @pytest.fixture(scope="module")
 def catalog_bootstrap():
     return bootstrap_tenant
@@ -233,16 +250,7 @@ def catalog_bootstrap():
 async def clone_catalog_tenant(catalog_bootstrap):
     """Prepare one catalog per module and worker, inside the first test's provider environment."""
 
-    async def prepare(template: str) -> None:
-        try:
-            async with tenant_context(template):
-                await catalog_bootstrap(await get_database())
-        finally:
-            entry = _tenant_database_registry.detach_for_testing(template)
-            if entry is not None:
-                await entry.close()
-
-    async with prepared_template(prepare) as clone:
+    async with prepared_template(partial(_prepare_catalog, catalog_bootstrap)) as clone:
         yield clone
 
 
@@ -351,6 +359,43 @@ async def processing_tenant(
     """Give each processing flow its own migrated rows, catalog, and model policy."""
     async with _bound_tenant(owned_tenant, monkeypatch) as tenant:
         yield tenant
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def _clone_prepared_catalog():
+    """Copy one prepared catalog per setup and worker process, however a module's tests are dealt to workers."""
+    async with prepared_templates() as clone:
+        yield clone
+
+
+@pytest.fixture
+def catalog_tenant(
+    _clone_prepared_catalog, cleanup_created_knowledge_bases, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., AbstractAsyncContextManager[str]]:
+    """Bind a test to its own copy of a tenant that real tenant bootstrap prepared once in this worker process.
+
+    ``async with catalog_tenant("OPENAI_API_KEY") as tenant`` makes those the platform's only provider keys, for the
+    bootstrap and for the test. ``prepare`` replaces ``bootstrap_tenant`` for a setup that registers or seeds more. The
+    keys and ``prepare`` identify the prepared catalog, so ``prepare`` must be a module-level function. A test of
+    bootstrap itself runs it on ``processing_tenant`` instead.
+    """
+
+    @asynccontextmanager
+    async def bound(*provider_keys: str, prepare: CatalogPreparation = bootstrap_tenant) -> AsyncIterator[str]:
+        use_platform_provider_keys(monkeypatch, *provider_keys)
+        register_runtime_catalog_modules()
+        tenant = f"{_OWNED_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
+        await _clone_prepared_catalog((frozenset(provider_keys), prepare), partial(_prepare_catalog, prepare), tenant)
+        try:
+            async with _bound_tenant(tenant, monkeypatch):
+                try:
+                    yield tenant
+                finally:
+                    await cleanup_created_knowledge_bases(tenant)
+        finally:
+            await _drop_tenant_database(TenantProvisioner(), tenant)
+
+    return bound
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")

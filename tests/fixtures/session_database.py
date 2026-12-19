@@ -33,7 +33,7 @@ before a socket is opened.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -219,11 +219,22 @@ async def prepared_template(
     prepare: Callable[[str], Awaitable[None]],
 ) -> AsyncIterator[Callable[[str], Awaitable[None]]]:
     """Cache only a disconnected source database. Never hand its name to a test."""
-    template: str | None = None
+    async with prepared_templates() as clone_prepared:
+        yield lambda tenant: clone_prepared(prepare, prepare, tenant)
 
-    async def clone(tenant: str) -> None:
-        nonlocal template
-        if template is None:
+
+@asynccontextmanager
+async def prepared_templates() -> AsyncIterator[
+    Callable[[Hashable, Callable[[str], Awaitable[None]], str], Awaitable[None]]
+]:
+    """Like ``prepared_template`` for several sources: ``clone(key, prepare, tenant)`` prepares one per ``key``.
+
+    The sources outlive the event loop of the test that first asked for one, so nothing here may stay open on it.
+    """
+    templates: dict[Hashable, str] = {}
+
+    async def clone(key: Hashable, prepare: Callable[[str], Awaitable[None]], tenant: str) -> None:
+        if key not in templates:
             candidate = f"catalog-template-{uuid.uuid4().hex[:12]}"
             await clone_migrated_tenant(candidate)
             try:
@@ -233,13 +244,13 @@ async def prepared_template(
                 raise
             # Keep the source outside the test connection guard after preparation.
             _provisioned_databases.discard(candidate)
-            template = candidate
-        await _clone_database(tenant, template)
+            templates[key] = candidate
+        await _clone_database(tenant, templates[key])
 
     try:
         yield clone
     finally:
-        if template is not None:
+        for template in templates.values():
             await _drop_database(template)
 
 
