@@ -15,6 +15,12 @@ inputs:
       redis-server binary is copied out instead of installing the distribution package (about 18 s faster).
     required: false
     default: ''
+  compile-bytecode:
+    description: >-
+      Compile all Python bytecode in the background. Worth it when many workers start at once on a large runner; with a
+      few cores it costs more than it saves.
+    required: false
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -57,6 +63,7 @@ runs:
     # same moment. One pass over all cores takes 4 to 5 s; it runs in the background because the next steps mostly wait
     # for downloads. Nothing depends on it: Python compiles whatever is missing. The last step reports how it ended.
     - name: Compile bytecode in the background
+      if: inputs.compile-bytecode == 'true'
       shell: bash
       run: |
         compile_bytecode() {
@@ -110,6 +117,7 @@ runs:
       run: uv run python scripts/prefetch_semantic_model.py
 
     - name: Report the background bytecode compile
+      if: inputs.compile-bytecode == 'true'
       shell: bash
       run: |
         cat "$RUNNER_TEMP/bytecode.log" || true
