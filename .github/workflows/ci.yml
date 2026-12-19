@@ -517,7 +517,7 @@ jobs:
     name: test / unit
     needs: [changes, sugarbun-wheel]
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-8' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-16' || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -525,7 +525,7 @@ jobs:
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
       # One worker per core. Fork pull requests get a 4-core GitHub runner.
-      WORKERS: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '8' || '4' }}
+      WORKERS: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '16' || '4' }}
 
     steps:
       - uses: actions/checkout@v6
