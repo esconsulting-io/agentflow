@@ -97,7 +97,7 @@ Add or change tests for any behavior you change.
   one process (`scripts/ci_serial_durations.json`); CI splits it across machines
   with many workers each. Pass pytest flags with `ARGS="--collect-only -q"`.
 - **While you work:** `make test-changed` runs the unit and integration tests your changes affect. It needs only
-  Docker: it starts PostgreSQL and Redis, picks the worker count, and keeps everything warm for the next run.
+  Docker: it starts PostgreSQL and Redis, starts fewer workers when the machine is busy, and stays warm between runs.
   `make test-changed ALL=1` runs every test. To run particular tests, name them:
   `make test-changed ARGS="tests/integration/test_agent_archived_at.py -k restorable"`. The first run builds an image.
   It picks tests with a map of which tests use which code, recorded daily on `main` and downloaded with `gh`

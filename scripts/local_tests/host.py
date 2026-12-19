@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -51,6 +53,7 @@ STOP_RUN = "pkill -INT -f 'server[.]py run'"
 # One worker at its largest, and what PostgreSQL, the fork server and the sandbox need beside the workers.
 WORKER_GIB = 1.5
 SERVICES_GIB = 4
+LOAD_SAMPLE_SECONDS = 0.5
 
 
 def output(*command: str) -> str:
@@ -94,10 +97,50 @@ def fast_cores(available: int) -> int:
     return available
 
 
-def worker_count(cpus: int, gib: float) -> int:
+def cpu_ticks() -> tuple[int, int] | None:
+    """Busy and total processor time of this machine since it started, summed over its cores."""
+    if platform.system() == "Linux":
+        # user nice system idle iowait irq softirq steal
+        ticks = [int(value) for value in Path("/proc/stat").read_text().partition("\n")[0].split()[1:9]]
+        return sum(ticks) - ticks[3] - ticks[4], sum(ticks)
+    if platform.system() == "Darwin":
+        library = ctypes.CDLL(None)
+        library.mach_host_self.restype = ctypes.c_uint
+        values = (ctypes.c_uint * 4)()  # user system idle nice
+        count = ctypes.c_uint(len(values))
+        host_cpu_load_info = 3
+        host = ctypes.c_uint(library.mach_host_self())
+        if library.host_statistics(host, host_cpu_load_info, values, ctypes.byref(count)) == 0:
+            return sum(values) - values[2], sum(values)
+    return None
+
+
+def busy_cores() -> float:
+    """How many cores' worth of work other programs are doing now. 0 when this system does not say."""
+    before = cpu_ticks()
+    time.sleep(LOAD_SAMPLE_SECONDS)
+    after = cpu_ticks()
+    if before is None or after is None or after[1] <= before[1]:
+        return 0.0
+    return (os.cpu_count() or 1) * (after[0] - before[0]) / (after[1] - before[1])
+
+
+def worker_count(cpus: int, gib: float, cores: int, busy: float) -> tuple[int, str]:
+    """Workers for this run and why. ``cores`` is all of this machine's; Docker may be given only ``cpus`` of them.
+
+    Tests that start processes and wait for them fail when the workers and everything else together want more than
+    the machine has. A quarter of the fast cores is kept even then, so a busy machine slows a run but never stops it.
+    """
     if override := os.environ.get("TEST_WORKERS"):
-        return max(1, int(override))
-    return max(1, min(fast_cores(cpus), int((gib - SERVICES_GIB) / WORKER_GIB)))
+        return max(1, int(override)), "TEST_WORKERS"
+    fast = fast_cores(cpus)
+    limits = {
+        f"{fast} fast cores": fast,
+        f"{busy:.0f} of {cores} cores are busy": max(math.ceil(fast / 4), int(cores - busy + 0.5)),
+        f"{gib:.0f} GiB of memory is free": int((gib - SERVICES_GIB) / WORKER_GIB),
+    }
+    reason = min(limits, key=lambda name: limits[name])
+    return max(1, limits[reason]), reason
 
 
 class Project:
@@ -308,7 +351,8 @@ def main() -> int:
     options = parser.parse_args()
     started = time.monotonic()
     cpus, total = docker_limits()
-    workers = worker_count(cpus, free_gib(total))
+    workers, reason = worker_count(cpus, free_gib(total), os.cpu_count() or 1, busy_cores())
+    print(f"At most {workers} test workers: {reason}.", flush=True)
     project = Project(cpus, total)
     CACHE.mkdir(parents=True, exist_ok=True)
     with (CACHE / f"{project.name}.lock").open("w") as lock:

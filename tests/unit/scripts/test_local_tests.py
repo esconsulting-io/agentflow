@@ -163,3 +163,36 @@ def test_only_a_map_made_on_this_repositorys_main_is_downloaded(
     listed.append(artifact(2, "main", 1))
     assert host.newest_map() == tmp_path / "test-map-2.sqlite"
     assert (tmp_path / "test-map-2.sqlite").read_text() == "the map"
+
+
+@pytest.mark.parametrize(
+    ("docker_cpus", "gib", "busy", "workers", "reason"),
+    [
+        (12, 64.0, 0.0, 12, "12 fast cores"),
+        (12, 64.0, 5.2, 7, "5 of 12 cores are busy"),
+        (12, 64.0, 12.0, 3, "12 of 12 cores are busy"),
+        (12, 10.0, 0.0, 4, "10 GiB of memory is free"),
+        # Docker has only some of the machine's cores, and other programs fit on the rest.
+        (8, 64.0, 4.0, 8, "8 fast cores"),
+        (1, 4.0, 0.0, 1, "4 GiB of memory is free"),
+    ],
+)
+def test_workers_leave_room_for_what_else_the_machine_is_doing(
+    monkeypatch: pytest.MonkeyPatch, docker_cpus: int, gib: float, busy: float, workers: int, reason: str
+) -> None:
+    monkeypatch.delenv("TEST_WORKERS", raising=False)
+    monkeypatch.setattr(host, "fast_cores", lambda available: available)
+    assert host.worker_count(docker_cpus, gib, 12, busy) == (workers, reason)
+
+
+@pytest.mark.parametrize(
+    ("samples", "busy"), [([(100, 1000), (175, 1100)], 9.0), ([(100, 1000), (5, 40)], 0.0), ([None, None], 0.0)]
+)
+def test_busy_cores_come_from_the_work_done_between_two_samples(
+    monkeypatch: pytest.MonkeyPatch, samples: list[tuple[int, int] | None], busy: float
+) -> None:
+    taken = iter(samples)
+    monkeypatch.setattr(host, "cpu_ticks", lambda: next(taken))
+    monkeypatch.setattr(host, "LOAD_SAMPLE_SECONDS", 0)
+    monkeypatch.setattr(host.os, "cpu_count", lambda: 12)
+    assert host.busy_cores() == busy
