@@ -40,7 +40,8 @@ async def _wait_until_blocked(observer, waiter_pid, blocker_pid):
                 )
             ).one()
             await observer.commit()
-            if row.blocked:
+            # A waiter joins the lock queue just before it publishes its wait event, so "blocked" alone can read NULL.
+            if row.blocked and row.wait_event is not None:
                 return row.wait_event
 
 
