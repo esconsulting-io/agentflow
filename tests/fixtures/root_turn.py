@@ -1,14 +1,19 @@
-"""Root-turn ownership seam for endpoint tests that stub the database."""
+"""Root-turn ownership: a seam for endpoint tests that stub the database, and a real turn for those that do not."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 import contextlib
 import time
+from types import SimpleNamespace
 from typing import Any
 import uuid
 
+from framework.conversation_management.conversation_service import ConversationService
+from framework.database.connection import get_current_tenant
 from framework.database.job_control.root_turn_authority import RootTurnAuthority, RootTurnLease
+from framework.execution.root_turn import hold_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 
 
 @contextlib.asynccontextmanager
@@ -95,3 +100,20 @@ def patch_root_turn_ownership(monkeypatch: Any, exec_mod: Any, *, direct_mod: An
         monkeypatch.setattr(sub_agent_start_service, "bind_root_turn", unbound_root_turn)
         monkeypatch.setattr(direct_mod, "resolve_or_create_conversation", remember_direct_conversation)
         monkeypatch.setattr(sub_agent_start_service, "reload_chat_conversation_for_turn", reload_resolved_conversation)
+
+
+@contextlib.asynccontextmanager
+async def running_root_turn(user_id: str, *, agent_id: str | None = None) -> AsyncIterator[SimpleNamespace]:
+    """A new conversation with one run under its real root lease, so generated parts may be written to it."""
+    conversation = await ConversationService.create_conversation(
+        owner_user_id=user_id, agent_id=agent_id, title="Running root turn"
+    )
+    call_id = f"root_{uuid.uuid4().hex}"
+    run = await ConversationService.create_run(
+        conversation_id=conversation.id, root_call_id=call_id, message_id=None, user_id=user_id
+    )
+    async with hold_root_turn(tenant_id=get_current_tenant(), conversation_id=conversation.id, run_id=run.id) as lease:
+        with bind_root_turn(lease):
+            yield SimpleNamespace(
+                conversation_id=conversation.id, call_id=call_id, root_call_id=call_id, run_id=run.id, user_id=user_id
+            )

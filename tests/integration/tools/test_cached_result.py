@@ -12,6 +12,7 @@ must not resolve in another) and miss behavior (``ToolError`` rather
 than silent fallback) are verified.
 """
 
+import asyncio
 import csv
 from dataclasses import replace
 import io
@@ -53,6 +54,7 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
+from tests.fixtures.root_turn import running_root_turn
 
 pytestmark = [
     pytest.mark.integration,
@@ -360,6 +362,68 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
         await cache.clear_conversation(conversation_id)
         await ConversationService.delete_conversation(other_conv.id)
         await ConversationService.delete_conversation(conversation_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", ["export", "dataset"])
+async def test_a_reader_waiting_for_the_outbox_returns_when_it_commits(monkeypatch, reader):
+    """Fails when an outbox write leaves these readers to sit out their whole wait for it (ES-1191)."""
+    from framework import dataset_store
+    from framework.execution.recording import ExecutionService
+    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
+    from framework.first_party.builtins import cached_result as cached_result_module
+    from framework.outbox_service import drain_outbox, enqueue_outbox
+
+    module = cached_result_module if reader == "export" else dataset_store
+    waiting = asyncio.Event()
+    wait_for_change = module.wait_for_conversation_stream_change
+
+    async def announce_wait(cursor, **kwargs):
+        waiting.set()
+        return await wait_for_change(cursor, **kwargs)
+
+    monkeypatch.setattr(module, "wait_for_conversation_stream_change", announce_wait)
+    # Far past the deadline below, so only a wake can end the wait in time.
+    monkeypatch.setattr(module, "OUTBOX_READY_WAIT_SECONDS", 60)
+    async with running_root_turn(get_user_id(), agent_id=get_agent_id()) as writer:
+        conversation_id = writer.conversation_id
+        call_id, output = f"call_{uuid.uuid4().hex}", {"records": [{"id": 1}]}
+        request = await ExecutionService.start_execution_part(
+            call_id=call_id,
+            conversation_id=conversation_id,
+            tool_name="list_records",
+            part_type="tool_request",
+            input_data={},
+            parent_call_id=writer.call_id,
+            root_call_id=writer.call_id,
+            seq=1,
+        )
+        cached = await get_result_cache().store_ref(
+            conversation_id, _encode_payload(output)[0], tool_name="list_records", tool_call_id=call_id, ttl_seconds=300
+        )
+        assert cached is not None
+        owner = _runtime(conversation_id)
+        owner = replace(
+            owner, execution=replace(owner.execution, parent_call_id=writer.call_id, root_call_id=writer.call_id)
+        )
+        if reader == "export":
+            read = cached_result_module.cached_tool_result_for_export(cached.cache_id, runtime=owner)
+        else:
+            read = dataset_store.resolve_public_cached_sources(conversation_id, [cached.cache_id])
+        await enqueue_outbox(
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {"part_id": request.id, "output_data": output, "status": "completed"},
+            apply_inline=False,
+        )
+        async with asyncio.timeout(15):
+            pending = asyncio.create_task(read)
+            started = asyncio.create_task(waiting.wait())
+            await asyncio.wait({pending, started}, return_when=asyncio.FIRST_COMPLETED)
+            assert started.done(), "the read ended before it waited"
+            while await drain_outbox() > 0:
+                pass
+            result = await pending
+        assert (result if reader == "export" else result[cached.cache_id].value) == output
 
 
 @pytest.mark.asyncio

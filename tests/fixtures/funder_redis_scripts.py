@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from redis.asyncio.lock import Lock
 
 from framework.utils.redis_scripts import get_redis_script
 
@@ -24,6 +25,8 @@ def around_redis_scripts(monkeypatch: pytest.MonkeyPatch, authority: Any, around
     be passed straight to ``run()``. Returns a function that restores registration.
     """
     redis = authority.redis
+    # A lock keeps the first scripts registered in this process for every later lock, so it must not keep these.
+    Lock(redis, "register-lock-scripts")
     original = redis.register_script
     get_redis_script.cache_clear()
 

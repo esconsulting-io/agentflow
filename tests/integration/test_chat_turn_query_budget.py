@@ -12,6 +12,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
+from framework.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
 from framework.utils.async_tasks import drain_background_tasks
 from tests.integration.test_conversation_system_prompt_frozen import (  # noqa: F401
     _Conversation,
@@ -24,6 +25,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 _CATALOG_SIZE = 25
 # 177 when written, for a root turn that calls one sub-agent. Raise it only for a read or write the turn needs.
 _TURN_STATEMENTS = 180
+_TURN_WAKES = 11
 
 
 @contextmanager
@@ -69,23 +71,28 @@ async def test_a_turn_runs_the_same_queries_for_a_larger_catalog_and_a_longer_co
     db = await get_database()
     engine = db.engine.sync_engine
 
-    async def turn(text: str) -> Counter[str]:
+    async def turn(text: str) -> tuple[Counter[str], int]:
+        before = await capture_conversation_stream_wake_cursor(conversation_id)
         with _recorded_statements(engine) as counts:
             await conversation.send(text, conversation_id)
             await drain_background_tasks()
-        return counts
+        after = await capture_conversation_stream_wake_cursor(conversation_id)
+        return counts, after.local_generation - before.local_generation
 
     conversation_id = await conversation.send("Turn one.")
     await drain_background_tasks()
-    small = await turn("Turn two.")
+    small, small_wakes = await turn("Turn two.")
     suffix = uuid4().hex[:8]
     ids = await _assign_catalog(conversation.agent_id, suffix)
     try:
         await conversation.send("Turn three.", conversation_id)
         await drain_background_tasks()
-        large = await turn("Turn four.")
+        large, large_wakes = await turn("Turn four.")
         assert f"budget_{suffix}_00" in _newest_user_text(conversation.llm.root_calls[-1])  # The turn read the catalog.
         assert large == small
+        # Each wake is one Redis round trip.
+        assert large_wakes == small_wakes
+        assert 0 < large_wakes <= _TURN_WAKES, large_wakes
         assert large.total() <= _TURN_STATEMENTS
     finally:
         async with db.async_session_factory() as session, session.begin():

@@ -195,6 +195,28 @@ async def _cleanup_deleted_conversations(
     return OutboxPostCommit(callback=notify, description="deleted_conversations.notify")
 
 
+async def _wake_conversation_readers(conversation_id: str) -> None:
+    """Wake readers of a committed part. A failed wake only costs them their own timed re-read."""
+    try:
+        await notify_conversation_streams_changed([conversation_id])
+    except Exception as exc:  # noqa: BLE001 - the part is already committed; the wake is a hint.
+        logger.warning(
+            "Conversation wake failed after an outbox write",
+            event="outbox.conversation_wake.failed",
+            data={"conversation_id": conversation_id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
+
+
+def _wake_after_commit(conversation_id: str) -> OutboxPostCommit:
+    """The part was written in the outbox's transaction, so the part store left the wake to the outbox."""
+
+    async def wake() -> None:
+        await _wake_conversation_readers(conversation_id)
+
+    return OutboxPostCommit(callback=wake, description="conversation_part.wake")
+
+
 def _outbox_parse_iso(value: Any, field_name: str) -> datetime | None:
     if value is None:
         return None
@@ -262,7 +284,7 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
         if payload["status"] not in {"failed", "cancelled"}:
             raise ValueError("Only an unsuccessful sub-agent cancels its descendants")
         cleanup = _outbox_json_object(payload["descendant_cancellation"], "descendant_cancellation")
-    await ExecutionService.complete_execution_part(
+    completed = await ExecutionService.complete_execution_part(
         part_id=payload["part_id"],
         output_data=payload.get("output_data"),
         error_info=payload.get("error_info"),
@@ -275,7 +297,7 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
         session=session,
     )
     if cleanup is None:
-        return None
+        return _wake_after_commit(completed.conversation_id) if completed is not None else None
 
     tenant_id = require_trimmed_str(get_current_tenant(), "tenant_id")
     user_id = require_trimmed_str(cleanup.get("user_id"), "user_id")
@@ -288,7 +310,8 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
     )
 
     async def _dispatch() -> None:
-
+        if completed is not None:
+            await _wake_conversation_readers(completed.conversation_id)
         await agent_jobs.process_async_job(
             job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id
         )
@@ -296,7 +319,7 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
     return OutboxPostCommit(callback=_dispatch, description="subtree_cancellation.dispatch")
 
 
-async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | None = None) -> None:
+async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | None = None) -> OutboxPostCommit | None:
     # Empty answer segments are invalid; an explicit cancellation marker is a
     # durable timeline state even when it has no visible text.
     if not payload.get("content") and not (
@@ -305,7 +328,7 @@ async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | 
         and isinstance(payload.get("extra_metadata"), dict)
         and payload["extra_metadata"].get("cancelled") is True
     ):
-        return
+        return None
     try:
         await ExecutionService.record_agent_text_segment(
             conversation_id=payload["conversation_id"],
@@ -324,15 +347,19 @@ async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | 
     except IntegrityError as exc:
         if not await _absorb_integrity_error(exc, "record_agent_text_segment", payload):
             raise
+        return None
+    return _wake_after_commit(payload["conversation_id"])
 
 
-async def _record_agent_reasoning_segment(payload: dict[str, Any], *, session: Any | None = None) -> None:
+async def _record_agent_reasoning_segment(
+    payload: dict[str, Any], *, session: Any | None = None
+) -> OutboxPostCommit | None:
     # Reasoning segments are first-class transcript parts. The original helper
     # lived on ``Agent`` and mirrored ``record_agent_text_segment`` one-to-one after
     # computing the seq fallback — replicate that resolution here so the outbox
     # payload remains stable.
     if not payload.get("content"):
-        return
+        return None
     seq = payload.get("seq")
     if seq is None:
         fallback = payload.get("fallback_content_seq")
@@ -356,6 +383,8 @@ async def _record_agent_reasoning_segment(payload: dict[str, Any], *, session: A
     except IntegrityError as exc:
         if not await _absorb_integrity_error(exc, "record_agent_reasoning_segment", payload):
             raise
+        return None
+    return _wake_after_commit(payload["conversation_id"])
 
 
 async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> OutboxPostCommit | None:

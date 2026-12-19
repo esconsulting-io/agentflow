@@ -704,3 +704,35 @@ async def test_complete_execution_part_handler_tolerates_a_payload_without_a_com
     await _complete_execution_part({"part_id": "call_1", "status": "completed"})
 
     assert captured["completed_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_wake_still_dispatches_the_descendant_cancellation(monkeypatch) -> None:
+    """Fails when the two post-commit steps of a failed sub-agent depend on each other, or when its wake is missing."""
+    handlers = "framework.workers.outbox_handlers"
+    completed = SimpleNamespace(conversation_id="conv_1")
+    wake = AsyncMock(side_effect=ConnectionError("wake is unavailable"))
+    dispatch = AsyncMock()
+    monkeypatch.setattr(f"{handlers}.ExecutionService.complete_execution_part", AsyncMock(return_value=completed))
+    monkeypatch.setattr(
+        f"{handlers}.enqueue_subtree_cancellation_job_in_session", AsyncMock(return_value=("job_1", {"id": "job_1"}))
+    )
+    monkeypatch.setattr(f"{handlers}.get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(f"{handlers}.notify_conversation_streams_changed", wake)
+    monkeypatch.setattr(f"{handlers}.agent_jobs.process_async_job", dispatch)
+
+    post_commit = await _complete_execution_part(
+        {
+            "part_id": "call_1",
+            "status": "failed",
+            "descendant_cancellation": {"user_id": "user_1", "conversation_id": "conv_1", "parent_call_id": "call_1"},
+        },
+        session=_SESSION,
+    )
+
+    assert post_commit is not None
+    wake.assert_not_awaited()
+    dispatch.assert_not_awaited()
+    await post_commit.callback()
+    wake.assert_awaited_once_with(["conv_1"])
+    dispatch.assert_awaited_once()

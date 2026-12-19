@@ -17,7 +17,7 @@ tenant Postgres can't exercise the claim-based path realistically.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager, suppress
+from contextlib import suppress
 import json
 import os
 from types import SimpleNamespace
@@ -48,6 +48,7 @@ from framework.outbox_service import (
 )
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.root_turn import running_root_turn
 from tests.utils.response_replacement import mark_conversation_parts_replaced_by_root_call_ids
 
 pytestmark = [
@@ -499,34 +500,7 @@ class TestHandlerRegistry:
 @pytest.fixture
 def protected_writer():
     """The actual nullable-message execution run; never seed private authority JSON."""
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution.root_turn import hold_root_turn
-    from framework.execution.root_turn_authority import bind_root_turn
-
-    @asynccontextmanager
-    async def opened():
-        user_id = canonical_test_user_id("auth0|protected-outbox")
-        conversation = await ConversationService.create_conversation(owner_user_id=user_id, title="Protected outbox")
-        call_id = f"root_outbox_{uuid4().hex}"
-        run = await ConversationService.create_run(
-            conversation_id=conversation.id,
-            root_call_id=call_id,
-            message_id=None,
-            user_id=user_id,
-        )
-        async with hold_root_turn(
-            tenant_id=get_current_tenant(), conversation_id=conversation.id, run_id=run.id
-        ) as lease:
-            with bind_root_turn(lease):
-                yield SimpleNamespace(
-                    conversation_id=conversation.id,
-                    call_id=call_id,
-                    root_call_id=call_id,
-                    run_id=run.id,
-                    user_id=user_id,
-                )
-
-    return opened
+    return lambda: running_root_turn(canonical_test_user_id("auth0|protected-outbox"))
 
 
 async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
@@ -852,8 +826,10 @@ async def test_protected_intent_survives_its_real_normal_settlement(
 
         from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
         from app.endpoints.conversations import get_conversation_timeline
+        from framework import outbox_service
         from framework.conversations.access_control_service import require_conversation_access
         from framework.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
+        from framework.utils.async_tasks import fire_and_forget
 
         # The real claimed producer has already closed and sealed its retained
         # intent. Observe the later replay without acquiring a new writer lease.
@@ -870,10 +846,11 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         try:
             initial = await anext(observer)
             assert initial["content"] == {"conversation_id": writer.conversation_id, "revision": initial_revision}
+            # Queueing the intent stopped inline applies; the replay schedules its wake the production way.
+            monkeypatch.setattr(outbox_service, "fire_and_forget", fire_and_forget)
             assert await drain_outbox(limit=1) == 1
-            # This transaction-owned replay need not emit a wake hint. The
-            # observer must recover it through its real 30-second scalar check.
-            changed = await asyncio.wait_for(anext(observer), timeout=35)
+            # Well inside the observer's own 30-second check, which a missing wake would leave it to.
+            changed = await asyncio.wait_for(anext(observer), timeout=10)
             assert changed["content"]["revision"] != initial_revision
             assert changed["content"] == {"conversation_id": writer.conversation_id, "revision": changed["event_id"]}
             assert await conversation_revision(writer.conversation_id) == changed["event_id"]
