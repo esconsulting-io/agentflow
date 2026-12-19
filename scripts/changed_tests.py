@@ -1,4 +1,7 @@
-"""Find the test modules related to the files changed against a base ref, for ``make test-changed``.
+"""Find the test modules related to the files changed against a base ref.
+
+``make test-changed`` uses this for what its recorded test map does not know (``scripts/local_tests/selection.py``),
+and for everything when it has no usable map.
 
 A test module is related when it changed, when it imports a changed first-party module directly or through other
 first-party modules, or when a ``conftest.py`` above it changed or imports changed test-side code (``tests/``).
@@ -73,6 +76,11 @@ def _import_targets(module: str, path: Path) -> set[str]:
             if base:
                 targets.add(base)
                 targets.update(f"{base}.{alias.name}" for alias in node.names)
+    return with_parents(targets)
+
+
+def with_parents(targets: set[str]) -> set[str]:
+    """``targets`` and the packages above them, which importing them loads too."""
     reached = set()
     for target in targets:
         parts = target.split(".")
@@ -96,13 +104,17 @@ def _all_import_targets(modules: dict[str, Path], cache: Path | None) -> dict[st
     return {name: targets for name, (_, targets) in current.items()}
 
 
-def related_tests(changed: list[str], root: Path = ROOT, cache: Path | None = None) -> list[str]:
+def related_tests(
+    changed: list[str], root: Path = ROOT, cache: Path | None = None, imports: dict[str, set[str]] | None = None
+) -> list[str]:
+    """``imports``: what each module imports, when the caller already knows; see ``with_parents``."""
     modules = _modules(root)
     known = set(modules)
     by_path = {path.relative_to(root).as_posix(): name for name, path in modules.items()}
     importers: dict[str, set[str]] = defaultdict(set)
-    for name, targets in _all_import_targets(modules, cache).items():
-        for target in (targets & known) - {name}:
+    imports = imports or _all_import_targets(modules, cache)
+    for name in known:
+        for target in (imports.get(name, set()) & known) - {name}:
             importers[target].add(name)
 
     def importers_of(start: set[str]) -> set[str]:

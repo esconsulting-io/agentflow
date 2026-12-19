@@ -77,6 +77,26 @@ def changed_against(base: str) -> list[str]:
     return changed_files(base)
 
 
+def read_change(path: Path) -> dict[str, tuple[str | None, str | None]]:
+    """The text of each changed file before, from ``host.py``, and now. This tree has no history of its own."""
+    return {name: (before, _text(ROOT / name)) for name, before in json.loads(path.read_text()).items()}
+
+
+def _text(path: Path) -> str | None:
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
+
+
+def choose_from_map(test_map: Path, change: Path) -> tuple[list[str], set[str], list[str]] | str:
+    """Test modules, the tests in them to leave out, and lines that explain the choice; or why the map is no use."""
+    from scripts.local_tests.selection import Unusable, choose
+
+    try:
+        choice = choose(test_map, read_change(change), time.time())
+    except Unusable as error:
+        return str(error)
+    return choice.modules, choice.deselect, choice.explanation
+
+
 def affected_modules(changed: list[str], cache: Path) -> list[str]:
     from scripts.changed_tests import related_tests
 
@@ -162,11 +182,11 @@ def drop_old_databases(keep: tuple[str, ...]) -> None:
             connection.execute(psycopg.sql.SQL("DROP DATABASE {} WITH (FORCE)").format(psycopg.sql.Identifier(name)))
 
 
-def expected_seconds(paths: list[str]) -> float:
+def expected_seconds(paths: list[str], deselect: set[str]) -> float:
     """What the tests in ``paths`` took before. A path with no record counts as one worker's share."""
     from scripts.local_tests.progress import recorded_seconds
 
-    recorded = recorded_seconds()
+    recorded = {nodeid: seconds for nodeid, seconds in recorded_seconds().items() if nodeid not in deselect}
     modules: Counter[str] = Counter()
     for nodeid, seconds in recorded.items():
         modules[nodeid.partition("::")[0]] += seconds
@@ -361,10 +381,7 @@ class Report:
         return code
 
 
-def explain(changed: list[str] | None, paths: list[str], tier: str) -> None:
-    if changed is None:
-        print(f"Running every {'unit and component ' if tier == 'unit' else ''}test.")
-        return
+def explain(changed: list[str], paths: list[str]) -> None:
     own = [path for path in paths if path in set(changed)]
     print(f"{len(changed)} changed files select {len(paths)} test modules:")
     print(f"  {len(own)} changed themselves, {len(paths) - len(own)} import changed code")
@@ -379,7 +396,9 @@ def main() -> int:
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--all", action="store_true", help="run every test")
     what.add_argument("--base", help="run what the changes against this ref affect")
-    what.add_argument("--changed", type=json.loads, help="run what these files affect, as a JSON list")
+    what.add_argument("--change", type=Path, help="run what these files affect: JSON, path to its text before")
+    parser.add_argument("--map", type=Path, help="with --change: the test map to select with")
+    parser.add_argument("--no-map", help="with --change: why there is no map")
     parser.add_argument("--tier", choices=("all", "unit"), default="all")
     parser.add_argument("--workers", type=int, required=True)
     parser.add_argument("--state", type=Path, help="directory kept between runs; also keeps the databases")
@@ -392,22 +411,34 @@ def main() -> int:
     state.mkdir(parents=True, exist_ok=True)
     os.environ["AGENTFLOW_TEST_DURATIONS"] = str(state / "durations.json")
 
-    changed = None
     named = [argument for argument in options.pytest if (ROOT / argument.split("::")[0]).exists()]
     options.pytest = [argument for argument in options.pytest if argument not in named]
+    deselect: set[str] = set()
+
+    def in_tier(paths: list[str]) -> list[str]:
+        return [path for path in paths if options.tier == "all" or is_service_free(path)]
+
     if options.all:
-        paths = all_paths()
+        paths = in_tier(all_paths())
+        print(f"Running every {'unit and component ' if options.tier == 'unit' else ''}test.")
     elif named:
-        paths = named
-    else:
-        changed = options.changed if options.base is None else in_child(changed_against, options.base)
-        paths = in_child(affected_modules, changed, state / "imports.pickle") if changed else []
-    if options.tier == "unit":
-        paths = [path for path in paths if is_service_free(path)]
-    if named and not options.all:
+        paths = in_tier(named)
         print(f"Running the tests you named: {', '.join(paths)}")
     else:
-        explain(changed, paths, options.tier)
+        chosen = options.no_map
+        if options.map:
+            chosen = in_child(choose_from_map, options.map, options.change)
+        if chosen and not isinstance(chosen, str):
+            modules, deselect, explanation = chosen
+            paths = in_tier(modules)
+            print("\n".join(explanation))
+        else:
+            if chosen:
+                print(f"Not using the test map: {chosen}. Picking whole test modules by what they import instead.")
+            changed = in_child(changed_against, options.base) if options.base else list(read_change(options.change))
+            paths = in_tier(in_child(affected_modules, changed, state / "imports.pickle") if changed else [])
+            explain(changed, paths)
+        print("This is a shortcut for local work. Hosted CI runs every test.")
     tiers = [
         (name, selected)
         for name, selected in (
@@ -417,10 +448,10 @@ def main() -> int:
         if selected
     ]
     if not tiers:
-        print("No test is affected.")
+        print("Nothing to run: no test is known to use the changed files. Add ALL=1 to run every test.")
         shutil.rmtree(directory)
         return 0
-    seconds = in_child(lambda: [expected_seconds(selected) for _, selected in tiers])
+    seconds = in_child(lambda: [expected_seconds(selected, deselect) for _, selected in tiers])
     workers = split_workers(options.workers, seconds)
     sessions = [
         Session(name, selected, count, directory) for (name, selected), count in zip(tiers, workers, strict=True)
@@ -430,6 +461,9 @@ def main() -> int:
     common = {"OPENAI_API_KEY": "dummy-openai-key-for-testing", "OMP_NUM_THREADS": "1", "PYTHONPATH": python_path}
     for name in ("DATABASE_URL", *DATABASE_ENV):
         os.environ.pop(name, None)
+    if deselect:
+        common["AGENTFLOW_TEST_DESELECT"] = str(directory / "deselect.json")
+        (directory / "deselect.json").write_text(json.dumps(sorted(deselect)))
     for session in sessions:
         environment = dict(common)
         if session.name == "database":

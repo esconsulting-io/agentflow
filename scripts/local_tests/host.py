@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 CACHE = Path.home() / ".cache" / "agentflow" / "tests"
@@ -40,6 +41,10 @@ IMAGE_INPUTS = (
 SERVER_FILES = ("scripts/local_tests/server.py", "scripts/mutation_forkserver.py", "scripts/cold_import_worker.py")
 COMPOSE_FILES = ("compose.local.yml", "ci/preflight.compose.yml", "ci/tests.compose.yml")
 GIB = 1 << 30
+STATE = "/var/local-tests"  # in the container, kept between runs
+# What .github/workflows/test-map.yml publishes, at most once a day.
+MAP_ARTIFACT = "test-map"
+MAP_CHECK_SECONDS = 6 * 3600
 # Interrupts the client of a run whose host process is gone. The pattern does not match the shell that runs it.
 STOP_RUN = "pkill -INT -f 'server[.]py run'"
 # One worker at its largest, and what PostgreSQL, the fork server and the sandbox need beside the workers.
@@ -191,6 +196,71 @@ class Project:
         subprocess.run(["docker", "exec", self.runner, "sh", "-c", command], check=True)
         return path
 
+    def copy_choice_inputs(self, change: dict[str, str | None]) -> list[str]:
+        """Give the container what it picks tests from. Returns the arguments for ``run.py``."""
+        write = ["sh", "-c", f"mkdir -p {STATE} && cat > {STATE}/change.json"]
+        self.execute(*write, input=json.dumps(change).encode())
+        arguments = ["--change", f"{STATE}/change.json"]
+        try:
+            test_map = newest_map()
+        except MapUnavailable as error:
+            return [*arguments, "--no-map", str(error)]
+        target = f"{STATE}/{test_map.name}"
+        present = ["docker", "exec", self.runner, "test", "-e", target]
+        if subprocess.run(present, check=False).returncode:
+            self.execute("sh", "-c", f"rm -f {STATE}/test-map-*")
+            subprocess.run(["docker", "cp", "-q", str(test_map), f"{self.runner}:{target}.part"], check=True)
+            self.execute("mv", f"{target}.part", target)
+        return [*arguments, "--map", target]
+
+
+class MapUnavailable(Exception):
+    """Why there is no test map on this machine."""
+
+
+def newest_map() -> Path:
+    """The newest test map from main, downloaded with ``gh`` when the last check is some hours old."""
+    cached = max(CACHE.glob("test-map-*.sqlite"), key=lambda path: path.stat().st_mtime, default=None)
+    checked = CACHE / "test-map-checked"
+    if cached and checked.exists() and time.time() - checked.stat().st_mtime < MAP_CHECK_SECONDS:
+        return cached
+    newest = '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main")][0].id // empty'
+    listing = f"repos/{{owner}}/{{repo}}/actions/artifacts?name={MAP_ARTIFACT}&per_page=20"
+    try:
+        identity = gh("api", listing, "--jq", newest).decode().strip()
+        if not identity:
+            raise MapUnavailable("main has not published one")
+        path = CACHE / f"test-map-{identity}.sqlite"
+        if not path.exists():
+            print("Downloading the newest test map.", flush=True)
+            archive = zipfile.ZipFile(
+                io.BytesIO(gh("api", f"repos/{{owner}}/{{repo}}/actions/artifacts/{identity}/zip"))
+            )
+            part = path.with_suffix(f".{os.getpid()}.part")
+            part.write_bytes(archive.read("test-map.sqlite"))
+            part.rename(path)
+        for old in CACHE.glob("test-map-*.sqlite"):
+            if old != path:
+                old.unlink(missing_ok=True)
+        cached = path
+    except MapUnavailable:
+        if cached is None:
+            raise
+    checked.touch()
+    return cached
+
+
+def gh(*arguments: str) -> bytes:
+    try:
+        return subprocess.run(["gh", *arguments], cwd=ROOT, capture_output=True, check=True, timeout=60).stdout
+    except FileNotFoundError:
+        raise MapUnavailable("downloading it needs the GitHub CLI (gh)") from None
+    except subprocess.TimeoutExpired:
+        raise MapUnavailable("GitHub did not answer within a minute") from None
+    except subprocess.CalledProcessError as error:
+        reason = error.stderr.decode(errors="replace").strip().partition("\n")[0]
+        raise MapUnavailable(f"gh could not download it ({reason})") from None
+
 
 def remove_stopped_projects() -> None:
     """Remove the containers of checkouts whose runner has stopped after its idle time, with their databases."""
@@ -204,11 +274,16 @@ def remove_stopped_projects() -> None:
         subprocess.run(["docker", "network", "rm", f"{project}_default"], capture_output=True, check=False)
 
 
-def changed_files(base: str) -> list[str]:
+def changed_files(base: str) -> dict[str, str | None]:
+    """Each file that differs from the merge base with ``base``, and its text there (``None``: it did not exist)."""
     merge_base = output("git", "merge-base", base, "HEAD")
     names = output("git", "diff", "--no-renames", "--name-only", "-z", merge_base).split("\0")
     names += output("git", "ls-files", "-z", "--others", "--exclude-standard").split("\0")
-    return sorted(set(filter(None, names)))
+    before = {}
+    for name in sorted(set(filter(None, names))):
+        shown = subprocess.run(["git", "show", f"{merge_base}:{name}"], cwd=ROOT, capture_output=True, check=False)
+        before[name] = None if shown.returncode else shown.stdout.decode(errors="replace")
+    return before
 
 
 def main() -> int:
@@ -231,11 +306,11 @@ def main() -> int:
         container = project.start()
         project.copy_source(container)
         socket = project.serve()
-        what = ["--all"] if options.all else ["--changed", json.dumps(changed_files(options.base))]
+        what = ["--all"] if options.all else project.copy_choice_inputs(changed_files(options.base))
         terminal = sys.stdin.isatty() and sys.stdout.isatty()
         command = ["docker", "exec", *(["-it"] if terminal else []), project.runner]
         command += ["python", "-S", "scripts/local_tests/server.py", "run", socket, "scripts/local_tests/run.py", *what]
-        command += ["--tier", options.tier, "--workers", str(workers), "--state", "/var/local-tests"]
+        command += ["--tier", options.tier, "--workers", str(workers), "--state", STATE]
         command += ["--started", f"{time.monotonic() - started:.2f}", "--", *options.pytest]
         with subprocess.Popen(command, start_new_session=not terminal) as run:
             while True:

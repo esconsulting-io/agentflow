@@ -1,7 +1,8 @@
 """pytest plugin for ``run.py``: report results as they arrive, and start the slowest tests first.
 
 The xdist controller writes one JSON line per event to ``AGENTFLOW_TEST_EVENTS``. Workers order what they collected by
-recorded duration: what earlier local runs measured, else CI's record.
+recorded duration: what earlier local runs measured, else CI's record. They drop the tests that ``run.py`` listed in
+the file ``AGENTFLOW_TEST_DESELECT`` names.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from scripts.ci_test_sharding import (
 )
 
 DURATIONS_ENV = "AGENTFLOW_TEST_DURATIONS"
+DESELECT_ENV = "AGENTFLOW_TEST_DESELECT"
 EVENTS_ENV = "AGENTFLOW_TEST_EVENTS"
 
 
@@ -34,7 +36,11 @@ def recorded_seconds() -> dict[str, float]:
 
 
 @pytest.hookimpl(trylast=True)
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if path := os.environ.get(DESELECT_ENV):
+        unaffected = set(json.loads(Path(path).read_text()))
+        config.hook.pytest_deselected(items=[item for item in items if item.nodeid in unaffected])
+        items[:] = [item for item in items if item.nodeid not in unaffected]
     workers = int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1"))
     by_id = {item.nodeid: item for item in items}
     if len(by_id) != len(items):

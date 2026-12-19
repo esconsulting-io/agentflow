@@ -1,0 +1,79 @@
+name: Test map
+
+# Records which tests enter which functions and publishes the map `make test-changed` picks local tests with
+# (scripts/local_tests/). Hosted CI does not use it. Results of the tests do not matter here; ci.yml reports those.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 3 * * *" # 03:37 UTC
+
+permissions:
+  contents: read
+
+env:
+  PLATFORM_LLM_API_KEY_SOURCE: environment
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  record:
+    name: record
+    runs-on: ubicloud-standard-16
+    timeout-minutes: 40
+    env:
+      # sys.monitoring, which makes recording cheap, is new in 3.12. The project supports both versions.
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Start PostgreSQL and Redis
+        # Copied from the step of the same name in ci.yml's test-integration job, which explains the flags.
+        run: |
+          docker run -d --name postgres -p 5432:5432 --shm-size=4g --tmpfs /var/lib/postgresql/data:rw,size=24g \
+            -e POSTGRES_USER=agentflow -e POSTGRES_PASSWORD=agentflow \
+            -e POSTGRES_INITDB_ARGS="-c scram_iterations=1" \
+            pgvector/pgvector:pg16 \
+            -c max_connections=2000 -c shared_buffers=8GB -c effective_cache_size=32GB -c work_mem=8MB \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c wal_level=minimal \
+            -c max_wal_senders=0 -c max_wal_size=16GB -c checkpoint_timeout=30min -c autovacuum=off
+          docker run -d --name redis redis:7
+          for _ in $(seq 60); do
+            docker exec postgres pg_isready -h 127.0.0.1 -U agentflow >/dev/null 2>&1 && exit 0
+            sleep 1
+          done
+          docker logs postgres
+          exit 1
+
+      - uses: ./.github/actions/test-environment
+        with:
+          restartable-redis: "true"
+          redis-service-container: redis
+
+      - name: Run every test with the recorder
+        env:
+          AGENTFLOW_TEST_RECORDINGS: ${{ runner.temp }}/recordings
+          AGENTFLOW_TEST_RECORDINGS_ROOT: ${{ github.workspace }}
+        run: |
+          docker cp redis:/usr/local/bin/redis-cli "$(dirname "$(command -v redis-server)")/redis-cli"
+          uv run python scripts/local_tests/recorder.py
+          # Some tests fail only on 3.12, so failures do not stop the job here. The next step leaves those tests out
+          # of the map, and fails when there are many of them or when a test was not recorded.
+          uv run python -m scripts.local_tests.run --all --workers 15 -- -p agentflow_test_recorder || true
+
+      - name: Build the map
+        env:
+          RECORDINGS: ${{ runner.temp }}/recordings
+        run: uv run python -m scripts.local_tests.test_map "$RUNNER_TEMP/test-map.sqlite" "$RECORDINGS"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          # `make test-changed` takes the newest artifact named test-map from main. The upload comes last, so a
+          # failed recording publishes nothing.
+          name: ${{ github.ref == 'refs/heads/main' && 'test-map' || 'test-map-preview' }}
+          path: ${{ runner.temp }}/test-map.sqlite
+          if-no-files-found: error
+          retention-days: 14

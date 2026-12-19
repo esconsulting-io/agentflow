@@ -96,10 +96,15 @@ def test_a_session_that_broke_off_is_reported_beside_failures_of_another(
     assert "The database session stopped" not in printed
 
 
-def test_a_change_that_affects_no_test_succeeds(
+def test_without_a_map_the_run_says_so_and_selects_by_imports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("AGENTFLOW_TEST_DURATIONS", "")  # main() sets it; this restores it afterwards
-    monkeypatch.setattr("sys.argv", ["run.py", "--changed", "[]", "--workers", "1", "--state", str(tmp_path)])
+    (tmp_path / "change.json").write_text('{"README.md": "before"}')
+    arguments = ["--change", str(tmp_path / "change.json"), "--no-map", "main has not published one"]
+    monkeypatch.setattr("sys.argv", ["run.py", *arguments, "--workers", "1", "--state", str(tmp_path)])
+    monkeypatch.setattr(run, "affected_modules", lambda *_: [])
     assert run.main() == 0
-    assert "No test is affected" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "Not using the test map: main has not published one." in printed
+    assert "Nothing to run: no test is known to use the changed files." in printed
