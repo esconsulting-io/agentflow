@@ -339,6 +339,16 @@ class AttachmentStore:
             result = await scoped.execute(stmt)
             return int(result.scalar_one())
 
+    async def count_uploaded_by(self, user_id: str, *, session: AsyncSession | None = None) -> int:
+        """Every attachment the user has stored, linked to a conversation or not."""
+        async with session_scope(self.db, session) as scoped:
+            result = await scoped.execute(
+                select(func.count())
+                .select_from(Attachment)
+                .where(Attachment.extra_metadata["uploaded_by_user_id"].as_string() == user_id)
+            )
+            return int(result.scalar_one())
+
     def _attachment_search_filters(
         self,
         *,

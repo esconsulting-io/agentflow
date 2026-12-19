@@ -61,6 +61,35 @@ async def test_universal_upload_requires_upload_access_with_current_user_id():
     assert response.file_id == "file-1"
 
 
+async def test_a_chat_only_member_has_smaller_upload_limits(monkeypatch: pytest.MonkeyPatch):
+    """Fails if a chat-only member can upload past the byte or count limit, or if anyone else meets either."""
+    stored = AsyncMock(return_value=1)
+    monkeypatch.setattr(attachments, "get_database", AsyncMock())
+    monkeypatch.setattr(attachments.AttachmentStore, "count_uploaded_by", stored)
+    monkeypatch.setattr(attachments, "ingest_file", AsyncMock(return_value=_ingest_result()))
+    monkeypatch.setattr(attachments.settings, "AGENTFLOW_CHAT_ONLY_MAX_UPLOAD_BYTES", 4)
+    monkeypatch.setattr(attachments.settings, "AGENTFLOW_CHAT_ONLY_MAX_UPLOADS", 1)
+
+    async def upload():
+        return await attachments.upload_universal_attachment(
+            current_user=_user(), conversation_id=None, source=None, file=_file()
+        )
+
+    assert (await upload()).file_id == "file-1"
+    stored.assert_not_awaited()
+
+    monkeypatch.setattr(attachments.settings, "AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS", frozenset({"tenant-a"}))
+    with pytest.raises(HTTPException) as full:
+        await upload()
+    assert (full.value.status_code, full.value.code) == (403, "attachment_storage_limit_reached")
+
+    stored.return_value = 0
+    with pytest.raises(HTTPException) as too_large:
+        await upload()
+    assert (too_large.value.status_code, too_large.value.code) == (400, "attachment_too_large")
+    assert (await attachments.get_universal_attachment_policy(_user()))["max_file_size_bytes"] == 4
+
+
 async def test_upload_stream_rejects_oversized_body_without_buffering_the_full_payload():
     class _ChunkedUpload:
         size = None

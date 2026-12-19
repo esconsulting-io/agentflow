@@ -24,6 +24,9 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `AGENTFLOW_BILLING_RECONCILIATION_SCOPES_FILE` | str \| None | `None` |  | Path to a JSON file mapping tenants to provider billing accounts for daily provider cost reconciliation; None configures no scopes. |
 | `AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS` | int | `64` |  | Maximum connections for the budget authority Redis pool. |
 | `AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS` | int | `24` |  | Hours before an uncertain provider charge is estimated at its reserved ceiling. |
+| `AGENTFLOW_CHAT_ONLY_MAX_UPLOADS` | int | `200` |  | Attachments a chat-only member may have stored at one time. |
+| `AGENTFLOW_CHAT_ONLY_MAX_UPLOAD_BYTES` | int | `10485760` |  | Largest attachment, in bytes, a chat-only member may upload. |
+| `AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS` | frozenset[str] | `frozenset()` |  | Comma-separated exact tenant names whose users may only chat unless they are tenant admins (docs/chat-only-members.md); set it on API and worker processes. Empty restricts no tenant. |
 | `AGENTFLOW_CHAT_SERVICE_TIER` | Optional[Literal['auto', 'default', 'flex', 'priority']] | `None` |  | Provider service tier for interactive chat LLM calls when the tenant sets none; None leaves the provider default. |
 | `AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Use durable approval waits for background runs. |
 | `AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Use durable approval waits for foreground runs. |

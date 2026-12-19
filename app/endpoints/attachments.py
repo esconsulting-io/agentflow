@@ -36,6 +36,7 @@ from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id, require_conversation_agent_scope
 from app.middleware.auth import get_current_user
+from config.settings import settings
 from framework.artifacts.attachment_formats import attachment_source_tags
 from framework.attachments import (
     MAX_ATTACHMENT_FILE_SIZE_BYTES,
@@ -50,9 +51,11 @@ from framework.attachments import (
 )
 from framework.attachments.ingestion import attachment_temp_path
 from framework.conversation_management.conversation_service import ConversationService
+from framework.database.attachment_store import AttachmentStore
 from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
+from framework.identity.authorization import principal_is_chat_only
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.image_formats import VISION_FILE_TYPES
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
@@ -265,18 +268,35 @@ async def _get_agent_metadata_id(agent_id: str, *, session: DbSession | None = N
     return _agent_metadata_id(agent, agent_id)
 
 
-def _upload_size_error(file_size: int) -> HTTPException:
+def _upload_size_error(file_size: int, max_bytes: int) -> HTTPException:
     return ApiError(
         400,
         ErrorCode.ATTACHMENT_TOO_LARGE,
-        f"File too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_UPLOAD_SIZE / 1024 / 1024:.0f}MB)",
+        f"File too large: {file_size / 1024 / 1024:.1f}MB (max: {max_bytes / 1024 / 1024:.4g}MB)",
     )
 
 
-async def _write_upload_to_temp(file: UploadFile, original_filename: str) -> tuple[str, str]:
+async def _admit_upload(principal: AuthenticatedPrincipal) -> int:
+    """Return the caller's upload byte limit, refusing a chat-only member who already stores the allowed number."""
+    if not principal_is_chat_only(principal):
+        return MAX_UPLOAD_SIZE
+    # Concurrent uploads can pass together and overshoot by that many files.
+    stored = await AttachmentStore(await get_database()).count_uploaded_by(principal.user_id)
+    if stored >= settings.AGENTFLOW_CHAT_ONLY_MAX_UPLOADS:
+        raise ApiError(
+            403,
+            ErrorCode.ATTACHMENT_STORAGE_LIMIT_REACHED,
+            f"This account has reached its limit of {settings.AGENTFLOW_CHAT_ONLY_MAX_UPLOADS} stored attachments.",
+        )
+    return min(MAX_UPLOAD_SIZE, settings.AGENTFLOW_CHAT_ONLY_MAX_UPLOAD_BYTES)
+
+
+async def _write_upload_to_temp(
+    file: UploadFile, original_filename: str, *, max_bytes: int = MAX_UPLOAD_SIZE
+) -> tuple[str, str]:
     """Stream an upload to a temporary file while enforcing the byte limit."""
-    if file.size is not None and file.size > MAX_UPLOAD_SIZE:
-        raise _upload_size_error(file.size)
+    if file.size is not None and file.size > max_bytes:
+        raise _upload_size_error(file.size, max_bytes)
 
     temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
     bytes_written = 0
@@ -286,8 +306,8 @@ async def _write_upload_to_temp(file: UploadFile, original_filename: str) -> tup
         with buffer:
             while chunk := await file.read(1024 * 1024):
                 bytes_written += len(chunk)
-                if bytes_written > MAX_UPLOAD_SIZE:
-                    raise _upload_size_error(bytes_written)
+                if bytes_written > max_bytes:
+                    raise _upload_size_error(bytes_written, max_bytes)
                 await asyncio.to_thread(buffer.write, chunk)
     except BaseException:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -333,7 +353,8 @@ async def upload_attachment(
         )
 
     # Stream to temp for parsing, then upload to S3.
-    temp_dir, file_path = await _write_upload_to_temp(file, original_filename)
+    max_bytes = await _admit_upload(current_user)
+    temp_dir, file_path = await _write_upload_to_temp(file, original_filename, max_bytes=max_bytes)
 
     logger.info(f"Saved uploaded file to temp: {file_path}")
 
@@ -692,7 +713,8 @@ async def upload_universal_attachment(
         raise ApiError(400, ErrorCode.ARTIFACT_IMAGE_UNSUPPORTED, "artifact_image requires a PNG, JPEG or WebP image.")
 
     # Stream to temp for parsing, then upload to S3.
-    temp_dir, file_path = await _write_upload_to_temp(file, original_filename)
+    max_bytes = await _admit_upload(current_user)
+    temp_dir, file_path = await _write_upload_to_temp(file, original_filename, max_bytes=max_bytes)
 
     logger.info(f"Saved universal uploaded file to temp: {file_path}")
 
@@ -732,10 +754,13 @@ async def upload_universal_attachment(
 
 @universal_router.get("/policy", response_model=AttachmentPolicyResponse)
 async def get_universal_attachment_policy(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # noqa: ARG001
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Return the attachment limits shared by the uploader and chat request."""
-    return attachment_policy_payload()
+    policy = attachment_policy_payload()
+    if principal_is_chat_only(current_user):
+        policy["max_file_size_bytes"] = min(MAX_UPLOAD_SIZE, settings.AGENTFLOW_CHAT_ONLY_MAX_UPLOAD_BYTES)
+    return policy
 
 
 # Universal attachment listing (no agent requirement)

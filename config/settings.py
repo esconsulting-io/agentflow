@@ -28,6 +28,8 @@ from config.master_key import parse_master_key
 load_dotenv()
 
 _HOSTNAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
+# The same names framework.database_endpoint.validate_tenant_name accepts unchanged.
+_TENANT_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 
 # Set this as early as possible in the application lifecycle
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -877,6 +879,19 @@ class Settings(AuthSettings):
         default=AGENTFLOW_FIRST_PARTY_MODULES,
         description="Distinct exact module paths selecting bundled first-party contributions.",
     )
+    AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS: Annotated[frozenset[str], NoDecode] = Field(
+        default=frozenset(),
+        description=(
+            "Comma-separated exact tenant names whose users may only chat unless they are tenant admins "
+            "(docs/chat-only-members.md); set it on API and worker processes. Empty restricts no tenant."
+        ),
+    )
+    AGENTFLOW_CHAT_ONLY_MAX_UPLOAD_BYTES: int = Field(
+        default=10 * 1024 * 1024, ge=1, description="Largest attachment, in bytes, a chat-only member may upload."
+    )
+    AGENTFLOW_CHAT_ONLY_MAX_UPLOADS: int = Field(
+        default=200, ge=0, description="Attachments a chat-only member may have stored at one time."
+    )
     RUNTIME_SCOPE_PARTITIONING_ENABLED: StrictEnvBool = Field(
         default=RUNTIME_SCOPE_PARTITIONING_ENABLED,
         description="Enable runtime scope partitioning after the claim-aware rollout is drained.",
@@ -894,6 +909,19 @@ class Settings(AuthSettings):
     @classmethod
     def _extension_modules(cls, value: object) -> object:
         return [part.strip() for part in value.split(",") if part.strip()] if isinstance(value, str) else value
+
+    @field_validator("AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS", mode="before")
+    @classmethod
+    def _chat_only_member_tenants(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        tenants = value.split(",") if value else []
+        # A misspelled name would silently leave its tenant unrestricted, so anything inexact stops the process.
+        if any(_TENANT_NAME_RE.fullmatch(tenant) is None for tenant in tenants):
+            raise ValueError("AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS must be a comma-separated list of exact tenant names")
+        if len(set(tenants)) != len(tenants):
+            raise ValueError("AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS cannot contain duplicate tenant names")
+        return frozenset(tenants)
 
     @field_validator("AGENTFLOW_FIRST_PARTY_MODULES", mode="before")
     @classmethod

@@ -112,6 +112,7 @@ from framework.tools.argument_locks import (
     framework_filled_arguments,
     shown_locked_arguments,
 )
+from framework.tools.chat_only import require_chat_only_tool_allowed
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL, untrusted_content_label
 from framework.tools.datasets import canonical_dataset_result
 from framework.tools.executable_approval import (
@@ -909,6 +910,7 @@ class Tool(Executable):
         await verify_eval_attempt(EvalEnvironmentAttemptPhase.TOOL)
 
         require_tool_runtime_enabled(self.name, call_id=runtime.execution.call_id)
+        require_chat_only_tool_allowed(self.name, self.source, call_id=runtime.execution.call_id)
         supplied_execution_coordinates = {
             "call_id": call_id,
             "parent_call_id": parent_call_id,

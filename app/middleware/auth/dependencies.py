@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, SecurityScopes
 
 from app.api_errors import ApiError
+from app.chat_only_access import require_chat_only_route
 from app.middleware.auth.claims import (
     _extract_auth_service_claim,
     _extract_machine_token_tenant,
@@ -139,6 +140,7 @@ async def get_current_user(
 ) -> AuthenticatedPrincipal:
     principal = await _get_current_user(request, credentials)
     _require_delegated_principal_scopes(principal, ())
+    require_chat_only_route(principal, request)
     return principal
 
 
@@ -182,6 +184,7 @@ async def get_current_principal(
 ) -> AuthenticatedPrincipal:
     principal = await _get_current_principal(request, credentials)
     _require_delegated_principal_scopes(principal, tuple(security_scopes.scopes))
+    require_chat_only_route(principal, request)
     return principal
 
 

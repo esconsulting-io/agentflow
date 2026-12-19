@@ -58,6 +58,7 @@ from app.agent_tool_preflight import (
     _ToolPreflightState,
 )
 from app.api_errors import ApiError
+from app.chat_only_access import require_callback_allowed
 from app.compare_variant_turns import (
     allocate_compare_variant_slots,
     build_chat_variant_run,
@@ -174,6 +175,7 @@ async def start_agent_chat(
     Streaming callers own and close AgentEventStream. A registered callback
     returns CallbackChatAccepted; completed non-stream calls return their receipt.
     """
+    require_callback_allowed(current_user, request.callback_url)
     current_user = await get_execution_principal(http_request, current_user)
     return await execute_agent_chat(
         delivery=delivery,

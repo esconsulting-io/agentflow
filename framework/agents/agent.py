@@ -145,8 +145,9 @@ from framework.runtime_resources.skills import list_runtime_skills
 from framework.security.redaction import redact_text
 from framework.skills import Skill
 from framework.tenant_models.tenant_llm_service import install_model_resolution
-from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES, TOOL_COMPANIONS
+from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES, SYSTEM_TOOL_SOURCE, TOOL_COMPANIONS
 from framework.tools import foreground_approvals, run_tool_catalog
+from framework.tools.chat_only import chat_only_tool_is_allowed, chat_only_tool_limit_applies
 from framework.tools.mcp_runtime import McpTool
 from framework.tools.registry import tool_registry
 from framework.tools.run_tool_catalog import run_tool_names
@@ -870,6 +871,7 @@ class Agent(
         # A catalog read with no request context has no resolved memory consent, so memory is off, as for runs.
         memory_enabled = request_context is not None and request_context.memory_enabled
         automated_run = request_context is not None and request_context.automated
+        chat_only = chat_only_tool_limit_applies()
         delegated = (
             request_context is not None and request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
         )
@@ -927,6 +929,13 @@ class Agent(
             ):
                 continue
             if automated_run and getattr(tool, "automated_runs", True) is False:
+                continue
+            if (
+                chat_only
+                and tool is not None
+                and tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
+                and not chat_only_tool_is_allowed(tool_name, getattr(tool, "source", SYSTEM_TOOL_SOURCE))
+            ):
                 continue
             # Background sub-agent controls only act on tasks this agent's own
             # sub-agents run, so an agent without sub-agents can never use them.

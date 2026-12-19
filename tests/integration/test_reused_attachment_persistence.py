@@ -38,6 +38,34 @@ async def _create_attachment(*, file_id: str, conversation_id: str, filename: st
 
 
 @pytest.mark.asyncio
+async def test_the_upload_count_covers_every_attachment_of_one_user() -> None:
+    """Fails if linking a file to a conversation hides it from its uploader's count, or if users share a count."""
+    owner, other = (f"auth0|{uuid.uuid4().hex}" for _ in range(2))
+    conversation = await ConversationService.create_conversation(owner_user_id=owner, title="Upload count")
+    store = AttachmentStore(await get_database())
+    ids = []
+    try:
+        for uploader, conversation_id in ((owner, conversation.id), (owner, None), (other, None)):
+            ids.append(str(uuid.uuid4()))
+            await store.create_attachment(
+                AttachmentData(
+                    id=ids[-1],
+                    conversation_id=conversation_id,
+                    filename="count.txt",
+                    file_type="txt",
+                    file_size=1,
+                    metadata={"uploaded_by_user_id": uploader},
+                    uploaded_at=utc_now_aware(),
+                )
+            )
+        assert [await store.count_uploaded_by(user) for user in (owner, other, "auth0|nobody")] == [2, 1, 0]
+    finally:
+        for attachment_id in ids:
+            await store.delete_attachment(attachment_id)
+        await ConversationService.delete_conversation(conversation.id)
+
+
+@pytest.mark.asyncio
 async def test_reused_attachment_persists_message_and_keeps_original_part_link() -> None:
     conversation = await ConversationService.create_conversation(
         owner_user_id="auth0|attachment-test",

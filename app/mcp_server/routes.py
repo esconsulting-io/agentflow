@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.chat_only_access import require_full_member
 from app.endpoints.request_context import resolve_request_tool_context_admin, set_resolved_request_tool_context
 from app.endpoints.shared import get_agent_by_id
 from app.mcp_server.context import AGENT_MCP_SCOPE_KEY, AgentMcpRequestContext, bind_agent_mcp_runtime
@@ -180,6 +181,7 @@ def _user_claims(claims: McpAccessClaims) -> dict[str, Any]:
 
 async def _user_principal(claims: McpAccessClaims) -> AuthenticatedPrincipal:
     principal = await build_user_principal(_user_claims(claims), raw_token="", request=None)
+    require_full_member(principal)
     # The MCP access token is audience-bound to this endpoint: it must never reach a downstream service.
     principal = principal.model_copy(update={"raw_token": None})
     set_auth_principal(principal)

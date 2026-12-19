@@ -1644,6 +1644,11 @@ class ErrorCode(StrEnum):
     ATTACHMENT_REFERENCE_INVALID = (auto(), "conversations", "Attachment reference metadata is invalid.")
     ATTACHMENT_SIZE_INVALID = (auto(), "attachments", "The requested size category is invalid.")
     ATTACHMENT_SOURCE_INVALID = (auto(), "attachments", "The attachment source is invalid or unsupported.")
+    ATTACHMENT_STORAGE_LIMIT_REACHED = (
+        auto(),
+        "attachments",
+        "A chat-only member stores the most attachments allowed.",
+    )
     ATTACHMENT_TOO_LARGE = (auto(), "attachments", "The attachment exceeds the upload limit.")
     ATTACHMENT_TYPE_UNSUPPORTED = (auto(), "attachments", "The upload file type is unsupported.")
     ATTACHMENT_UPLOAD_INVALID = (auto(), "attachments", "The upload failed attachment validation.")
@@ -1891,6 +1896,7 @@ class ErrorCode(StrEnum):
     TEAMS_TARGET_MISMATCH = (auto(), "teams", "The message targets a different bot or tenant.")
     TEAMS_TENANT_INVALID = (auto(), "teams", "The Teams tenant is invalid.")
     TEAM_BUDGETS_UNSUPPORTED = (auto(), "budget", "Team budgets are unsupported.")
+    CHAT_ONLY_MEMBER = (auto(), "auth", "Members of this tenant can only chat; the operation is not part of chatting.")
     TENANT_ADMIN_REQUIRED = (auto(), "auth", "This operation requires a tenant administrator.")
     TENANT_CONFIRMATION_MISMATCH = (auto(), "tenants", "Confirmation must match the tenant path.")
     TENANT_DATABASE_NOT_FOUND = (auto(), "tenants", "The tenant database was not found.")

@@ -43,6 +43,13 @@ Declaring one is a reviewable claim that the resource layer makes the decision, 
 A new kind of rule is a new entry in `app/authorization.py`, with its semantics, not a per-module helper such as
 `_require_admin`.
 
+## Chat-only tenants
+
+In a tenant listed in `AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS`, members reach only the routes in
+`app/chat_only_access.py`. The authentication dependencies check that list before any policy, so it also covers reads,
+delegated policies and extension routes, and a new route is refused until it is listed. See
+[Chat-only members](chat-only-members.md).
+
 ## Enforcement
 
 - `tests/unit/app/test_route_authorization.py` walks the application's routes. It fails if a mutating route

@@ -100602,6 +100602,12 @@
       "transitional": false
     },
     {
+      "code": "attachment_storage_limit_reached",
+      "description": "A chat-only member stores the most attachments allowed.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
       "code": "attachment_too_large",
       "description": "The attachment exceeds the upload limit.",
       "owner": "attachments",
@@ -101127,6 +101133,12 @@
       "code": "chat_attachments_invalid",
       "description": "No valid chat attachments were found.",
       "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "chat_only_member",
+      "description": "Members of this tenant can only chat; the operation is not part of chatting.",
+      "owner": "auth",
       "transitional": false
     },
     {

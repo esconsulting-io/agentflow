@@ -56,6 +56,20 @@ def principal_is_tenant_admin(principal: AuthenticatedPrincipal | None) -> bool:
     )
 
 
+def principal_is_chat_only(principal: AuthenticatedPrincipal) -> bool:
+    """A user who is not a tenant admin, in a tenant listed in ``AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS``.
+
+    Machine credentials are issued by an operator and keep their own scopes.
+    """
+    chat_only_tenants = settings.AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS
+    return (
+        bool(chat_only_tenants)
+        and principal.tenant_name in chat_only_tenants
+        and principal.principal_kind != "service"
+        and not principal_is_tenant_admin(principal)
+    )
+
+
 def principal_can_administer_agent_resources(principal: AuthenticatedPrincipal | None) -> bool:
     """Agent catalogs accept signed admins or the local developer acting as themselves."""
     if principal is None or principal.principal_kind not in {"human", "service"} or principal.is_runtime_session:

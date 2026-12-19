@@ -21,6 +21,7 @@ from fastapi import HTTPException
 import httpx
 import jwt
 
+from app.chat_only_access import require_full_member
 from app.mcp_server.oauth.config import OAuthServerConfig
 from app.middleware.auth.claims import _extract_token_scopes
 from app.middleware.auth.principals import build_user_principal
@@ -262,6 +263,7 @@ async def resolve_upstream_user(config: OAuthServerConfig, tokens: Auth0Tokens) 
         if kind != "user":
             raise UpstreamLoginError("This sign-in method cannot be used to connect MCP clients.")
         principal = await build_user_principal(claims, raw_token=access_token, request=None)
+        require_full_member(principal)
     except HTTPException as exc:
         logger.warning(
             f"Auth0 user token rejected for agent MCP login: HTTP {exc.status_code}",

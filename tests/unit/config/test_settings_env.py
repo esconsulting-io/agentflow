@@ -307,6 +307,32 @@ def test_goals_are_on_for_every_tenant_unless_an_allowlist_restricts_them(value,
         assert result.stdout.strip().splitlines()[-1] == expected
 
 
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (None, "[]"),
+        ("", "[]"),
+        ("contoso,fabrikam-2", "['contoso', 'fabrikam-2']"),
+        ("contoso, fabrikam", None),
+        ("contoso,,fabrikam", None),
+        ("Contoso", None),
+        ("contoso,contoso", None),
+    ],
+)
+def test_chat_only_member_tenants_accept_only_exact_names(value, expected):
+    """Fails if a misspelled name starts the process and silently leaves its tenant unrestricted."""
+    result = _import_with_env(
+        "from config.settings import settings; print(sorted(settings.AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS))",
+        AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS=value,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert "AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == expected
+
+
 _LEGACY_CLAIM_PROBE = (
     "from app.middleware.auth.claims import parse_special_keys; "
     "print(parse_special_keys({"

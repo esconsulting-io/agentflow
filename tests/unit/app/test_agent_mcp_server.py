@@ -287,6 +287,16 @@ async def test_inactive_grants_force_reauthorization_and_inaccessible_agents_are
         assert state.loaded_agents == [AGENT_ID]
 
 
+async def test_a_chat_only_member_cannot_use_an_exposed_agent_over_mcp(mcp_client, monkeypatch: pytest.MonkeyPatch):
+    """Fails if this route, which has no route authentication dependency, skips the chat-only limit."""
+    open_client, state = mcp_client
+    monkeypatch.setattr(routes.settings, "AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS", frozenset({TENANT}))
+    async with open_client() as client:
+        refused = await client.post(PATH, json=_rpc("tools/list"), headers=_auth())
+    assert refused.status_code == 401
+    assert state.loaded_agents == []
+
+
 async def test_the_principal_is_the_users_auth0_identity_and_never_carries_the_mcp_token(mcp_client):
     open_client, state = mcp_client
     async with open_client() as client:

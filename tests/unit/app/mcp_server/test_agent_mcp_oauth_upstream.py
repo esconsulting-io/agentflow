@@ -8,8 +8,9 @@ import jwt
 import pytest
 
 from app.mcp_server.oauth.config import load_oauth_server_config
-from app.mcp_server.oauth.upstream import Auth0Tokens, resolve_upstream_user
+from app.mcp_server.oauth.upstream import Auth0Tokens, UpstreamLoginError, resolve_upstream_user
 from app.middleware.auth import principals as auth_principals, routing as auth_routing
+from config.settings import settings
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.utils.principal_ref import PrincipalRef
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import AUTH0_ISSUER, TENANT
@@ -64,3 +65,11 @@ async def test_profile_ignores_id_tokens_that_are_not_for_this_login(auth0_user:
     user = await resolve_upstream_user(load_oauth_server_config(), Auth0Tokens("auth0-access-token", id_token))
 
     assert (user.subject, user.email, user.name) == (SUBJECT, None, None)
+
+
+async def test_a_chat_only_member_cannot_connect_an_mcp_client(
+    auth0_user: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS", frozenset({TENANT}))
+    with pytest.raises(UpstreamLoginError, match="cannot be used to connect"):
+        await resolve_upstream_user(load_oauth_server_config(), Auth0Tokens("auth0-access-token", _id_token()))
