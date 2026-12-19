@@ -24,7 +24,7 @@ const candidate = {
   kind: "agent", is_available: true, tool_count: 0,
 };
 const source = {
-  id: seed.source_conversation_id, title, owner_user_id: principal, agent_id: candidate.id, agent_display_name: candidate.name,
+  id: seed.source_conversation_id, title, owner_user_id: principal, agent_id: candidate.id,
   origin_type: "user_chat", created_at: stamp, updated_at: stamp, is_active: true,
   feedback_summary: { positive: true, negative: false }, creation_scope: { status: "unknown" }, metadata: {},
 };

@@ -93,7 +93,7 @@ test("The tenant adapter freezes auth, strips selected hierarchy and retires an 
     seen.push(new Headers(init?.headers));
     if (path === "/api/v1/settings") return Response.json({ user_id: "user", tenant_name: "tenant-a" });
     if (path === "/api/v1/conversation-topics") return Response.json({ topics: [] });
-    if (path === "/api/v1/tenant/agents/display-names") return Response.json({ agents: [] });
+    if (path === "/api/v1/agents") return Response.json([]);
     requested();
     await pending;
     return Response.json(timeline);
@@ -109,4 +109,29 @@ test("The tenant adapter freezes auth, strips selected hierarchy and retires an 
   await result;
   assert.ok(seen.length >= 4);
   assert.ok(seen.every(headers => headers.get("x-agentflow-tenant") === "tenant-a" && !headers.has("X-AgentFlow-Scope-Id")));
+});
+
+test("Explorer names every agent from one Core agent list and still opens when that list fails", async () => {
+  for (const status of [200, 503]) {
+    const requests: string[] = [];
+    const fetcher: typeof fetch = async input => {
+      const url = new URL(String(input));
+      requests.push(url.pathname + url.search);
+      if (url.pathname === "/api/v1/settings") return Response.json({ user_id: "user", tenant_name: "tenant-a" });
+      if (url.pathname === "/api/v1/conversation-topics") return Response.json({ topics: [] });
+      if (url.pathname === "/api/v1/agents") return Response.json([
+        { id: "agent-1", name: "support", display_name: "Support agent" },
+        { id: "agent-2", name: "billing", display_name: "Billing agent" },
+      ], { status });
+      return Response.json({ detail: "Not Found" }, { status: 404 });
+    };
+    const client = fixtureSession({
+      endpoint: "https://service.invalid", strategy: { headers: async () => ({ Authorization: "Bearer synthetic" }) },
+      extra_headers: { "x-agentflow-tenant": "tenant-a" },
+    });
+    const repo = createSdkAdminExplorer({ client, verifiedTenantAdmin: true, fetch: fetcher });
+    const { agentNames } = await repo.authorize(new AbortController().signal);
+    assert.deepEqual([...agentNames], status === 200 ? [["agent-1", "Support agent"], ["agent-2", "Billing agent"]] : []);
+    assert.deepEqual(requests.sort(), ["/api/v1/agents?include_unavailable=true", "/api/v1/conversation-topics", "/api/v1/settings"]);
+  }
 });

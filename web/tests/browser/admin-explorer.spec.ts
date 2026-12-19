@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { callbackFixture, grantAccessToken } from "./auth0-fixture";
 import { sdkCostApi } from "../fixtures/sdk-cost-api";
 import { hierarchy } from "../fixtures/sdk-scope-directory";
+import { agentWire } from "../fixtures/sdk3-contract.ts";
 
 const root = "/lab/explorer";
 const wireRoot = "/api/v1";
@@ -17,7 +18,7 @@ const recordedScope = { status: "recorded", version: 1, path: [
 ] };
 function record(id: string, title: string, day: string, owner = signedOwner, origin = "user_chat") {
   return {
-    latest_run_status:null,owner_principal:null,id, title, owner_user_id: owner, agent_id: "support-agent", agent_display_name: "Support agent",
+    latest_run_status:null,owner_principal:null,id, title, owner_user_id: owner, agent_id: "support-agent",
     owner: { id: owner, name: owner === signedOwner ? "Maya Chen" : "Jordan Lee" },
     created_at: day + "T12:00:00Z", updated_at: day + "T16:00:00Z", origin_type: origin, is_active: true,
     feedback_summary: { positive: owner === signedOwner, negative: owner !== signedOwner },
@@ -56,7 +57,8 @@ async function connect(context: BrowserContext, page: Page, path = root, setting
     const token = headers.authorization?.replace(/^Bearer /, "") ?? "";
     const body = request.postDataJSON();
     const reply = (json: unknown, status = 200) => route.fulfill({ status, json });
-    const isExplorer = endpoint === listEndpoint || endpoint.startsWith(listEndpoint + "/") || endpoint.startsWith(wireRoot + "/conversation-topics");
+    const isExplorer = endpoint === listEndpoint || endpoint.startsWith(listEndpoint + "/") || endpoint.startsWith(wireRoot + "/conversation-topics") ||
+      endpoint === wireRoot + "/agents" || endpoint.startsWith(wireRoot + "/tenant/agents/");
     if (!isExplorer) {
       const wireHeaders = { ...headers };
       if (!settings.selectedTenant && token.split(".").length === 3) wireHeaders.authorization = "Bearer local-fixture-access-token";
@@ -67,6 +69,8 @@ async function connect(context: BrowserContext, page: Page, path = root, setting
     calls.push({ path: endpoint, url, method, headers, body });
     if (!token || control.revoked || settings.member) return reply({ detail: "Tenant admin required" }, 403);
     const tenant = headers["x-agentflow-tenant"] ?? "cost-tenant-a";
+    if (endpoint === wireRoot + "/agents") return reply([agentWire({ id: "support-agent", name: "support", display_name: "Support agent" })]);
+    if (endpoint.startsWith(wireRoot + "/tenant/agents/")) return reply({ detail: "Not Found" }, 404);
     if (endpoint === wireRoot + "/conversation-topics") return reply({ topics: [assignedTopic] });
     if (endpoint === wireRoot + "/conversation-topics/assignments") {
       const ids = (body as { conversation_ids: string[] }).conversation_ids;
@@ -193,6 +197,19 @@ test("local/lab.explorer.scope and filter — division review and Analytics dril
     }
     await writeFile(testInfo.outputPath("ui-review.json"), JSON.stringify(await capture.evidence()));
   }
+});
+
+test("Explorer shows agent names from Core's agent list in the table and the review", async ({ page, context }) => {
+  const agentPaths = new Set<string>();
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (/\/api\/v1\/.*agents/.test(path)) agentPaths.add(path.slice(path.indexOf(wireRoot)));
+  });
+  await connect(context, page, root + "?" + filteredQuery);
+  await expect(page.getByRole("row").filter({ hasText: first.title }).getByRole("cell", { name: "Support agent", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: first.title, exact: true }).click();
+  await expect(page.locator("#lab-detail-panel").getByRole("definition").filter({ hasText: "Support agent" })).toHaveCount(1);
+  expect([...agentPaths]).toEqual([wireRoot + "/agents"]);
 });
 
 test("Explorer omits the source column in a leaf workspace", async ({ page, context }) => {

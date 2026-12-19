@@ -3,7 +3,7 @@ import type {WorkspaceSession} from './core-session.ts';
 import { AgentFlowError, AuthenticationError } from "./responses/errors.ts";
 import { type ScopePath } from "./responses/resources/admin_scopes.ts";
 import {
-  createClient, getSettingsApiV1SettingsGet, getTopicsApiV1ConversationTopicsGet,
+  createClient, getSettingsApiV1SettingsGet, listAgentsApiV1AgentsGet, getTopicsApiV1ConversationTopicsGet,
   listAllConversationsApiV1ConversationsGet, getConversationTimelineApiV1ConversationsConversationIdTimelineGet,
   getAssignmentsApiV1ConversationTopicsAssignmentsPost, getConversationInfoViewApiV1ConversationsConversationIdInfoGet,
   getConversationContextUsageDetailApiV1ConversationsConversationIdContextUsageCallIdGet,
@@ -113,12 +113,9 @@ export function createSdkAdminExplorer(options: {
               error => ({ ok: false as const, error }),
             ),
             optional(async () => {
-              const names = explorerObject((await sdk.get({url:"/api/v1/tenant/agents/display-names",signal:active})).data);
-              if (!Array.isArray(names.agents)) throw new Error("Agent labels are unavailable.");
-              return new Map(names.agents.flatMap(value => {
-                const item = explorerObject(value), name = item.override_display_name ?? item.default_display_name ?? item.name;
-                return typeof item.id === "string" && typeof name === "string" && name.trim() ? [[item.id, name] as const] : [];
-              }));
+              const { data } = await listAgentsApiV1AgentsGet({client:sdk,query:{include_unavailable:true},signal:active});
+              if (!Array.isArray(data)) throw new Error("Agent labels are unavailable.");
+              return new Map(data.map(agent => [agent.id, agent.display_name] as const));
             }, active),
           ]);
           let topics: ExplorerTopic[] | null;
