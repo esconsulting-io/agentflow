@@ -24,7 +24,7 @@ from sqlalchemy import RowMapping, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.catalog_ownership import catalog_owners
-from framework.catalog_scope_policy import can_read_catalog_owner
+from framework.catalog_scope_policy import can_read_catalog_owner, catalog_owner_reader
 from framework.database.proposed_assignments import assignment_text
 from framework.plugins.contracts import ScopeRef
 from framework.utils.db_session import session_scope
@@ -273,10 +273,11 @@ async def list_skills(
         mappings = [row._mapping for row in result.all()]
         owners = await catalog_owners(scoped_session, "skill", [str(mapping["id"]) for mapping in mappings])
 
+    can_read = catalog_owner_reader()
     catalog = [
         _row_to_skill(mapping, owner_scope=owners[skill_id])
         for mapping in mappings
-        if (skill_id := str(mapping["id"])) in owners and can_read_catalog_owner(owners[skill_id])
+        if (skill_id := str(mapping["id"])) in owners and can_read(owners[skill_id])
     ]
     if scope is not None:
         allowed = set(scope)

@@ -40,6 +40,7 @@ from framework.catalog_scope_policy import (
     can_manage_catalog_owner,
     can_read_catalog_owner,
     catalog_creation_owner,
+    catalog_owner_reader,
 )
 from framework.context.tool_context import set_memory_policy, set_tools
 from framework.database.base import PromptBlockData, PromptBlockReferenced, PromptRevisionConflict
@@ -679,7 +680,8 @@ async def list_prompt_blocks(
     """Code-registered blocks (with any tenant override merged in) and tenant-created blocks the caller can read."""
     db = await get_database()
     db_rows = await PromptStore(db).list_prompt_blocks(include_body=False)
-    readable_rows = {row.name: row for row in db_rows if can_read_catalog_owner(row.owner_scope, current_user)}
+    can_read = catalog_owner_reader(current_user)
+    readable_rows = {row.name: row for row in db_rows if can_read(row.owner_scope)}
     registered_names = [registration.name for registration in prompt_block_registry.get_all_blocks()]
     blocks = [
         *(_block_fields(name, readable_rows.get(name), current_user) for name in registered_names),

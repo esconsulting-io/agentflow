@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_TITLE_GUIDANCE, is_generated_custom_artifact_type
 from framework.catalog_ownership import catalog_owners
-from framework.catalog_scope_policy import can_read_catalog_owner
+from framework.catalog_scope_policy import can_read_catalog_owner, catalog_owner_reader
 from framework.database.proposed_assignments import assignment_text
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
@@ -193,10 +193,11 @@ async def list_artifacts(
         rows = result.all()
         owners = await catalog_owners(scoped_session, "artifact_type", [str(row._mapping["id"]) for row in rows])
 
+    can_read = catalog_owner_reader()
     catalog = [
         _row_to_artifact(row, owner_scope=owners[artifact_id])
         for row in rows
-        if (artifact_id := str(row._mapping["id"])) in owners and can_read_catalog_owner(owners[artifact_id])
+        if (artifact_id := str(row._mapping["id"])) in owners and can_read(owners[artifact_id])
     ]
     if scope is not None:
         allowed = set(scope)
@@ -223,10 +224,11 @@ async def get_artifact_labels(db, names: list[str]) -> dict[str, str]:
         )
         rows = result.all()
         owners = await catalog_owners(session, "artifact_type", [str(row._mapping["id"]) for row in rows])
+    can_read = catalog_owner_reader()
     return {
         row._mapping["name"]: row._mapping["label"]
         for row in rows
-        if str(row._mapping["id"]) in owners and can_read_catalog_owner(owners[str(row._mapping["id"])])
+        if str(row._mapping["id"]) in owners and can_read(owners[str(row._mapping["id"])])
     }
 
 

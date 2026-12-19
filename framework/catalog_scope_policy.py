@@ -1,5 +1,7 @@
 """Resolve catalog ownership against the authenticated request principal."""
 
+from collections.abc import Callable
+
 from pydantic import ValidationError
 
 from framework.context.tool_context import get_auth_principal
@@ -43,12 +45,26 @@ def catalog_owner_ref(owner: object) -> ScopeRef | None:
     return ScopeRef.model_validate(owner) if owner is not None else None
 
 
+def catalog_owner_reader(principal: AuthenticatedPrincipal | None = None) -> Callable[[object], bool]:
+    """The read check for many owners, with the caller's scope resolved once, now.
+
+    Use the returned check for one selection and drop it: it keeps answering for this caller after the context's
+    principal changes.
+    """
+    path = selected_catalog_scope(principal)
+
+    def can_read(owner: object) -> bool:
+        try:
+            ref = catalog_owner_ref(owner)
+        except ValidationError:
+            return False
+        return owner_is_readable(ref, path)
+
+    return can_read
+
+
 def can_read_catalog_owner(owner: object, principal: AuthenticatedPrincipal | None = None) -> bool:
-    try:
-        ref = catalog_owner_ref(owner)
-    except ValidationError:
-        return False
-    return owner_is_readable(ref, selected_catalog_scope(principal))
+    return catalog_owner_reader(principal)(owner)
 
 
 def can_manage_catalog_owner(owner: object, principal: AuthenticatedPrincipal | None = None) -> bool:

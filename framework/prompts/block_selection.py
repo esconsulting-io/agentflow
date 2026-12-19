@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TypeVar
 
-from framework.catalog_scope_policy import can_read_catalog_owner
+from framework.catalog_scope_policy import catalog_owner_reader
 from framework.database.base import PromptBlockDefinition
 from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block_registry
@@ -37,9 +37,10 @@ def filter_db_prompt_blocks_for_agent(
     include_all_dynamic_overrides: bool = True,
 ) -> list[BlockT]:
     """Apply the same agent and availability filtering as ``load_db_prompt_blocks`` to preloaded rows."""
+    can_read = catalog_owner_reader()
     filtered: list[BlockT] = []
     for block in blocks:
-        if not can_read_catalog_owner(block.owner_scope):
+        if not can_read(block.owner_scope):
             continue
         if not include_unavailable and not block.available:
             continue

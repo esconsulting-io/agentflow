@@ -12,7 +12,7 @@ from typing import Any, Literal, TypedDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog_scope_policy import can_read_catalog_owner, catalog_creation_owner
+from framework.catalog_scope_policy import catalog_creation_owner, catalog_owner_reader
 from framework.database.admission_retry import retrying_admission_active
 from framework.database.base import (
     PromptBlockDefinition,
@@ -183,10 +183,11 @@ class PromptConfigService:
         *, agent_id: str, rows: Sequence[PromptBlockDefinition], materialized: list[PromptBlockShadowMutation]
     ) -> list[PromptBlockDefinition]:
         drafted = {mutation["block_id"] for mutation in materialized}
+        can_read = catalog_owner_reader()
         projected: list[PromptBlockDefinition] = [
             row
             for row in rows
-            if can_read_catalog_owner(row.owner_scope) and not (row.name in drafted and row.owner_agent_id == agent_id)
+            if can_read(row.owner_scope) and not (row.name in drafted and row.owner_agent_id == agent_id)
         ]
         projected.extend(
             PromptBlockDefinition(
@@ -219,7 +220,8 @@ class PromptConfigService:
         rows: list[Any],
         block_mutations: Sequence[Mapping[str, Any]],
     ) -> list[PromptBlockShadowMutation]:
-        rows = [row for row in rows if can_read_catalog_owner(row.owner_scope)]
+        can_read = catalog_owner_reader()
+        rows = [row for row in rows if can_read(row.owner_scope)]
         shared_by_name = {row.name: row for row in rows if row.owner_agent_id is None}
         owned_by_name = {row.name: row for row in rows if row.owner_agent_id == agent_id}
         registrations_by_name = {
