@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 from pathlib import Path
 
@@ -29,3 +30,9 @@ def test_pytest_does_not_load_database_identity_from_dotenv(tmp_path: Path, monk
 
     assert "DATABASE_URL" not in os.environ
     assert "TENANT" not in os.environ
+
+
+def test_garbage_collection_runs_during_tests() -> None:
+    """``tests/conftest.py`` stops the collector for collection; left off, a worker's memory would only grow."""
+    assert gc.isenabled()
+    assert gc.get_threshold()[0] > 0

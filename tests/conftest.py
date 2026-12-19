@@ -21,6 +21,13 @@ import uuid
 import pytest
 import pytest_asyncio
 
+# Collection imports the application and every selected test module: over a million objects that live as long as the
+# process. The collector would walk them again and again, a fifth of a worker's CPU before its first test, and free next
+# to nothing. ``_resume_garbage_collection`` ends this. A threshold of 0 holds even when a test module imports
+# ``main.py``, which calls ``gc.enable()``.
+_GC_THRESHOLD = gc.get_threshold()
+gc.set_threshold(0)
+
 # ``api_client``, ``act_as``, ``app_dependency_overrides``, ``admin_principal``, ``member_principal``;
 # ``dev_auth_bypass``.
 pytest_plugins = ["tests.fixtures.api_client", "tests.fixtures.dev_auth_bypass", "tests.fixtures.prerequisites"]
@@ -488,6 +495,10 @@ def _targets_only_service_free_tiers(config: pytest.Config) -> bool:
     return True
 
 
+def _resume_garbage_collection() -> None:
+    gc.set_threshold(*_GC_THRESHOLD)
+
+
 # Pytest configuration
 def pytest_configure(config):
     """Configure pytest settings."""
@@ -511,6 +522,7 @@ def pytest_configure(config):
     provision_session_database(config)
     if not hasattr(config, "workerinput") and getattr(config.option, "numprocesses", None):
         # The xdist controller neither collects nor runs tests, and its workers start only once this hook returns.
+        _resume_garbage_collection()
         return
 
     from framework.database.nested_leases import set_nested_lease_policy
@@ -726,6 +738,7 @@ def pytest_collection_finish(session):
     await_session_database()
     gc.collect()
     gc.freeze()
+    _resume_garbage_collection()
 
 
 @pytest.fixture(scope="function")
