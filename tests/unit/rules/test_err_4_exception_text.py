@@ -12,20 +12,22 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def _domain_error_subclasses() -> set[str]:
+    unread = {
+        path: path.read_text(encoding="utf-8")
+        for directory in ("app", "framework", "agents", "tools", "connection_providers")
+        for path in (ROOT / directory).rglob("*.py")
+    }
     bases: dict[str, set[str]] = {}
-    for directory in ("app", "framework", "agents", "tools", "connection_providers"):
-        for path in (ROOT / directory).rglob("*.py"):
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+    known: set[str] = set()
+    found = {"DomainOperationError"}
+    while found:
+        known |= found
+        # A subclass names its base, so only files that contain a name found last time can add another.
+        for path in [path for path, source in unread.items() if any(name in source for name in found)]:
+            for node in ast.walk(ast.parse(unread.pop(path), filename=str(path))):
                 if isinstance(node, ast.ClassDef):
                     bases.setdefault(node.name, set()).update(call_name(base) for base in node.bases)
-    known = {"DomainOperationError"}
-    changed = True
-    while changed:
-        changed = False
-        for name, parents in bases.items():
-            if name not in known and parents & known:
-                known.add(name)
-                changed = True
+        found = {name for name, parents in bases.items() if parents & known} - known
     return known
 
 

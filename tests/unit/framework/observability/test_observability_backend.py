@@ -205,16 +205,22 @@ def test_tracked_tag_keys_are_bounded_too(monkeypatch):
     assert bounds.bound("m", ["b:1"]) == [f"b:{OVERFLOW_TAG_VALUE}"]
 
 
+_VENDOR_PACKAGES = ("ddtrace", "datadog")
+
+
 def _vendor_imports(path: Path) -> list[int]:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    source = path.read_text(encoding="utf-8")
     lines: list[int] = []
+    if not any(vendor in source for vendor in _VENDOR_PACKAGES):
+        return lines
+    tree = ast.parse(source)
     for node in ast.walk(tree):
         names: list[str] = []
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             names = [node.module]
-        if any(name.split(".")[0] in {"ddtrace", "datadog"} for name in names):
+        if any(name.split(".")[0] in _VENDOR_PACKAGES for name in names):
             lines.append(node.lineno)
     return lines
 

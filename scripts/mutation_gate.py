@@ -37,9 +37,11 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections.abc import Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
 import io
 import json
 import os
@@ -1885,7 +1887,8 @@ def _classify(code, output, evidence):
     return SuiteOutcome.GREEN, summary
 
 
-def _source_tokens(source: str) -> list[tokenize.TokenInfo]:
+@lru_cache(maxsize=512)
+def _source_tokens(source: str) -> tuple[tokenize.TokenInfo, ...]:
     ignored = {
         tokenize.ENCODING,
         tokenize.NL,
@@ -1914,7 +1917,7 @@ def _source_tokens(source: str) -> list[tokenize.TokenInfo]:
     except (tokenize.TokenError, IndentationError):
         # Catalog snippets can start or end inside a statement or embedded SQL/Lua.
         pass
-    return tokens
+    return tuple(tokens)
 
 
 def _token_key(token: tokenize.TokenInfo) -> tuple[int, str]:
@@ -1924,15 +1927,18 @@ def _token_key(token: tokenize.TokenInfo) -> tuple[int, str]:
 
 
 def _token_edits(source: str, old: str, new: str, *, foreign: bool = False) -> list[tuple[int, int, str]]:
-    def significant(tokens: list[tokenize.TokenInfo]) -> list[tokenize.TokenInfo]:
+    def significant(tokens: Sequence[tokenize.TokenInfo]) -> list[tokenize.TokenInfo]:
         return [
             token
             for index, token in enumerate(tokens)
             if not (token.string == "," and index + 1 < len(tokens) and tokens[index + 1].string in {")", "]", "}"})
         ]
 
-    tokens = significant(_source_tokens(source))
     old_tokens = significant(_source_tokens(old))
+    # Names match exactly, so a source without one of them has no match and need not be split into tokens.
+    if any(token.type == tokenize.NAME and token.string not in source for token in old_tokens):
+        return []
+    tokens = significant(_source_tokens(source))
     if foreign and (
         re.search(r"\[=*\[", source)
         or any(token.type == tokenize.ERRORTOKEN and token.string in {"'", '"'} for token in [*tokens, *old_tokens])

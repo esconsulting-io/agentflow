@@ -96,7 +96,8 @@ def test_every_error_code_reference_in_production_code_is_registered():
         f"{path.relative_to(root)}:{node.lineno} {node.attr}"
         for top in ("app", "framework", "agents", "tools", "artifacts", "connection_providers")
         for path in (root / top).rglob("*.py")
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if "ErrorCode" in (source := path.read_text(encoding="utf-8"))
+        for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.Attribute)
         and isinstance(node.value, ast.Name)
         and node.value.id == "ErrorCode"

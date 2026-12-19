@@ -76,7 +76,10 @@ def test_every_production_text_claim_is_well_formed() -> None:
     """Each skip_locked_claim(...) literal in the tree passes the builder (f-string holes stand in as `x`)."""
     checked = 0
     for path in sorted((_ROOT / "framework").rglob("*.py")) + sorted((_ROOT / "app").rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        source = path.read_text(encoding="utf-8")
+        if "skip_locked_claim" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
             if not (isinstance(node, ast.Call) and ast.unparse(node.func) == "skip_locked_claim" and node.args):
                 continue
             literal = node.args[0]

@@ -55,6 +55,16 @@ class ImportContract:
     def constrains(self, module: str) -> bool:
         return _under(module, self.sources) and not _under(module, self.source_excludes)
 
+    def may_import_forbidden(self, module: str, source: str) -> bool:
+        """False when ``source`` cannot hold an import this contract rejects, so it need not be parsed.
+
+        An import names the last part of a forbidden module in full, except from inside that module's own package
+        (``from . import x``). Other contracts reject modules they do not list, so any import may break them.
+        """
+        if self.transitive or self.forbid_all_first_party_except is not None or _under(module, self.forbidden):
+            return True
+        return any(prefix.rpartition(".")[2] in source for prefix in self.forbidden)
+
     def forbids(self, module: str, first_party: set[str]) -> bool:
         if _under(module, self.forbidden):
             return True
@@ -121,10 +131,16 @@ def _resolve(target: str, first_party: set[str]) -> str | None:
 
 
 def all_imports(module: str, path: Path, first_party: set[str]) -> dict[str, int]:
-    """Every module ``module`` imports anywhere (function bodies and TYPE_CHECKING included), with its first line."""
+    """Every module ``module`` imports anywhere (function bodies and TYPE_CHECKING included), with its first line.
+
+    Empty when no contract on ``module`` can reject any of them.
+    """
+    source = path.read_text(encoding="utf-8")
+    if not any(contract.constrains(module) and contract.may_import_forbidden(module, source) for contract in CONTRACTS):
+        return {}
     found: dict[str, int] = {}
     package = module if path.name == "__init__.py" else module.rpartition(".")[0]
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+    for node in ast.walk(ast.parse(source, filename=str(path))):
         names: list[str] = []
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]

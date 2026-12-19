@@ -45,7 +45,10 @@ def _dispatch_call_sites() -> list[tuple[str, int, bool]]:
     sites: list[tuple[str, int, bool]] = []
     for package in _SCANNED_PACKAGES:
         for path in sorted((_REPO_ROOT / package).rglob("*.py")):
-            tree = ast.parse(path.read_text())
+            source = path.read_text()
+            if not any(name in source for name in _DISPATCH_METHODS):
+                continue
+            tree = ast.parse(source)
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call):
                     continue
