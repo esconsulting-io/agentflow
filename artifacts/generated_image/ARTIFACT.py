@@ -25,7 +25,6 @@ class GeneratedImageContent(BaseModel):
     content_schema=GeneratedImageContent,
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     llm_authored=False,
     server_managed_content_keys=("image_file_id", "filename", "content_type", "width", "height", "model"),
     description="An image created with generate_image and stored as a conversation attachment.",

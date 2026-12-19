@@ -425,8 +425,8 @@ class _ChatStream:
                 # so cannot occur inside it: nothing the output contains can end the quote
                 # or stand outside it as server text.
                 instruction = (
-                    "Write your full response again with that artifact corrected, or without it if it cannot "
-                    "be made valid."
+                    "Correct the rejected item and finish all outstanding requests. Keep items already shown "
+                    "in place without repeating them. If correction is impossible, explain what is missing."
                 )
                 quoted = ""
                 if pending_correction:

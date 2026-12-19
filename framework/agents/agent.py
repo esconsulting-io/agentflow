@@ -488,7 +488,8 @@ class Agent(
             name: run_tool_fingerprint(row) for name, row in agent._run_tool_candidates.items()
         }
         for name, row in agent._run_tool_candidates.items():
-            agent.tool_manager.register_tool(present(tool_registry.get_tool(name), "run catalog tools are registered"))
+            definition = present(tool_registry.get_tool(name), "run catalog tools are registered")
+            agent.tool_manager.register_tool(definition.with_catalog_id(row.id))
             if (timeout := row.configuration.get("execution_timeout")) is not None:
                 agent.tool_manager.set_execution_timeout_override(name, timeout)
         agent.tool_manager.apply_catalog_policies(
@@ -1603,15 +1604,13 @@ class _ChatTurn:
             # event and appended here in the shape history replay rebuilds from that row.
             # Only facts are stored; the rejected artifact itself rides on the live message
             # and is never written.
-            kept_artifact_ids = [
-                match.group("artifact_id")
+            kept_artifacts = [
+                f"{match.group('artifact_type')} ({match.group('artifact_id')})"
                 for match in ARTIFACT_MARKER_TAG_PATTERN.finditer(self.preserved_artifact_markers)
             ]
-            if kept_artifact_ids:
+            if kept_artifacts:
                 self.turn_generation_feedback += (
-                    "\nArtifacts that response had already saved stay saved and shown to the user: "
-                    + ", ".join(kept_artifact_ids)
-                    + ". Do not write them again."
+                    "\nAlready saved and visible: " + ", ".join(kept_artifacts) + ". Only correct the rejected item."
                 )
             validation_event = build_system_event(
                 kind=SystemEventKind.ARTIFACT_VALIDATION,

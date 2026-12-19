@@ -107,7 +107,11 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
             root = await AgentFactory.create_from_db(ids[0])
             assert root._db_agent_id == ids[0]
             assert len(root.list_sub_agent_ids()) == count - 1
-            assert root.tool_manager.get_tool(name) is runtime_tool
+            # Another tenant can sync the process-wide definition after this graph was built.
+            runtime_tool.bind_catalog_id(str(uuid4()))
+            assigned = root.tool_manager.get_tool_by_id(str(tool_id))
+            assert isinstance(assigned, Tool) and assigned.func is runtime_tool.func
+            assert assigned.id == str(tool_id) and assigned is root.tool_manager.get_tool(name)
             assert root.tool_manager._approval_overrides[name].enabled is True
             assert len(statements) == 3
             assert all(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in statements)

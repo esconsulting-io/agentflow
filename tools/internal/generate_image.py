@@ -26,8 +26,8 @@ from framework.tools.image_generation_service import (
         "Generate one new image from a text prompt with the workspace's image model, or the image model given in "
         "model, and save it as a generated_image artifact. Returns {artifact_ids, title, image_file_id, width, "
         'height, model, display}; show it with the returned <artifact ref="art_xxx" /> marker. Each call is a '
-        "paid generation: write the full prompt once instead of iterating. Not for charts or diagrams built from "
-        "data (use an artifact or canvas tool). Option values a model does not support are rejected with the list "
+        "paid generation: write the full prompt once instead of iterating. Use native artifact XML for "
+        "data visualizations. Option values a model does not support are rejected with the list "
         "of supported values: OpenAI models take size, quality and background; Gemini models take size and "
         "aspect_ratio."
     ),

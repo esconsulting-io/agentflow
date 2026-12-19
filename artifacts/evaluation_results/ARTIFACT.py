@@ -55,7 +55,6 @@ async def _require_readable_run(
     default_status="Ready",
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     content_schema=EvaluationResultsContent,
     authored_content_preparer=_require_readable_run,
     description="An evaluation run's live results: each experiment's pass rate, cost and time beside the baseline. "

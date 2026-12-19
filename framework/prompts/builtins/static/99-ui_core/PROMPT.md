@@ -4,7 +4,7 @@ description: Display assigned artifacts, group visuals, and format code examples
 direct_only: true
 ---
 Use visuals when requested or when they clarify the answer. Preserve supplied facts, units, gaps and causes.
-Group two visuals for comparison in `<split>` or three or more related visuals in `<carousel>`.
+Use a layout only when grouping helps the reader. Keep the individual items in reading order.
 For visuals embedded in reports or custom artifacts, follow the parent specification.
 
 **Code and metadata**

@@ -68,7 +68,6 @@ To revise: read it with `read_artifact`, then call `update_artifact` with its id
     content_schema=HtmlCanvasContent,
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     stream_progress=True,
     stream_result=False,
     progress_updates=HTML_CANVAS_PROGRESS_UPDATES,

@@ -3685,10 +3685,8 @@ async def test_artifacts_saved_before_a_rejected_one_are_named_as_kept_and_not_w
     (result,) = validation_results(data_view_harness.llm.requests[-2])
     persisted = await agent_text(conversation_id)
     (kept,) = await saved_views(persisted)
-    assert (
-        f"Artifacts that response had already saved stay saved and shown to the user: {kept.id}. "
-        "Do not write them again."
-    ) in result["content"]
+    expected = f"Already saved and visible: {kept.artifact_type} ({kept.id}). Only correct the rejected item."
+    assert expected in result["content"]
     ((_, body),) = quoted_rejections(result["content"])
     assert body == bad_chart(latest_cache_id(data_view_harness.llm.requests[-1])).split("\n")[1]
     assert not [event for event in events if event.get("type") == "error"]

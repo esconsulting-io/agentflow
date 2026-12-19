@@ -11,7 +11,6 @@ from framework.artifacts.inline_visuals import TableContent, summarize_visual
     default_status="Ready",
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     content_schema=TableContent,
     description="Present general structured data rows; not an editable CRM records table. Saved inline in the conversation.",
     agent=["MainAgent", "DefaultSubAgent", "ResearchAgent"],

@@ -631,12 +631,14 @@ async def test_assignment_snapshots_do_not_special_case_internal_capability_name
 async def test_cold_assignment_resolution_batches_catalog_and_preserves_code_tool_precedence(
     monkeypatch: pytest.MonkeyPatch, persisted_count: int
 ) -> None:
+    from framework.tools.tool import Tool
     from framework.tools.tool_service import ToolService
 
-    code_tool = SimpleNamespace(name="code_tool", integration_dependencies=())
+    code_tool = Tool(name="code_tool", description="Code implementation", func=lambda: None)
+    code_row = SimpleNamespace(name=code_tool.name, id="tenant-catalog-id")
     names = [f"persisted_{index}" for index in range(persisted_count)]
     persisted = [SimpleNamespace(name=name, integration_dependencies=(), metadata={}) for name in names]
-    load = AsyncMock(return_value=list(reversed(persisted)))
+    load = AsyncMock(return_value=[code_row, *reversed(persisted)])
     monkeypatch.setattr(
         "framework.tools.assigned_catalog.tool_registry.get_tool",
         lambda name: code_tool if name == "code_tool" else None,
@@ -650,8 +652,10 @@ async def test_cold_assignment_resolution_batches_catalog_and_preserves_code_too
 
     resolved = await AgentFactory._resolve_assignment_tools(agent, [names[0], "code_tool", *names[1:]])
 
-    assert resolved == [persisted[0], code_tool, *persisted[1:]]
-    load.assert_awaited_once_with(names)
+    assert resolved[:1] + resolved[2:] == persisted
+    assert isinstance(resolved[1], Tool) and resolved[1].id == code_row.id
+    assert code_tool.id != code_row.id
+    load.assert_awaited_once_with([names[0], "code_tool", *names[1:]])
     load.return_value = []
     with pytest.raises(ValueError, match="has no catalog tool"):
         await AgentFactory._resolve_assignment_tools(agent, ["missing_tool"])

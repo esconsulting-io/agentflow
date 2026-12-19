@@ -812,8 +812,10 @@ def _definition_updates(spec: Artifact, request: ArtifactTypeUpdateRequest) -> d
     """Validated column updates for a custom type's definition fields."""
     is_mdx_renderer = spec.mdx_source is not None
     fields = request.definition_fields
-    if is_mdx_renderer and fields - {"label", "description", "mdx_source", "example_data"}:
-        raise _not_editable("Custom MDX artifacts allow only label, description, mdx_source, and example_data updates.")
+    if is_mdx_renderer and fields - {"label", "description", "display_mode", "mdx_source", "example_data"}:
+        raise _not_editable(
+            "Custom MDX artifacts allow only label, description, display_mode, mdx_source, and example_data updates."
+        )
     if not is_mdx_renderer and fields & {"mdx_source", "example_data"}:
         raise _not_editable("An existing artifact type cannot be converted to an MDX renderer in place.")
     next_requires_review = request.requires_review if request.requires_review is not None else spec.requires_review

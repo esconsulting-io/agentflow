@@ -357,7 +357,7 @@ def get_artifact_runtime_config(spec: Artifact) -> dict[str, bool | str]:
     """Project a resolved tenant catalog row, applying any renderer-specific code hints."""
     renderer = get_artifact_default(spec.name)
     return {
-        "auto_open": renderer.auto_open if renderer else "on_complete",
+        "auto_open": "never" if spec.display_mode == "inline" else renderer.auto_open if renderer else "on_complete",
         "stream_progress": bool(renderer and renderer.stream_progress),
         "stream_result": spec.supports_streaming and (renderer is None or renderer.stream_result),
     }

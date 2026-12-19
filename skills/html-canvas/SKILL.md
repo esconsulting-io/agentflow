@@ -1,5 +1,5 @@
 ---
-description: Use this skill when the user asks for a polished raw HTML artifact, inline visual, one-off explainer, dashboard-style snapshot, infographic, lightweight prototype, or custom visual treatment in the chat timeline that does not need timed playback.
+description: Design a static HTML canvas for a custom layout, visual explainer, infographic or prototype. Use matching native artifacts for standalone visuals.
 agents:
   - MainAgent
 tags:
@@ -14,20 +14,9 @@ required_skills:
 
 # HTML Canvas Playbook
 
-Create a durable `html_canvas` artifact when the user wants a small, self-contained visual surface in chat instead of a prose answer or a full report. You write the complete HTML document yourself inside an `<html_canvas>` tag in your response; the server validates it against the sandbox contract when the tag closes and saves it. Show HTML source as code only when the user explicitly asks to see code.
-
-## When To Use
-
-Use `html_canvas` for:
-- compact visual explainers
-- account or workflow snapshots
-- small data stories
-- decision matrices
-- rich status summaries
-- lightweight UI mockups
-- diagrams that benefit from typography, layout, color, or SVG
-
-Do not use it for long documents, downloadable reports, editable drafts, or timed stories. Use `<report>` for reading/export workflows and `motion_html_canvas` for timed frame decks.
+Use `html_canvas` when the user asks for a rendered HTML document or the design needs a custom layout.
+For ordinary visuals, use their native formats directly. For a document to read or export, prefer a report.
+Use motion_html_canvas for timed playback when available. Return HTML source as code only if requested.
 
 ## Creation Flow
 
@@ -50,8 +39,7 @@ These override general design guidance:
 - This is a responsive document, not a fixed-size slide. The inline viewport is typically 320-800 CSS px wide and 320-560 CSS px tall; expanded view can be wider. Vertical scrolling is available. Do not lock the document to a viewport height or hide essential overflow.
 - Reflow content to the available width. Base column count and typography on the space each item actually has, including long titles, currency values, and translated labels. Do not shrink the entire page to fit.
 - Keep each numeric value together; never wrap between its digits to make a metric card fit. Give the value more space or move the card to another row. Do not print style instructions as visible metadata.
-- Size SVGs responsively and reserve space inside their viewBox for complete axis and value labels. Avoid collisions between labels and marks. Use comparable units on a shared scale.
-- Prefer normal HTML/CSS text flow for labels in simple comparisons. If using SVG text, budget the full label width before the plot and space for end values after it; align labels with text-anchor rather than guessing that they will fit. Show one scale per chart unless a second scale adds distinct information.
+- Use native chart slots from the canvas spec for numeric charts. Reserve SVG for illustrations and diagrams. Size diagrams responsively and leave space for labels.
 - Wide tables or diagrams may use a local scrollable region when necessary; keep surrounding text readable.
 - Use accessible contrast and semantic HTML.
 - Interaction comes only from native HTML and CSS as the spec describes. Do not imitate unavailable sliders or data-changing controls with decorative labels; describe any static alternative.

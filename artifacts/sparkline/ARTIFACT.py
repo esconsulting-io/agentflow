@@ -11,7 +11,6 @@ from framework.artifacts.inline_visuals import SparklineContent, summarize_visua
     default_status="Ready",
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     content_schema=SparklineContent,
     description="Show a compact ordered numeric trend. Saved inline in the conversation.",
     agent=["MainAgent"],

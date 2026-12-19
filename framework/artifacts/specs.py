@@ -80,7 +80,8 @@ progress emitted as ``ArtifactProgress`` live deltas. ``stream_result``
 declares whether partial artifact content should continue to be persisted
 during XML streaming. After an agent presents an artifact marker,
 ``auto_open`` tells the frontend when its registered renderer may open;
-it does not present tool output by itself.
+inline artifacts never open a panel. Panels open on completion by default.
+Use on_output for a usable draft before completion, or never for manual opening.
 
 ``server_managed_state_keys`` and ``server_managed_content_keys`` reserve
 artifact-specific fields from user edits. ``llm_authored=False`` keeps
@@ -671,7 +672,7 @@ def artifact(
                 review_resolves_on=review_action_names,
                 supports_streaming=supports_streaming,
                 display_mode=display_mode,
-                auto_open=auto_open,
+                auto_open="never" if display_mode == "inline" else auto_open,
                 stream_progress=stream_progress,
                 stream_result=stream_result,
                 progress_updates=normalized_progress_updates,

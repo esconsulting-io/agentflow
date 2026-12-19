@@ -141,15 +141,9 @@ def _validated_search_query(action: SkillLoadAction, query: str | None, inputs: 
     group="Agent Capabilities",
     icon="book",
     description=(
-        "Load a skill listed in <available_skills>: its instructions or its support files. Pass "
-        "skill_name exactly as the <name> shown there; any other name fails with SKILL_NOT_FOUND listing "
-        "valid names. action='read' (default) returns the skill body as markdown, followed by an 'Available "
-        "files' list of support-file paths; pass file_path to read one file (SKILL_FILE_NOT_FOUND lists the "
-        "valid paths). action='list' returns support-file paths (file_path narrows to a directory). "
-        "action='search' (requires query) returns up to limit (default 50) case-insensitive 'path:line: text' "
-        "matches from support files (not the body), then '(N more matches; ...)' when more exist. "
-        "SKILL_REQUIREMENTS_UNAVAILABLE means the skill needs tools or "
-        "artifact types this run lacks: continue without it. Support files are read-only."
+        "Read the instructions and available file paths for a skill in <available_skills>. "
+        "Pass file_path to read a support file. Use action='list' to browse paths or action='search' "
+        "with query to find text in support files. If requirements are unavailable, continue without the skill."
     ),
     timeline_source="skill",
     side_effects="none",

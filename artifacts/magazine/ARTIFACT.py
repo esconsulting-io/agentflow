@@ -34,7 +34,6 @@ MAGAZINE_PROGRESS_UPDATES = (
     },
     content_schema=MagazineContent,
     display_mode="inline",
-    auto_open="never",
     stream_progress=True,
     stream_result=False,
     progress_updates=MAGAZINE_PROGRESS_UPDATES,

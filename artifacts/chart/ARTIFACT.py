@@ -11,7 +11,6 @@ from framework.artifacts.inline_visuals import ChartContent, summarize_visual
     default_status="Ready",
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     content_schema=ChartContent,
     description=(
         "A native chart: line, bar, donut, scatter, bubble, heatmap, waterfall or beeswarm over a dataset, or a combo "

@@ -1,5 +1,5 @@
 ---
-description: Compose multi-visual layouts or resolve XML and JSON quoting issues. For a single visual use its artifact specification directly.
+description: Group visuals for comparison or browsing, or resolve XML and JSON quoting issues. Each visual uses its own artifact specification.
 agents:
   - MainAgent
 tags:
@@ -10,13 +10,13 @@ tags:
 
 # Rich UI composition
 
-Use `<split>…</split>` for two compared children and `<carousel>…</carousel>` for three or more related children.
-Keep child artifact references in their intended order. Layout wrappers do not create, copy or authorize artifacts.
+For side-by-side comparison, wrap two items in `<split>…</split>`. For browsing three or more related items, use `<carousel>…</carousel>`.
+Write the layout directly in the reply. Put each new item’s XML or existing artifact reference inside the wrapper in reading order. No file or layout artifact is needed.
 Keep table-cell badges, citations and compact components inside their parent presentation; do not create an
 artifact for each cell. Reports and custom A2MDX renderers retain the assigned parent's nested component contract.
 
 A JSON body uses exact JSON field types: booleans and numbers are not strings. When an assigned spec allows XML
-attributes, JSON-escape the value first, then XML-escape ampersands, the surrounding quote and angle brackets.
+attributes, serialize arrays and objects as JSON first. Then XML-escape ampersands, the surrounding quote and angle brackets.
 Never alter meaningful labels to work around quoting. Correct validation feedback at its named field rather
 than replacing a failed artifact with invented data, raw HTML or a different historical format.
 

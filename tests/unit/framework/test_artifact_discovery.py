@@ -933,6 +933,8 @@ def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_re
         in_progress_status="streaming",
         supports_streaming=False,
     )
+    inline = replace(row, name="tenant_custom_inline", display_mode="inline")
+    assert defaults.get_artifact_runtime_config(inline)["auto_open"] == "never"
     for size in (1, 50):
         for index in range(size):
             name = f"tenant_custom_{index}"

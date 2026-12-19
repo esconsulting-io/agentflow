@@ -51,7 +51,12 @@ def _canonical_assignment_reader(monkeypatch):
             assignments=await _get_active_agent_tool_assignments(db, ids),
             relationships=await get_active_sub_agent_relationships(db, ids),
             knowledge_bases={agent_id: await db.get_knowledge_bases(agent_id) for agent_id in ids},
-            tools={},
+            tools={
+                name: SimpleNamespace(id=f"catalog-{name}")
+                for states in db.session.tool_states.values()
+                for name, active in states.items()
+                if active
+            },
             catalog_policies={agent_id: [] for agent_id in ids},
             assignment_policies={agent_id: await db.get_agent_tool_configs(agent_id) for agent_id in ids},
         )
@@ -372,6 +377,7 @@ async def test_user_created_agent_loads_only_active_persisted_tool_assignments(m
 
     parent = await AgentFactory.create_from_db("tool_parent")
 
+    assert parent.tool_manager.get_tool_by_id("catalog-enabled_tool") is parent.tool_manager.get_tool("enabled_tool")
     assert parent.tool_manager.get_tool("enabled_tool") is not None
     assert parent.tool_manager.get_tool("disabled_tool") is None
     assert parent.tool_manager.get_tool("missing_row_tool") is None

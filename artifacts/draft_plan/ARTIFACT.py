@@ -37,7 +37,6 @@ def _restore_plan(saved: dict[str, Any], edited: dict[str, Any]) -> dict[str, An
     content_edit_action=ContentEditAction(summarizer=_describe_plan_edit),
     editable_content_view=EditableContentView(project=_editable_plan, restore=_restore_plan),
     description="A multi-step plan for user review, produced by the planning capability tool; the model never authors its XML.",
-    auto_open="on_complete",
     supports_streaming=False,
     llm_authored=False,
     progress_update_interval_bytes=24,

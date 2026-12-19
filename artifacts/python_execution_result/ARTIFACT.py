@@ -35,7 +35,6 @@ def _subtitle(content: dict[str, Any]) -> str:
     in_progress_status="Running Python",
     supports_streaming=False,
     display_mode="panel",
-    auto_open="on_complete",
     llm_authored=False,
     content_schema=PythonExecutionResult,
     description="A python_analysis run: the code, its stdout and its result or error, produced by python_analysis.",

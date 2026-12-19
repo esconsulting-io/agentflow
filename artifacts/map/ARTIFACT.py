@@ -98,7 +98,6 @@ def _view_definition(content: dict[str, Any]) -> ArtifactViewDefinition | None:
     default_status="Ready",
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     content_schema=LayeredMapContent,
     authored_content_preparer=_prepare_authored,
     view_definition=_view_definition,

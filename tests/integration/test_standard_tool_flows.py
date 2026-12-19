@@ -808,7 +808,9 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
     else:
         assert artifact_name in await configured.bind_runtime_artifact_types(RuntimeContext(memory_enabled=True))
         body = await dispatch(configured, conversation_id, user_id, "load_artifact_spec", {"name": artifact_name})
-        assert json.loads(body) == artifact.body
+        spec = json.loads(body)
+        assert f"XML tag: {artifact_name}" in spec
+        assert artifact.body in spec
     # The checks below read the agent's composition outside that bound run.
     set_runtime_resources(None)
     async with db.async_session_factory() as session:

@@ -1,5 +1,5 @@
 ---
-description: Use this skill when choosing a polished visual template for an html_canvas artifact, or a motion_html_canvas artifact when that type is available, especially for beautiful, deck-like, presentation-like, editorial, designed, animated, or open-ended HTML visuals in chat.
+description: Choose a named template or a reusable visual style for an HTML canvas or motion canvas.
 agents:
   - MainAgent
 tags:

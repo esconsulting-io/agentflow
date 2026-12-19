@@ -15,23 +15,21 @@ logger = get_logger()
 async def resolve_assigned_tools(
     agent_name: str, tool_names: list[str], *, persisted_tools: dict[str, ToolData] | None = None
 ) -> tuple[list[Tool], list[Tool]]:
-    registered_tools = {name: tool_registry.get_tool(name) for name in tool_names}
-    missing_names = [name for name in tool_names if registered_tools[name] is None]
     persisted_tools = (
         persisted_tools
         if persisted_tools is not None
-        else {tool.name: tool for tool in await ToolService.list_tools_by_names(missing_names)}
+        else {tool.name: tool for tool in await ToolService.list_tools_by_names(tool_names)}
     )
     tools = []
     observations = []
     for tool_name in tool_names:
-        tool = registered_tools[tool_name]
-        if tool is None:
-            persisted_tool = persisted_tools.get(tool_name)
-            if persisted_tool is None:
-                raise ValueError(
-                    f"Active assignment for tool '{tool_name}' on agent '{agent_name}' has no catalog tool"
-                )
+        persisted_tool = persisted_tools.get(tool_name)
+        if persisted_tool is None:
+            raise ValueError(f"Active assignment for tool '{tool_name}' on agent '{agent_name}' has no catalog tool")
+        definition = tool_registry.get_tool(tool_name)
+        if definition is not None:
+            tool = definition.with_catalog_id(persisted_tool.id)
+        else:
             try:
                 tool = tool_runtime_from_data(persisted_tool)
             except (ValueError, TypeError, RuntimeError) as exc:

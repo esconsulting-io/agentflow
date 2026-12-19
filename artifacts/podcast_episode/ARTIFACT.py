@@ -161,7 +161,6 @@ and pass the returned `{{file_id, name}}` into the message's attachments array.
     content_schema=PodcastEpisodeContent,
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     stream_progress=True,
     stream_result=False,
     progress_updates=PODCAST_EPISODE_PROGRESS_UPDATES,

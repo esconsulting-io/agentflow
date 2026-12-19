@@ -1,9 +1,9 @@
 """Artifact spec loading capability tool (Level-2 progressive disclosure).
 
 The ``available_artifacts`` catalog block injects only each type's name +
-one-line summary. This tool serves the full teaching body — the exact tag
-contract (required fields, attributes, examples) — on demand, so the cached
-system prefix stays small. It mirrors ``load_skill``: it requires an agent
+one-line summary. Specs can place an advanced reference after a standalone
+``<!-- agentflow:reference -->`` line. Request full=True for the entire body.
+It mirrors ``load_skill``: it requires an agent
 execution context and only serves artifact types bound to that agent via the
 DB catalog, preventing cross-agent probing by guessed names or ids.
 """
@@ -59,22 +59,18 @@ def _raise_loader_error(error_type: str, message: str, name: str) -> NoReturn:
     group="Agent Capabilities",
     icon="book",
     description=(
-        "Return the full tag contract (required fields, attributes, examples) of an authored artifact type "
-        "listed in <available_artifacts>, as markdown. "
-        "Pass name exactly as the <name> shown there; ARTIFACT_TYPE_NOT_FOUND lists the valid names. "
-        "Tool-produced types have no spec (ARTIFACT_TYPE_NOT_AUTHORED). "
-        "ARTIFACT_SPEC_INVALID means the type cannot be emitted. Use load_skill for playbooks and reference "
-        "files. Read-only."
+        "Load the format needed to display a requested item in chat. Use its exact name from <available_artifacts>."
     ),
     show_in_timeline=False,
     evictable=True,
 )
-async def load_artifact_spec(name: ArtifactType) -> str:
-    """Return the full teaching body for an artifact type in this agent's catalog.
+async def load_artifact_spec(name: ArtifactType, full: bool = False) -> str:
+    """Return the teaching body for an artifact type in this agent's catalog.
 
     Args:
         name: Artifact type name (the XML tag name) from the available
             artifacts catalog, e.g. ``report`` or ``draft_email``.
+        full: Include the advanced reference for specialized requests.
     """
     agent_id = get_agent_id()
     if not agent_id:
@@ -124,7 +120,11 @@ async def load_artifact_spec(name: ArtifactType) -> str:
                 f"Artifact type '{name}' is no longer in this agent's catalog.",
                 name,
             )
+    related = ""
     if spec.mdx_source is not None and spec.example_data is not None:
+        native = sorted(a.name for a in enabled if a.mdx_source is None and is_llm_authored_artifact_type(a.name))
+        if native:
+            related = f"Native formats available via load_artifact_spec: {', '.join(native)}.\n"
         body = build_custom_artifact_mdx_teaching_prompt(
             name=spec.name,
             label=spec.label,
@@ -141,4 +141,14 @@ async def load_artifact_spec(name: ArtifactType) -> str:
         )
     else:
         body = spec.body
-    return body + await get_artifact_brand_guidance()
+        if not full:
+            guide, marker, _ = body.partition("\n<!-- agentflow:reference -->\n")
+            if marker and guide.strip():
+                body = guide.rstrip() + "\n\nFor the full reference call load_artifact_spec again with full=true."
+    return (
+        f"Format: {spec.label} (XML tag: {spec.name}).\n"
+        f"{related}"
+        "Load each remaining format before replying. "
+        "Write each item once as raw XML in the final reply. "
+        "The app renders it directly without a file or image tool.\n\n" + body + await get_artifact_brand_guidance()
+    )

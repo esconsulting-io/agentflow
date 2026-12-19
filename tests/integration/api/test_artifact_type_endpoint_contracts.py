@@ -205,6 +205,12 @@ async def test_custom_artifact_export_recreates_the_renderer_without_grants(
     original = await _create(contract_client, **fields)
     clone_id = None
     try:
+        changed = await contract_client.patch(
+            f"/api/v1/artifact-types/{original['id']}",
+            json={"display_mode": "inline", "expected_revision": original["revision"]},
+        )
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["auto_open"] == "never"
         response = await contract_client.get(f"/api/v1/artifact-types/{original['id']}/export")
         assert response.status_code == 200, response.text
         document = response.json()
@@ -216,6 +222,7 @@ async def test_custom_artifact_export_recreates_the_renderer_without_grants(
         copied = clone.json()
         clone_id = copied["id"]
         assert copied["agents"] == []
+        assert (copied["display_mode"], copied["auto_open"]) == ("inline", "never")
         assert copied["mdx_source"] == original["mdx_source"]
         assert copied["example_data"] == original["example_data"]
         if mdx:

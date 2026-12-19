@@ -350,10 +350,18 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
         "ToolValidationError",
     )
     assert "Required parameters: ['name']" in obsolete_argument["error_message"]
-    assert "Unknown parameter 'artifact_type'. Valid parameters: ['name']" in obsolete_argument["error_message"]
+    assert "Unknown parameter 'artifact_type'. Valid parameters: ['name', 'full']" in obsolete_argument["error_message"]
 
     body = _text(await _call(harness, cues, ToolUse("load_artifact_spec", {"name": "report"})))
-    assert body == report_body
+    assert "XML tag: report" in body and body.endswith(report_body)
+
+    chart = _text(await _call(harness, cues, ToolUse("load_artifact_spec", {"name": "chart"})))
+    reference = _text(await _call(harness, cues, ToolUse("load_artifact_spec", {"name": "chart", "full": True})))
+    (stored,) = (await harness.execute("SELECT body FROM artifacts WHERE name = 'chart'")).scalars().all()
+    assert "XML tag: chart" in reference and reference.endswith(stored)
+    guide, advanced = stored.split("\n<!-- agentflow:reference -->\n")
+    assert guide.rstrip() in chart and "full=true" in chart
+    assert advanced.strip() and advanced.strip() not in chart
 
     main_only = (
         (

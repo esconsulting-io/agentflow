@@ -115,19 +115,18 @@ _TEACHING_PROMPT_TEMPLATE = """# {label}
 
 {description}
 
-Emit one raw tag containing a JSON object. The example shows the required shape.
-Replace sample values with data for this request. Keep the keys and JSON types unless a component contract below
-allows variation.
+Use the data in the request, including values given in prose. The example defines the structure only.
+Keep names intact and put measurements in separate value fields.
 
 <{name}>
 {example_json}
 </{name}>
 {constraints}
-Example arrays show sample rows, not a fixed row count. Runtime arrays must satisfy the saved component contracts.
-Outside explicit component-owned contracts, every row must retain the first example row's keys and JSON value types.
+Keep the example keys and JSON types unless a component contract below allows variation.
+Arrays can vary in length. Follow the first row's shape and the saved component constraints.
 
 Use JSON escaping inside strings. Omit wrapper fields such as mdx, source, catalog_id or example_data.
-If required data is missing, explain what you need. Never present example values as facts.
+Ask only for required data that is still missing.
 {row_contract}
 {asset_contract}
 

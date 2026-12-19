@@ -1031,6 +1031,12 @@ class Tool(Executable):
         """Get the unique identifier for this tool."""
         return self._id
 
+    def with_catalog_id(self, tool_id: str) -> "Tool":
+        """Keep an agent's catalog identity stable when another tenant syncs the shared definition."""
+        tool = copy.copy(self)
+        tool.bind_catalog_id(tool_id)
+        return tool
+
     def bind_catalog_id(self, tool_id: str) -> None:
         """Adopt this tool's identity from the tool catalog.
 

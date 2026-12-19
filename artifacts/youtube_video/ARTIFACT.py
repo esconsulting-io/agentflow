@@ -11,7 +11,6 @@ from framework.artifacts.inline_visuals import YouTubeVideoContent, summarize_vi
     default_status="Ready",
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     content_schema=YouTubeVideoContent,
     description="Embed one identified YouTube video without fetching provider metadata. Saved inline in the conversation.",
     agent=["MainAgent"],

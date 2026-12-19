@@ -11,7 +11,6 @@ from framework.artifacts.inline_visuals import WordCloudContent, summarize_visua
     default_status="Ready",
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     content_schema=WordCloudContent,
     description="Present explicitly supplied words and weights. Saved inline in the conversation.",
     agent=["MainAgent"],

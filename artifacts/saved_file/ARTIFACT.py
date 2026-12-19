@@ -13,7 +13,6 @@ from framework.attachments.saved_file import SavedFileResult
     default_status="Ready",
     supports_streaming=False,
     display_mode="inline",
-    auto_open="never",
     llm_authored=False,
     content_schema=SavedFileResult,
     description="A saved file the user can download, produced by save_as_file.",

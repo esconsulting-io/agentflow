@@ -5,6 +5,7 @@ Run with PLATFORM_LLM_API_KEY_SOURCE=environment, OPENAI_API_KEY and disposable 
 
 from base64 import b64decode
 from io import BytesIO
+from uuid import uuid4
 
 from docx import Document
 from openpyxl import load_workbook
@@ -58,19 +59,65 @@ async def visual_chat(history_api, monkeypatch, request):  # noqa: F811
 
 
 @pytest.mark.parametrize("visual_chat", ["bundled", "standalone", "previous"], indirect=True)
-async def test_nano_chart_demo_publishes_visuals(visual_chat):
-    """A list headed 'Chart' must not pass as a displayed chart."""
+async def test_chart_demo_publishes_visuals(visual_chat):
+    """Require visible artifacts without a loop of rejected drafts."""
     harness, agent_id, cid = visual_chat
     stream = await harness.stream(
         agent_id,
         "Show me a bunch of charts and tables. This is a test so make up whatever you want",
         conversation_id=cid,
-        model="openai/gpt-5.4-nano",
+        model="openai/gpt-5.4-mini",
     )
     answers = await root_answers(cid)
     saved = await ArtifactService.get_artifacts_by_conversation(cid)
     visible = [a.artifact_type for a in saved if a.id in stream and any(a.id in text for text, _ in answers)]
+    assert sum("repairing_generated_content" in line for line in stream.splitlines() if line.startswith("data:")) <= 1
     assert visible.count("chart") >= 2 and "table" in visible, [text for text, _ in answers]
+
+
+@pytest.mark.parametrize("visual_chat", ["standalone", "previous"], indirect=True)
+async def test_specialized_chart_preserves_supplied_steps(visual_chat):
+    """The short guide must still let an agent discover and render a specialized chart."""
+    harness, agent_id, cid = visual_chat
+    stream = await harness.stream(
+        agent_id,
+        "Show a waterfall chart of inventory. Start at 80 units, receive 30, then ship 12.",
+        conversation_id=cid,
+        model="openai/gpt-5.4-mini",
+    )
+    (chart,) = await ArtifactService.get_artifacts_by_conversation(cid)
+    assert chart.id in stream and any(chart.id in text for text, _ in await root_answers(cid))
+    assert chart.artifact_type == "chart" and chart.content["kind"] == "waterfall"
+    assert chart.content["baseline"] == 80
+    assert [row[chart.content["value_key"]] for row in chart.content["dataset"]["rows"]] == [30, -12]
+
+
+@pytest.mark.parametrize("visual_chat", ["bundled", "standalone"], indirect=True)
+async def test_grouped_visuals_load_layout_and_format(visual_chat):
+    """A layout skill and an artifact spec must compose in the same turn."""
+    harness, agent_id, cid = visual_chat
+    stream = await harness.stream(
+        agent_id,
+        "Use the rich-ui skill to put two native bar charts side by side. "
+        "Orders: Monday 11, Tuesday 13. Returns: Monday 2, Tuesday 3.",
+        conversation_id=cid,
+        model="openai/gpt-5.4-mini",
+    )
+    parts = await ConversationService.get_conversation_parts(cid, limit=None)
+    calls = [p for p in parts if p.part_type == "tool_request"]
+    assert not {"write_file", "save_as_file"}.intersection(p.tool_name for p in calls)
+    assert any(
+        p.tool_name == "load_skill" and p.input_data and p.input_data.get("skill_name") == "rich-ui" for p in calls
+    )
+    assert any(
+        p.tool_name == "load_artifact_spec" and p.input_data and p.input_data.get("name") == "chart" for p in calls
+    )
+    saved = await ArtifactService.get_artifacts_by_conversation(cid)
+    assert len(saved) == 2
+    assert all(a.artifact_type == "chart" and a.content["kind"] == "bar" and a.id in stream for a in saved)
+    [answer] = await root_answers(cid)
+    group, closing, _ = answer[0].partition("<split>")[2].partition("</split>")
+    assert closing and all(a.id in group for a in saved)
 
 
 @pytest.mark.parametrize("model", ["openai/gpt-5.4-mini", "openai/gpt-5.4"])
@@ -149,8 +196,10 @@ async def test_export_new_report(visual_chat, monkeypatch, model):
     assert "Four accounts renew this quarter." in next(a.content["content"] for a in after if a.id == report.id)
 
 
-@pytest.mark.parametrize("visual_chat", ["new"], indirect=True)
-async def test_custom_renderer_uses_request_values(visual_chat):
+@pytest.mark.parametrize(
+    ("visual_chat", "region"), [("new", "Boston"), ("bundled", "District 9")], indirect=["visual_chat"]
+)
+async def test_custom_renderer_uses_request_values(visual_chat, region):
     harness, agent_id, cid = visual_chat
     await create_artifact_type(
         ArtifactTypeCreateRequest(
@@ -165,7 +214,7 @@ async def test_custom_renderer_uses_request_values(visual_chat):
     )
     stream = await harness.stream(
         agent_id,
-        "Show the Regional summary artifact for sales in Boston (23) and Chicago (47).",
+        f"Show the Regional summary artifact for sales in {region} (23) and Chicago (47).",
         conversation_id=cid,
         model="openai/gpt-5.4-mini",
     )
@@ -179,7 +228,9 @@ async def test_custom_renderer_uses_request_values(visual_chat):
         )
     [saved] = artifacts
     assert saved.artifact_type == "regional_summary" and saved.id in stream
-    assert sorted((row["label"], row["value"]) for row in saved.content["rows"]) == [("Boston", 23), ("Chicago", 47)]
+    assert sorted((row["label"], row["value"]) for row in saved.content["rows"]) == sorted(
+        [(region, 23), ("Chicago", 47)]
+    )
 
 
 @pytest.mark.parametrize("visual_chat", ["new"], indirect=True)
@@ -202,3 +253,51 @@ async def test_workbook_edit_keeps_formula_and_recalculates_download(visual_chat
     data = b64decode(edited.content["calculation"]["xlsx_base64"])
     assert load_workbook(BytesIO(data))["Sales"]["C1"].value == "=A1*B1"
     assert load_workbook(BytesIO(data), data_only=True)["Sales"]["C1"].value == 56
+
+
+@pytest.mark.parametrize("visual_chat", ["bundled", "new"], indirect=True)
+async def test_named_format_and_chart_survive_a_catalog_change(visual_chat):
+    """A new similarly named format must not divert a follow-up or turn native output into files."""
+    harness, agent_id, cid = visual_chat
+
+    async def add_format(label: str) -> str:
+        name = f"custom_artifact_{uuid4().hex}"
+        await create_artifact_type(
+            ArtifactTypeCreateRequest(
+                name=name,
+                label=label,
+                description=f"{label} status",
+                mdx_source='@surface status catalog=basic\n@root\n<Text id="root">{{/project}}</Text>',
+                example_data={"project": "Demo"},
+                agent_ids=[agent_id],
+            ),
+            harness.principal,
+        )
+        return name
+
+    target = await add_format("Dispatch log 418")
+    model = "openai/gpt-5.4-mini"
+    first = await harness.stream(
+        agent_id,
+        "Show the Dispatch log 418 using its saved format for project Elm. "
+        "Also show a line graph of orders: Jan 12, Feb 15, Mar 11.",
+        conversation_id=cid,
+        model=model,
+    )
+    original = await ArtifactService.get_artifacts_by_conversation(cid)
+    assert sorted(a.artifact_type for a in original) == ["chart", target]
+    assert all(a.id in first for a in original)
+    assert next(a for a in original if a.artifact_type == target).content["project"] == "Elm"
+
+    await add_format("Dispatch log 481")
+    second = await harness.stream(
+        agent_id, "Show a second, separate Dispatch log 418 for project Oak.", conversation_id=cid, model=model
+    )
+    saved = await ArtifactService.get_artifacts_by_conversation(cid)
+    original_ids = {a.id for a in original}
+    assert original_ids < {a.id for a in saved}
+    [added] = [a for a in saved if a.id not in original_ids]
+    assert added.id in second and added.artifact_type == target and added.content["project"] == "Oak"
+    parts = await ConversationService.get_conversation_parts(cid, limit=None)
+    calls = [p.tool_name for p in parts if p.part_type == "tool_request"]
+    assert not {"generate_image", "write_file", "save_as_file"}.intersection(calls), calls

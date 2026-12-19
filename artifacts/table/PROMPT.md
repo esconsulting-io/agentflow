@@ -1,17 +1,15 @@
 # Table
 
-Use a table for exact values and comparisons. Emit one JSON object inside the tag.
+For exact values, put one JSON object inside the tag.
 
 ```xml
-<table>{"rows": [{"name": "A", "count": 3}], "row_key": "name", "columns": [{"key": "name", "label": "Name"}, {"key": "count", "label": "Count"}]}</table>
+<table>{"rows":[{"month":"Jan","units":12},{"month":"Feb","units":18}],"row_key":"month","columns":[{"key":"month","label":"Month"},{"key":"units","label":"Units"}]}</table>
 ```
 
-Use one source. Pass ref with the exact cr_… ID returned in this conversation, or rows with up to 2,000 objects. Prefer the returned ID over copying preview rows. Preserve dates, units and missing values. For period totals, use data covering exactly the requested period. If validation fails, correct the field or source without inventing data.
+- Inline: up to 2,000 rows. Give 1–20 columns with source `key` and display `label`. Use a unique nonempty string field for `row_key` (default `id`).
+- Cached: use the conversation's exact `ref` (cr_…) instead of rows. The full dataset paginates. Columns and row_key are optional.
+- Optional: `title`, `caption`, `sortable` and `searchable` (both default true). Use a record artifact for editable CRM rows.
+- Column `format` defaults to text. For number, percent or currency, use numbers or null. Currency alone requires a column code, e.g. `"format":"currency","currency":"USD"`.
 
-For inline rows, supply 1–20 columns. Each column needs a source key and a label. Set row_key to a field with unique, nonempty string values (default id). For a cached dataset, columns and row_key are optional. The table paginates the complete dataset.
-
-Optional fields are title, caption, sortable and searchable. Both switches default to true. Each column can set format to text (default), number, percent or currency. Use numbers or null for numeric cells. Supply an ISO currency code only for currency columns. Use a separately assigned record artifact for editable CRM rows.
-
-For presentation edits, preserve the saved data. To replace it, supply new rows or a new ref. The server owns dataset and source.
-
-In JSON inside XML, escape literal angle brackets in strings as \u003c and \u003e. Use ordinary strings in update_artifact.
+Keep dates, units and missing values intact. Edit presentation without resending data. Replace data with rows or ref, never server-owned dataset or source.
+Escape < and > in XML JSON strings as \u003c and \u003e. Use ordinary strings for update_artifact.

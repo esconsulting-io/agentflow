@@ -22,6 +22,7 @@ from framework.agents.conversation_system_prompts import (
     system_prompt_agent_key,
     system_prompt_scope,
 )
+from framework.artifacts import is_llm_authored_artifact_type
 from framework.artifacts.artifact_view_service import get_viewer
 from framework.context.message_roles import (
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
@@ -40,6 +41,7 @@ from framework.conversations.history_rebuilder import stamp_user_message
 from framework.database.base import PromptBlockData, PromptBlockDefinition
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
+from framework.execution.scoped_runtime import filter_runtime_resource_catalog
 from framework.execution_contract import ExecutionType
 from framework.memory.recall import build_archival_memory_block
 from framework.memory_policy import MemoryPolicy
@@ -1228,10 +1230,12 @@ def _named_artifact_hint(content: Any) -> str | None:
         )
     if not isinstance(content, str):
         return None
-    labels: dict[str, list[str]] = {}
-    for artifact in resources.artifacts:
+    labels: dict[str, list[tuple[str, str]]] = {}
+    for artifact in filter_runtime_resource_catalog(resources.artifacts, resource_type="artifact_type"):
+        if not is_llm_authored_artifact_type(artifact.name):
+            continue
         if artifact.mdx_source and artifact.label:
-            labels.setdefault(artifact.label.casefold(), []).append(artifact.name)
+            labels.setdefault(artifact.label.casefold(), []).append((artifact.label, artifact.name))
     if not labels:
         return None
     # Prefer "Release Check West" over its prefix "Release Check" at the same position.
@@ -1241,13 +1245,13 @@ def _named_artifact_hint(content: Any) -> str | None:
         return None
     lines = []
     for label in matches:
-        names = labels[label]
-        target = names[0] if len(names) == 1 else "multiple definitions, clarify which one"
-        lines.append(f"{escape(label)} = {escape(target)}")
-    return (
-        "Exact saved format matches for this request. Use these names with load_artifact_spec and XML:\n"
-        + "\n".join(lines)
-    )
+        candidates = labels[label]
+        title, name = candidates[0]
+        if len(candidates) == 1:
+            lines.append(f'{escape(title)} → load_artifact_spec(name="{escape(name)}")')
+        else:
+            lines.append(f"{escape(title)} matches multiple definitions, clarify which one.")
+    return "Use the exact saved formats named by the user:\n" + "\n".join(lines)
 
 
 def _sent_runtime_block_names(request_context: RuntimeContext) -> list[str]:

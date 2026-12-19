@@ -1,7 +1,9 @@
 ---
-description: Use this skill when the user's request needs (1) research across multiple sources, such as comparing options or alternatives, analyzing trends or history, understanding a market or industry, or reviewing literature or studies, and (2) a synthesized, cited report. Coordinates parallel ResearchAgent workers; when ResearchAgent is not available, research the question directly.
+description: Research a question across multiple sources and synthesize a cited report. Use parallel ResearchAgent workers when available.
 agents:
   - MainAgent
+required_skills:
+  - report-preparation
 tags:
   - research
   - report
@@ -10,9 +12,9 @@ tags:
 
 # Deep Research
 
-You coordinate. Plan the research, dispatch ResearchAgent workers, and write the final report once. The workers do all searching and reading, which keeps your context focused on synthesis: while following this skill, never call `search_web`, `get_url_context`, or `retrieval` yourself, not even to scope the question before dispatching. A single factual question does not use this skill; answer it directly instead.
-
-Follow these steps in order.
+Answer single factual questions directly. For a research report, plan the research and write the report once.
+When ResearchAgent is available, delegate all searching and reading to the workers, including initial scoping.
+Otherwise research the subquestions yourself with available tools, skip worker dispatch, and synthesize your own sourced notes.
 
 ## 1. Clarify only when it changes the research
 
