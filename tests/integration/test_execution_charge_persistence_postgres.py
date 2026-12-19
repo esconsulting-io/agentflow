@@ -34,6 +34,7 @@ from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, A
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.fixtures.fast_child import create_fast_child
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -44,10 +45,14 @@ def _sync_root_url() -> str:
 
 
 @asynccontextmanager
-async def _disposable_database() -> AsyncIterator[str]:
+async def _disposable_database(*, migrated: bool = False) -> AsyncIterator[str]:
+    """An empty database, or with ``migrated`` a copy of the template that ran the whole migration plan."""
     database_name = f"execution-charge-{uuid4().hex[:10]}"
     provisioner = TenantProvisioner()
-    assert await provisioner.create_database(database_name)
+    if migrated:
+        await clone_migrated_tenant(database_name)
+    else:
+        assert await provisioner.create_database(database_name)
     database_url = (
         sa.engine.make_url(_sync_root_url()).set(database=database_name).render_as_string(hide_password=False)
     )
@@ -386,10 +391,7 @@ async def test_postgres_enforces_charge_envelope_idempotency_immutability_and_gu
 async def test_attempt_snapshot_and_append_only_adjustment_survive_replay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with _disposable_database() as database_url, tenant_context("tenant-a"):
-        returncode, output = await _run_alembic(database_url, "upgrade", "head")
-        assert returncode == 0, output
-
+    async with _disposable_database(migrated=True) as database_url, tenant_context("tenant-a"):
         snapshot = AttemptPriceSnapshot(
             provider="openrouter",
             model_name="openrouter/test-model",
@@ -503,21 +505,24 @@ async def test_attempt_snapshot_and_append_only_adjustment_survive_replay(
             await async_engine.dispose()
 
 
-async def test_historical_adjustment_commits() -> None:
+async def test_events_written_before_the_upgrade_accept_adjustments_only_within_their_exact_charge() -> None:
+    """Fails when upgrading a populated ledger leaves an old exact charge without refunds, lets refunds exceed it, or
+    lets an event from before exact charges be adjusted."""
     async with _disposable_database() as database_url:
-        returncode, output = await _run_alembic(database_url, "upgrade", "0213_byo_pricing_authorization")
-        assert returncode == 0, output
-
-        historical_at = datetime(2025, 1, 15, tzinfo=timezone.utc)
         engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
         try:
-            with engine.begin() as connection:
-                _insert_usage(
-                    connection,
-                    key="historical-adjustment",
-                    created_at=historical_at,
-                    **_receipt_charge_fields(),
-                )
+            for revision, key, fields in (
+                ("0211_exact_provider_cost_precision", "legacy", {}),
+                (
+                    "0213_byo_pricing_authorization",
+                    "historical",
+                    {"created_at": datetime(2025, 1, 15, tzinfo=timezone.utc), **_receipt_charge_fields()},
+                ),
+            ):
+                returncode, output = await _run_alembic(database_url, "upgrade", revision)
+                assert returncode == 0, output
+                with engine.begin() as connection:
+                    _insert_usage(connection, key=key, **fields)
         finally:
             engine.dispose()
 
@@ -529,157 +534,40 @@ async def test_historical_adjustment_commits() -> None:
         )
         async_engine = create_async_engine(async_url)
         sessions = async_sessionmaker(async_engine, expire_on_commit=False)
-        try:
+
+        async def adjust(usage_event_key: str, adjustment_key: str, amount: str) -> bool:
             async with sessions() as session:
-                event_id = str(
-                    await session.scalar(
-                        sa.text("SELECT id FROM llm_usage_events WHERE usage_event_key = 'historical-adjustment'")
-                    )
+                event_id = await session.scalar(
+                    sa.text("SELECT id FROM llm_usage_events WHERE usage_event_key = :key"), {"key": usage_event_key}
                 )
-                await insert_llm_usage_adjustment_in_session(
+                inserted = await insert_llm_usage_adjustment_in_session(
                     session,
                     LlmUsageAdjustment(
-                        adjustment_key="historical-credit",
-                        usage_event_id=event_id,
-                        amount_usd=Decimal("-0.001"),
+                        adjustment_key=adjustment_key,
+                        usage_event_id=str(event_id),
+                        amount_usd=Decimal(amount),
                         actor_id="auth0|operator-1",
-                        reason="Historical provider refund",
+                        reason="Provider refund",
                         created_at=datetime.now(timezone.utc),
                     ),
                 )
                 await session.commit()
-            async with sessions() as session:
-                adjustment_count = await session.scalar(
-                    sa.text("SELECT count(*) FROM llm_usage_adjustments WHERE adjustment_key = 'historical-credit'")
-                )
-            assert adjustment_count == 1
-        finally:
-            await async_engine.dispose()
+                return inserted
 
-
-async def test_adjustment_rejects_legacy_usage_event() -> None:
-    async with _disposable_database() as database_url:
-        returncode, output = await _run_alembic(database_url, "upgrade", "0211_exact_provider_cost_precision")
-        assert returncode == 0, output
-
-        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
         try:
-            with engine.begin() as connection:
-                _insert_usage(connection, key="legacy-adjustment-target")
-        finally:
-            engine.dispose()
-
-        returncode, output = await _run_alembic(database_url, "upgrade", "head")
-        assert returncode == 0, output
-
-        async_url = (
-            sa.engine.make_url(database_url).set(drivername="postgresql+asyncpg").render_as_string(hide_password=False)
-        )
-        async_engine = create_async_engine(async_url)
-        sessions = async_sessionmaker(async_engine, expire_on_commit=False)
-        try:
-            async with sessions() as session:
-                event_id = str(
-                    await session.scalar(
-                        sa.text("SELECT id FROM llm_usage_events WHERE usage_event_key = 'legacy-adjustment-target'")
-                    )
-                )
-                with pytest.raises(
-                    LlmUsageAdjustmentRejected,
-                    match="llm_usage_adjustments_current_contract_check",
-                ):
-                    await insert_llm_usage_adjustment_in_session(
-                        session,
-                        LlmUsageAdjustment(
-                            adjustment_key="legacy-credit",
-                            usage_event_id=event_id,
-                            amount_usd=Decimal("-0.001"),
-                            actor_id="auth0|operator-1",
-                            reason="Attempted legacy correction",
-                            created_at=datetime.now(timezone.utc),
-                        ),
-                    )
-                await session.rollback()
+            with pytest.raises(LlmUsageAdjustmentRejected, match="llm_usage_adjustments_current_contract_check"):
+                await adjust("legacy", "legacy-credit", "-0.001")
+            assert await adjust("historical", "accepted-credit", "-0.002") is True
+            with pytest.raises(LlmUsageAdjustmentRejected, match="llm_usage_adjustments_nonnegative_effective_cost"):
+                await adjust("historical", "excessive-credit", "-0.002")
 
             async with sessions() as session:
-                adjustment_count = await session.scalar(
-                    sa.text("SELECT count(*) FROM llm_usage_adjustments WHERE adjustment_key = 'legacy-credit'")
-                )
-            assert adjustment_count == 0
-        finally:
-            await async_engine.dispose()
-
-
-async def test_historical_adjustment_rejects_negative_effective_cost() -> None:
-    async with _disposable_database() as database_url:
-        returncode, output = await _run_alembic(database_url, "upgrade", "0213_byo_pricing_authorization")
-        assert returncode == 0, output
-
-        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
-        try:
-            with engine.begin() as connection:
-                _insert_usage(
-                    connection,
-                    key="historical-excessive-credit",
-                    created_at=datetime(2025, 1, 15, tzinfo=timezone.utc),
-                    **_receipt_charge_fields(),
-                )
-        finally:
-            engine.dispose()
-
-        returncode, output = await _run_alembic(database_url, "upgrade", "head")
-        assert returncode == 0, output
-
-        async_url = (
-            sa.engine.make_url(database_url).set(drivername="postgresql+asyncpg").render_as_string(hide_password=False)
-        )
-        async_engine = create_async_engine(async_url)
-        sessions = async_sessionmaker(async_engine, expire_on_commit=False)
-        try:
-            async with sessions() as session:
-                event_id = str(
-                    await session.scalar(
-                        sa.text("SELECT id FROM llm_usage_events WHERE usage_event_key = 'historical-excessive-credit'")
-                    )
-                )
-                assert await insert_llm_usage_adjustment_in_session(
-                    session,
-                    LlmUsageAdjustment(
-                        adjustment_key="historical-accepted-credit",
-                        usage_event_id=event_id,
-                        amount_usd=Decimal("-0.002"),
-                        actor_id="auth0|operator-1",
-                        reason="Partial historical refund",
-                        created_at=datetime.now(timezone.utc),
-                    ),
-                )
-                await session.commit()
-
-            async with sessions() as session:
-                with pytest.raises(
-                    LlmUsageAdjustmentRejected,
-                    match="llm_usage_adjustments_nonnegative_effective_cost",
-                ):
-                    await insert_llm_usage_adjustment_in_session(
-                        session,
-                        LlmUsageAdjustment(
-                            adjustment_key="historical-excessive-credit",
-                            usage_event_id=event_id,
-                            amount_usd=Decimal("-0.002"),
-                            actor_id="auth0|operator-1",
-                            reason="Cumulative credits exceed the original charge",
-                            created_at=datetime.now(timezone.utc),
-                        ),
-                    )
-                await session.rollback()
-
-            async with sessions() as session:
-                adjustment_count = await session.scalar(
+                saved = await session.execute(
                     sa.text(
-                        "SELECT count(*) FROM llm_usage_adjustments WHERE usage_event_id = CAST(:event_id AS uuid)"
-                    ),
-                    {"event_id": event_id},
+                        "SELECT e.usage_event_key, a.adjustment_key, a.amount_usd "
+                        "FROM llm_usage_adjustments a JOIN llm_usage_events e ON e.id = a.usage_event_id"
+                    )
                 )
-            assert adjustment_count == 1
+            assert [tuple(row) for row in saved] == [("historical", "accepted-credit", Decimal("-0.002"))]
         finally:
             await async_engine.dispose()

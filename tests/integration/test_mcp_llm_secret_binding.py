@@ -36,8 +36,7 @@ def secret_binding_cipher(monkeypatch):
         get_encryption_service.cache_clear()
 
 
-@pytest.mark.parametrize("corrupt", [False, True])
-async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_cipher, corrupt):
+async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_cipher):
     encryption = secret_binding_cipher
     original = encryption.encrypt("synthetic-secret")
     wrapped = {"__type": MARKER, "ciphertext": encryption.encrypt(json.dumps({"secret": "synthetic-secret"}))}
@@ -95,25 +94,25 @@ async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_
                         VALUES(:id,'openai',:secret,'owner','owner',now())"""),
                     [{"id": str(uuid4()), "secret": original} for _ in range(201)],
                 )
-                if corrupt:
-                    await connection.execute(
-                        sa.text("UPDATE oauth_flow_states SET payload='{}' WHERE state_hash=:key"), {"key": state_key}
-                    )
+                await connection.execute(
+                    sa.text("UPDATE oauth_flow_states SET payload='{}' WHERE state_hash=:key"), {"key": state_key}
+                )
+
+            # One unreadable secret stops the cutover and leaves every other secret as it was.
+            status, output = await _run_alembic(url, "upgrade", BINDING)
+            assert status != 0
+            assert "Unexpected encrypted payload in oauth_flow_states" in output
+            async with engine.begin() as connection:
+                assert set(await connection.scalars(sa.text("SELECT encrypted_api_key FROM llm_configurations"))) == {
+                    original
+                }
+                assert await connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == PREVIOUS
+                await connection.execute(
+                    sa.text("UPDATE oauth_flow_states SET payload=CAST(:secret AS jsonb) WHERE state_hash=:key"),
+                    {"key": state_key, "secret": json.dumps(wrapped)},
+                )
 
             status, output = await _run_alembic(url, "upgrade", BINDING)
-            if corrupt:
-                assert status != 0
-                assert "Unexpected encrypted payload in oauth_flow_states" in output
-                async with engine.connect() as connection:
-                    assert (
-                        await connection.scalar(
-                            sa.text("SELECT encrypted_api_key FROM llm_configurations WHERE uuid=:id"),
-                            {"id": config_id},
-                        )
-                        == original
-                    )
-                    assert await connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == PREVIOUS
-                return
             assert status == 0, output
             async with engine.connect() as connection:
                 saved_key = await connection.scalar(
@@ -246,9 +245,8 @@ async def test_runtime_credential_owner_and_upsert_binding(processing_tenant):
         replace(user, user_id="other-owner").plaintext_payload()
 
 
-@pytest.mark.parametrize("stale_setup", [False, True])
 async def test_pending_oauth_exchange_survives_secret_cutover_without_reviving_stale_setup(
-    secret_binding_cipher, monkeypatch, stale_setup
+    secret_binding_cipher, monkeypatch
 ):
     """Ciphertext changes preserve live consent, but must never authorize superseded client setup."""
     import httpx2 as httpx
@@ -259,16 +257,13 @@ async def test_pending_oauth_exchange_survives_secret_cutover_without_reviving_s
 
     encryption = secret_binding_cipher
     old_secret = SERVER_PREFIX + encryption.encrypt("synthetic-client-secret")
-    server_id = str(uuid4())
     issuer = "https://oauth.example.test"
     redirect = "https://app.example.test/callback"
     resource = "https://mcp.example.test"
-    fingerprint = oauth_flow.oauth_client_setup_fingerprint(
-        oauth_issuer=issuer,
-        oauth_client_id="superseded-client" if stale_setup else "client-before-cutover",
-        oauth_scopes="read",
-        oauth_client_secret_encrypted=old_secret,
-    )
+    # Each server has one pending consent for each of the two cutovers below. The stale server's consents were given
+    # to a client it no longer uses.
+    servers = {setup: str(uuid4()) for setup in ("live", "stale")}
+    states = {(setup, cutover): "cutover-" + uuid4().hex for setup in servers for cutover in range(2)}
     token_calls = []
 
     async def allowed_url(url):
@@ -287,46 +282,62 @@ async def test_pending_oauth_exchange_survives_secret_cutover_without_reviving_s
         assert status == 0, output
         tenant = sa.engine.make_url(url).database
         engine = create_async_engine(url.replace("+psycopg", "+asyncpg"))
-        states = ["cutover-" + uuid4().hex for _ in range(2)]
         try:
             async with engine.begin() as connection:
-                await connection.execute(
-                    sa.text("""INSERT INTO mcp_servers
-                        (id,name,display_name,endpoint_url,auth_type,oauth_issuer,oauth_client_id,
-                         oauth_scopes,oauth_client_secret_encrypted)
-                        VALUES(:id,'cutover-oauth','Cutover OAuth',:resource,'oauth',:issuer,
-                         'client-before-cutover','read',:secret)"""),
-                    {"id": server_id, "resource": resource, "issuer": issuer, "secret": old_secret},
-                )
-                payload = {
-                    "code_verifier": "v" * 43,
-                    "client_info": {
-                        "client_id": "client-before-cutover",
-                        "client_secret": "synthetic-client-secret",
-                        "redirect_uris": [redirect],
-                        "token_endpoint_auth_method": "client_secret_post",
-                        "grant_types": ["authorization_code", "refresh_token"],
-                        "response_types": ["code"],
-                    },
-                    "token_endpoint": issuer + "/token",
-                    "authorization_server": issuer,
-                    "resource": resource,
-                    "scopes": "read",
-                    "client_setup_fingerprint": fingerprint,
-                }
-                wrapped = json.dumps({"__type": MARKER, "ciphertext": encryption.encrypt(json.dumps(payload))})
-                await connection.execute(
-                    sa.text("""INSERT INTO oauth_flow_states
-                        (state_hash,flow_kind,server_id,user_id,redirect_uri,payload,expires_at)
-                        VALUES(:state,'mcp_server',:server,'owner',:redirect,
-                         CAST(:payload AS jsonb),now()+interval '1 hour')"""),
-                    [
-                        {"state": state_hash(state), "server": server_id, "redirect": redirect, "payload": wrapped}
-                        for state in states
-                    ],
-                )
-            for index, state in enumerate(states):
-                if index:
+                for setup, server_id in servers.items():
+                    await connection.execute(
+                        sa.text("""INSERT INTO mcp_servers
+                            (id,name,display_name,endpoint_url,auth_type,oauth_issuer,oauth_client_id,
+                             oauth_scopes,oauth_client_secret_encrypted)
+                            VALUES(:id,:name,'Cutover OAuth',:resource,'oauth',:issuer,
+                             'client-before-cutover','read',:secret)"""),
+                        {
+                            "id": server_id,
+                            "name": f"cutover-oauth-{setup}",
+                            "resource": resource,
+                            "issuer": issuer,
+                            "secret": old_secret,
+                        },
+                    )
+                    payload = {
+                        "code_verifier": "v" * 43,
+                        "client_info": {
+                            "client_id": "client-before-cutover",
+                            "client_secret": "synthetic-client-secret",
+                            "redirect_uris": [redirect],
+                            "token_endpoint_auth_method": "client_secret_post",
+                            "grant_types": ["authorization_code", "refresh_token"],
+                            "response_types": ["code"],
+                        },
+                        "token_endpoint": issuer + "/token",
+                        "authorization_server": issuer,
+                        "resource": resource,
+                        "scopes": "read",
+                        "client_setup_fingerprint": oauth_flow.oauth_client_setup_fingerprint(
+                            oauth_issuer=issuer,
+                            oauth_client_id="superseded-client" if setup == "stale" else "client-before-cutover",
+                            oauth_scopes="read",
+                            oauth_client_secret_encrypted=old_secret,
+                        ),
+                    }
+                    wrapped = json.dumps({"__type": MARKER, "ciphertext": encryption.encrypt(json.dumps(payload))})
+                    await connection.execute(
+                        sa.text("""INSERT INTO oauth_flow_states
+                            (state_hash,flow_kind,server_id,user_id,redirect_uri,payload,expires_at)
+                            VALUES(:state,'mcp_server',:server,'owner',:redirect,
+                             CAST(:payload AS jsonb),now()+interval '1 hour')"""),
+                        [
+                            {
+                                "state": state_hash(states[setup, cutover]),
+                                "server": server_id,
+                                "redirect": redirect,
+                                "payload": wrapped,
+                            }
+                            for cutover in range(2)
+                        ],
+                    )
+            for cutover in range(2):
+                if cutover:
                     status, output = await _run_alembic(url, "downgrade", PREVIOUS)
                     assert status == 0, output
                 status, output = await _run_alembic(url, "upgrade", BINDING)
@@ -335,31 +346,23 @@ async def test_pending_oauth_exchange_survives_secret_cutover_without_reviving_s
                     tenant_context(tenant),
                     httpx.AsyncClient(transport=httpx.MockTransport(token_endpoint)) as client,
                 ):
-                    server = await McpService.get_server(server_id)
-                    if stale_setup:
-                        with pytest.raises(oauth_flow.McpOauthFlowError, match="client setup changed"):
-                            await oauth_flow.exchange_authorization_pending_completion(
-                                server=server,
-                                credential_scope="user",
-                                user_id="owner",
-                                code="approved-code",
-                                state=state,
-                                redirect_uri=redirect,
-                                client=client,
-                            )
-                    else:
-                        completed = await oauth_flow.exchange_authorization_pending_completion(
-                            server=server,
+
+                    async def exchange(setup, cutover=cutover, client=client):
+                        return await oauth_flow.exchange_authorization_pending_completion(
+                            server=await McpService.get_server(servers[setup]),
                             credential_scope="user",
                             user_id="owner",
                             code="approved-code",
-                            state=state,
+                            state=states[setup, cutover],
                             redirect_uri=redirect,
                             client=client,
                         )
-                        assert (
-                            completed.credential.plaintext_payload()["tokens"]["access_token"] == "token-after-cutover"
-                        )
-            assert len(token_calls) == (0 if stale_setup else 2)
+
+                    with pytest.raises(oauth_flow.McpOauthFlowError, match="client setup changed"):
+                        await exchange("stale")
+                    assert len(token_calls) == cutover, "a superseded setup never reaches the token endpoint"
+                    completed = await exchange("live")
+                    assert completed.credential.plaintext_payload()["tokens"]["access_token"] == "token-after-cutover"
+                    assert len(token_calls) == cutover + 1
         finally:
             await engine.dispose()
