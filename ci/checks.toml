@@ -634,7 +634,7 @@ COVERAGE_FILE = "test-reports/integration/.coverage"
 [[checks]]
 name = "diff-coverage"
 workflow = "ci.yml"
-ci_job = "test"
+ci_job = "coverage"
 ci_step = "Report diff coverage"
 scope = "code"
 services = "none"
@@ -717,6 +717,11 @@ ci_step = "actions/checkout@v6"
 workflow = "ci.yml"
 ci_job = "changes"
 ci_step = "./.github/actions/code-changed"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "changes"
+ci_step = "./.github/actions/install-sugarbun"
 
 [[setup]]
 workflow = "ci.yml"
@@ -991,7 +996,22 @@ python -I scripts/merge_ci_junit.py \
 
 [[setup]]
 workflow = "ci.yml"
-ci_job = "test"
+ci_job = "coverage"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "coverage"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "coverage"
+ci_step = "Download shard reports"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "coverage"
 ci_step = "Combine shard coverage"
 name = "coverage"
 command = '''
@@ -1020,7 +1040,7 @@ fi
 
 [[setup]]
 workflow = "ci.yml"
-ci_job = "test"
+ci_job = "coverage"
 ci_step = "Upload coverage for Bugspray merge risk"
 
 [[setup]]

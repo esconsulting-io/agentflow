@@ -16,6 +16,14 @@ inputs:
     description: File holding the pinned SugarBun commit (the candidate's, when it is checked out elsewhere).
     required: false
     default: sandbox/sugarbun.ref
+  lookup-only:
+    description: "'true' only reports whether the wheel is cached; it downloads, builds and installs nothing."
+    required: false
+    default: "false"
+outputs:
+  cached:
+    description: "With lookup-only, 'true' when the wheel for the pinned commit is already cached."
+    value: ${{ steps.lookup.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -32,16 +40,27 @@ runs:
           exit 1
         fi
         echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+        echo "key=sugarbun-wheel-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ref}" >> "$GITHUB_OUTPUT"
+
+    - name: Look up the SugarBun wheel
+      id: lookup
+      if: inputs.lookup-only == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/sugarbun-wheels
+        key: ${{ steps.ref.outputs.key }}
+        lookup-only: true
 
     - name: Restore the SugarBun wheel
       id: cache
+      if: inputs.lookup-only != 'true'
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/sugarbun-wheels
-        key: sugarbun-wheel-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ref.outputs.ref }}
+        key: ${{ steps.ref.outputs.key }}
 
     - name: Check out SugarBun
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: inputs.lookup-only != 'true' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/checkout@v6
       with:
         repository: esconsulting-io/sugarbun
@@ -51,7 +70,7 @@ runs:
         persist-credentials: false
 
     - name: Build the SugarBun wheel
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: inputs.lookup-only != 'true' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         RUSTUP_VERSION: "1.28.2"
@@ -76,6 +95,7 @@ runs:
         rm -rf .sugarbun-source
 
     - name: Install SugarBun
+      if: inputs.lookup-only != 'true'
       shell: bash
       env:
         TARGET_PYTHON: ${{ inputs.python }}

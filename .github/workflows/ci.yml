@@ -28,13 +28,17 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      wheel-cached: ${{ steps.wheel.outputs.cached }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            /.github/actions/
+            /sandbox/sugarbun.ref
+          sparse-checkout-cone-mode: false
       - id: diff
         uses: ./.github/actions/code-changed
         with:
@@ -44,6 +48,13 @@ jobs:
             docs-site/*
             .cursor/*
             web/*
+      # With the wheel cached, the test jobs start now instead of after a job that only restores it. A failed lookup
+      # leaves the output empty, which runs that job.
+      - id: wheel
+        continue-on-error: true
+        uses: ./.github/actions/install-sugarbun
+        with:
+          lookup-only: "true"
 
   security:
     needs: changes
@@ -467,7 +478,7 @@ jobs:
   # Builds the pinned SugarBun wheel once into the cache the test jobs restore (.github/actions/install-sugarbun).
   sugarbun-wheel:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.wheel-cached != 'true' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -725,6 +736,86 @@ jobs:
         if: steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_alembic_autogenerate.py
 
+  # Coverage reports on a pull request. Its own job, so the required `test` check does not wait for them; `test` still
+  # fails when a shard or its coverage data is missing.
+  coverage:
+    needs: [changes, test-unit, test-integration]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.code != 'false' }}
+    name: coverage
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          # Diff coverage compares the pull request merge commit with its first parent (the base).
+          fetch-depth: 2
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Download shard reports
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ci-test-reports-*
+          path: test-reports/shards
+
+      # Bugspray's merge risk check reads changed-line coverage from an artifact named bugspray-coverage
+      # holding lcov.info at its root, uploaded by a pull_request run for the head SHA. Best effort:
+      # coverage problems never fail a required check.
+      - name: Combine shard coverage
+        id: coverage
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          coverage_version=$(python -I -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "coverage"))')
+          python -m pip install --quiet --disable-pip-version-check "coverage==${coverage_version}"
+          mapfile -t data_files < <(find test-reports/shards -name .coverage -type f | sort)
+          if (( ${#data_files[@]} == 0 )); then
+            echo "::warning::No shard coverage data found; skipping the bugspray-coverage artifact."
+            exit 1
+          fi
+          echo "Combining ${#data_files[@]} shard coverage files."
+          python -m coverage combine --keep --data-file=.coverage "${data_files[@]}"
+          python -m coverage lcov --data-file=.coverage --ignore-errors -o lcov.info
+          if grep -q '^SF:/' lcov.info; then
+            echo "::warning::lcov.info has absolute SF paths; Bugspray needs repo-relative paths."
+            exit 1
+          fi
+          lcov_bytes=$(wc -c < lcov.info)
+          echo "lcov.info: $(grep -c '^SF:' lcov.info) files, ${lcov_bytes} bytes"
+          if (( lcov_bytes > 16 * 1024 * 1024 )); then
+            echo "::warning::lcov.info exceeds Bugspray's 16 MiB limit."
+            exit 1
+          fi
+
+      # C30: changed-line coverage, reported in the job summary. Warning-only until the campaign sets a floor.
+      - name: Report diff coverage
+        if: steps.coverage.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          diff_cover_version=$(python -I -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "diff-cover"))')
+          python -m pip install --quiet --disable-pip-version-check "diff-cover==${diff_cover_version}"
+          diff-cover lcov.info --compare-branch=HEAD^1 --markdown-report diff-cover.md
+          cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage for Bugspray merge risk
+        if: steps.coverage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: bugspray-coverage
+          path: lcov.info
+          if-no-files-found: error
+          retention-days: 7
+
   test:
     needs: [changes, sugarbun-wheel, test-unit, test-integration]
     if: ${{ always() && needs.changes.outputs.code != 'false' }}
@@ -738,8 +829,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          # Diff coverage compares the pull request merge commit with its first parent (the base).
-          fetch-depth: 2
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -779,59 +868,6 @@ jobs:
           python -I scripts/merge_ci_junit.py \
             --output test-reports/pytest-junit.xml \
             "$unit/pytest-junit.xml" "${shards[@]/%//pytest-junit.xml}"
-
-      # Bugspray's merge risk check reads changed-line coverage from an artifact named bugspray-coverage
-      # holding lcov.info at its root, uploaded by a pull_request run for the head SHA. Best effort:
-      # coverage problems never fail the test job.
-      - name: Combine shard coverage
-        id: coverage
-        if: always() && github.event_name == 'pull_request'
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          coverage_version=$(python -I -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "coverage"))')
-          python -m pip install --quiet --disable-pip-version-check "coverage==${coverage_version}"
-          mapfile -t data_files < <(find test-reports/shards -name .coverage -type f | sort)
-          if (( ${#data_files[@]} == 0 )); then
-            echo "::warning::No shard coverage data found; skipping the bugspray-coverage artifact."
-            exit 1
-          fi
-          echo "Combining ${#data_files[@]} shard coverage files."
-          python -m coverage combine --keep --data-file=.coverage "${data_files[@]}"
-          python -m coverage lcov --data-file=.coverage --ignore-errors -o lcov.info
-          if grep -q '^SF:/' lcov.info; then
-            echo "::warning::lcov.info has absolute SF paths; Bugspray needs repo-relative paths."
-            exit 1
-          fi
-          lcov_bytes=$(wc -c < lcov.info)
-          echo "lcov.info: $(grep -c '^SF:' lcov.info) files, ${lcov_bytes} bytes"
-          if (( lcov_bytes > 16 * 1024 * 1024 )); then
-            echo "::warning::lcov.info exceeds Bugspray's 16 MiB limit."
-            exit 1
-          fi
-
-      # C30: changed-line coverage, reported in the job summary. Warning-only until the campaign sets a floor.
-      - name: Report diff coverage
-        if: always() && steps.coverage.outcome == 'success'
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          diff_cover_version=$(python -I -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "diff-cover"))')
-          python -m pip install --quiet --disable-pip-version-check "diff-cover==${diff_cover_version}"
-          diff-cover lcov.info --compare-branch=HEAD^1 --markdown-report diff-cover.md
-          cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload coverage for Bugspray merge risk
-        if: always() && steps.coverage.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@v7
-        with:
-          name: bugspray-coverage
-          path: lcov.info
-          if-no-files-found: error
-          retention-days: 7
 
       - name: Publish test summary
         if: always()

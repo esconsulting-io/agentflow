@@ -24,8 +24,8 @@ CHANGE_SCOPES = {"ci.yml": "code", "quickstart-e2e.yml": "quickstart"}
 CODE_CHANGED = "./.github/actions/code-changed"
 # The required `test` check fails when any test job fails. A receipt for `test`, `test / unit` or a
 # `test / integration shard N` would let a pull request merge without hosted database tests, or leave diff coverage
-# with part of its data.
-HOSTED_ONLY = re.compile(r"test|test / (unit|integration)( .+)?")
+# with part of its data. A receipt for `coverage` would leave the merge risk check without the report it reads.
+HOSTED_ONLY = re.compile(r"coverage|test|test / (unit|integration)( .+)?")
 
 
 def normalized(command: str) -> str:
