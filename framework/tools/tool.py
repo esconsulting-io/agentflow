@@ -64,9 +64,6 @@ from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.executable import Executable
 from framework.execution.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.execution_contract import (
-    TERMINAL_OUTCOME_APPROVAL_DENIED,
-    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
-    TERMINAL_OUTCOME_USER_STOPPED,
     ExecutionType,
 )
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
@@ -118,9 +115,9 @@ from framework.tools.datasets import canonical_dataset_result
 from framework.tools.executable_approval import (
     approval_terminal_payload_from_event,
     handle_executable_approval_workflow,
+    safety_confirmation_outcome,
 )
 from framework.tools.execution_safety import (
-    ConfirmationOutcome,
     ToolOperation,
     record_confirmation_outcome,
     record_untrusted_content,
@@ -170,20 +167,6 @@ RETIRED_TOOL_RUN_CONTEXT_PARAMS = frozenset(
         "mcp_use_user_credential",
     }
 )
-
-
-_SAFETY_OUTCOMES: dict[str, ConfirmationOutcome] = {
-    TERMINAL_OUTCOME_APPROVAL_DENIED: "denied",
-    TERMINAL_OUTCOME_APPROVAL_TIMEOUT: "timed_out",
-    TERMINAL_OUTCOME_USER_STOPPED: "cancelled",
-}
-
-
-def _safety_outcome(approval_terminal_payload: dict[str, Any] | None) -> ConfirmationOutcome:
-    """How the user answered a safety confirmation: approved unless the approval gate ended the call."""
-    if approval_terminal_payload is None:
-        return "approved"
-    return _SAFETY_OUTCOMES[approval_terminal_payload["terminal_outcome"]]
 
 
 def _noninteractive_prompt_tool_error(
@@ -1916,7 +1899,7 @@ class _ToolInvocation:
         if self.safety_confirmation is not None:
             await record_confirmation_outcome(
                 confirmation=self.safety_confirmation,
-                outcome=_safety_outcome(self.approval_terminal_payload),
+                outcome=safety_confirmation_outcome(self.approval_terminal_payload),
                 tool_name=self.tool.name,
                 approval_request_id=(
                     self.approval_request_id

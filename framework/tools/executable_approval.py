@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from config.settings import settings
 from framework.approval_config import ApprovalConfig
@@ -50,6 +50,9 @@ from framework.tools.approval_dispatch_waits import prepare_dispatch_approval
 from framework.tools.approval_manager import DurableDispatchApproval, get_approval_manager
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
+
+if TYPE_CHECKING:
+    from framework.tools.execution_safety import ConfirmationOutcome
 
 logger = get_logger()
 APPROVAL_PENDING_HEARTBEAT_SECONDS = 25
@@ -109,6 +112,18 @@ def approval_terminal_payload_from_event(event: Event) -> JsonObject | None:
         if key in content:
             result[key] = content[key]
     return result
+
+
+def safety_confirmation_outcome(approval_terminal_payload: JsonObject | None) -> ConfirmationOutcome:
+    """How the user answered a safety confirmation: approved unless the approval gate ended the call."""
+    if approval_terminal_payload is None:
+        return "approved"
+    outcomes: dict[object, ConfirmationOutcome] = {
+        TERMINAL_OUTCOME_APPROVAL_DENIED: "denied",
+        TERMINAL_OUTCOME_APPROVAL_TIMEOUT: "timed_out",
+        TERMINAL_OUTCOME_USER_STOPPED: "cancelled",
+    }
+    return outcomes[approval_terminal_payload["terminal_outcome"]]
 
 
 def approval_terminal_event_from_event(
