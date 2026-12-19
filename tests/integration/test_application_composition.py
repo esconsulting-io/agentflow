@@ -1,5 +1,11 @@
-"""A fresh ASGI process can compose the default installation or independent extension content."""
+"""A fresh ASGI process can compose the default installation or independent extension content.
 
+The default installation starts a cold interpreter. The others start from a process that has imported only third-party
+packages (``tests/fixtures/fast_child.py``): every AgentFlow module is still imported by the child itself, which is what
+they are about.
+"""
+
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -7,6 +13,8 @@ import subprocess
 import sys
 
 import pytest
+
+from tests.fixtures.fast_child import run_fast_child
 
 pytestmark = pytest.mark.integration
 
@@ -145,9 +153,12 @@ def _composition_environment(tmp_path: Path, mode: str) -> dict[str, str]:
 def test_asgi_lifespan_composes_owned_content_without_implicit_bundled_dependencies(tmp_path: Path, mode: str) -> None:
     root = Path(__file__).resolve().parents[2]
     environment = _composition_environment(tmp_path, mode)
-    process = subprocess.run(
-        [sys.executable, "-c", _PROBE], cwd=root, env=environment, text=True, capture_output=True, timeout=45
-    )
+    if mode == "default":
+        process = subprocess.run(
+            [sys.executable, "-c", _PROBE], cwd=root, env=environment, text=True, capture_output=True, timeout=45
+        )
+    else:
+        process = run_fast_child("-c", _PROBE, warm=False, cwd=root, env=environment, timeout=45)
     assert process.returncode == 0, process.stdout + process.stderr
     assert json.loads(process.stdout.splitlines()[-1]) == {
         "mode": mode,
@@ -207,8 +218,8 @@ async def test_descriptor_only_tenant_bootstraps_and_loads_real_required_tools(
     root = Path(__file__).resolve().parents[2]
     environment = _composition_environment(tmp_path, "descriptor")
     environment.update(DATABASE_URL=build_tenant_database_url(owned_tenant), COMPOSITION_TENANT=owned_tenant)
-    process = subprocess.run(
-        [sys.executable, "-c", _TENANT_PROBE], cwd=root, env=environment, text=True, capture_output=True, timeout=45
+    process = await asyncio.to_thread(
+        run_fast_child, "-c", _TENANT_PROBE, warm=False, cwd=root, env=environment, timeout=45
     )
     assert process.returncode == 0, process.stdout + process.stderr
     assert json.loads(process.stdout.splitlines()[-1]) == {

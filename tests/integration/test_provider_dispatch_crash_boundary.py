@@ -4,7 +4,9 @@
 task, or a `SIGTERM` all give Python a chance to run cleanup, and cleanup is
 precisely what a crashed pod does not get. These tests run the arming half in a
 real subprocess that kills itself with no unwinding at all, then bring up a
-second process against the same database and ask what is still there.
+second process against the same database and ask what is still there. The first
+test starts a cold interpreter; the others fork their processes after the
+imports (`tests/fixtures/fast_child.py`), which changes nothing about how they die.
 
 A request that reached the provider may have been billed, so its intent must
 be durable before dispatch. Legacy and new dispatches retain unresolved evidence
@@ -16,6 +18,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -31,6 +34,7 @@ from framework.budget.provider_dispatch_attempt import (
 from framework.database.connection import get_database
 from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from tests.fixtures.fast_child import create_fast_child
 
 pytestmark = [
     pytest.mark.integration,
@@ -47,12 +51,17 @@ async def _run_provider_cost_process(
     tenant: str,
     payload_path: Path | None = None,
     expected_returncode: int = 0,
+    cold: bool = False,
 ) -> str:
-    command = [sys.executable, "-m", "tests.fixtures.provider_cost_process", action, "--tenant", tenant]
+    command = ["-m", "tests.fixtures.provider_cost_process", action, "--tenant", tenant]
     if payload_path is not None:
         command.extend(("--payload", str(payload_path)))
-    process = await asyncio.create_subprocess_exec(
-        *command,
+    start = (
+        partial(asyncio.create_subprocess_exec, sys.executable, *command)
+        if cold
+        else partial(create_fast_child, *command, warm=True)
+    )
+    process = await start(
         cwd=Path(__file__).parents[2],
         env={**os.environ, "REDIS_URL": TEST_REDIS_URL},
         stdout=asyncio.subprocess.PIPE,
@@ -130,6 +139,7 @@ async def _crash_after_arming(
     usage_event_key: str,
     snapshot_ceiling_usd: str | None = "0.25",
     reservation_ceiling_usd: str | None = "1.00",
+    cold: bool = False,
 ) -> str:
     payload_path = tmp_path / f"{usage_event_key}.json"
     payload_path.write_text(
@@ -148,6 +158,7 @@ async def _crash_after_arming(
         tenant=tenant,
         payload_path=payload_path,
         expected_returncode=91,
+        cold=cold,
     )
     outbox_id = output.strip().splitlines()[-1].removeprefix("armed=")
     assert outbox_id and outbox_id != output.strip().splitlines()[-1]
@@ -236,6 +247,7 @@ async def test_dispatch_intent_survives_a_hard_process_exit_and_is_recoverable(
             tenant=processing_tenant,
             tmp_path=tmp_path,
             usage_event_key=usage_event_key,
+            cold=True,
         )
 
         database = await get_database()

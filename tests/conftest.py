@@ -688,7 +688,7 @@ def pytest_collection_modifyitems(config, items):  # noqa: ARG001
             item.add_marker(pytest.mark.integration)
 
 
-def pytest_collection_finish(session):  # noqa: ARG001
+def pytest_collection_finish(session):
     """Exclude the collection-time heap from every later full GC.
 
     Collecting ``tests/`` imports the application and every test module, leaving
@@ -699,8 +699,15 @@ def pytest_collection_finish(session):  # noqa: ARG001
     Collecting once and freezing the survivors keeps later full collections
     proportional to what tests allocate.
 
-    The session database is built while collection runs; join it here, before the first test.
+    The session database is built while collection runs; join it here, before the first test. The server that forks
+    test children (``tests/fixtures/fast_child.py``) starts here too when a collected test uses it.
     """
+    fast_child = sys.modules.get("tests.fixtures.fast_child")
+    if fast_child is not None and not session.config.option.collectonly:
+        modules = {module for item in session.items if (module := getattr(item, "module", None)) is not None}
+        if any(hasattr(module, name) for module in modules for name in ("create_fast_child", "run_fast_child")):
+            fast_child.start_server()
+
     from tests.fixtures.session_database import await_session_database
 
     await_session_database()

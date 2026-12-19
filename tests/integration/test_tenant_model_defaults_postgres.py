@@ -1,8 +1,14 @@
-"""New-tenant model selection and saved choices survive real provisioning."""
+"""New-tenant model selection and saved choices survive real provisioning.
+
+One parametrization creates an empty database and runs the whole migration plan in a cold process. Everywhere else a
+new database starts as a copy of the migrated template and the migration process is forked after its imports: it still
+connects to the tenant the provisioner names and finds the plan applied. Model selection starts after that.
+"""
 
 import asyncio
 import json
 import os
+import sys
 from unittest.mock import AsyncMock
 import uuid
 
@@ -15,6 +21,8 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.database.tenant_provisioning_state import catalog_settings, read_receipt
 from framework.llm import model_registry
 from framework.llm.model_registry import get_default_enabled_model_ids
+from tests.fixtures.fast_child import create_fast_child
+from tests.fixtures.session_database import clone_migrated_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -31,6 +39,31 @@ async def provisioning_databases():
         await close_database()
         for tenant in tenants:
             await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+
+
+@pytest.fixture
+def migrated_databases(provisioning_databases, monkeypatch):
+    """Create new databases already migrated, and fork the provisioner's migration process."""
+    provisioner, _ = provisioning_databases
+    server_url = os.environ["DATABASE_URL"]
+    start_process = asyncio.create_subprocess_exec
+
+    async def create_database(tenant):
+        if await provisioner.database_exists(tenant):
+            return False
+        # The test may have pointed the runtime's DATABASE_URL elsewhere; the template is on the provisioner's server.
+        with pytest.MonkeyPatch.context() as environment:
+            environment.setenv("DATABASE_URL", server_url)
+            await clone_migrated_tenant(tenant)
+        return True
+
+    async def start_migration(program, *argv, **options):
+        if (program, argv) != (sys.executable, ("scripts/db_migrate.py", "--migrations-only")):
+            return await start_process(program, *argv, **options)
+        return await create_fast_child(*argv, warm=False, **options)
+
+    monkeypatch.setattr(provisioner, "create_database", create_database)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start_migration)
 
 
 async def connect(provisioner, tenant):
@@ -54,12 +87,12 @@ async def selection(provisioner, tenant):
 
 
 async def test_provisioning_receipt_resumes_partial_work_without_resetting_saved_choices(
-    provisioning_databases, monkeypatch
+    provisioning_databases, migrated_databases, monkeypatch
 ):
     """Worker cancellation/failure remains unready; retry completes without replacing saved models."""
     provisioner, (tenant, admin_target) = provisioning_databases
-    # The maintenance database is owned by this fixture; no installation databases are mutated.
-    await provisioner.create_database(admin_target)
+    # The maintenance database is owned by this fixture, and empty; no installation databases are mutated.
+    await TenantProvisioner().create_database(admin_target)
     original_admin = provisioner.admin_database
     provisioner.admin_database = admin_target
     try:
@@ -160,17 +193,18 @@ async def test_provisioning_receipt_resumes_partial_work_without_resetting_saved
 
 @pytest.mark.parametrize("runtime_database_url", [None, "postgresql+asyncpg://other:other@127.0.0.1:1/unrelated"])
 async def test_new_tenant_uses_current_defaults_and_reprovision_preserves_saved_selection(
-    provisioning_databases, monkeypatch, runtime_database_url
+    provisioning_databases, request, monkeypatch, runtime_database_url
 ):
     provisioner, (new_tenant, existing_tenant) = provisioning_databases
+    await clone_migrated_tenant(existing_tenant)
+    if runtime_database_url is None:
+        request.getfixturevalue("migrated_databases")
     # The provisioner's resolved server remains authoritative, including when
     # runtime connection settings are absent or belong to another deployment.
     if runtime_database_url is None:
         monkeypatch.delenv("DATABASE_URL")
     else:
         monkeypatch.setenv("DATABASE_URL", runtime_database_url)
-    await provisioner.create_database(existing_tenant)
-    await provisioner.run_migrations(existing_tenant)
     existing_before = await selection(provisioner, existing_tenant)
 
     async with tenant_context(existing_tenant):
@@ -220,7 +254,7 @@ async def test_new_tenant_uses_current_defaults_and_reprovision_preserves_saved_
     assert await selection(provisioner, existing_tenant) == existing_before
 
 
-async def test_model_initialization_failure_stops_provisioning(provisioning_databases, monkeypatch):
+async def test_model_initialization_failure_stops_provisioning(provisioning_databases, migrated_databases, monkeypatch):
     provisioner, (tenant, _) = provisioning_databases
     migrate = provisioner.run_migrations
 
@@ -242,7 +276,7 @@ async def test_model_initialization_failure_stops_provisioning(provisioning_data
 
 
 async def test_new_tenant_default_image_model_is_the_first_image_model_the_catalog_defaults_enable(
-    provisioning_databases, monkeypatch
+    provisioning_databases, migrated_databases, monkeypatch
 ):
     """Fails when provisioning leaves a new workspace without a default image model although the catalog defaults
     enable an image model, or picks one other than the first enabled image model in catalog order."""

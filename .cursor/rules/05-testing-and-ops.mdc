@@ -59,6 +59,10 @@ Test directories own unit/component/system classification; do not repeat those l
 Async tests use `asyncio_mode = "auto"`; keep explicit asyncio markers when they specify loop ownership.
 
 `.github/workflows/ci.yml` checks the lockfile, security, full-tree Ruff lint and formatting, and Pyright.
+A test that needs another Python process (a crash, a restart, a fresh composition) starts it with
+`create_fast_child` or `run_fast_child` from `tests/fixtures/fast_child.py`, which forks it after the imports. Keep one
+test per entry point on a cold `sys.executable` start.
+
 The unit jobs split `tests/unit` and `tests/component` by module using recorded durations. One integration job runs
 every other test directory with pytest-xdist: the controller migrates one template database and each worker clones its
 own session database from it and uses its own Redis server. Modules that require the
