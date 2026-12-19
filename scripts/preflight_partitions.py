@@ -64,7 +64,8 @@ def verify(tier: str, directories: list[Path], *, coverage: bool = True) -> None
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tier", choices=("SERIAL", "UNIT"))
-    parser.add_argument("directories", nargs="*", type=Path)
+    # "+", not "*": argparse would match "*" to nothing when an option stands between the tier and the directories.
+    parser.add_argument("directories", nargs="+", type=Path)
     parser.add_argument("--no-coverage", action="store_true", help="the run collected no coverage (pushes to main)")
     arguments = parser.parse_args()
     verify(arguments.tier, arguments.directories, coverage=not arguments.no_coverage)

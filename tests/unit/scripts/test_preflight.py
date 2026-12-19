@@ -2,14 +2,18 @@
 
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import time
+import tomllib
+import xml.etree.ElementTree as ET
 
 import pytest
 
-RUNNER = Path(__file__).resolve().parents[3] / "scripts/preflight.py"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+RUNNER = REPO_ROOT / "scripts/preflight.py"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -415,6 +419,50 @@ def test_serial_shards_must_share_a_plan_and_run_every_split_test(tmp_path):
     # Each shard believes the other one runs one.py, so neither does.
     with pytest.raises(ValueError, match="Different shard plan"):
         verify("SERIAL", [first, shard(1, ["split.py::b"], {**modules, "one.py": 1})], coverage=False)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_the_hosted_merge_step_accepts_complete_shards(tmp_path, event):
+    """Runs the step's own script: pushes to main collect no coverage, so they call the verifier differently."""
+    commands = [
+        step["command"]
+        for step in tomllib.loads((REPO_ROOT / "ci/checks.toml").read_text())["setup"]
+        if step.get("name") == "merge"
+    ]
+    assert len(commands) == 1
+    (tmp_path / "scripts").symlink_to(REPO_ROOT / "scripts")
+    reports = tmp_path / "test-reports/shards"
+    plan = {"modules": {"split.py": None}, "split_ids": ["split.py::a", "split.py::b"]}
+    for name, index, nodeid in (
+        ("unit", 0, "unit.py::t"),
+        ("integration-1", 0, "split.py::a"),
+        ("integration-2", 1, "split.py::b"),
+    ):
+        folder = reports / f"ci-test-reports-{name}"
+        folder.mkdir(parents=True)
+        record = {"tier": "SERIAL", "index": index, "total": 2, "ids": [nodeid], "plan": plan}
+        (folder / "selection.json").write_text(json.dumps(record))
+        (folder / "pytest-junit.xml").write_text(
+            '<testsuites><testsuite tests="1" failures="0" errors="0" skipped="0" time="1">'
+            f'<testcase classname="m" name="{nodeid}" time="1"/></testsuite></testsuites>'
+        )
+        if event == "pull_request":
+            (folder / ".coverage").write_text("data")
+
+    def merge():
+        return subprocess.run(
+            ["bash", "-c", commands[0]],
+            cwd=tmp_path,
+            env={"PATH": os.environ["PATH"], "GITHUB_EVENT_NAME": event},
+            capture_output=True,
+            text=True,
+        )
+
+    complete = merge()
+    assert complete.returncode == 0, complete.stdout + complete.stderr
+    assert len(ET.parse(tmp_path / "test-reports/pytest-junit.xml").findall(".//testcase")) == 3
+    (reports / "ci-test-reports-integration-2" / "selection.json").unlink()
+    assert merge().returncode != 0
 
 
 @pytest.mark.parametrize(("serial", "cpus", "projects"), [(False, 4, 2), (True, 4, 1), (False, 3, 1)])

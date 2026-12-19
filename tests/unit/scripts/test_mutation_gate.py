@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import ast
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 import json
 import os
 from pathlib import Path
@@ -46,8 +46,10 @@ def _gone(pid: int) -> bool:
         except ProcessLookupError:
             return True
         # A killed grandchild is reparented and reaped asynchronously.
-        if Path(f"/proc/{pid}/stat").exists() and Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z":
-            return True
+        # It can vanish between the two checks, and macOS has no /proc: the next round's kill then decides.
+        with suppress(FileNotFoundError, ProcessLookupError):
+            if Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z":
+                return True
         time.sleep(0.05)
     return False
 
