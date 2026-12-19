@@ -1,7 +1,7 @@
 """A chat with the eval improver reads, launches and adopts through the real endpoints and approval boundary."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal
@@ -47,6 +47,7 @@ from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import capture_configuration
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from framework.content_provenance import content_trust_label
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.database.migration_models import (
@@ -59,6 +60,7 @@ from framework.database.migration_models import (
 )
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from framework.evals.improvement import eval_improvement_runtime_slot
 from framework.evals.judge_contract import EVALUATION_JUDGE_ROLE
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.run_models import EvaluationModelConfig
@@ -74,7 +76,7 @@ from framework.request_capture import _redacted_canonical_bytes, _sha256
 from framework.tools import executable_approval
 from framework.tools.approval_manager import get_approval_manager
 from framework.tools.content_trust import UNTRUSTED_WEB
-from framework.tools.execution_safety import record_untrusted_content
+from framework.tools.execution_safety import conversation_untrusted_sources, record_untrusted_content
 from framework.tools.tool_service import ToolService
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.outbox_handlers import _record_llm_request_snapshot
@@ -143,12 +145,16 @@ DEBUG_CONTEXT_USAGE = {
 }
 
 
+Step = tuple[str, dict] | Callable[[list[str]], tuple[str, dict]]
+
+
 class ScriptedLLM(MockLLMService):
     """The provider boundary: plays the improver's tool calls in order, answers evaluated agents with "4" and the
     judge with a pass verdict unless it judges ``failing``, has the main agent delegate its turn to the improver, and
-    keeps every tool result the improver receives; once its calls are played the improver answers ``answer``."""
+    keeps every tool result the improver receives; once its calls are played the improver answers ``answer``. A step
+    that depends on an earlier result is a function of the results so far."""
 
-    def __init__(self, steps: list[tuple[str, dict]], failing: str | None = None, answer: str = "Done.") -> None:
+    def __init__(self, steps: Sequence[Step], failing: str | None = None, answer: str = "Done.") -> None:
         super().__init__()
         self.steps = list(steps)
         self.failing = failing
@@ -184,7 +190,8 @@ class ScriptedLLM(MockLLMService):
         self.results = [str(message["content"]) for message in messages if message.get("role") == "tool"]
         if not self.steps:
             return self.answer, None
-        name, arguments = self.steps.pop(0)
+        step = self.steps.pop(0)
+        name, arguments = step(self.results) if callable(step) else step
         return None, [self._call(name, arguments)]
 
     @staticmethod
@@ -194,9 +201,17 @@ class ScriptedLLM(MockLLMService):
         )
 
 
-@pytest_asyncio.fixture
-async def improver(catalog_tenant, monkeypatch) -> AsyncIterator[AuthenticatedPrincipal]:
+@pytest.fixture(scope="module")
+def improvement() -> ApplicationEvalImprovement:
+    """The improver's operations on the application, registered once as at startup."""
     register_eval_improvement(app)
+    runtime = eval_improvement_runtime_slot.value
+    assert isinstance(runtime, ApplicationEvalImprovement)
+    return runtime
+
+
+@pytest_asyncio.fixture
+async def improver(improvement, catalog_tenant, monkeypatch) -> AsyncIterator[AuthenticatedPrincipal]:
     async with catalog_tenant("OPENAI_API_KEY", "ANTHROPIC_API_KEY") as tenant:
         monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
         monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
@@ -440,7 +455,9 @@ async def seed_request_snapshot(principal: AuthenticatedPrincipal, conversation_
         await session.commit()
 
 
-async def test_reads_every_allowlisted_route_in_process_without_locked_argument_values(improver, monkeypatch):
+async def test_reads_every_allowlisted_route_in_process_without_locked_argument_values(
+    improver, improvement, monkeypatch
+):
     """Fails if any allowlisted route cannot be read in process as the user, or if a workspace-locked argument value
     reaches the model through any of them."""
     # /models probes both configured providers. Own the HTTP responses on this test's loop.
@@ -448,7 +465,7 @@ async def test_reads_every_allowlisted_route_in_process_without_locked_argument_
     await lock_budget(improver, LOCKED_BUDGET_SENTINEL)
     agent_id = await evaluated_agent(improver)
     block_id, skill_id = await revise_resources(improver, agent_id)
-    run_id = await seed_run(improver, agent_id=agent_id)
+    run_id = await seed_run(improver, agent_id=agent_id, questions=1)
     await execute(run_id, improver)
     run = await EvaluationRunService.get_run(run_id=run_id)
     assert run is not None and run.status == "completed"
@@ -483,14 +500,13 @@ async def test_reads_every_allowlisted_route_in_process_without_locked_argument_
         "tool_id": (await ToolService.get_tool_by_name("launch_eval_run")).id,
         "artifact_type_id": (await artifact_types_endpoint.list_artifact_types(improver))[0].id,
     }
-    runtime = ApplicationEvalImprovement(app)
 
     failures, results = {}, []
     for route in READ_ROUTES:
         route_ids = ids if not route.startswith("/conversations/") else {**ids, "run_id": conversation_run_id}
         path = route.replace("{file_path:path}", "{file_path}").format(**route_ids, revision=1)
         try:
-            results.append(json.dumps(await runtime.get(API_PREFIX + path, {}, improver)))
+            results.append(json.dumps(await improvement.get(API_PREFIX + path, {}, improver)))
         except ToolError as exc:
             failures[route] = f"{exc.error_type}: {exc}"
 
@@ -498,40 +514,12 @@ async def test_reads_every_allowlisted_route_in_process_without_locked_argument_
     assert not any(LOCKED_BUDGET_SENTINEL in result for result in results)
 
 
-async def test_chat_reads_as_the_user_and_refuses_other_routes_and_tenants(improver, foreign_tenant):
-    """Fails if the improver cannot read and tabulate an eval run in chat, or if it can read a credential route or
-    another tenant's run."""
-    run_id = await seed_run(improver, agent_id=await evaluated_agent(improver))
-    async with tenant_context(foreign_tenant):
-        foreign = authenticated_principal_fixture(
-            user_id=canonical_test_user_id(f"foreign-{uuid4().hex}"), tenant_name=foreign_tenant
-        )
-        foreign_run_id = await seed_run(foreign, agent_id="foreign-agent", judge_agent_id="foreign-judge")
-
-    results, asked = await chat(
-        improver,
-        [
-            ("agentflow_get", {"path": f"/api/v1/evals/runs/{run_id}"}),
-            ("agentflow_get", {"path": "/api/v1/llm/config"}),
-            ("agentflow_get", {"path": f"/api/v1/evals/runs/{foreign_run_id}"}),
-            ("agentflow_get_table", {"path": f"/api/v1/evals/runs/{run_id}", "rows": "questions[]"}),
-        ],
-    )
-
-    run, credentials, foreign_read, table = results
-    assert json.loads(run)["id"] == run_id
-    assert "NOT_ALLOWED" in credentials
-    assert "not_found" in foreign_read and foreign_run_id in foreign_read
-    assert "cr_" in table
-    assert asked == []
-
-
-async def test_chat_reads_the_evaluated_agents_context_and_opens_an_available_item(improver):
+async def test_chat_reads_the_evaluated_agents_context_and_opens_an_available_item(improver, improvement):
     """Fails if the improver cannot read the evaluated agent's context in chat or open an item it lists as available,
     or if a locked argument value reaches it through either."""
     await lock_budget(improver, LOCKED_BUDGET_SENTINEL)
     agent_id = await evaluated_agent(improver, tools=("launch_eval_run",))
-    full_context = await ApplicationEvalImprovement(app).get(f"{API_PREFIX}/agents/{agent_id}/context", {}, improver)
+    full_context = await improvement.get(f"{API_PREFIX}/agents/{agent_id}/context", {}, improver)
     assert LOCKED_BUDGET_SENTINEL not in json.dumps(full_context)
     artifact_types = full_context["available"]["artifact_types"]
     available = artifact_types["items"][0]
@@ -560,44 +548,16 @@ async def test_chat_reads_the_evaluated_agents_context_and_opens_an_available_it
     assert asked == []
 
 
-async def test_reads_keep_only_the_requested_fields_and_name_the_fields_of_a_missing_path(improver):
-    """Fails if fields does not reduce a read or a table to the listed paths, if a reduced report loses agent_now, or
-    if an unknown path is not refused with the fields available where it stops."""
-    run_id = await seed_run(improver, agent_id=await evaluated_agent(improver))
-    await execute(run_id, improver)
-    report_path = f"/api/v1/evals/runs/{run_id}/report"
-
-    (report, missing, table), _ = await chat(
-        improver,
-        [
-            ("agentflow_get", {"path": report_path, "fields": ["status", "candidates[].passed_attempts"]}),
-            ("agentflow_get", {"path": report_path, "fields": ["candidates[].pass_rate"]}),
-            (
-                "agentflow_get_table",
-                {"path": f"/api/v1/evals/runs/{run_id}", "rows": "questions[]", "fields": ["questions[].scenario_id"]},
-            ),
-        ],
-    )
-
-    reduced = json.loads(report)
-    assert reduced == {"agent_now": reduced["agent_now"], "status": "completed", "candidates": [{"passed_attempts": 2}]}
-    assert reduced["agent_now"]["model_id"] == MODEL
-    assert "VALIDATION_ERROR" in missing and "'candidates[].pass_rate'" in missing and "passed_attempts" in missing
-    assert "cr_" in table and "scenario_id" in table and "question_set_id" not in table
-
-
-@pytest.mark.parametrize(("budget", "expected_asks"), [("1.5", [False, True, False]), (None, [True, True, True])])
-async def test_launches_unasked_within_the_auto_approve_budget_and_asks_beyond_it(improver, budget, expected_asks):
+async def test_launches_unasked_within_the_auto_approve_budget_and_asks_beyond_it(improver):
     """Fails if a launch within the locked budget of unasked launches waits for approval, if one beyond it (or any
     launch without a budget) runs unasked, if an approved launch counts against the budget, if a launch lacks the
     agent as configured at position 0, or if a source-run launch does not reuse its selected questions, question
-    sets and judge."""
+    sets and judge; or if a launch the server would reject asks first, or refuses an effort the model does not
+    support without naming the ones it does."""
     agent_id = await evaluated_agent(improver)
     source_id = await seed_run(improver, agent_id=agent_id)
     source = await EvaluationRunService.get_run(run_id=source_id)
     assert source is not None
-    if budget is not None:
-        await lock_budget(improver, budget)
     launches = [
         {
             "agent_id": agent_id,
@@ -610,12 +570,22 @@ async def test_launches_unasked_within_the_auto_approve_budget_and_asks_beyond_i
         for label, effort, cost in (("First", "high", "1"), ("Second", "medium", "1"), ("Third", "high", "0.5"))
     ]
 
-    results, asked = await chat(improver, [("launch_eval_run", launch) for launch in launches])
+    unknown_source = {**launches[0], "source_run_id": "eval_" + uuid4().hex[:24]}
+    unsupported = {**launches[0], "candidates": [{"model_id": MODEL, "reasoning": {"mode": "effort", "effort": "max"}}]}
 
-    assert [arguments["candidates"] for _, arguments, _ in asked] == [
-        launch["candidates"] for launch, ask in zip(launches, expected_asks, strict=True) if ask
+    (refused, refused_effort, *without_budget), asked_without_budget = await chat(
+        improver, [("launch_eval_run", launch) for launch in (unknown_source, unsupported, *launches)]
+    )
+    await lock_budget(improver, "1.5")
+    within_budget, asked_within_budget = await chat(improver, [("launch_eval_run", launch) for launch in launches])
+
+    assert "not found" in refused.lower()
+    assert "supported values: ['none', 'low', 'medium', 'high', 'xhigh']" in refused_effort
+    asks = [
+        [arguments["candidates"] for _, arguments, _ in asked] for asked in (asked_without_budget, asked_within_budget)
     ]
-    for result, launch in zip(results, launches, strict=True):
+    assert asks == [[launch["candidates"] for launch in launches], [launches[1]["candidates"]]]
+    for result, launch in zip([*without_budget, *within_budget], [*launches, *launches], strict=True):
         queued = json.loads(result)
         assert [(c["candidate_position"], c["label"], c["model_id"]) for c in queued["candidates"]] == [
             (0, "Baseline", MODEL),
@@ -651,19 +621,53 @@ async def test_concurrent_reads_each_run_as_their_own_caller(improver, monkeypat
     assert reads == [improver.user_id, other.user_id]
 
 
-async def test_waits_for_a_run_and_returns_its_report_only_when_finished(improver):
+async def test_waits_for_a_run_and_reads_it_by_field_but_no_other_route_or_tenant(
+    improver, improvement, foreign_tenant
+):
     """Fails if waiting on an unfinished run does not return its status and attempt counts when the wait ends, or
     if a finished run does not return its report, or if the report or the run detail counts repeated trials as more
     questions or does not say which question and trial each row is, or if the report does not list every failing
-    attempt with the judge's reason."""
+    attempt with the judge's reason. Fails if the finished run cannot be read and tabulated in chat, if fields does
+    not reduce a read or a table to the listed paths, if a reduced report loses agent_now, if an unknown path is not
+    refused with the fields available where it stops, or if the improver can read a credential route or another
+    tenant's run."""
+    async with tenant_context(foreign_tenant):
+        foreign = authenticated_principal_fixture(
+            user_id=canonical_test_user_id(f"foreign-{uuid4().hex}"), tenant_name=foreign_tenant
+        )
+        foreign_run_id = await seed_run(foreign, agent_id="foreign-agent", judge_agent_id="foreign-judge")
     run_id = await seed_run(improver, agent_id=await evaluated_agent(improver), trials=2)
     wait = ("wait_for_eval_run", {"run_id": run_id, "max_wait_seconds": 0})
 
-    (pending,), _ = await chat(improver, [wait])
+    run_path = f"{API_PREFIX}/evals/runs/{run_id}"
+    (pending, read, table), _ = await chat(
+        improver,
+        [
+            wait,
+            ("agentflow_get", {"path": run_path}),
+            ("agentflow_get_table", {"path": run_path, "rows": "questions[]"}),
+        ],
+    )
     ServiceRegistry.register("llm_service", ScriptedLLM([], failing="1 + 3?"))
     await execute(run_id, improver)
-    (finished,), _ = await chat(improver, [wait])
-    detail = await ApplicationEvalImprovement(app).get(f"{API_PREFIX}/evals/runs/{run_id}", {}, improver)
+    (finished, reduced, missing, reduced_table, credentials, foreign_read), asked = await chat(
+        improver,
+        [
+            wait,
+            (
+                "agentflow_get",
+                {"path": f"{run_path}/report", "fields": ["status", "candidates[].passed_attempts"]},
+            ),
+            ("agentflow_get", {"path": f"{run_path}/report", "fields": ["candidates[].pass_rate"]}),
+            (
+                "agentflow_get_table",
+                {"path": run_path, "rows": "questions[]", "fields": ["questions[].scenario_id"]},
+            ),
+            ("agentflow_get", {"path": f"{API_PREFIX}/llm/config"}),
+            ("agentflow_get", {"path": f"{API_PREFIX}/evals/runs/{foreign_run_id}"}),
+        ],
+    )
+    detail = await improvement.get(run_path, {}, improver)
 
     assert json.loads(pending) == {"finished": False, "status": "queued", "attempts": {"pending": 4}}
     result = json.loads(finished)
@@ -683,6 +687,18 @@ async def test_waits_for_a_run_and_returns_its_report_only_when_finished(improve
             ("sum-1", 1, 1),
             ("sum-1", 1, 2),
         ]
+
+    assert asked == []
+    assert json.loads(read)["id"] == run_id
+    assert "cr_" in table and "question_position" in table
+    fields = json.loads(reduced)
+    assert fields == {"agent_now": fields["agent_now"], "status": "completed", "candidates": [{"passed_attempts": 2}]}
+    assert fields["agent_now"]["model_id"] == MODEL
+    assert "VALIDATION_ERROR" in missing and "'candidates[].pass_rate'" in missing and "passed_attempts" in missing
+    assert "cr_" in reduced_table and "scenario_id" in reduced_table
+    assert "question_set_id" not in reduced_table and "question_position" not in reduced_table
+    assert "NOT_ALLOWED" in credentials
+    assert "not_found" in foreign_read and foreign_run_id in foreign_read
 
 
 async def launch_run(principal: AuthenticatedPrincipal, agent_id: str, candidate: dict, questions: int) -> dict:
@@ -730,24 +746,9 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
         "reasoning": LOW,
         "overrides": {"prompt_blocks": {"unsaved": [{"body": "Answer briefly."}]}},
     }
-    (rejected,), _ = await chat(
-        improver,
-        [("launch_eval_run", {"agent_id": agent_id, "candidates": [unnamed], "max_cost_usd": "1", "reason": REASON})],
-    )
-    assert "candidates.0.overrides.prompt_blocks.unsaved.0.name" in rejected
     in_user_turn = {
         "overrides": {"prompt_blocks": {"unsaved": [{"name": block, "body": "Answer briefly.", "message": "user"}]}}
     }
-    (rejected,), asked = await chat(
-        improver,
-        [
-            (
-                "launch_eval_run",
-                {"agent_id": agent_id, "candidates": [in_user_turn], "max_cost_usd": "1", "reason": REASON},
-            )
-        ],
-    )
-    assert asked == [] and "candidates.0.overrides.prompt_blocks.unsaved.0.message" in rejected
     overrides = {
         "runtime_overrides": {"temperature": 1.0, "frequency_penalty": 0.5},
         "tools": {"remove": [tool.id for tool in assigned if tool is not None and tool.name == "generate_image"]},
@@ -757,9 +758,22 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
             ]
         },
     }
-    queued = await launch_and_execute(
-        improver, agent_id, {"model_id": MODEL, "reasoning": LOW, "label": "Number only", "overrides": overrides}, 1
+    labeled = {"model_id": MODEL, "reasoning": LOW, "label": "Number only", "overrides": overrides}
+    launch = {
+        "agent_id": agent_id,
+        "max_cost_usd": "1",
+        "reason": REASON,
+        "question_set_ids": [await question_set(improver, count=1)],
+    }
+    (without_name, for_the_user_turn, launched), asked = await chat(
+        improver,
+        [("launch_eval_run", {**launch, "candidates": [candidate]}) for candidate in (unnamed, in_user_turn, labeled)],
     )
+    assert "candidates.0.overrides.prompt_blocks.unsaved.0.name" in without_name
+    assert "candidates.0.overrides.prompt_blocks.unsaved.0.message" in for_the_user_turn
+    assert [arguments["candidates"][0]["label"] for _, arguments, _ in asked] == ["Number only"]
+    queued = json.loads(launched)
+    await execute(queued["run_id"], improver)
     candidates = {candidate["candidate_position"]: candidate for candidate in queued["candidates"]}
     assert (candidates[0]["label"], candidates[0]["overrides"]) == ("Baseline", None)
     assert candidates[1]["label"] == "Number only"
@@ -835,7 +849,7 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
         session.add(AgentTools(agent_id=agent_id, tool_id=deployed_tool, config={}, assignment_source="system_default"))
         await session.commit()
     rollback = {"agent_id": agent_id, "change_id": receipt["id"]}
-    rolled_back, asked = await chat(improver, [("rollback_configuration", rollback)])
+    (rolled_back, refused), asked = await chat(improver, [("rollback_configuration", rollback)] * 2)
 
     [(tool, arguments, preview)] = asked
     assert (tool, arguments) == ("rollback_configuration", rollback)
@@ -849,7 +863,7 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
             {"resource": "prompt_blocks", "added": [], "removed": [{"name": block}]},
         ],
     }
-    assert json.loads(rolled_back[0])["rollback_revision"] == revision + 2
+    assert json.loads(rolled_back)["rollback_revision"] == revision + 2
     restored = await AgentDefinitionStore(db).get_agent(agent_id)
     assert restored.revision == revision + 2 and restored.llm_config.get("temperature") != 1.0
     config = await (await get_prompt_config_service()).get_effective_prompt_config(
@@ -861,8 +875,7 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
             select(AgentTools.tool_id).where(AgentTools.agent_id == agent_id, AgentTools.archived_at.is_(None))
         )
         assert deployed_tool in {str(tool_id) for tool_id in assigned}
-    (refused,), asked = await chat(improver, [("rollback_configuration", rollback)])
-    assert asked == [] and "already rolled back" in refused
+    assert "already rolled back" in refused
 
 
 async def set_answer_seconds(run_id: str, seconds: dict[int, float]) -> None:
@@ -898,7 +911,6 @@ async def test_apply_preview_weighs_cost_and_time_against_the_baseline_and_score
     no source run does not say so."""
     agent_id = await evaluated_agent(improver)
     source_run = await seed_run(improver, agent_id=agent_id, questions=1)
-    await execute(source_run, improver)
     thorough = {"model_id": MODEL, "reasoning": HIGH, "label": "Thorough"}
     from_source = {
         "agent_id": agent_id,
@@ -907,13 +919,11 @@ async def test_apply_preview_weighs_cost_and_time_against_the_baseline_and_score
         "reason": REASON,
         "source_run_id": source_run,
     }
-    results, _ = await chat(improver, [("launch_eval_run", from_source)])
-    tuned = json.loads(results[-1])["run_id"]
-    await execute(tuned, improver)
-    conversation_id = await launch_conversation(tuned)
     on_set = {**from_source, "source_run_id": None, "question_set_ids": [await question_set(improver, count=2)]}
-    results, _ = await chat(improver, [("launch_eval_run", on_set)], conversation_id=conversation_id)
-    confirming = json.loads(results[-1])["run_id"]
+    results, _ = await chat(improver, [("launch_eval_run", from_source), ("launch_eval_run", on_set)])
+    # Only the applied run needs results: what the others asked is known from their launch.
+    tuned, confirming = (json.loads(result)["run_id"] for result in results)
+    conversation_id = await launch_conversation(confirming)
     ServiceRegistry.register("llm_service", ScriptedLLM([], failing="1 + 3?"))
     await execute(confirming, improver)
     await set_answer_seconds(confirming, {0: 2.0, 1: 1.6})
@@ -1007,36 +1017,37 @@ async def test_an_agent_on_inherited_settings_is_compared_applied_and_rolled_bac
         },
     ]
 
-    before = (await AgentDefinitionStore(db).get_agent(agent_id)).llm_config
+    async def agent_settings() -> dict:
+        return (await AgentDefinitionStore(db).get_agent(agent_id)).llm_config
 
-    async def apply_then_roll_back(position: int) -> tuple[list, dict, list]:
-        (applied,), [(_, _, card)] = await chat(
-            improver,
-            [
-                (
-                    "apply_configuration",
-                    {"run_id": queued["run_id"], "candidate_position": position, "mode": "in_place", "reason": REASON},
-                )
-            ],
-        )
-        change = json.loads(applied)["agent"]["source_change"]
-        changed = (await AgentDefinitionStore(db).get_agent(agent_id)).llm_config
-        _, [(_, _, preview)] = await chat(
-            improver, [("rollback_configuration", {"agent_id": agent_id, "change_id": change["id"]})]
-        )
-        assert (await AgentDefinitionStore(db).get_agent(agent_id)).llm_config == before
-        return card["changes"], changed, preview["changes"]
+    def apply(position: int) -> Step:
+        arguments = {"run_id": queued["run_id"], "candidate_position": position, "mode": "in_place", "reason": REASON}
+        return "apply_configuration", arguments
 
-    _, briefer, undone = await apply_then_roll_back(1)
+    def roll_back(results: list[str]) -> tuple[str, dict]:
+        change = json.loads(results[-1])["agent"]["source_change"]
+        return "rollback_configuration", {"agent_id": agent_id, "change_id": change["id"]}
+
+    before, at_each_card = await agent_settings(), []
+
+    async def record_settings() -> None:
+        at_each_card.append(await agent_settings())
+
+    _, asked = await chat(improver, [apply(1), roll_back, apply(2), roll_back], while_waiting=record_settings)
+
+    unchanged, briefer, restored, harder = at_each_card
+    assert unchanged == restored == await agent_settings() == before
+    _, undo_briefer, apply_harder, undo_harder = (card["changes"] for _, _, card in asked)
     assert briefer.get("model") is None
-    assert undone == [{"resource": "prompt_blocks", "added": [], "removed": [{"name": block["name"]}]}]
-    applied, harder, undone = await apply_then_roll_back(2)
-    assert applied == [{"setting": "reasoning", "from": LOW, "to": HIGH}]
+    assert undo_briefer == [{"resource": "prompt_blocks", "added": [], "removed": [{"name": block["name"]}]}]
+    assert apply_harder == [{"setting": "reasoning", "from": LOW, "to": HIGH}]
     assert harder == {**before, "reasoning": HIGH}
-    assert undone == [{"setting": "reasoning", "from": HIGH, "to": LOW}]
+    assert undo_harder == [{"setting": "reasoning", "from": HIGH, "to": LOW}]
 
 
-async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_runs_now(improver, monkeypatch):
+async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_runs_now(
+    improver, improvement, monkeypatch
+):
     """Fails if a run whose baseline is another model, or that ran before the workspace default model changed under
     the agent, is offered for approval or applied in place, if the refusal does not name both models, if a new
     agent's preview shows the change from the run's baseline instead of the current agent, if the run's report
@@ -1053,11 +1064,10 @@ async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_
 
     set_default(default)
     db = await get_database()
-    runtime = ApplicationEvalImprovement(app)
     agent_id = await evaluated_agent(improver, {"max_tokens": 4096})
     revision = (await AgentDefinitionStore(db).get_agent(agent_id)).revision
     questions = [await question_set(improver, count=1)]
-    foreign = await runtime.launch_run(
+    foreign = await improvement.launch_run(
         EvaluationRunCreateRequest(
             agent_id=agent_id,
             candidates=[
@@ -1072,30 +1082,41 @@ async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_
     await execute(str(foreign["run_id"]), improver)
     launched = await launch_and_execute(improver, agent_id, {"model_id": MODEL}, 1)
 
-    async def refused_in_place(run_id: str, compared: str, running: str) -> None:
-        in_place = {"run_id": run_id, "candidate_position": 1, "mode": "in_place", "reason": REASON}
-        (refused,), asked = await chat(improver, [("apply_configuration", in_place)])
+    def in_place(run_id: str) -> dict:
+        return {"run_id": run_id, "candidate_position": 1, "mode": "in_place", "reason": REASON}
+
+    async def assert_refused_in_place(run_id: str, refused: str, compared: str, running: str) -> None:
         with pytest.raises(ToolError) as applied:
-            await runtime.apply_in_place(run_id, 1, expected_revision=revision, request_id=uuid4(), principal=improver)
-        assert asked == []
+            await improvement.apply_in_place(
+                run_id, 1, expected_revision=revision, request_id=uuid4(), principal=improver
+            )
         for message in (refused, str(applied.value)):
             assert f"compared against {get_model_spec(compared).name} at low reasoning" in message
             assert f"now runs {get_model_spec(running).name} at low reasoning" in message
 
-    async def agent_now(run_id: str) -> dict | None:
+    def reads(run_id: str) -> list[Step]:
         path = f"{API_PREFIX}/evals/runs/{run_id}/report"
-        (read, waited), _ = await chat(
-            improver, [("agentflow_get", {"path": path}), ("wait_for_eval_run", {"run_id": run_id})]
-        )
+        return [("agentflow_get", {"path": path}), ("wait_for_eval_run", {"run_id": run_id})]
+
+    def agent_now(read: str, waited: str) -> dict | None:
         report = json.loads(waited)["report"]
         assert json.loads(read)["agent_now"] == report["agent_now"]
         return report["agent_now"]
 
-    assert await agent_now(foreign["run_id"]) == {"model_id": default, "reasoning": LOW, "is_baseline": False}
-    assert await agent_now(launched["run_id"]) == {"model_id": default, "reasoning": LOW, "is_baseline": True}
-    await refused_in_place(foreign["run_id"], other, default)
+    (*foreign_reads, read, waited, refused), asked = await chat(
+        improver,
+        [
+            *reads(foreign["run_id"]),
+            *reads(launched["run_id"]),
+            ("apply_configuration", in_place(foreign["run_id"])),
+        ],
+    )
+    assert asked == []
+    assert agent_now(*foreign_reads) == {"model_id": default, "reasoning": LOW, "is_baseline": False}
+    assert agent_now(read, waited) == {"model_id": default, "reasoning": LOW, "is_baseline": True}
+    await assert_refused_in_place(foreign["run_id"], refused, other, default)
     for run_id, mode in ((foreign["run_id"], "new_agent"), (launched["run_id"], "in_place")):
-        approval = await runtime.apply_approval(
+        approval = await improvement.apply_approval(
             str(run_id),
             1,
             mode=mode,
@@ -1107,51 +1128,50 @@ async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_
         assert approval.preview["changes"] == [{"setting": "model", "from": default, "to": MODEL}]
 
     set_default(other)
-    await refused_in_place(launched["run_id"], default, other)
-    assert await agent_now(launched["run_id"]) == {"model_id": other, "reasoning": LOW, "is_baseline": False}
+    (read, waited, refused), asked = await chat(
+        improver, [*reads(launched["run_id"]), ("apply_configuration", in_place(launched["run_id"]))]
+    )
+    assert asked == []
+    assert agent_now(read, waited) == {"model_id": other, "reasoning": LOW, "is_baseline": False}
+    await assert_refused_in_place(launched["run_id"], refused, default, other)
     assert (await AgentDefinitionStore(db).get_agent(agent_id)).revision == revision
 
     await AgentCatalogStore(db).delete_agent(agent_id)
-    path = f"{API_PREFIX}/evals/runs/{launched['run_id']}/report"
-    (read, waited), _ = await chat(
-        improver, [("agentflow_get", {"path": path}), ("wait_for_eval_run", {"run_id": launched["run_id"]})]
-    )
+    (read, waited), _ = await chat(improver, reads(launched["run_id"]))
     assert json.loads(read)["agent_now"] is None
     assert "agent_not_found" in waited
 
 
-async def test_a_launch_that_cannot_queue_is_refused_before_asking(improver):
-    """Fails if a launch the server would reject asks the user first, wasting the approval, or if an effort the model
-    does not support is refused without naming the ones it does."""
-    launch = {
-        "agent_id": await evaluated_agent(improver),
-        "candidates": [{"model_id": MODEL, "reasoning": {"mode": "effort", "effort": "high"}}],
-        "max_cost_usd": "1",
-        "reason": REASON,
-        "source_run_id": "eval_" + uuid4().hex[:24],
-    }
-
-    unsupported = {**launch, "candidates": [{"model_id": MODEL, "reasoning": {"mode": "effort", "effort": "max"}}]}
-
-    (refused, refused_effort), asked = await chat(
-        improver, [("launch_eval_run", launch), ("launch_eval_run", unsupported)]
-    )
-
-    assert asked == []
-    assert "not found" in refused.lower()
-    assert "supported values: ['none', 'low', 'medium', 'high', 'xhigh']" in refused_effort
+async def evaluation_results(run_id: str) -> list[ArtifactInstance]:
+    async with get_async_session() as session:
+        return list(
+            (
+                await session.scalars(
+                    select(ArtifactInstance).where(
+                        ArtifactInstance.artifact_type == "evaluation_results",
+                        ArtifactInstance.content["run_id"].astext == run_id,
+                    )
+                )
+            ).all()
+        )
 
 
-async def test_a_finished_run_is_adopted_only_when_approved_and_only_until_its_agent_changes(improver):
-    """Fails if adopting a configuration runs without the user's approval, even after the workspace turns the tool's
+async def test_a_finished_run_is_shown_and_is_adopted_only_when_approved_and_until_its_agent_changes(improver):
+    """Fails if the improver's answer cannot show a finished run as an evaluation_results artifact holding only the
+    run id, if that artifact does not read back as written, if the run's report does not name each candidate and the
+    effort its model ran with, or if an artifact is saved for a run the workspace does not have. Fails if
+    adopting a configuration runs without the user's approval, even after the workspace turns the tool's
     approval off, or if a denied adoption creates an agent. After the agent changed since the run: fails if an in-place
     apply asks for approval or changes the agent, if the model is not told why, or if a follow-up launch from that run
     is refused or runs anything but the agent's current configuration on the run's questions and judge."""
     db = await get_database()
     agent_id = await evaluated_agent(improver)
+    effort = {"mode": "enabled"}
     source = await launch_and_execute(
-        improver, agent_id, {"model_id": MODEL, "reasoning": {"mode": "effort", "effort": "high"}}, 1
+        improver, agent_id, {"model_id": MODEL, "reasoning": effort, "label": "Thinks"}, 1
     )
+    run_id, missing = source["run_id"], "eval_" + uuid4().hex
+    show = '<evaluation_results>{{"run_id": "{}"}}</evaluation_results>'
     row = await ToolService.get_tool_by_name("apply_configuration")
     assert row is not None
     await tools_endpoint.update_tool(tools_endpoint.ToolUpdateRequest(approval_required=False), row.id, improver)
@@ -1159,7 +1179,24 @@ async def test_a_finished_run_is_adopted_only_when_approved_and_only_until_its_a
     in_place = {"run_id": source["run_id"], "candidate_position": 1, "mode": "in_place", "reason": REASON}
     new_agent = {**in_place, "mode": "new_agent", "name": adopted}
 
-    (denied,), asked = await chat(improver, [("apply_configuration", new_agent)], approve=False)
+    (finished, denied), asked = await chat(
+        improver,
+        [("wait_for_eval_run", {"run_id": run_id, "max_wait_seconds": 0}), ("apply_configuration", new_agent)],
+        approve=False,
+        answer="Short answers pass every question.\n" + show.format(run_id),
+    )
+
+    [shown] = await evaluation_results(run_id)
+    read = await artifacts_endpoint.get_artifact(shown.id, improver)
+    assert (read.artifact_type, read.content) == ("evaluation_results", {"run_id": run_id})
+    spec = get_model_spec(MODEL)
+    assert spec is not None and spec.reasoning is not None and spec.reasoning.default_effort is not None
+    candidates = json.loads(finished)["report"]["candidates"]
+    reasoning = ReasoningConfig.model_validate
+    assert [(c["label"], reasoning(c["reasoning"]), reasoning(c["reasoning_in_use"])) for c in candidates] == [
+        ("Baseline", reasoning(LOW), reasoning(LOW)),
+        ("Thinks", reasoning(effort), ReasoningConfig.from_effort(spec.reasoning.default_effort)),
+    ]
 
     assert [(tool, arguments) for tool, arguments, _ in asked] == [("apply_configuration", new_agent)]
     assert "denied" in denied.lower() or "rejected" in denied.lower()
@@ -1177,8 +1214,11 @@ async def test_a_finished_run_is_adopted_only_when_approved_and_only_until_its_a
         "source_run_id": source["run_id"],
     }
 
-    (refused, launched), asked = await chat(improver, [("apply_configuration", in_place), ("launch_eval_run", launch)])
+    (refused, launched), asked = await chat(
+        improver, [("apply_configuration", in_place), ("launch_eval_run", launch)], answer=show.format(missing)
+    )
 
+    assert await evaluation_results(missing) == []
     assert "status" in refused and "409" in refused
     assert (await AgentDefinitionStore(db).get_agent(agent_id)).revision == revision
     assert [tool for tool, _, _ in asked] == ["launch_eval_run"]
@@ -1195,7 +1235,9 @@ async def test_a_finished_run_is_adopted_only_when_approved_and_only_until_its_a
     assert run.agent_configuration["fingerprint"] != original.agent_configuration["fingerprint"]
 
 
-async def test_a_run_whose_agent_was_edited_or_whose_candidate_is_unproven_is_refused_before_asking(improver):
+async def test_a_run_whose_agent_was_edited_or_whose_candidate_is_unproven_is_refused_before_asking(
+    improver, improvement
+):
     """Fails if the report still calls the run's baseline the agent after a person edits one of its prompt blocks, or
     if an apply that would be refused once approved asks first: either mode after that edit, or a new agent without a
     name, with a name in use, or from a run that is unfinished or lacks a verdict."""
@@ -1210,20 +1252,9 @@ async def test_a_run_whose_agent_was_edited_or_whose_candidate_is_unproven_is_re
         assert created.status_code == 201, created.text
     finished = await launch_and_execute(improver, agent_id, {"reasoning": HIGH}, 1)
     unfinished = await launch_run(improver, agent_id, {"reasoning": HIGH}, 1)
-    unjudged = await launch_and_execute(improver, agent_id, {"reasoning": HIGH}, 1)
-    async with get_async_session() as session:
-        await session.execute(
-            text(
-                "UPDATE evaluation_judge_attempts SET status = 'failed', verdict = NULL WHERE candidate_attempt_id IN ("
-                "SELECT a.id FROM evaluation_candidate_attempts a JOIN evaluation_questions q ON q.id = a.question_id "
-                "WHERE q.run_id = :run_id)"
-            ),
-            {"run_id": unjudged["run_id"]},
-        )
-        await session.commit()
 
     async def is_baseline() -> bool:
-        report = await ApplicationEvalImprovement(app).run_report(finished["run_id"], improver)
+        report = await improvement.run_report(finished["run_id"], improver)
         return report["agent_now"]["is_baseline"]
 
     async def assert_refused(*applies: tuple[str, dict, str]) -> None:
@@ -1246,8 +1277,36 @@ async def test_a_run_whose_agent_was_edited_or_whose_candidate_is_unproven_is_re
         (finished["run_id"], unnamed, "requires name"),
         (finished["run_id"], {**unnamed, "name": agent.name}, "already in use"),
         (unfinished["run_id"], fresh, "Wait for the comparison"),
-        (unjudged["run_id"], fresh, "must have a verdict"),
     )
+    attempts = (
+        "FROM evaluation_candidate_attempts a JOIN evaluation_questions q ON q.id = a.question_id "
+        "WHERE a.id = evaluation_judge_attempts.candidate_attempt_id AND q.run_id = :run_id"
+    )
+    async with get_async_session() as session:
+        judged = await session.execute(
+            text(
+                "SELECT evaluation_judge_attempts.id, evaluation_judge_attempts.status, "
+                f"evaluation_judge_attempts.verdict FROM evaluation_judge_attempts WHERE EXISTS (SELECT 1 {attempts})"
+            ),
+            {"run_id": finished["run_id"]},
+        )
+        verdicts = [{**row, "verdict": json.dumps(row["verdict"])} for row in judged.mappings()]
+        assert verdicts
+        await session.execute(
+            text(f"UPDATE evaluation_judge_attempts SET status = 'failed', verdict = NULL {attempts}"),
+            {"run_id": finished["run_id"]},
+        )
+        await session.commit()
+    await assert_refused((finished["run_id"], fresh, "must have a verdict"))
+    async with get_async_session() as session:
+        await session.execute(
+            text(
+                "UPDATE evaluation_judge_attempts SET status = :status, verdict = CAST(:verdict AS jsonb) "
+                "WHERE id = :id"
+            ),
+            verdicts,
+        )
+        await session.commit()
 
     async with authoring(improver) as client:
         edited = await client.patch(
@@ -1266,7 +1325,7 @@ async def test_a_launch_after_reading_answers_from_a_conversation_with_untrusted
     content, or the run, report or finished wait that quotes it, if its card does not say what the launch is, or if
     the same reads without untrusted content make it ask."""
     agent_id = await evaluated_agent(improver)
-    run_id = await seed_run(improver, agent_id=agent_id)
+    run_id = await seed_run(improver, agent_id=agent_id, questions=1)
     await execute(run_id, improver)
     await lock_budget(improver, "10")
     run = await EvaluationRunService.get_run(run_id=run_id)
@@ -1293,22 +1352,29 @@ async def test_a_launch_after_reading_answers_from_a_conversation_with_untrusted
         },
     )
 
-    # Trusted reads share one conversation: the launch runs unasked only if none of them made it ask.
     (*trusted, launched), asked = await chat(improver, [*reads, launch])
     assert (asked, [UNTRUSTED_WEB in result for result in trusted]) == ([], [False] * len(reads))
-    assert "run_id" in json.loads(launched)
+    reading_conversation = await launch_conversation(json.loads(launched)["run_id"])
+    assert await conversation_untrusted_sources(reading_conversation) == ()
 
     await record_untrusted_content(
         conversation_id=conversation_id, tool_name="search_web", content_trust=UNTRUSTED_WEB, call_id="call_web"
     )
-    # Untrusted reads each need their own conversation, because one of them is enough to make every later launch ask.
-    for read in reads:
-        (untrusted, launched), asked = await chat(improver, [read, launch])
-        assert UNTRUSTED_WEB in untrusted, read
-        assert [(preview["kind"], preview["reason"]) for _, _, preview in asked] == [("evaluation_launch", REASON)], (
-            read
-        )
-        assert "run_id" in json.loads(launched), read
+    (*untrusted, launched), asked = await chat(improver, [*reads, launch])
+    # Each result states its label, which marks the conversation under the tool that returned it; one mark is enough
+    # to make every later launch ask.
+    for read, result in zip(reads, untrusted, strict=True):
+        assert UNTRUSTED_WEB in result, read
+        if read[0] == "agentflow_get":
+            body = json.loads(result)
+            # A large read arrives as a preview. The label must be its own, not one inside the report it carries.
+            assert content_trust_label(body.get("preview", body)) == UNTRUSTED_WEB, read
+    reading_conversation = await launch_conversation(json.loads(launched)["run_id"])
+    sources = await conversation_untrusted_sources(reading_conversation)
+    assert {(source.tool_name, source.content_trust) for source in sources} == {
+        (tool, UNTRUSTED_WEB) for tool, _ in reads
+    }
+    assert [(preview["kind"], preview["reason"]) for _, _, preview in asked] == [("evaluation_launch", REASON)]
 
 
 async def test_the_main_agent_delegates_an_improvement_to_the_improver(improver):
@@ -1366,100 +1432,55 @@ async def test_the_main_agent_delegates_an_improvement_to_the_improver(improver)
     assert json.loads(launched)["status"] == "queued"
 
 
-async def evaluation_results(run_id: str) -> list[ArtifactInstance]:
-    async with get_async_session() as session:
-        return list(
-            (
-                await session.scalars(
-                    select(ArtifactInstance).where(
-                        ArtifactInstance.artifact_type == "evaluation_results",
-                        ArtifactInstance.content["run_id"].astext == run_id,
-                    )
-                )
-            ).all()
-        )
-
-
-async def test_the_improver_shows_a_finished_run_as_an_evaluation_results_artifact(improver):
-    """Fails if the improver's answer cannot show a finished run as an evaluation_results artifact holding only the
-    run id, if that artifact does not read back as written, if the run's report does not name each candidate and the
-    effort its model ran with, or if an artifact is saved for a run the workspace does not have."""
-    effort = {"mode": "enabled"}
-    queued = await launch_and_execute(
-        improver, await evaluated_agent(improver), {"model_id": MODEL, "reasoning": effort, "label": "Thinks"}, 1
-    )
-    run_id, missing = queued["run_id"], "eval_" + uuid4().hex
-    show = '<evaluation_results>{{"run_id": "{}"}}</evaluation_results>'
-
-    (finished,), _ = await chat(
-        improver,
-        [("wait_for_eval_run", {"run_id": run_id, "max_wait_seconds": 0})],
-        answer="Short answers pass every question.\n" + show.format(run_id),
-    )
-    await chat(improver, [], answer=show.format(missing))
-
-    [shown] = await evaluation_results(run_id)
-    read = await artifacts_endpoint.get_artifact(shown.id, improver)
-    assert (read.artifact_type, read.content) == ("evaluation_results", {"run_id": run_id})
-    assert await evaluation_results(missing) == []
-    spec = get_model_spec(MODEL)
-    assert spec is not None and spec.reasoning is not None and spec.reasoning.default_effort is not None
-    candidates = json.loads(finished)["report"]["candidates"]
-    reasoning = ReasoningConfig.model_validate
-    assert [(c["label"], reasoning(c["reasoning"]), reasoning(c["reasoning_in_use"])) for c in candidates] == [
-        ("Baseline", reasoning(LOW), reasoning(LOW)),
-        ("Thinks", reasoning(effort), ReasoningConfig.from_effort(spec.reasoning.default_effort)),
-    ]
-
-
-@pytest.mark.parametrize("effects_change_while_waiting", [False, True])
-async def test_an_approved_launch_acknowledges_exactly_the_tool_effects_its_card_showed(
-    improver, effects_change_while_waiting
-):
+async def test_an_approved_launch_acknowledges_exactly_the_tool_effects_its_card_showed(improver):
     """Fails if a launch adding a tool with effects to a live run starts without asking, if the approved launch does
     not acknowledge the tools its card showed, or if it starts after those tools changed while the user decided."""
-    agent_id = await evaluated_agent(improver)
-    created = await question_set(improver, count=1)
     tool = await ToolService.get_tool_by_name("save_as_file")
     assert tool is not None
     candidate = {"model_id": MODEL, "reasoning": LOW, "overrides": {"tools": {"add": [str(tool.id)]}}}
-
-    async def isolate_the_questions():
-        async with get_async_session() as session:
-            await session.execute(
-                text(
-                    "UPDATE evaluation_question_set_items SET tool_effects_mode = 'isolated' "
-                    "WHERE question_set_id = :id"
-                ),
-                {"id": created},
-            )
-            await session.commit()
-
     await lock_budget(improver, "100")
-    launch = {
-        "agent_id": agent_id,
-        "candidates": [candidate],
-        "max_cost_usd": "1",
-        "reason": REASON,
-        "question_set_ids": [created],
-    }
-    (result,), asked = await chat(
-        improver,
-        [("launch_eval_run", launch)],
-        while_waiting=isolate_the_questions if effects_change_while_waiting else None,
-    )
-    [(_, _, card)] = asked
-    assert "save_as_file" in card["tools_with_effects"]
-    if effects_change_while_waiting:
-        assert "acknowledged_tool_effects" in result and "now []" in result, result
-    else:
-        run = await EvaluationRunService.get_run(run_id=json.loads(result)["run_id"])
-        assert run is not None
-    async with get_async_session() as session:
-        attempts = await session.scalar(
-            text("SELECT count(*) FROM evaluation_candidate_attempts WHERE agent_id = :id"), {"id": agent_id}
+
+    async def launch(*, isolate_while_waiting: bool) -> tuple[str, int]:
+        """The result of an approved launch and the number of attempts it queued."""
+        agent_id = await evaluated_agent(improver)
+        questions = await question_set(improver, count=1)
+
+        async def isolate_the_questions():
+            async with get_async_session() as session:
+                await session.execute(
+                    text(
+                        "UPDATE evaluation_question_set_items SET tool_effects_mode = 'isolated' "
+                        "WHERE question_set_id = :id"
+                    ),
+                    {"id": questions},
+                )
+                await session.commit()
+
+        arguments = {
+            "agent_id": agent_id,
+            "candidates": [candidate],
+            "max_cost_usd": "1",
+            "reason": REASON,
+            "question_set_ids": [questions],
+        }
+        (result,), [(_, _, card)] = await chat(
+            improver,
+            [("launch_eval_run", arguments)],
+            while_waiting=isolate_the_questions if isolate_while_waiting else None,
         )
-    assert attempts == (0 if effects_change_while_waiting else 2)
+        assert "save_as_file" in card["tools_with_effects"]
+        async with get_async_session() as session:
+            attempts = await session.scalar(
+                text("SELECT count(*) FROM evaluation_candidate_attempts WHERE agent_id = :id"), {"id": agent_id}
+            )
+        return result, attempts
+
+    launched, attempts = await launch(isolate_while_waiting=False)
+    assert await EvaluationRunService.get_run(run_id=json.loads(launched)["run_id"]) is not None
+    assert attempts == 2
+    refused, attempts = await launch(isolate_while_waiting=True)
+    assert "acknowledged_tool_effects" in refused and "now []" in refused, refused
+    assert attempts == 0
 
 
 def member(admin: AuthenticatedPrincipal, name: str) -> AuthenticatedPrincipal:
@@ -1486,12 +1507,23 @@ async def private_tool(creator: AuthenticatedPrincipal) -> ToolModel:
     )
 
 
-async def test_an_owner_improves_their_own_agent_through_every_tool(improver):
-    """Fails if a member who created an agent cannot, through the improver, read its context, launch and wait for
-    a run of it, adopt a candidate as a new agent they own, apply a candidate in place, and roll that back."""
+async def test_only_an_agents_owner_or_an_admin_improves_it_and_a_private_tool_stays_with_its_creator(
+    improver, monkeypatch
+):
+    """Owner: fails if a member who created an agent cannot, through the improver, read its context, launch and wait
+    for a run of it, adopt a candidate as a new agent they own, apply a candidate in place, and roll that back.
+
+    Others: fails if another member can do any of that on the agent, if a refused step asks or changes anything, if a
+    tenant admin cannot act on it, or if a run report shows a member how an agent they cannot see runs now.
+
+    Private tool: fails if a member can read or add another user's private tool to a candidate, or if adopting a
+    candidate as a new agent gives that tool to an agent its creator did not create, as the agent update path refuses
+    it; or if the tool's creator cannot adopt the candidate with their own tool."""
     db = await get_database()
-    owner = member(improver, "owner")
-    agent_id = await evaluated_agent(owner)
+    owner, outsider = member(improver, "owner"), member(improver, "outsider")
+    tool = await private_tool(owner)
+    agent_id = await evaluated_agent(owner, tools=(tool.name,))
+    context_read = ("agentflow_get", {"path": f"{API_PREFIX}/agents/{agent_id}/context"})
     launch = {
         "agent_id": agent_id,
         "candidates": [{"model_id": MODEL, "reasoning": HIGH}],
@@ -1500,109 +1532,68 @@ async def test_an_owner_improves_their_own_agent_through_every_tool(improver):
         "question_set_ids": [await question_set(owner, count=1)],
     }
 
-    (context, launched), asked = await chat(
-        owner, [("agentflow_get", {"path": f"{API_PREFIX}/agents/{agent_id}/context"}), ("launch_eval_run", launch)]
-    )
+    async def revision() -> int:
+        return (await AgentDefinitionStore(db).get_agent(agent_id)).revision
+
+    def roll_back(results: list[str]) -> tuple[str, dict]:
+        change = json.loads(results[-1])["agent"]["source_change"]
+        return "rollback_configuration", {"agent_id": agent_id, "change_id": change["id"]}
+
+    # The owner uses every tool.
+    (context, launched), asked = await chat(owner, [context_read, ("launch_eval_run", launch)])
     run_id = json.loads(launched)["run_id"]
     await execute(run_id, owner)
-    name = f"Owned {uuid4().hex[:8]}"
     in_place = {"run_id": run_id, "candidate_position": 1, "mode": "in_place", "reason": REASON}
-    new_agent = {**in_place, "mode": "new_agent", "name": name}
-    (waited, adopted, applied), _ = await chat(
+    new_agent = {**in_place, "mode": "new_agent"}
+    wait = ("wait_for_eval_run", {"run_id": run_id, "max_wait_seconds": 0})
+    name = f"Owned {uuid4().hex[:8]}"
+    created_at = await revision()
+    (waited, adopted, _, rolled_back, applied), _ = await chat(
         owner,
         [
-            ("wait_for_eval_run", {"run_id": run_id, "max_wait_seconds": 0}),
-            ("apply_configuration", new_agent),
+            wait,
+            ("apply_configuration", {**new_agent, "name": name}),
+            ("apply_configuration", in_place),
+            roll_back,
             ("apply_configuration", in_place),
         ],
     )
-    revision = (await AgentDefinitionStore(db).get_agent(agent_id)).revision
-    change_id = json.loads(applied)["agent"]["source_change"]["id"]
-    (rolled_back,), _ = await chat(owner, [("rollback_configuration", {"agent_id": agent_id, "change_id": change_id})])
-
     assert json.loads(context)["id"] == agent_id
-    assert [tool for tool, _, _ in asked] == ["launch_eval_run"]
+    assert [asked_tool for asked_tool, _, _ in asked] == ["launch_eval_run"]
     assert json.loads(waited)["finished"] is True
     created = await AgentDefinitionStore(db).get_agent(json.loads(adopted)["agent"]["agent_id"])
     assert (created.name, created.created_by_user_id) == (name, owner.user_id)
-    assert json.loads(rolled_back)["rollback_revision"] == revision + 1
-    assert (await AgentDefinitionStore(db).get_agent(agent_id)).llm_config["reasoning"] == LOW
+    assert tool.name in await AgentAssignmentStore(db).get_agent_tool_configs(created.id)
+    assert json.loads(rolled_back)["rollback_revision"] == created_at + 2
+    assert await revision() == created_at + 3
 
-
-async def test_the_improver_refuses_a_member_on_another_users_agent_and_lets_an_admin_act(improver, monkeypatch):
-    """Fails if a member can, through the improver, read the context of an agent another user created, or launch,
-    wait for, apply in place, adopt as a new agent or roll back on it, if any refused step asks or changes anything,
-    or if a tenant admin cannot act on that agent; or if a run report shows a member how an agent they cannot see
-    runs now."""
-    db = await get_database()
-    owner, outsider = member(improver, "owner"), member(improver, "outsider")
-    agent_id = await evaluated_agent(owner)
-    run_id = (await launch_and_execute(owner, agent_id, {"model_id": MODEL, "reasoning": HIGH}, 1))["run_id"]
-    in_place = {"run_id": run_id, "candidate_position": 1, "mode": "in_place", "reason": REASON}
-    (applied,), _ = await chat(owner, [("apply_configuration", in_place)])
+    # Another member can do none of it.
     change = {"agent_id": agent_id, "change_id": json.loads(applied)["agent"]["source_change"]["id"]}
-    revision = (await AgentDefinitionStore(db).get_agent(agent_id)).revision
-    name = f"Taken {uuid4().hex[:8]}"
-
+    taken = f"Taken {uuid4().hex[:8]}"
+    from_run = {key: value for key, value in launch.items() if key != "question_set_ids"}
     refused, asked = await chat(
         outsider,
         [
-            ("agentflow_get", {"path": f"{API_PREFIX}/agents/{agent_id}/context"}),
+            context_read,
             (
                 "launch_eval_run",
-                {
-                    "agent_id": agent_id,
-                    "candidates": [{"model_id": MODEL, "reasoning": LOW}],
-                    "max_cost_usd": "1",
-                    "reason": REASON,
-                    "source_run_id": run_id,
-                },
+                {**from_run, "candidates": [{"model_id": MODEL, "reasoning": LOW}], "source_run_id": run_id},
             ),
-            ("wait_for_eval_run", {"run_id": run_id, "max_wait_seconds": 0}),
+            wait,
             ("apply_configuration", in_place),
-            ("apply_configuration", {**in_place, "mode": "new_agent", "name": name}),
+            ("apply_configuration", {**new_agent, "name": taken}),
             ("rollback_configuration", change),
         ],
     )
-
     assert asked == []
     assert len(refused) == 6
     for result in refused:
         assert "agent_configuration_forbidden" in result, result
-    assert (await AgentDefinitionStore(db).get_agent(agent_id)).revision == revision
-    assert await AgentDefinitionStore(db).get_agent_by_name(name) is None
-    async with get_async_session() as session:
-        launches = await session.scalar(
-            select(func.count())
-            .select_from(EvaluationRequestReceipt)
-            .where(EvaluationRequestReceipt.owner_user_id == outsider.user_id)
-        )
-    assert launches == 0
-    (rolled_back,), asked = await chat(improver, [("rollback_configuration", change)])
-    assert [tool for tool, _, _ in asked] == ["rollback_configuration"]
-    assert json.loads(rolled_back)["rollback_revision"] == revision + 1
+    assert await revision() == created_at + 3
+    assert await AgentDefinitionStore(db).get_agent_by_name(taken) is None
 
-    declare_admin_only(monkeypatch, ResourceAuthorAgent)
-    restricted = await AgentDefinitionStore(db).get_agent_by_name(ResourceAuthorAgent.__name__)
-    assert restricted is not None
-    report = {"path": RUN_REPORT_ROUTE.format(run_id=await seed_run(improver, agent_id=restricted.id))}
-    (hidden,), _ = await chat(outsider, [("agentflow_get", report)])
-    (shown,), _ = await chat(improver, [("agentflow_get", report)])
-    assert json.loads(hidden)["agent_now"] is None
-    assert json.loads(shown)["agent_now"] is not None
-
-
-async def test_another_users_private_tool_is_refused_in_a_candidate_and_in_an_adopted_agent(improver):
-    """Fails if a member can read or add another user's private tool to a candidate, or if adopting a candidate as a
-    new agent gives that tool to an agent its creator did not create, as the agent update path refuses it; or if the
-    tool's creator cannot adopt the candidate with their own tool."""
-    db = await get_database()
-    owner, outsider = member(improver, "owner"), member(improver, "outsider")
-    tool = await private_tool(owner)
-    agent_id = await evaluated_agent(owner, tools=(tool.name,))
-    run_id = (await launch_and_execute(owner, agent_id, {"model_id": MODEL, "reasoning": HIGH}, 1))["run_id"]
-    candidate = {"model_id": MODEL, "reasoning": LOW, "overrides": {"tools": {"add": [str(tool.id)]}}}
-
+    # Nor can they reach the owner's private tool from an agent of their own.
+    with_private_tool = {"model_id": MODEL, "reasoning": LOW, "overrides": {"tools": {"add": [str(tool.id)]}}}
     (read, launched), asked = await chat(
         outsider,
         [
@@ -1610,10 +1601,9 @@ async def test_another_users_private_tool_is_refused_in_a_candidate_and_in_an_ad
             (
                 "launch_eval_run",
                 {
+                    **launch,
                     "agent_id": await evaluated_agent(outsider),
-                    "candidates": [candidate],
-                    "max_cost_usd": "1",
-                    "reason": REASON,
+                    "candidates": [with_private_tool],
                     "question_set_ids": [await question_set(outsider, count=1)],
                 },
             ),
@@ -1622,9 +1612,26 @@ async def test_another_users_private_tool_is_refused_in_a_candidate_and_in_an_ad
     assert asked == []
     assert "not_found" in read
     assert f"not found or unavailable: ['{tool.id}']" in launched
-    adoption = {"run_id": run_id, "candidate_position": 1, "mode": "new_agent", "reason": REASON}
-    (refused,), _ = await chat(improver, [("apply_configuration", {**adoption, "name": "Admin " + uuid4().hex[:8]})])
-    assert "tool_private_to_creator" in refused and str(tool.id) in refused
+    async with get_async_session() as session:
+        launches = await session.scalar(
+            select(func.count())
+            .select_from(EvaluationRequestReceipt)
+            .where(EvaluationRequestReceipt.owner_user_id == outsider.user_id)
+        )
+    assert launches == 0
+
+    # An admin can act on the agent, but cannot take the private tool into an agent of their own.
+    (rolled_back, guarded), asked = await chat(
+        improver,
+        [
+            ("rollback_configuration", change),
+            ("apply_configuration", {**new_agent, "name": "Admin " + uuid4().hex[:8]}),
+        ],
+    )
+    assert "tool_private_to_creator" in guarded and str(tool.id) in guarded
+    assert asked[0][0] == "rollback_configuration"
+    assert json.loads(rolled_back)["rollback_revision"] == created_at + 4
+    assert (await AgentDefinitionStore(db).get_agent(agent_id)).llm_config["reasoning"] == LOW
     # The REST adoption creates an agent the caller owns from any run they can read: a member does not find a tool
     # they cannot see, and the agent writer refuses an admin's agent the creator's private tool.
     rest = {}
@@ -1636,8 +1643,13 @@ async def test_another_users_private_tool_is_refused_in_a_candidate_and_in_an_ad
     hidden, guarded = rest[outsider.user_id], rest[improver.user_id]
     assert (hidden.status_code, hidden.json()["code"]) == (404, "tool_not_found"), hidden.text
     assert (guarded.status_code, guarded.json()["code"]) == (409, "tool_private_to_creator"), guarded.text
-    name = "Owned " + uuid4().hex[:8]
-    (adopted,), _ = await chat(owner, [("apply_configuration", {**adoption, "name": name})])
-    created = await AgentDefinitionStore(db).get_agent(json.loads(adopted)["agent"]["agent_id"])
-    assert created.created_by_user_id == owner.user_id
-    assert tool.name in await AgentAssignmentStore(db).get_agent_tool_configs(created.id)
+
+    # A report read by someone who cannot see the agent does not say how it runs now.
+    declare_admin_only(monkeypatch, ResourceAuthorAgent)
+    restricted = await AgentDefinitionStore(db).get_agent_by_name(ResourceAuthorAgent.__name__)
+    assert restricted is not None
+    report = {"path": RUN_REPORT_ROUTE.format(run_id=await seed_run(improver, agent_id=restricted.id))}
+    (hidden,), _ = await chat(outsider, [("agentflow_get", report)])
+    (shown,), _ = await chat(improver, [("agentflow_get", report)])
+    assert json.loads(hidden)["agent_now"] is None
+    assert json.loads(shown)["agent_now"] is not None
