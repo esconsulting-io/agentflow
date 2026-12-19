@@ -128,7 +128,7 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
     register = manager.register_pending_request
     reviewed = []
 
-    async def user_response(request, *, escalate_on_timeout=False):
+    async def user_response(_manager, request, *, escalate_on_timeout=False):
         future = await register(request, escalate_on_timeout=escalate_on_timeout)
         reviewed.append(request.arguments)
         await manager.respond_to_approval(
@@ -137,7 +137,8 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
         return future
 
     # The user and provider are the only scripted actors; approval persistence and dispatch stay real.
-    monkeypatch.setattr(manager, "register_pending_request", user_response)
+    # On the class: undoing a patch on the shared instance would leave an attribute that hides later class patches.
+    monkeypatch.setattr(type(manager), "register_pending_request", user_response)
     monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
     main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent" if entry == "chat" else "ResourceAuthorAgent")
     await agent_chat_execution.execute_agent_chat(

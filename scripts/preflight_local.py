@@ -316,9 +316,16 @@ class LocalRun(ExitStack):
         return next((code for code in codes if code), 0)
 
     def reports(self):
+        # The shape of hosted CI's downloaded artifacts: one unit report and one directory per integration shard.
+        partitions = self.plans["integration"][1]
+        shards = [f"integration-{i}" for i in range(partitions)] if partitions > 1 else ["integration"]
+        artifacts = {"unit": "unit", **{f"integration-{i}": shard for i, shard in enumerate(shards, 1)}}
         self.linux(
-            "mkdir -p test-reports/shards; for job in unit integration; do "
-            'cp -R "test-reports/$job" "test-reports/shards/ci-test-reports-$job"; done'
+            "mkdir -p test-reports/shards\n"
+            + "\n".join(
+                f"cp -R test-reports/{source} test-reports/shards/ci-test-reports-{name}"
+                for name, source in artifacts.items()
+            )
         )
         self.linux(self.setup["merge"])
         self.status["MERGE_RESULT"] = "success"

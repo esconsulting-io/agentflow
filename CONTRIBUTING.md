@@ -88,14 +88,14 @@ Add or change tests for any behavior you change.
   ```bash
   export DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
   export REDIS_URL=redis://localhost:6379/0
-  make test-db SHARD=3/14     # the shard CI runs as "test / database-security 3"
+  make test-db SHARD=2/4      # the shard CI runs as "test / integration shard 2"
   make test-db                # the whole tier in one process
   ```
 
   `make test-db` runs `scripts/run_ci_tests.sh` with `CI_TEST_SHARD=serial` and the same shard index, total and
   environment as the CI job, so a red CI shard reproduces with its number. The whole tier takes about 80 minutes in
-  one process (`scripts/ci_serial_durations.json`); each of CI's 14 shards holds about 6 minutes of it. Pass pytest flags with
-  `ARGS="--collect-only -q"`.
+  one process (`scripts/ci_serial_durations.json`); CI splits it across machines
+  with many workers each. Pass pytest flags with `ARGS="--collect-only -q"`.
 - **What you changed:** `make test-changed` runs the test modules that changed or import, directly or transitively,
   a module changed against `origin/main` (`BASE=<ref>` for another). `TIER=unit` keeps only `tests/unit` and
   `tests/component`, which need no services. The selection over-approximates and ignores non-Python changes; CI

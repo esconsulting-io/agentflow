@@ -617,7 +617,7 @@ mkdir -p "$CI_REPORT_DIR"
 start=$SECONDS
 # shellcheck disable=SC2086 # CI_COVERAGE_ARGS is empty or a list of pytest flags.
 uv run bash scripts/run_ci_tests.sh -n "$WORKERS" --dist worksteal -p scripts.ci_worker_isolation \
-  $CI_COVERAGE_ARGS
+  -p scripts.preflight_partitions $CI_COVERAGE_ARGS
 echo "Database tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
 '''
 [checks.env]
@@ -968,21 +968,25 @@ name = "merge"
 command = '''
 set -euo pipefail
 
-for job in unit integration; do
-  if [[ ! -f "test-reports/shards/ci-test-reports-${job}/pytest-junit.xml" ]]; then
-    echo "::error::The ${job} job recorded no JUnit report."
-    exit 1
-  fi
-done
-mapfile -t junit_reports < <(find test-reports/shards -name pytest-junit.xml -type f | sort)
-if (( ${#junit_reports[@]} != 2 )); then
-  echo "::error::Expected 2 JUnit reports (unit, integration), found ${#junit_reports[@]}."
+unit=test-reports/shards/ci-test-reports-unit
+if [[ ! -f "$unit/pytest-junit.xml" ]]; then
+  echo "::error::The unit job recorded no JUnit report."
+  exit 1
+fi
+# Every integration shard must report, and together they must run each test exactly once.
+mapfile -t shards < <(find test-reports/shards -maxdepth 1 -type d -name 'ci-test-reports-integration-*' | sort -V)
+coverage_args=()
+if [[ "${GITHUB_EVENT_NAME:-pull_request}" != pull_request ]]; then
+  coverage_args=(--no-coverage)
+fi
+if ! python -I scripts/preflight_partitions.py SERIAL "${coverage_args[@]}" "${shards[@]}"; then
+  echo "::error::The integration shards did not run every test exactly once."
   exit 1
 fi
 
 python -I scripts/merge_ci_junit.py \
   --output test-reports/pytest-junit.xml \
-  "${junit_reports[@]}"
+  "$unit/pytest-junit.xml" "${shards[@]/%//pytest-junit.xml}"
 '''
 
 [[setup]]

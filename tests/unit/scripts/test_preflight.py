@@ -391,6 +391,32 @@ def test_replayed_partition_cannot_supply_missing_results(tmp_path):
         verify("UNIT", [tmp_path])
 
 
+def test_serial_shards_must_share_a_plan_and_run_every_split_test(tmp_path):
+    from scripts.preflight_partitions import verify
+
+    def shard(index, ids, modules):
+        folder = tmp_path / str(index)
+        folder.mkdir(exist_ok=True)
+        plan = {"modules": modules, "split_ids": ["split.py::a", "split.py::b"]}
+        record = {"tier": "SERIAL", "index": index, "total": 2, "ids": ids, "plan": plan}
+        (folder / "selection.json").write_text(json.dumps(record))
+        (folder / "pytest-junit.xml").write_text("<testsuite>" + "<testcase/>" * len(ids) + "</testsuite>")
+        return folder
+
+    modules = {"one.py": 0, "split.py": None}
+    first = shard(0, ["one.py::t", "split.py::a"], modules)
+    verify("SERIAL", [first, shard(1, ["split.py::b"], modules)], coverage=False)
+    with pytest.raises(ValueError, match="Missing or duplicate partition"):
+        verify("SERIAL", [first], coverage=False)
+    with pytest.raises(ValueError, match="No SERIAL partitions"):
+        verify("SERIAL", [], coverage=False)
+    with pytest.raises(ValueError, match="1 tests ran in no partition, such as split.py::b"):
+        verify("SERIAL", [first, shard(1, ["two.py::t"], modules)], coverage=False)
+    # Each shard believes the other one runs one.py, so neither does.
+    with pytest.raises(ValueError, match="Different shard plan"):
+        verify("SERIAL", [first, shard(1, ["split.py::b"], {**modules, "one.py": 1})], coverage=False)
+
+
 @pytest.mark.parametrize(("serial", "cpus", "projects"), [(False, 4, 2), (True, 4, 1), (False, 3, 1)])
 def test_registered_lanes_preserve_selection_and_fail_closed(
     diverged_repo, runner, monkeypatch, serial, cpus, projects

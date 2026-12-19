@@ -1,4 +1,4 @@
-"""Background prompt guardrail settlement as conversation review reads it, over the session PostgreSQL tenant.
+"""Background prompt guardrail settlement as conversation review reads it, over its own PostgreSQL tenant.
 
 A positive background prompt verdict is one record, ``guardrails.evaluations["prompt:background"]``, written
 ``block_pending`` and settled in place. The review on the user message must report how the block settled, not the
@@ -8,10 +8,8 @@ metadata and ``GET /conversations/{id}/messages`` are real.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from datetime import timedelta
 import json
-import os
 import time
 from typing import Any
 import uuid
@@ -24,7 +22,7 @@ from app.endpoints import conversations as conversation_endpoints
 from app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.guardrails import llm_evaluator, prompt_block
 from framework.guardrails.catalog import assign_agent_guardrail
 from framework.guardrails.catalog_store import GuardrailCatalogStore
@@ -89,15 +87,9 @@ async def _user_message_reviews(review_tenant: str, conversation_id: str) -> dic
 
 
 @pytest.fixture
-async def review_tenant() -> AsyncIterator[str]:
-    name = os.environ["TENANT"]
-    set_current_tenant(name)
-    await close_database()
-    try:
-        yield name
-    finally:
-        await close_database()
-        set_current_tenant(None)
+def review_tenant(processing_tenant: str) -> str:
+    """Own database: bootstrapping the session tenant under another test's model policy changes guardrail models."""
+    return processing_tenant
 
 
 async def test_review_reports_how_a_background_prompt_block_settled(

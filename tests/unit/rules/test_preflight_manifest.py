@@ -140,7 +140,7 @@ def test_code_scope_must_match_the_workflow_non_code_globs(manifest_repo, capsys
     assert capsys.readouterr().err == err
 
 
-@pytest.mark.parametrize("check", ["test", "test / unit", "test / integration"])
+@pytest.mark.parametrize("check", ["test", "test / unit", "test / integration", "test / integration shard 2"])
 @pytest.mark.parametrize("place", ["policy", "workflow"])
 def test_no_receipt_may_cover_the_hosted_test_jobs(manifest_repo, capsys, place, check):
     policy = manifest_repo / ".bugspray/preflight.json"

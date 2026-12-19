@@ -551,14 +551,20 @@ jobs:
           include-hidden-files: true
           retention-days: 14
 
-  # Every test outside tests/unit and tests/component, in ONE job: the pytest-xdist controller migrates one template
-  # database, each worker clones its own session database from it (tests/fixtures/session_database.py) and talks to
-  # its own redis-server (scripts/ci_worker_isolation.py), so workers share no state.
+  # Every test outside tests/unit and tests/component, split across machines by recorded duration
+  # (scripts/ci_test_sharding.py). On each machine the pytest-xdist controller migrates one template database, each
+  # worker clones its own session database from it (tests/fixtures/session_database.py) and talks to its own
+  # redis-server (scripts/ci_worker_isolation.py), so workers share no state. To change the number of machines, edit
+  # only the matrix: the `test` job checks that the shards it finds are complete and ran each test exactly once.
   test-integration:
-    name: test / integration
+    name: test / integration shard ${{ matrix.shard }}
     needs: [changes, sugarbun-wheel]
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-30' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-16' || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -566,7 +572,7 @@ jobs:
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
       # About one worker per core, leaving room for PostgreSQL. Fork pull requests get a 4-core GitHub runner.
-      WORKERS: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '28' || '4' }}
+      WORKERS: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '15' || '4' }}
       REDIS_PORT_BASE: '6400'
     steps:
       - uses: actions/checkout@v6
@@ -625,8 +631,8 @@ jobs:
           PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
           CI_REDIS_WORKER_PORT_BASE: ${{ env.REDIS_PORT_BASE }}
           CI_TEST_SHARD: serial
-          CI_SERIAL_SHARD_INDEX: '0'
-          CI_SERIAL_SHARD_TOTAL: '1'
+          CI_SERIAL_SHARD_INDEX: ${{ strategy.job-index }}
+          CI_SERIAL_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_REPORT_DIR: test-reports/integration
           # Pull requests collect line coverage for Bugspray's merge risk check; the test job combines it.
           COVERAGE_FILE: test-reports/integration/.coverage
@@ -636,7 +642,7 @@ jobs:
           start=$SECONDS
           # shellcheck disable=SC2086 # CI_COVERAGE_ARGS is empty or a list of pytest flags.
           uv run bash scripts/run_ci_tests.sh -n "$WORKERS" --dist worksteal -p scripts.ci_worker_isolation \
-            $CI_COVERAGE_ARGS
+            -p scripts.preflight_partitions $CI_COVERAGE_ARGS
           echo "Database tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
 
       - name: PostgreSQL log
@@ -647,7 +653,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ci-test-reports-integration
+          name: ci-test-reports-integration-${{ matrix.shard }}
           path: test-reports/integration
           if-no-files-found: warn
           include-hidden-files: true
@@ -754,21 +760,25 @@ jobs:
         run: |
           set -euo pipefail
 
-          for job in unit integration; do
-            if [[ ! -f "test-reports/shards/ci-test-reports-${job}/pytest-junit.xml" ]]; then
-              echo "::error::The ${job} job recorded no JUnit report."
-              exit 1
-            fi
-          done
-          mapfile -t junit_reports < <(find test-reports/shards -name pytest-junit.xml -type f | sort)
-          if (( ${#junit_reports[@]} != 2 )); then
-            echo "::error::Expected 2 JUnit reports (unit, integration), found ${#junit_reports[@]}."
+          unit=test-reports/shards/ci-test-reports-unit
+          if [[ ! -f "$unit/pytest-junit.xml" ]]; then
+            echo "::error::The unit job recorded no JUnit report."
+            exit 1
+          fi
+          # Every integration shard must report, and together they must run each test exactly once.
+          mapfile -t shards < <(find test-reports/shards -maxdepth 1 -type d -name 'ci-test-reports-integration-*' | sort -V)
+          coverage_args=()
+          if [[ "${GITHUB_EVENT_NAME:-pull_request}" != pull_request ]]; then
+            coverage_args=(--no-coverage)
+          fi
+          if ! python -I scripts/preflight_partitions.py SERIAL "${coverage_args[@]}" "${shards[@]}"; then
+            echo "::error::The integration shards did not run every test exactly once."
             exit 1
           fi
 
           python -I scripts/merge_ci_junit.py \
             --output test-reports/pytest-junit.xml \
-            "${junit_reports[@]}"
+            "$unit/pytest-junit.xml" "${shards[@]/%//pytest-junit.xml}"
 
       # Bugspray's merge risk check reads changed-line coverage from an artifact named bugspray-coverage
       # holding lcov.info at its root, uploaded by a pull_request run for the head SHA. Best effort:

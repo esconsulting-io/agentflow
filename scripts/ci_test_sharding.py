@@ -313,6 +313,7 @@ def serial_test_modules(*, root_path: Path, python_files: Iterable[str], norecur
 
 
 _SERIAL_PLAN_KEY = pytest.StashKey[SerialPlan]()
+_SERIAL_SPLIT_IDS_KEY = pytest.StashKey[list[str]]()
 
 
 def _serial_plan(config: pytest.Config, shard_config: CIShardConfig) -> SerialPlan:
@@ -334,6 +335,20 @@ def _serial_plan(config: pytest.Config, shard_config: CIShardConfig) -> SerialPl
         )
         config.stash[_SERIAL_PLAN_KEY] = plan
     return plan
+
+
+def serial_plan_record(config: pytest.Config) -> dict[str, object]:
+    """The serial plan this process followed, for checking that every shard followed the same one.
+
+    ``modules`` gives each module's shard, or ``None`` when it is split; ``split_ids`` lists every test of the split
+    modules, whichever shard runs it.
+    """
+
+    plan = config.stash[_SERIAL_PLAN_KEY]
+    return {
+        "modules": {**plan.module_shards, **dict.fromkeys(sorted(plan.split_modules))},
+        "split_ids": config.stash[_SERIAL_SPLIT_IDS_KEY],
+    }
 
 
 def _item_path(item: pytest.Item, root_path: PurePath) -> PurePath:
@@ -423,6 +438,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             shard_total=shard_config.serial_shard_total,
             initial_loads=plan.loads,
         )
+        config.stash[_SERIAL_SPLIT_IDS_KEY] = sorted(split_shards)
         selected = [
             item
             for item in candidates
@@ -440,7 +456,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         selected = [
             item for item in candidates if module_shards[item.nodeid.split("::", 1)[0]] == shard_config.unit_shard_index
         ]
-    # Local single-batch database runs also need to spread the recorded long tail.
+    # Database runs that record their selection also spread the recorded long tail.
     if shard_config.mode == "unit" or config.pluginmanager.hasplugin("scripts.preflight_partitions"):
         by_nodeid = {item.nodeid: item for item in selected}
         if len(by_nodeid) == len(selected):

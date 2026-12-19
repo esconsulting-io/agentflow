@@ -22,9 +22,10 @@ WORKFLOWS = (
 # The manifest scope equal to each workflow's code-changed `non-code` globs: preflight skips what CI skips.
 CHANGE_SCOPES = {"ci.yml": "code", "quickstart-e2e.yml": "quickstart"}
 CODE_CHANGED = "./.github/actions/code-changed"
-# The required `test` check fails when either test job fails. A receipt for any of the three would let a pull request
-# merge without hosted database tests, or leave diff coverage with half of its data.
-HOSTED_ONLY = {"test", "test / unit", "test / integration"}
+# The required `test` check fails when any test job fails. A receipt for `test`, `test / unit` or a
+# `test / integration shard N` would let a pull request merge without hosted database tests, or leave diff coverage
+# with part of its data.
+HOSTED_ONLY = re.compile(r"test|test / (unit|integration)( .+)?")
 
 
 def normalized(command: str) -> str:
@@ -79,7 +80,7 @@ def receipt_problems(root: Path) -> list[str]:
     errors = []
     policy = root / ".bugspray/preflight.json"
     if policy.exists():
-        for name in sorted(HOSTED_ONLY.intersection(json.loads(policy.read_text())["eligibleChecks"])):
+        for name in sorted(filter(HOSTED_ONLY.fullmatch, json.loads(policy.read_text())["eligibleChecks"])):
             errors.append(f".bugspray/preflight.json: {name!r} must run on hosted CI, remove it from eligibleChecks")
     # Every workflow and local action, not only those in the manifest: a lookup anywhere can skip a job.
     for path in sorted((root / ".github").rglob("*.y*ml")):
@@ -90,7 +91,7 @@ def receipt_problems(root: Path) -> list[str]:
                 if "preflight-receipt" not in step.get("uses", ""):
                     continue
                 for name in (line.strip() for line in step["with"]["checks"].splitlines()):
-                    if name in HOSTED_ONLY or "${{" in name:
+                    if HOSTED_ONLY.fullmatch(name) or "${{" in name:
                         errors.append(
                             f"{path.relative_to(root)} / {job}: a receipt lookup may not request {name!r}, "
                             "name only checks that a receipt may cover"

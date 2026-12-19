@@ -324,7 +324,7 @@ async def chat(
             gate, tool_id=tool_id, approval_preview=approval_preview, execution_safety=execution_safety
         )
 
-    async def user_response(pending, *, escalate_on_timeout=False):
+    async def user_response(_manager, pending, *, escalate_on_timeout=False):
         future = await register(pending, escalate_on_timeout=escalate_on_timeout)
         asked.append((pending.tool_name, pending.arguments))
         if while_waiting is not None:
@@ -335,7 +335,8 @@ async def chat(
         return future
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(manager, "register_pending_request", user_response)
+        # On the class: undoing a patch on the shared instance would leave an attribute that hides later class patches.
+        patch.setattr(type(manager), "register_pending_request", user_response)
         patch.setattr(executable_approval._ApprovalGate, "required_event", card)
         await agent_chat_execution.execute_agent_chat(
             request=BaseAgentRequest(

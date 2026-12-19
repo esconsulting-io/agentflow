@@ -10,8 +10,8 @@ two checks that need its results, `diff-coverage` and `shards`. Hosted CI runs t
 waits for exclusive use of the local preflight budget, like fast mode. At most four pytest workers run at
 once across all groups, and the database group starts first. Its result has `full: false`.
 
-No receipt may cover `test`, `test / unit` or `test / integration`. The required `test` check fails when
-either test job fails, and it combines the coverage of both. Lint rejects the three names in
+No receipt may cover `test`, `test / unit` or any `test / integration shard`. The required `test` check fails when
+any of those jobs fails or an integration shard is missing, and it combines their coverage. Lint rejects the names in
 `eligibleChecks` and in any `preflight-receipt` lookup.
 
 Run `make preflight-fast` for a Bugspray receipt. The `[fast]` tables map each eligible workflow
