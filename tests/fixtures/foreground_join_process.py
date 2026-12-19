@@ -10,25 +10,26 @@ from fastapi import FastAPI
 import httpx
 import pytest
 
+from agents import register_agent_implementations
+from app.endpoints import execution, shared
+from config import settings
+from framework.agents import foreground_continuations
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.budget.funder_runtime import start_funder_runtime
+from framework.database.connection import get_async_session, tenant_context
+from framework.llm.litellm_service import LiteLLMService
+from framework.tools.registry import tool_registry
+from framework.tools.runtime_context import ToolRuntimeContext
+from framework.tools.tool import Tool
+from framework.utils.service_registry import ServiceRegistry
+from framework.workers.outbox_handlers import register_default_outbox_handlers
+from tests.fixtures.fast_child import report_ready
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
+from tests.fixtures.principals import authenticated_principal_fixture
+
 
 async def main():
     tenant, user, agent_id, conversation_id, tool_name, sink_path, phase = sys.argv[1:]
-    from agents import register_agent_implementations
-    from app.endpoints import execution, shared
-    from config import settings
-    from framework.agents import foreground_continuations
-    from framework.bootstrap.database_registry import DatabaseBackedRegistry
-    from framework.budget.funder_runtime import start_funder_runtime
-    from framework.database.connection import get_async_session, tenant_context
-    from framework.llm.litellm_service import LiteLLMService
-    from framework.tools.registry import tool_registry
-    from framework.tools.runtime_context import ToolRuntimeContext
-    from framework.tools.tool import Tool
-    from framework.utils.service_registry import ServiceRegistry
-    from framework.workers.outbox_handlers import register_default_outbox_handlers
-    from tests.fixtures.internal_proxy import configure_test_internal_proxy
-    from tests.fixtures.principals import authenticated_principal_fixture
-
     patch = pytest.MonkeyPatch()
     configure_test_internal_proxy(patch)
     send = httpx.AsyncClient.send
@@ -45,6 +46,7 @@ async def main():
     register_default_outbox_handlers()
     ServiceRegistry._services["llm_service"] = LiteLLMService()
     shared.set_agent_registry(DatabaseBackedRegistry())
+    report_ready()
 
     async def deliver(body: str, *, runtime: ToolRuntimeContext):
         with Path(sink_path).open("a") as output:

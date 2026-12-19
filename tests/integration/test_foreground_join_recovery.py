@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import json
 import os
-import sys
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from aiohttp import web
@@ -13,6 +13,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 from tests.integration.test_durable_approval_dispatch import restartable_redis  # noqa: F401
@@ -229,8 +230,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
             await worker.shutdown_background_tasks()
 
     try:
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
+        process = await create_fast_child(
             "-m",
             "tests.fixtures.foreground_join_process",
             processing_tenant,
@@ -243,6 +243,11 @@ async def test_ordinary_root_recovers_only_its_certified_join(
             if scenario
             in {"live", "shutdown", "model_dispatching", "user-catalog", "service-sync", "approval-after-recovery"}
             else "joined",
+            warm=True,
+            reports_ready=True,
+            varies=("TENANT", "OPENROUTER_API_BASE"),
+            cold=scenario == "joined",
+            cwd=Path(__file__).parents[2],
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             env={**os.environ, "TENANT": processing_tenant},

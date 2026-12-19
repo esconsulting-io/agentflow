@@ -9,6 +9,7 @@ more.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 import json
 import re
@@ -42,6 +43,7 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.service_registry import ServiceRegistry
+from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_html_canvas_persistence import _OWNER, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -735,8 +737,6 @@ async def test_optional_council_cold_profile_preserves_history_identity_and_user
     import hashlib
     import os
     from pathlib import Path
-    import subprocess
-    import sys
 
     from framework.tenant_discovery import build_tenant_database_url
 
@@ -766,20 +766,25 @@ async def test_optional_council_cold_profile_preserves_history_identity_and_user
             if enabled
             else "framework.first_party.brand"
         )
-        process = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "tests.fixtures.council_profile_probe",
-                council.tenant,
-                artifact.id,
-                digest,
-                "enabled" if enabled else "disabled",
-            ],
+        process = await create_fast_child(
+            "-m",
+            "tests.fixtures.council_profile_probe",
+            council.tenant,
+            artifact.id,
+            digest,
+            "enabled" if enabled else "disabled",
+            warm=False,
+            reports_ready=True,
+            cold=not enabled,
             cwd=Path(__file__).resolve().parents[3],
             env=environment,
-            text=True,
-            capture_output=True,
-            timeout=50,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
         )
-        assert process.returncode == 0, process.stdout + process.stderr
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), 50)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        assert process.returncode == 0, output.decode()

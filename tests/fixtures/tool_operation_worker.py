@@ -13,11 +13,13 @@ from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnaps
 from framework.tools.tool import Tool
 from framework.workers import outbox_handlers  # noqa: F401 - the tool job enqueues default outbox handlers
 from framework.workers.background_execution import process_tool_job
+from tests.fixtures.fast_child import report_ready
 from tests.fixtures.principals import set_full_context_fixture
 
 
 async def main() -> None:
     tenant, conversation, agent, owner, job_id, call_id, endpoint, mode, policy = sys.argv[1:]
+    report_ready()
     set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=owner)
     set_agent_id(agent)
 

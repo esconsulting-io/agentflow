@@ -4,7 +4,7 @@ import asyncio
 from decimal import Decimal
 import json
 import os
-import sys
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from aiohttp import web
@@ -16,6 +16,7 @@ import sqlalchemy as sa
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 from tests.integration.test_durable_approval_dispatch import restartable_redis  # noqa: F401
@@ -383,8 +384,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
                 assert (await get_status(card.dispatch_wait_job_id))["status"] == "completed"
                 assert not sink.exists() and len(requests) == 2
                 return
-            process = await asyncio.create_subprocess_exec(
-                sys.executable,
+            process = await create_fast_child(
                 "-m",
                 "tests.fixtures.foreground_step_process",
                 card.dispatch_wait_job_id,
@@ -393,6 +393,10 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
                 tool.name,
                 str(sink),
                 "prepared",
+                warm=True,
+                reports_ready=True,
+                varies=("TENANT", "OPENROUTER_API_BASE"),
+                cwd=Path(__file__).parents[2],
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 env={**os.environ, "TENANT": processing_tenant},

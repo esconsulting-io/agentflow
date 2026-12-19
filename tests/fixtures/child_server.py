@@ -15,9 +15,10 @@ Children are forked from one of two kinds of process:
   application exactly as a fresh interpreter does.
 - **A warm process**, for a request with ``"warm": true``. It is itself forked from this one, takes the request's
   environment, imports the entry point without running it, and then forks every child that asks for the same entry
-  point *and exactly the same environment*, so whatever the imports read from the environment is right for each child.
-  It refuses, and the children come from this process instead, when the imports started a thread or created a
-  process identity nobody renews (``_PROCESS_IDENTITIES``).
+  point *and the same environment*, so whatever the imports read from the environment is right for each child. Only the
+  variables a request names in ``"varies"`` may differ, and the imports must not have read those.
+  It refuses, and the children come from this process instead, when the imports read such a variable, started a thread
+  or created a process identity nobody renews (``_PROCESS_IDENTITIES``).
 """
 
 from __future__ import annotations
@@ -203,11 +204,25 @@ class _Children:
             os.waitpid(pid, 0)
 
 
-def _import_entry_point(argv: list[str]) -> str | None:
+def _import_entry_point(argv: list[str], varies: list[str]) -> str | None:
     """Import what ``python *argv`` runs, without running it. Return why its children may not share that, or None."""
     tops = first_party_tops(_ROOT)
     identities: set[str] = set()
+    read: set[str] = set()
     importing = True
+    environment = type(os.environ)
+    read_variable = environment.__getitem__
+
+    def note_variable(mapping, name):
+        if name in varies:
+            frame = sys._getframe(1)
+            while frame.f_globals["__name__"] in {"os", "collections.abc"}:
+                frame = frame.f_back
+            reader = frame.f_globals["__name__"]
+            # pydantic-settings copies the whole environment; which names it uses is checked below.
+            if reader.partition(".")[0] != "pydantic_settings":
+                read.add(f"{name} in {reader}")
+        return read_variable(mapping, name)
 
     def recorded(function):
         # A module can keep this wrapper (``from uuid import uuid4``); after the import it only passes the call on.
@@ -228,6 +243,7 @@ def _import_entry_point(argv: list[str]) -> str | None:
     sources = ((os, "getpid"), (os, "urandom"), (uuid, "uuid1"), (uuid, "uuid4"), (secrets, "token_hex"))
     originals = [(owner, name, getattr(owner, name)) for owner, name in sources]
     try:
+        environment.__getitem__ = note_variable
         for owner, name, function in originals:
             setattr(owner, name, recorded(function))
         if argv[0] == "-m":
@@ -236,11 +252,18 @@ def _import_entry_point(argv: list[str]) -> str | None:
             runpy.run_path(argv[0], run_name="__warm__")
     finally:
         importing = False
+        environment.__getitem__ = read_variable
         for owner, name, function in originals:
             setattr(owner, name, function)
     if argv[0] == "-m":
         # Run as ``__main__`` it executes again, as it would after any import of it.
         sys.modules.pop(argv[1], None)
+    if (settings := sys.modules.get("config.settings")) is not None:
+        fields = settings.Settings.model_fields
+        fields = {*fields, *(str(field.validation_alias).upper() for field in fields.values())}
+        read.update(f"{name} in config.settings" for name in varies if name.upper() in fields)
+    if read:
+        return f"its imports read what differs between them: {sorted(read)}"
     if unknown := identities - _PROCESS_IDENTITIES.keys():
         return f"its imports create a process identity in {sorted(unknown)}"
     if len(os.listdir("/proc/self/task")) != 1:
@@ -248,12 +271,14 @@ def _import_entry_point(argv: list[str]) -> str | None:
     return None
 
 
-def _shared_environment(environment: dict[str, str]) -> dict[str, str]:
-    """What children of one warm process must agree on: everything but pytest's note of the running test."""
-    return {name: value for name, value in environment.items() if name != "PYTEST_CURRENT_TEST"}
+def _shared_environment(request: dict) -> dict[str, str]:
+    """What children of one warm process must agree on: all but ``varies`` and pytest's note of the running test."""
+    own = {"PYTEST_CURRENT_TEST", *request["varies"]}
+    return {name: value for name, value in request["env"].items() if name not in own}
 
 
 def _renew_identities(request: dict) -> None:
+    os.environ.clear()
     os.environ.update(request["env"])
     for name, renew in _PROCESS_IDENTITIES.items():
         if (module := sys.modules.get(name)) is not None:
@@ -264,7 +289,7 @@ def _serve_warm(request: dict, control: socket.socket) -> None:
     """Import the request's entry point, report whether children can share it, then fork one per request."""
     _become(request)
     try:
-        refusal = _import_entry_point(request["argv"])
+        refusal = _import_entry_point(request["argv"], request["varies"])
     except BaseException as error:  # noqa: BLE001 - the child itself reports an entry point that does not import
         refusal = f"importing it failed: {type(error).__name__}: {error}"
     _send(control, {"refusal": refusal})
@@ -381,7 +406,7 @@ class _Server:
             return
         argv = request["argv"]
         entry = argv[:2] if argv[0] == "-m" else argv[:1]
-        key = json.dumps([entry, request["cwd"], sorted(_shared_environment(request["env"]).items())])
+        key = json.dumps([entry, request["cwd"], request["varies"], sorted(_shared_environment(request).items())])
         waiting = next((requests for importing, _, requests in self.importing.values() if importing == key), None)
         if waiting is not None:
             waiting.append(requested)

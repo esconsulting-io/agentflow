@@ -2,6 +2,7 @@
 
 import importlib
 import json
+from pathlib import Path
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -12,6 +13,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database
+from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
 from tests.integration.test_durable_approval_dispatch import restartable_redis  # noqa: F401
@@ -114,7 +116,6 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     from datetime import datetime, timezone
     from decimal import Decimal
     import os
-    import sys
     from uuid import UUID, uuid4
 
     from aiohttp import web
@@ -288,8 +289,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
             await drain_outbox(limit=100)
             approved = await client.post(f"/api/v1/approvals/{first.id}/respond", json={"status": "approved"})
             assert approved.status_code == 200, approved.text
-            process = await asyncio.create_subprocess_exec(
-                sys.executable,
+            process = await create_fast_child(
                 "-m",
                 "tests.fixtures.foreground_successor_process",
                 first.dispatch_wait_job_id,
@@ -297,6 +297,10 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
                 OWNER,
                 tool.name,
                 str(sink),
+                warm=False,
+                cold=True,
+                reports_ready=True,
+                cwd=Path(__file__).parents[2],
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 env={**os.environ, "TENANT": processing_tenant},

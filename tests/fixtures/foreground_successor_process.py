@@ -10,7 +10,23 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from framework import conversation_part_store
+from agents import register_agent_implementations
+from app.job_runtimes import register_app_job_runtimes
+from config import settings
+from framework import conversation_part_store, outbox_service
+from framework.approval_config import ApprovalConfig
+from framework.budget.funder_runtime import start_funder_runtime
+from framework.database.connection import tenant_context
+from framework.llm.litellm_service import LiteLLMService
+from framework.tools import foreground_approvals
+from framework.tools.discovery import import_tool_modules
+from framework.tools.registry import tool_registry
+from framework.tools.runtime_context import ToolRuntimeContext
+from framework.tools.tool import Tool
+from framework.utils.service_registry import ServiceRegistry
+from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.fast_child import report_ready
+from tests.fixtures.internal_proxy import configure_test_internal_proxy
 
 
 async def main() -> None:
@@ -24,20 +40,6 @@ async def main() -> None:
         return await send(client, request, **kwargs)
 
     patch.setattr(httpx.AsyncClient, "send", local_only)
-    from agents import register_agent_implementations
-    from config import settings
-    from framework import outbox_service
-    from framework.approval_config import ApprovalConfig
-    from framework.budget.funder_runtime import start_funder_runtime
-    from framework.database.connection import tenant_context
-    from framework.llm.litellm_service import LiteLLMService
-    from framework.tools import foreground_approvals
-    from framework.tools.discovery import import_tool_modules
-    from framework.tools.registry import tool_registry
-    from framework.tools.runtime_context import ToolRuntimeContext
-    from framework.tools.tool import Tool
-    from framework.utils.service_registry import ServiceRegistry
-    from tests.fixtures.internal_proxy import configure_test_internal_proxy
 
     configure_test_internal_proxy(patch)
     settings.settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED = True
@@ -45,6 +47,7 @@ async def main() -> None:
     settings.settings.AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED = True
     register_agent_implementations()
     import_tool_modules()
+    report_ready()
     ServiceRegistry._services["llm_service"] = LiteLLMService()
     await start_funder_runtime()
 
@@ -97,8 +100,6 @@ async def main() -> None:
         os._exit(73)
 
     patch.setattr(foreground_approvals, "park_foreground_approval", crash_after_park)
-    from app.job_runtimes import register_app_job_runtimes
-    from framework.workers.batch_worker import BatchJobWorker
 
     register_app_job_runtimes()
     async with tenant_context(tenant):

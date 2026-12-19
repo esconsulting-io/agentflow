@@ -16,6 +16,7 @@ from framework.database.connection import close_database, tenant_context
 from framework.llm.providers import litellm_transport
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.fast_child import report_ready
 
 
 async def probe(tenant: str, job_id: str, expected_dispatches: int) -> None:
@@ -40,6 +41,7 @@ async def probe(tenant: str, job_id: str, expected_dispatches: int) -> None:
 
     litellm_transport.litellm.aresponses = provider
     worker = BatchJobWorker(tenant=tenant)
+    report_ready()
     try:
         await start_funder_runtime()
         async with tenant_context(tenant):

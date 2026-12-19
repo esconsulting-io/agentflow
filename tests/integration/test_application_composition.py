@@ -9,12 +9,10 @@ import asyncio
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 
 import pytest
 
-from tests.fixtures.fast_child import run_fast_child
+from tests.fixtures.fast_child import create_fast_child, run_fast_child
 
 pytestmark = pytest.mark.integration
 
@@ -58,6 +56,8 @@ from framework.agents.agent_factory import AgentFactory
 from framework.extensions.contributions import extension_contribution_registry
 from framework.prompts.block_registry import prompt_block_registry
 from framework.tools.registry import tool_registry
+from tests.fixtures.fast_child import report_ready
+report_ready()
 with TestClient(app) as client:
     assert app.state.application.is_initialized()
     health = client.get('/health')
@@ -150,17 +150,30 @@ def _composition_environment(tmp_path: Path, mode: str) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("mode", ["default", "descriptor", "packages"])
-def test_asgi_lifespan_composes_owned_content_without_implicit_bundled_dependencies(tmp_path: Path, mode: str) -> None:
+async def test_asgi_lifespan_composes_owned_content_without_implicit_bundled_dependencies(
+    tmp_path: Path, mode: str
+) -> None:
     root = Path(__file__).resolve().parents[2]
     environment = _composition_environment(tmp_path, mode)
-    if mode == "default":
-        process = subprocess.run(
-            [sys.executable, "-c", _PROBE], cwd=root, env=environment, text=True, capture_output=True, timeout=45
-        )
-    else:
-        process = run_fast_child("-c", _PROBE, warm=False, cwd=root, env=environment, timeout=45)
-    assert process.returncode == 0, process.stdout + process.stderr
-    assert json.loads(process.stdout.splitlines()[-1]) == {
+    process = await create_fast_child(
+        "-c",
+        _PROBE,
+        warm=False,
+        cold=mode == "default",
+        reports_ready=True,
+        cwd=root,
+        env=environment,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), 45)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    assert process.returncode == 0, output.decode()
+    assert json.loads(output.splitlines()[-1]) == {
         "mode": mode,
         "initialized": True,
         "health": 200,

@@ -1,6 +1,7 @@
 """A parked background approval survives losing its worker and Redis process before a human decides."""
 
 import asyncio
+import functools
 import json
 from pathlib import Path
 import subprocess
@@ -54,11 +55,16 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
+@functools.cache
+def _redis_directory() -> tempfile.TemporaryDirectory:
+    """One per pytest process: child processes that start with the same REDIS_URL can share their imports."""
+    return tempfile.TemporaryDirectory(prefix="approval-", dir="/tmp")
+
+
 @pytest.fixture
 async def restartable_redis(monkeypatch, tmp_path):
     binary = require_binary("redis-server", "the restart proof kills and restarts a disposable Redis process")
-    directory = tempfile.TemporaryDirectory(prefix="approval-", dir="/tmp")
-    socket = Path(directory.name) / "redis.sock"
+    socket = Path(_redis_directory().name) / "redis.sock"
     url = f"unix://{socket}"
     process = None
 
@@ -101,7 +107,6 @@ async def restartable_redis(monkeypatch, tmp_path):
             if process.poll() is None:
                 process.terminate()
             await asyncio.to_thread(process.wait, timeout=5)
-        directory.cleanup()
 
 
 async def _dispatch(monkeypatch, tenant, *, with_evidence=False):

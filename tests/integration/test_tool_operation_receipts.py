@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import os
-import sys
+from pathlib import Path
 from uuid import uuid4
 
 from aiohttp import web
@@ -20,6 +20,7 @@ from framework.execution.root_turn_authority import bind_root_turn
 from framework.job_admission import JobMetadata
 from framework.tools.operation_receipts import operation_key
 from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.fast_child import create_fast_child
 from tests.integration import test_root_turn_ownership as ownership
 
 conversation = ownership.conversation
@@ -88,8 +89,7 @@ async def test_crashed_once_worker_is_not_reexecuted_after_stale_recovery(
     )
 
     async def worker(mode, policy):
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
+        process = await create_fast_child(
             "-m",
             "tests.fixtures.tool_operation_worker",
             processing_tenant,
@@ -101,6 +101,10 @@ async def test_crashed_once_worker_is_not_reexecuted_after_stale_recovery(
             f"http://127.0.0.1:{port}/effect",
             mode,
             policy,
+            warm=True,
+            reports_ready=True,
+            cold=mode == "crash" and first_policy == replay_policy,
+            cwd=Path(__file__).parents[2],
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             env=dict(os.environ),

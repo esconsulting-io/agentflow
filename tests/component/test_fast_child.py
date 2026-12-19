@@ -13,6 +13,7 @@ import sys
 
 import pytest
 
+from tests.fixtures import fast_child
 from tests.fixtures.fast_child import FastChild, create_fast_child, run_fast_child
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -138,3 +139,83 @@ async def test_a_child_does_not_wait_for_the_imports_of_another(tmp_path: Path) 
         (tmp_path / "go").touch()
     for child in await asyncio.wait_for(asyncio.gather(*children), 60):
         assert await asyncio.wait_for(child.communicate(), 60) == (b"imported\n", None)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Children are only forked on Linux")
+@pytest.mark.parametrize(
+    ("read_at_import", "shares_imports"),
+    [("os.environ.get('CHILD_TENANT')", False), ("'CHILD_TENANT' in os.environ", False), ("None", True)],
+)
+def test_children_share_imports_only_if_those_did_not_read_what_varies(
+    tmp_path: Path, read_at_import: str, shares_imports: bool
+) -> None:
+    (tmp_path / "varying_child.py").write_text(
+        f"import os\nREAD = {read_at_import}\n"
+        "if __name__ == '__main__':\n"
+        "    import varying_import\n    print(varying_import.PID != os.getpid(), os.environ['CHILD_TENANT'])\n"
+        "else:\n    import varying_import\n"
+    )
+    (tmp_path / "varying_import.py").write_text("import os\nPID = os.getpid()\n")
+
+    outputs = [
+        run_fast_child(
+            "-m",
+            "varying_child",
+            warm=True,
+            varies=("CHILD_TENANT",),
+            cwd=tmp_path,
+            env={**os.environ, "CHILD_TENANT": tenant},
+            timeout=60,
+        ).stdout
+        for tenant in ("first", "second")
+    ]
+
+    assert outputs == [f"{shares_imports} first\n", f"{shares_imports} second\n"]
+
+
+@pytest.mark.parametrize("cold", [True, False])
+async def test_a_child_that_ends_before_it_is_ready_fails_the_test(cold: bool) -> None:
+    with pytest.raises(AssertionError, match=r"ended with 3 before it was ready:\nno database"):
+        await create_fast_child(
+            "-c",
+            "print('no database')\nraise SystemExit(3)",
+            warm=False,
+            cold=cold,
+            reports_ready=True,
+            cwd=_ROOT,
+            env=os.environ,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+
+
+async def test_a_child_that_never_becomes_ready_fails_the_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fast_child, "_START_SECONDS", 1)
+
+    with pytest.raises(AssertionError, match=r"ended with -9 before it was ready:\n\(not ready after 1 s\)"):
+        await create_fast_child(
+            "-c",
+            "import time\ntime.sleep(60)",
+            warm=False,
+            cold=True,
+            reports_ready=True,
+            cwd=_ROOT,
+            env=os.environ,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+
+
+async def test_the_output_after_the_ready_report_is_left_to_the_test() -> None:
+    child = await create_fast_child(
+        "-c",
+        "from tests.fixtures.fast_child import report_ready\nprint('before')\nreport_ready()\nprint('after')",
+        warm=False,
+        reports_ready=True,
+        cwd=_ROOT,
+        env=os.environ,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+
+    assert await child.communicate() == (b"after\n", None)

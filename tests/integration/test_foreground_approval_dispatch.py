@@ -3,7 +3,7 @@
 import asyncio
 import json
 import os
-import sys
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
@@ -36,6 +36,7 @@ from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration import (
     test_chat_turn_admission as admission_fixture,
@@ -314,8 +315,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
         if crash_phase is not None:
             # A separate worker dies with os._exit after its actual PG commit.
             # No generator/finalizer may manufacture a graceful terminal result.
-            process = await asyncio.create_subprocess_exec(
-                sys.executable,
+            process = await create_fast_child(
                 "-m",
                 "tests.fixtures.foreground_step_process",
                 request.dispatch_wait_job_id,
@@ -324,6 +324,11 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
                 tool.name,
                 str(sink),
                 crash_phase,
+                warm=True,
+                reports_ready=True,
+                varies=("TENANT", "OPENROUTER_API_BASE"),
+                cold=outcome == "chat-crash-prepared",
+                cwd=Path(__file__).parents[2],
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 env={**os.environ, "TENANT": processing_tenant},

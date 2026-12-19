@@ -15,10 +15,12 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import close_database, get_database, tenant_context
+from tests.fixtures.fast_child import report_ready
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
 async def probe(tenant: str, artifact_id: str, expected_digest: str, enabled: bool) -> None:
+    report_ready()
     try:
         async with tenant_context(tenant):
             token = current_auth_principal.set(

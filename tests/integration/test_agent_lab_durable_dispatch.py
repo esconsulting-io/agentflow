@@ -20,6 +20,7 @@ from framework.database.migration_models import BatchJob
 from framework.llm.providers import litellm_transport
 from framework.workers import agent_lab_dispatch_jobs
 from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 
@@ -760,8 +761,6 @@ async def test_request_owned_user_auth_survives_teardown_and_recovers_only_with_
 
 async def test_accepted_council_catalog_survives_cold_worker_and_stale_redelivery(chat, fake_lab_provider):  # noqa: F811
     from pathlib import Path
-    import subprocess
-    import sys
 
     from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
     from framework.tenant_discovery import build_tenant_database_url
@@ -807,15 +806,27 @@ async def test_accepted_council_catalog_survives_cold_worker_and_stale_redeliver
                 await session.execute(
                     text("UPDATE batch_jobs SET status='queued', completed_at=NULL WHERE id=:id"), {"id": job_id}
                 )
-        process = subprocess.run(
-            [sys.executable, "-m", "tests.fixtures.council_queue_probe", tenant, job_id, str(dispatches)],
+        process = await create_fast_child(
+            "-m",
+            "tests.fixtures.council_queue_probe",
+            tenant,
+            job_id,
+            str(dispatches),
+            warm=False,
+            reports_ready=True,
+            cold=dispatches == 1,
             cwd=Path(__file__).resolve().parents[2],
             env=environment,
-            text=True,
-            capture_output=True,
-            timeout=50,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
         )
-        assert process.returncode == 0, process.stdout + process.stderr
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), 50)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        assert process.returncode == 0, output.decode()
     runs = await ConversationService.list_runs(saved.candidates[0].conversation_id, message_id=response.message_id)
     assert len(runs) == 1 and runs[0].status == "completed"
     async with db.async_session_factory() as session:

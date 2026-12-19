@@ -18,11 +18,9 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
-from functools import partial
 import json
 import os
 from pathlib import Path
-import sys
 from uuid import uuid4
 
 import pytest
@@ -56,12 +54,10 @@ async def _run_provider_cost_process(
     command = ["-m", "tests.fixtures.provider_cost_process", action, "--tenant", tenant]
     if payload_path is not None:
         command.extend(("--payload", str(payload_path)))
-    start = (
-        partial(asyncio.create_subprocess_exec, sys.executable, *command)
-        if cold
-        else partial(create_fast_child, *command, warm=True)
-    )
-    process = await start(
+    process = await create_fast_child(
+        *command,
+        warm=True,
+        cold=cold,
         cwd=Path(__file__).parents[2],
         env={**os.environ, "REDIS_URL": TEST_REDIS_URL},
         stdout=asyncio.subprocess.PIPE,

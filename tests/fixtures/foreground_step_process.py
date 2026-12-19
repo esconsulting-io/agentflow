@@ -10,6 +10,7 @@ import pytest
 
 from agents import register_agent_implementations
 from app import foreground_approval_runtime as runtime_module
+from app.job_runtimes import register_app_job_runtimes
 from config import settings
 from framework.database.connection import tenant_context
 from framework.streaming.run_event_journal import RunEventJournal
@@ -17,6 +18,8 @@ from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from framework.utils.service_registry import ServiceRegistry
+from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.fast_child import report_ready
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.utils.mock_services import MockLLMService
 
@@ -27,6 +30,7 @@ async def main() -> None:
     configure_test_internal_proxy(pytest.MonkeyPatch())
     register_agent_implementations()
     ServiceRegistry._services["llm_service"] = MockLLMService()
+    report_ready()
 
     async def deliver(body: str, *, runtime: ToolRuntimeContext):
         assert runtime.execution.user_approved is True
@@ -59,9 +63,6 @@ async def main() -> None:
     runtime_module.advance_foreground_step = crash_after_commit
     if phase == "prepared":
         RunEventJournal.recover = crash_before_journal
-    from app.job_runtimes import register_app_job_runtimes
-    from framework.workers.batch_worker import BatchJobWorker
-
     register_app_job_runtimes()
     async with tenant_context(tenant):
         worker = BatchJobWorker(tenant=tenant)

@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import os
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 from typing import AsyncIterator
 from uuid import uuid4
@@ -34,6 +33,7 @@ from framework.llm.billing.llm_usage_writer import LlmUsageEventConflict, insert
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from tests.fixtures.fast_child import create_fast_child
 from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -62,14 +62,15 @@ async def _start_alembic(database_url: str, command: str, revision: str) -> asyn
     env = os.environ.copy()
     env["DATABASE_URL"] = database_url
     env["PYTHON_DOTENV_DISABLED"] = "1"
-    return await asyncio.create_subprocess_exec(
-        sys.executable,
+    return await create_fast_child(
         "-m",
         "alembic",
         "-c",
         str(root / "alembic.ini"),
         command,
         revision,
+        warm=False,
+        cold=revision == "0212_execution_charges",
         cwd=root,
         env=env,
         stdout=asyncio.subprocess.PIPE,
