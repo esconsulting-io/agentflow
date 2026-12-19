@@ -300,10 +300,13 @@ async def test_forged_or_altered_state_is_rejected(
     member = browsers["member"]
     flow_id = await _start(member, connection_provider, ["docs.read"])
     tenant, nonce, binding, signature = flow_id.split(".")
-    forged = f"{tenant}.{nonce}.{binding}.{signature[:-2]}AA"
+    forged = f"{tenant}.{nonce}.{binding}.{'B' if signature[0] == 'A' else 'A'}{signature[1:]}"
     other_binding = f"{tenant}.{nonce}.{'A' * len(binding)}.{signature}"
 
+    assert oauth_broker.tenant_from_connection_state(flow_id) == tenant
     for state in (forged, other_binding, f"{session_tenant()}.{uuid.uuid4().hex}"):
+        # No flow is stored under these states either, so only this shows that the signature itself is checked.
+        assert oauth_broker.tenant_from_connection_state(state) is None
         callback = await member.client.get("/connections/oauth/callback", params={"state": state, "code": "c"})
         assert callback.status_code == 400
         assert (await _complete(member, state, "c")).status_code == 422
