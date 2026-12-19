@@ -122,6 +122,17 @@ async def _close_loop_bound_test_clients() -> None:
                 clients.push_async_callback(getattr(module, close))
 
 
+async def _stop_leftover_background_tasks() -> None:
+    """End fire-and-forget work before the database closes, as the application's shutdown does.
+
+    Left to the loop's own close, a cancelled task that settles its run reopens the tenant registry, whose new
+    reaper then outlives the loop and fails the next test's teardown.
+    """
+    module = sys.modules.get("framework.utils.async_tasks")
+    if module is not None:
+        await module.drain_background_tasks(timeout=0)
+
+
 async def _close_initialized_test_database() -> None:
     database = sys.modules.get("framework.database.connection")
     # Fixtures may detach their final tenant while the registry reaper still owns this loop.
@@ -149,6 +160,7 @@ async def _clean_loop_environment(monkeypatch):
         cleanup.push_async_callback(_close_initialized_test_database)
         cleanup.callback(_finish_clean_test_environment)
         cleanup.push_async_callback(_close_loop_bound_test_clients)
+        cleanup.push_async_callback(_stop_leftover_background_tasks)
         yield
 
 

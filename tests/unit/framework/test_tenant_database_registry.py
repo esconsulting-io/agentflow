@@ -5,9 +5,12 @@ import contextlib
 
 import pytest
 
+from framework.database.connection import close_database, use_tenant_database_registry_for_testing
 from framework.database.errors import DatabaseBusyError
 import framework.database.tenant_registry as tenant_registry_module
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from framework.utils.async_tasks import fire_and_forget
+from tests.conftest import _clean_loop_environment
 
 
 class _FakeDatabase:
@@ -627,3 +630,51 @@ async def test_hot_tenant_waiters_leave_process_capacity_for_another_tenant() ->
     assert registry._process_gate.active == 0
     assert registry._entries["hot"].tenant_gate.active == 0
     await registry.shutdown()
+
+
+async def _reopen_registry_when_cancelled(registry: TenantDatabaseRegistry) -> None:
+    """Settle in the database on cancellation, as a follow-up run does. At loop close that starts a reaper too late
+    for asyncio to cancel it."""
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await asyncio.create_task(registry.get_or_create("acme"))
+
+
+def test_a_reaper_left_on_a_closed_loop_fails_one_shutdown_and_leaves_the_registry_usable() -> None:
+    """Fails if a shutdown that cannot stop its reaper hides the error, skips disposal, or blocks later use."""
+    registry, created = _registry()
+
+    async def leave_work_running() -> None:
+        fire_and_forget(_reopen_registry_when_cancelled(registry), description="leftover")
+        await asyncio.sleep(0)
+
+    async def close() -> None:
+        with use_tenant_database_registry_for_testing(registry):
+            await close_database()
+
+    async def use_again() -> None:
+        await registry.get_or_create("acme")
+        await close()
+
+    asyncio.run(leave_work_running())
+    with pytest.raises(RuntimeError, match="Event loop is closed"):
+        asyncio.run(close())
+    assert [database.close_calls for database in created] == [1]
+    asyncio.run(use_again())
+    assert [database.close_calls for database in created] == [1, 1]
+
+
+def test_the_test_environment_ends_leftover_work_before_it_closes_the_database(monkeypatch) -> None:
+    """Fails if work a test leaves running can reopen the registry after its teardown and break the next test."""
+    registry, created = _registry()
+
+    async def test_that_leaves_work_running() -> None:
+        async with _clean_loop_environment(monkeypatch):
+            fire_and_forget(_reopen_registry_when_cancelled(registry), description="leftover")
+            await asyncio.sleep(0)
+
+    with use_tenant_database_registry_for_testing(registry):
+        asyncio.run(test_that_leaves_work_running())
+    assert [database.close_calls for database in created] == [1]
+    assert registry.instances == {}

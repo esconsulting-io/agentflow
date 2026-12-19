@@ -427,14 +427,18 @@ async def tenant_asyncpg_connection() -> AsyncIterator[asyncpg.Connection]:
 
 async def close_database() -> None:
     """Close all database connections (tenant-scoped)."""
-    await _active_tenant_database_registry().shutdown()
-    registry_reset = await _active_tenant_database_registry().reset_after_shutdown()
-    logger.info(
-        "Tenant database connections closed",
-        event="database.registry.closed",
-        data={"registry_reset": registry_reset},
-    )
-    await readiness_database.close()
+    registry = _active_tenant_database_registry()
+    try:
+        await registry.shutdown()
+    finally:
+        # A failed shutdown is raised once; it must not leave the registry refusing every later tenant.
+        registry_reset = await registry.reset_after_shutdown()
+        logger.info(
+            "Tenant database connections closed",
+            event="database.registry.closed",
+            data={"registry_reset": registry_reset},
+        )
+        await readiness_database.close()
 
 
 async def _health_check_unscoped_database() -> bool:

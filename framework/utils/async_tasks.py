@@ -26,6 +26,8 @@ _T = TypeVar("_T")
 # Strong references, per event loop, so fire-and-forget tasks are not GC'd; shutdown drains the running loop's.
 _background_tasks: LoopLocal[set[asyncio.Task[Any]]] = LoopLocal(set)
 
+_DRAIN_CANCEL_ROUNDS = 5
+
 
 @overload
 async def bounded_gather(
@@ -218,7 +220,8 @@ async def drain_background_tasks(*, timeout: float = 10.0) -> None:  # noqa: ASY
 
     Tasks that finish within *timeout* run to completion. Anything still
     running at the timeout boundary is cancelled and awaited so it can
-    unwind.
+    unwind, as is anything it schedules while unwinding, for at most
+    ``_DRAIN_CANCEL_ROUNDS`` rounds.
 
     Drains in rounds rather than from a single snapshot, because a draining
     task can schedule another one: the inline outbox apply runs its handler
@@ -249,9 +252,14 @@ async def drain_background_tasks(*, timeout: float = 10.0) -> None:  # noqa: ASY
                 f"Background task drain timed out after {timeout}s — cancelling {len(pending)} stragglers",
                 event="background_task.drain_timeout",
             )
-            for t in pending:
-                t.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            for _ in range(_DRAIN_CANCEL_ROUNDS):
+                for t in pending:
+                    t.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                # A cancelled task may schedule a successor while it unwinds.
+                pending = [t for t in _background_tasks.get() if not t.done()]
+                if not pending:
+                    break
             return
         logger.info(f"Draining {len(pending)} background tasks ({remaining:.1f}s left)")
         drained += len(pending)

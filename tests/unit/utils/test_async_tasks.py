@@ -108,3 +108,18 @@ class TestDrainTimeoutDoesNotCancelInFlightWork:
         assert task.done()
         assert task.cancelled()
         assert cancellation_seen.is_set(), "Cancellation must reach the task body"
+
+    async def test_work_scheduled_by_a_cancelled_task_is_stopped_too(self):
+        successors: list[asyncio.Task[bool]] = []
+
+        async def hangs_then_schedules() -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                successors.append(fire_and_forget(asyncio.Event().wait(), description="successor"))
+
+        fire_and_forget(hangs_then_schedules(), description="hangs")
+
+        await drain_background_tasks(timeout=0.01)
+
+        assert [task.cancelled() for task in successors] == [True]

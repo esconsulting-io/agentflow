@@ -514,13 +514,18 @@ class TenantDatabaseRegistry:
     async def shutdown(self) -> None:
         async with self._lock:
             self._draining = True
-            reaper_task = self._reaper_task
+            reaper_task, self._reaper_task = self._reaper_task, None
             self._capacity_changed.notify_all()
-        if reaper_task is not None and not reaper_task.done():
-            reaper_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await reaper_task
+        try:
+            if reaper_task is not None and not reaper_task.done():
+                reaper_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await reaper_task
+        finally:
+            # A reaper that cannot be stopped, e.g. one whose loop is closed, must not keep the engines open.
+            await self._drain_and_dispose()
 
+    async def _drain_and_dispose(self) -> None:
         deadline = time.monotonic() + self.settings.shutdown_timeout_seconds
         while True:
             async with self._lock:
@@ -540,7 +545,6 @@ class TenantDatabaseRegistry:
             for entry in entries:
                 entry.closed_by_shutdown = True
                 self._remove_entry_locked(entry)
-            self._reaper_task = None
         if pending_leases or active_leases or checked_out or creating:
             logger.warning(
                 "Tenant database registry shutdown drain timed out",
@@ -574,8 +578,7 @@ class TenantDatabaseRegistry:
             raise RuntimeError("Cannot reset tenant database registry with pending or active leases")
         if self._creating or self._creation_tasks:
             raise RuntimeError("Cannot reset tenant database registry during tenant initialization")
-        if self._reaper_task is not None and not self._reaper_task.done():
-            self._reaper_task.cancel()
+        reaper_task, self._reaper_task = self._reaper_task, None
         self.instances.clear()
         self._entries.clear()
         self._creation_locks.clear()
@@ -583,7 +586,9 @@ class TenantDatabaseRegistry:
         self._creating.clear()
         self._creation_tasks.clear()
         self._draining = False
-        self._reaper_task = None
+        # Last, because it raises when the reaper's loop is already closed.
+        if reaper_task is not None and not reaper_task.done():
+            reaper_task.cancel()
 
     def detach_for_testing(self, tenant_name: str) -> TenantDatabase | None:
         """Detach one cached database so a test can dispose it on its current loop."""

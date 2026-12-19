@@ -206,9 +206,15 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
                     await worker.poll()
                     status = await get_status(lane_id)
                     assert status["status"] != "failed", status
+                    # The child's completion commits an outbox row; the root's follow-up job exists only once that
+                    # row is applied, so the work is finished when neither is left.
                     async with db.async_session_factory() as session:
                         pending = await session.scalar(
-                            sa.text("SELECT count(*) FROM batch_jobs WHERE status IN ('queued','processing')")
+                            sa.text(
+                                "SELECT (SELECT count(*) FROM batch_jobs WHERE status IN ('queued','processing'))"
+                                " + (SELECT count(*) FROM persistence_outbox"
+                                " WHERE handler='trigger_background_follow_up' AND state IN ('pending','claimed'))"
+                            )
                         )
                     if status["status"] == "completed" and pending == 0:
                         break
