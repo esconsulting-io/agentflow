@@ -139,7 +139,8 @@ async def capture_configuration(
     agent_id: str, user_id: str, *, session: AsyncSession | None = None
 ) -> EvaluationAgentConfiguration:
     """Capture sanitized authored definitions and a stable hash in one consistent read."""
-    return (await _capture_configuration(agent_id, user_id, session=session))[0]
+    configuration = await _read_configuration(agent_id, user_id, session)
+    return await asyncio.to_thread(_project_configuration, agent_id, configuration)
 
 
 @dataclass(frozen=True)
@@ -166,20 +167,16 @@ async def agent_in_use(agent_id: str, principal: AuthenticatedPrincipal) -> Agen
     )
 
 
-async def _capture_configuration(
-    agent_id: str, user_id: str, *, session: AsyncSession | None = None
-) -> tuple[EvaluationAgentConfiguration, str]:
-    if session is None:
-        async with get_async_session() as owned_session:
-            configuration = await _read_configuration(agent_id, user_id, owned_session)
-    else:
-        configuration = await _read_configuration(agent_id, user_id, session)
-    # The snapshot owns plain JSON values, not ORM state. Release our lease before
-    # redacting large authored definitions; caller-owned transactions stay theirs.
-    return await asyncio.to_thread(_project_configuration, agent_id, configuration)
+async def _read_configuration(agent_id: str, user_id: str, session: AsyncSession | None) -> dict[str, Any]:
+    if session is not None:
+        return await _read_configuration_in_session(agent_id, user_id, session)
+    # The snapshot owns plain JSON values, not ORM state. Release our lease before callers
+    # redact or hash large authored definitions; caller-owned transactions stay theirs.
+    async with get_async_session() as owned_session:
+        return await _read_configuration_in_session(agent_id, user_id, owned_session)
 
 
-async def _read_configuration(agent_id: str, user_id: str, session: AsyncSession) -> dict[str, Any]:
+async def _read_configuration_in_session(agent_id: str, user_id: str, session: AsyncSession) -> dict[str, Any]:
     configuration = (
         await session.execute(assignment_text(_CONFIGURATION_QUERY), {"agent_id": agent_id, "user_id": user_id})
     ).scalar_one()
@@ -212,11 +209,15 @@ async def _read_configuration(agent_id: str, user_id: str, session: AsyncSession
     return configuration
 
 
-def _project_configuration(agent_id: str, configuration: dict[str, Any]) -> tuple[EvaluationAgentConfiguration, str]:
-    legacy_encoded = json.dumps(
+def _source_fingerprint(configuration: dict[str, Any]) -> str:
+    """Hash the configuration without its secret fields. Text is hashed as written, so any edit to it counts."""
+    encoded = json.dumps(
         without_secrets(configuration, redact_strings=False), sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
-    legacy_fingerprint = hashlib.sha256(legacy_encoded.encode()).hexdigest()
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _project_configuration(agent_id: str, configuration: dict[str, Any]) -> EvaluationAgentConfiguration:
     for tool in configuration["tools"] or []:
         schema = (tool["configuration"] or {}).get("args_schema")
         if schema is not None:
@@ -277,11 +278,12 @@ def _project_configuration(agent_id: str, configuration: dict[str, Any]) -> tupl
         counts=counts,
         model_id=agent["llm_config"].get("model"),
         reasoning=configured_llm_reasoning(agent["llm_config"]) or ReasoningConfig(),
-    ), legacy_fingerprint
+    )
 
 
 async def configuration_fingerprint(agent_id: str, user_id: str, *, session: AsyncSession | None = None) -> str:
-    return (await _capture_configuration(agent_id, user_id, session=session))[1]
+    configuration = await _read_configuration(agent_id, user_id, session)
+    return await asyncio.to_thread(_source_fingerprint, configuration)
 
 
 async def require_configuration_fingerprint(
