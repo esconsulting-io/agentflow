@@ -1,0 +1,112 @@
+name: Test durations
+
+# Keeps the recorded test durations fresh. CI plans its integration shards with them (scripts/ci_test_sharding.py).
+# Once a day this compares them with main's latest green runs, from reports that ci.yml already keeps, and opens a
+# pull request when new durations would shorten the busiest shard (scripts/refresh_ci_durations.py).
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "47 3 * * *" # 03:47 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: compare with main's latest runs
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      changed: ${{ steps.refresh.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - run: uv sync --locked
+
+      - name: Download the reports of main's latest green runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          found=0
+          for run in $(gh run list --workflow ci.yml --branch main --event push --status success --limit 30 \
+            --json databaseId --jq '.[].databaseId'); do
+            # A push that changed no code ran no tests and has no reports.
+            names="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" \
+              --jq '[.artifacts[] | select(.expired | not) | .name | select(startswith("ci-test-reports-"))] | length')"
+            [ "$names" -gt 1 ] || continue
+            found=$((found + 1))
+            gh run download "$run" --pattern 'ci-test-reports-*' --dir "$RUNNER_TEMP/runs/$found-$run"
+            [ "$found" -lt 5 ] || break
+          done
+
+      - name: Compare and refresh
+        id: refresh
+        run: |
+          set -euo pipefail
+          # The numbers in front keep the newest run first.
+          uv run python -m scripts.refresh_ci_durations "$RUNNER_TEMP"/runs/* | tee "$RUNNER_TEMP/summary.md"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if git diff --quiet; then echo "changed=false"; else echo "changed=true"; fi >> "$GITHUB_OUTPUT"
+          mkdir "$RUNNER_TEMP/durations"
+          cp scripts/ci_serial_durations.json scripts/ci_unit_durations.json "$RUNNER_TEMP/summary.md" "$RUNNER_TEMP/durations"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.refresh.outputs.changed == 'true'
+        with:
+          name: test-durations
+          path: ${{ runner.temp }}/durations
+          if-no-files-found: error
+          retention-days: 14
+
+  open-pr:
+    name: open the pull request
+    needs: measure
+    if: needs.measure.outputs.changed == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          # The commit names the earlier refreshes it replaces.
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: test-durations
+          path: ${{ runner.temp }}/durations
+
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DURATIONS: ${{ runner.temp }}/durations
+        run: bash scripts/open_durations_pr.sh
+
+      # The job stops here: a person starts the checks and merges. GitHub holds back the checks of a pull request that
+      # the workflow token opened. Starting ci.yml with workflow_dispatch instead would pass `lint` without its
+      # pull-request steps, and a merge by this token would start no CI run on main.

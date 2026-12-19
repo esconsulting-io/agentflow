@@ -89,17 +89,26 @@ def is_parallel_test_path(test_path: PurePath) -> bool:
 
 
 @dataclass(frozen=True)
-class RecordedDurations:
-    """Recorded test durations; tests absent from ``seconds`` cost ``default_seconds``.
+class RecordedModule:
+    """What ``seconds`` all tests of a module took together, their ``median``, and how many test functions it had."""
 
-    ``modules`` holds each recorded module's summed test time (every test, not
-    only those above the recording threshold), so serial shards can be planned
-    before anything is collected.
+    seconds: float
+    median: float
+    functions: int
+
+
+@dataclass(frozen=True)
+class RecordedDurations:
+    """Recorded test durations, refreshed from main by ``scripts/refresh_ci_durations.py``.
+
+    ``seconds`` lists the slower tests. Any other test costs its module's median, and in a module recorded after no
+    run ``default_seconds``, the median of all tests. ``modules`` lets serial shards be planned before anything is
+    collected.
     """
 
     default_seconds: float
     seconds: Mapping[str, float]
-    modules: Mapping[str, float] = field(default_factory=dict)
+    modules: Mapping[str, RecordedModule] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path) -> RecordedDurations:
@@ -107,11 +116,17 @@ class RecordedDurations:
         return cls(
             default_seconds=float(payload["default_seconds"]),
             seconds=payload["seconds"],
-            modules=payload.get("modules", {}),
+            modules={module: RecordedModule(**record) for module, record in payload["modules"].items()},
         )
 
+    def of(self, nodeid: str) -> float:
+        if (seconds := self.seconds.get(nodeid)) is not None:
+            return seconds
+        module = self.modules.get(nodeid.split("::", 1)[0])
+        return self.default_seconds if module is None else module.median
+
     def total(self, nodeids: Iterable[str]) -> float:
-        return sum(self.seconds.get(nodeid, self.default_seconds) for nodeid in nodeids)
+        return math.fsum(map(self.of, nodeids))
 
     def for_collected(self, nodeids: Iterable[str]) -> RecordedDurations:
         """Estimate renamed tests, so that a slow one does not count as fast until the next recording.
@@ -130,7 +145,7 @@ class RecordedDurations:
             if nodeid not in collected:
                 gone.setdefault(nodeid.split("::", 1)[0], []).append(seconds)
         estimates = {
-            nodeid: max(self.default_seconds, math.fsum(gone[module]) / len(tests))
+            nodeid: max(self.of(nodeid), math.fsum(gone[module]) / len(tests))
             for module, tests in new.items()
             if module in gone
             for nodeid in tests
@@ -154,7 +169,7 @@ def balanced_shard_assignments(
     loads = [0.0] * shard_total if initial_loads is None else list(initial_loads)
     assignments: dict[str, int] = {}
     weighted = sorted(
-        ((durations.seconds.get(nodeid, durations.default_seconds), nodeid) for nodeid in set(nodeids)),
+        ((durations.of(nodeid), nodeid) for nodeid in set(nodeids)),
         key=lambda entry: (-entry[0], entry[1]),
     )
     for seconds, nodeid in weighted:
@@ -176,9 +191,7 @@ def unit_module_assignments(
     module_seconds: dict[str, float] = {}
     for nodeid in nodeids:
         module = nodeid.split("::", 1)[0]
-        module_seconds[module] = module_seconds.get(module, 0.0) + durations.seconds.get(
-            nodeid, durations.default_seconds
-        )
+        module_seconds[module] = module_seconds.get(module, 0.0) + durations.of(nodeid)
     return balanced_shard_assignments(
         nodeids=module_seconds,
         durations=RecordedDurations(default_seconds=0.0, seconds=module_seconds),
@@ -219,10 +232,10 @@ def _slow_blocks(
         module = nodeid.split("::", 1)[0]
         if module in shared_modules:
             modules.setdefault(module, []).append(nodeid)
-        elif durations.seconds.get(nodeid, 0.0) >= slow_seconds:
+        elif durations.of(nodeid) >= slow_seconds:
             blocks.append([nodeid])
     for tests in modules.values():
-        if all(durations.seconds.get(nodeid, 0.0) < slow_seconds for nodeid in tests):
+        if all(durations.of(nodeid) < slow_seconds for nodeid in tests):
             continue
         blocks.append([])
         for nodeid in tests:
@@ -339,23 +352,27 @@ class SerialPlan:
         return zlib.crc32(module.encode()) % self.shard_total if shard is None else shard
 
 
-def estimated_module_seconds(*, module: str, root_path: Path, durations: RecordedDurations) -> float:
-    """A module's recorded total, or ``default_seconds`` per test function for a module recorded after no run."""
-
-    recorded = durations.modules.get(module)
-    if recorded is not None:
-        return recorded
+def count_test_functions(path: Path) -> int:
     try:
-        source = (root_path / module).read_text(encoding="utf-8")
+        return len(_TEST_FUNCTION.findall(path.read_text(encoding="utf-8")))
     except (OSError, UnicodeDecodeError):
-        return durations.default_seconds
-    return durations.default_seconds * max(1, len(_TEST_FUNCTION.findall(source)))
+        return 0
+
+
+def estimated_module_seconds(*, module: str, root_path: Path, durations: RecordedDurations) -> float:
+    """A module's recorded total plus its median for each test function added since, or the default for a new module."""
+
+    functions = count_test_functions(root_path / module)
+    recorded = durations.modules.get(module)
+    if recorded is None:
+        return durations.default_seconds * max(1, functions)
+    return recorded.seconds + recorded.median * max(0, functions - recorded.functions)
 
 
 def plan_serial_modules(*, module_seconds: Mapping[str, float], shard_total: int) -> SerialPlan:
     """Balance whole modules across shards, longest first, and split those heavier than half a share."""
 
-    split_threshold = sum(module_seconds.values()) / shard_total / 2 if shard_total > 1 else float("inf")
+    split_threshold = math.fsum(module_seconds.values()) / shard_total / 2 if shard_total > 1 else float("inf")
     split_modules = frozenset(module for module, seconds in module_seconds.items() if seconds > split_threshold)
     loads = [0.0] * shard_total
     module_shards: dict[str, int] = {}

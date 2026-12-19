@@ -12,6 +12,7 @@ from scripts.ci_test_sharding import (
     UNIT_DURATIONS_PATH,
     CIShardConfig,
     RecordedDurations,
+    RecordedModule,
     balanced_shard_assignments,
     fail_selected_skip,
     front_load_slow_tests,
@@ -265,6 +266,17 @@ def test_renamed_slow_tests_start_first_before_they_are_recorded_again() -> None
     assert [chunk[0] for chunk in _first_worksteal_slices(ordered, 4)] == [*renamed, plain[7], kept]
 
 
+def test_a_test_that_replaced_a_fast_one_still_costs_at_least_its_modules_median() -> None:
+    recorded = RecordedDurations(
+        default_seconds=0.1,
+        seconds={"tests/integration/test_slow.py::test_old": 1.0},
+        modules={"tests/integration/test_slow.py": RecordedModule(seconds=51.0, median=5.0, functions=11)},
+    )
+    new = "tests/integration/test_slow.py::test_new"
+
+    assert recorded.for_collected([new]).of(new) == 5.0
+
+
 def test_a_module_with_shared_fixtures_and_a_slow_test_stays_on_one_worker() -> None:
     shared = [f"tests/integration/test_shared.py::test_{index}" for index in range(8)]
     plain = [f"tests/integration/test_plain.py::test_{index}" for index in range(52)]
@@ -400,14 +412,26 @@ def test_plans_with_renamed_tests_are_identical_in_separate_processes() -> None:
         for index in range(len(lost))
     }
     nodeids = [f"{module}::test_new_{index}" for module in modules for index in range(20)]
+    # These modules lost no test: their new tests cost the recorded median, and the modules tie on their totals.
+    medians = {
+        f"tests/integration/test_grown_{index}.py": {"seconds": 0.7, "median": lost[index % 3], "functions": 1}
+        for index in range(12)
+    }
+    nodeids += [f"{module}::test_new_{index}" for module in medians for index in range(20)]
     program = (
         "import json, sys\n"
         "from scripts.ci_test_sharding import (\n"
-        "    RecordedDurations, balanced_shard_assignments, front_load_slow_tests, unit_module_assignments)\n"
-        "nodeids, seconds = json.load(sys.stdin)\n"
-        "durations = RecordedDurations(default_seconds=0.2, seconds=seconds).for_collected(nodeids)\n"
+        "    RecordedDurations, RecordedModule, balanced_shard_assignments, front_load_slow_tests,\n"
+        "    plan_serial_modules, unit_module_assignments)\n"
+        "nodeids, seconds, medians = json.load(sys.stdin)\n"
+        "modules = {module: RecordedModule(**record) for module, record in medians.items()}\n"
+        "durations = RecordedDurations(default_seconds=0.2, seconds=seconds, modules=modules).for_collected(nodeids)\n"
+        "totals = {module: durations.total(n for n in {*nodeids, *seconds} if n.startswith(module))\n"
+        "          for module in {nodeid.split('::')[0] for nodeid in nodeids}}\n"
         "print(json.dumps({\n"
-        "    'estimates': {nodeid: durations.seconds[nodeid] for nodeid in nodeids},\n"
+        "    'estimates': {nodeid: durations.of(nodeid) for nodeid in nodeids},\n"
+        "    'totals': totals,\n"
+        "    'whole modules': vars(plan_serial_modules(module_seconds=totals, shard_total=4))['module_shards'],\n"
         "    'serial': balanced_shard_assignments(nodeids=nodeids, durations=durations, shard_total=4),\n"
         "    'unit': unit_module_assignments(nodeids=nodeids, durations=durations, shard_total=4),\n"
         "    'order': front_load_slow_tests(nodeids=nodeids, durations=durations, worker_count=15),\n"
@@ -418,7 +442,7 @@ def test_plans_with_renamed_tests_are_identical_in_separate_processes() -> None:
         json.loads(
             subprocess.run(
                 [sys.executable, "-c", program],
-                input=json.dumps([nodeids, recorded]),
+                input=json.dumps([nodeids, recorded, medians]),
                 capture_output=True,
                 text=True,
                 check=True,
@@ -429,9 +453,12 @@ def test_plans_with_renamed_tests_are_identical_in_separate_processes() -> None:
         for seed in range(5)
     ]
 
-    for part in ("estimates", "serial", "unit", "order"):
+    for part in plans[0]:
         assert all(plan[part] == plans[0][part] for plan in plans), part
     assert set(plans[0]["serial"]) == set(nodeids)
+    assert [plans[0]["estimates"][f"{module}::test_new_0"] for module in medians] == [
+        record["median"] for record in medians.values()
+    ]
 
 
 def test_serial_plan_keeps_modules_whole_and_splits_only_modules_heavier_than_half_a_share() -> None:
