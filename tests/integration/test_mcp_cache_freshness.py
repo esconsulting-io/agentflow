@@ -171,10 +171,11 @@ async def test_freshness_migration_preserves_populated_legacy_credentials(monkey
     from alembic.operations import Operations
 
     migration = importlib.import_module("migrations.versions.0444_mcp_cache_freshness")
+    # Never committed: later tests on this worker share the database, and 0444 alone restores the column without 0460's
+    # time zone.
     async with (
         catalog_fixture(monkeypatch, 1) as (db, ids, _body, _principal, _suffix),
         db.async_session_factory() as session,
-        session.begin(),
     ):
         before = (
             await session.execute(
