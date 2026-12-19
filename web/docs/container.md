@@ -9,7 +9,8 @@ proxy therefore have one implementation. Change them in `src/worker.ts`, never i
 
 The Acorn UI packages are private, so the build needs a GitHub token with the `read:packages` scope. Pass it only as a
 build secret. It is then an environment variable of the install command alone and is not stored in any layer, the image
-history or the build log. Never pass it as a build argument.
+history or the build log. Package scripts are turned off for that command, so a dependency cannot read the token. Never
+pass it as a build argument.
 
 ```sh
 # From the repository root
@@ -80,4 +81,5 @@ variable. Leave out a setting you do not use; an empty `AGENTFLOW_TENANT_MODE` i
 `.github/workflows/web-image.yml` builds, starts and scans the image on every PR that changes `web/`. While the
 repository variable `WEB_IMAGE_PUBLISH_ENABLED` is `true`, each Core release tag also publishes
 `ghcr.io/esconsulting-io/agentflow-web:<tag>` (for example `v0.4.0`) for `linux/amd64` and `linux/arm64`. A published
-version is never replaced. The package is private until someone changes its visibility on GitHub.
+version is never replaced. `web/scripts/ci/push-image.sh` builds both platforms once, searches that build and its log for
+the package token, and pushes the same bytes only if the search finds nothing. The package is private until someone changes its visibility on GitHub.

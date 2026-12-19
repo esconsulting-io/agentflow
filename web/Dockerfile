@@ -9,9 +9,10 @@ FROM --platform=$BUILDPLATFORM node:24.22.3-slim@sha256:873f586f3794f52281bd039b
 WORKDIR /app
 RUN corepack enable pnpm
 COPY package.json pnpm-lock.yaml .npmrc ./
-# The token exists only as an environment variable of this one command. Never pass it as ARG or ENV.
+# The token exists only as an environment variable of this one command. Never pass it as ARG or ENV. Package scripts
+# never run here, so none can read it; run one that is needed in a later step without the token.
 RUN --mount=type=secret,id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN,required=true \
-    pnpm install --frozen-lockfile
+    pnpm install --frozen-lockfile --ignore-scripts
 COPY . .
 RUN node scripts/ci/acorn-release.mjs --lockfile && pnpm build:node
 

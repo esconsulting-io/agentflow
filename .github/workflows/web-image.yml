@@ -33,23 +33,22 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@v3
-      - name: Build the image and its build stage
+      - name: Build, check and push to a throwaway registry, as publishing does
         run: |
-          set -euo pipefail
-          build() { docker buildx build --load --progress=plain --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN "$@" web; }
-          # Hold the output until the next step has checked it for the token.
-          if ! { build --target build --tag agentflow-web:build && build --tag agentflow-web:ci; } > "$RUNNER_TEMP/build.log" 2>&1; then
-            tail -n 100 "$RUNNER_TEMP/build.log"; exit 1
-          fi
-      - name: Check that the package token is in no layer, history or log
-        run: web/scripts/ci/image-secrets.sh agentflow-web:ci agentflow-web:build -- "$RUNNER_TEMP/build.log"
+          docker run -d --name registry -p 127.0.0.1:5000:5000 registry:2
+          web/scripts/ci/push-image.sh localhost:5000/agentflow-web:ci web
+      - name: Check that the package token is not in the build stage
+        run: |
+          docker buildx build --load --quiet --target build --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN \
+            --tag agentflow-web:build web
+          web/scripts/ci/image-secrets.sh agentflow-web:build
       - name: Start the image as a locked-down container
         env:
           GH_PACKAGES_TOKEN: ''
         run: |
           set -euo pipefail
           docker run -d --name web --read-only --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:8080:8080 \
-            -e APP_PREVIEW_MODE=true agentflow-web:ci
+            -e APP_PREVIEW_MODE=true localhost:5000/agentflow-web:ci
           trap 'docker logs web' EXIT
           for _ in $(seq 1 30); do
             if [ "$(docker inspect -f '{{.State.Health.Status}}' web)" = healthy ]; then break; fi
@@ -76,7 +75,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@v3
-      - name: Publish the release version without replacing it
+      - name: Check and publish the release version without replacing it
         env:
           GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
           REGISTRY_TOKEN: ${{ github.token }}
@@ -87,10 +86,8 @@ jobs:
             echo "$IMAGE is already published." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          docker buildx build --push --platform linux/amd64,linux/arm64 \
-            --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN \
+          web/scripts/ci/push-image.sh "$IMAGE" web \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
-            --tag "$IMAGE" web
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME"
           echo "Published \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
