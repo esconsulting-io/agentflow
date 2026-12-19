@@ -94,7 +94,14 @@ async def test_takeover_reaps_dead_owner_run_through_service_settlement(
 ):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
-    from framework.execution import root_turn_leases
+    from framework.execution import root_turn_leases, run_callback_delivery
+    from framework.security.url_safety import UrlHostResolutionError
+
+    async def unresolved(url):
+        raise UrlHostResolutionError(f"Could not resolve {url}")
+
+    # The outbox may try the delivery in the background; the host does not exist, so no DNS server is asked for it.
+    monkeypatch.setattr(run_callback_delivery, "assert_url_fetch_allowed", unresolved)
 
     # Both recorded ownership claims survive the holder. Neither teardown runs.
     monkeypatch.setattr(root_turn, "ROOT_TURN_LEASE_SECONDS", 1)

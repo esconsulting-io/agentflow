@@ -621,6 +621,8 @@ async def first_use_agent_runtime(processing_tenant, monkeypatch) -> AsyncIterat
 
 @asynccontextmanager
 async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[CompletionIntent]:
+    import litellm
+
     from config import settings as config_settings
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
     from framework.context.tool_context import clear_context
@@ -728,7 +730,12 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
 
         return chunks()
 
+    async def rejected_completion(**kwargs):
+        """The title written in the background after a turn: the provider rejects the test's key."""
+        raise litellm.AuthenticationError("Incorrect API key provided", llm_provider="openai", model=kwargs["model"])
+
     monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider_stream)
+    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", rejected_completion)
     try:
         yield state
     finally:

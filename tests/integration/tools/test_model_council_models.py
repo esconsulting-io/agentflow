@@ -43,6 +43,7 @@ from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.fast_child import create_fast_child
+from tests.fixtures.provider_model_listing import install_provider_model_listing
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_html_canvas_persistence import _OWNER, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -139,6 +140,7 @@ class _Council:
 @pytest_asyncio.fixture
 async def council(processing_tenant, monkeypatch) -> AsyncIterator[_Council]:
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+    install_provider_model_listing(monkeypatch, {})
     db = await get_database()
     agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None

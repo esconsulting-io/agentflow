@@ -36,6 +36,7 @@ from framework.first_party.brand.website import (
 from framework.integrations import web_search as web_search_selection
 from framework.settings.tenant_config_service import invalidate_tenant_cache
 from framework.settings.tenant_web_search import _SINGLETON_ID as CONFIG_SINGLETON
+from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.workspace_keys import converge_platform_keys
 from tests.utils.principal_fakes import principal_namespace
 
@@ -423,11 +424,21 @@ async def test_regenerate_overwrites_profile(admin_client):
         ),
         source_url="https://example.com/",
     )
-    async with admin_client as client:
-        await client.put(
-            "/api/v1/tenant/brand-assets",
-            json={"website_url": "https://example.com/"},
+    # Saving a website starts a background scan of it, which fills the empty profile first.
+    autofill = AsyncMock(
+        return_value=WebsiteSuggestion(
+            profile=BrandSuggestion(company_name="Scanned", overview="Scanned when the website was saved."),
+            assets=BrandAssetSuggestion(),
+            source_url="https://example.com/",
         )
+    )
+    async with admin_client as client:
+        with patch("framework.first_party.brand.assets.suggest_brand_profile_from_url", new=autofill):
+            saved = await client.put("/api/v1/tenant/brand-assets", json={"website_url": "https://example.com/"})
+            await drain_background_tasks()
+        assert saved.status_code == 200, saved.text
+        autofill.assert_awaited_once_with("https://example.com/")
+        assert (await client.get("/api/v1/brand-profile")).json()["company_name"] == "Scanned"
         with patch(
             "framework.first_party.brand.brand_profile_service.suggest_brand_profile_from_url",
             new=AsyncMock(return_value=suggestion),

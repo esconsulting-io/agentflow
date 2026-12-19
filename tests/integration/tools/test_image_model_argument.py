@@ -36,6 +36,7 @@ from framework.tools import image_generation_service as images
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
+from tests.fixtures.provider_model_listing import install_provider_model_listing
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_html_canvas_persistence import _OWNER, _artifacts, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -101,6 +102,7 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
     await close_funder_runtime()
     await start_funder_runtime()
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
+    install_provider_model_listing(monkeypatch, {})
     db = await get_database()
     await bootstrap_tenant(db)
     service = get_tenant_llm_service()
@@ -395,6 +397,7 @@ async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tool
         associated_data=secret_associated_data("llm_configuration", str(uuid.uuid4()), "openai"),
     )
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
+    install_provider_model_listing(monkeypatch, {})
     db = await get_database()
     await bootstrap_tenant(db)
     async with db.async_session_factory() as session:
