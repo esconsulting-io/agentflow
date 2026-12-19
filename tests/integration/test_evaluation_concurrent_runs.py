@@ -14,7 +14,7 @@ from app.endpoints import agents as agents_endpoint, conversations as conversati
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth import get_current_principal, get_current_user
 from config import settings as config
-from framework.database import connection
+from framework.database import admission_retry, connection
 from framework.database.admission_retry import retrying_database_admission
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -23,7 +23,7 @@ from framework.workers.batch_worker import BatchJobWorker
 from tests.integration.test_evaluation_bulk_actions import _Harness, evaluation_harness
 from tests.integration.test_evaluation_run_persistence import _eventually, _SlowProviderLLM
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 _RUNS = ("A", "B", "C")
 _QUESTIONS_PER_RUN = 4
@@ -208,10 +208,23 @@ async def test_background_sessions_leave_interactive_admission_free(concurrent_r
     await asyncio.gather(*await blocked)
 
 
-async def test_evaluation_waits_out_saturated_tenant_admission_and_completes(concurrent_runs_harness) -> None:
+async def test_evaluation_waits_out_saturated_tenant_admission_and_completes(
+    concurrent_runs_harness, monkeypatch
+) -> None:
     """Fails when an evaluation run, answer or verdict is lost because tenant admission stayed saturated for longer
     than one admission retry lasts (about 17 s before the evaluation retry scope waited longer)."""
     harness, provider = concurrent_runs_harness
+    loop = asyncio.get_running_loop()
+    skipped_seconds = refusals = 0
+
+    async def pause(seconds: float) -> None:
+        nonlocal refusals
+        refusals += 1
+        await asyncio.sleep(seconds)
+
+    # The retry measures its deadline on this clock, so skipping 20 s of it stands for 20 s of refusals.
+    clock = SimpleNamespace(time=lambda: loop.time() + skipped_seconds)
+    monkeypatch.setattr(admission_retry, "asyncio", SimpleNamespace(get_running_loop=lambda: clock, sleep=pause))
     provider.answering.set()
     run_id = await _start_run(harness, "A")
     release = asyncio.Event()
@@ -223,7 +236,10 @@ async def test_evaluation_waits_out_saturated_tenant_admission_and_completes(con
     )
     work = asyncio.create_task(_process(harness, run_id))
     try:
-        await asyncio.sleep(20)
+        await _eventually(lambda: refusals > 0)
+        skipped_seconds = 20
+        refused = refusals
+        await _eventually(lambda: refusals >= refused + 3)
         assert not work.done()
         assert provider.requests == []
     finally:

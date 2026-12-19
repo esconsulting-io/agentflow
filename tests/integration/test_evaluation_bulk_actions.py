@@ -33,7 +33,7 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_evaluation_run_persistence import _CONFIGURED_REDIS_URL, _eventually, _SlowProviderLLM
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 _CANDIDATE = {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}
 # EvaluationJudgeAgent's configured judge, which a run without a requested judge uses.

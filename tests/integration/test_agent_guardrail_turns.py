@@ -36,15 +36,15 @@ from framework.guardrails.constants import (
     PII_GUARDRAIL_ID,
 )
 from framework.model_requests.response_formats import strict_json_schema
-from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_chat import (
     CLEAR_VERDICT,
     ChatHarness,
     GuardrailModel,
     block_verdict,
-    bootstrapped_agents,
+    provision_tenant,
     root_answers,
     run_evaluations,
+    system_agents,
 )
 from tests.fixtures.principals import set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
@@ -58,9 +58,8 @@ _RESPONSE_REPLACEMENT = "The response is outside the renewal policy."
 
 
 @pytest.fixture
-async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    async with disposable_guardrail_tenant("agent-turns") as (name, _db):
-        monkeypatch.setenv("TENANT", name)
+async def tenant(catalog_tenant) -> AsyncIterator[str]:
+    async with catalog_tenant("OPENAI_API_KEY", prepare=provision_tenant) as name:
         yield name
 
 
@@ -177,7 +176,7 @@ def visible_artifacts(artifacts):
 
 async def artifact_publication_observation(monkeypatch, *, revision, outcome, forced_final=False):
     accepted = outcome == "accepted"
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     db = await get_database()
     await attach_agent_resource_with_required_tools(
         db, main.id, resource_type="artifact", resource_id=artifact_id_for("report")
@@ -266,7 +265,7 @@ async def test_a_rejected_structured_answer_is_retried_privately_without_spendin
 ) -> None:
     """Fails when a draft the guardrail rejected reaches the client, the retry needs a turn the budget does not have,
     the repair loses the guardrail's feedback, or the run does not record the retried check."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     slug = await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
     rejected, accepted = '{"answer":"this answer is far too long"}', '{"answer":"ok"}'
     llm = _TurnLLM(rejected, accepted)
@@ -300,7 +299,7 @@ async def test_an_llm_response_guardrail_judges_the_draft_and_its_evidence_drive
 ) -> None:
     """Fails when a blocking LLM response guardrail judges anything but the draft as a response, or its evidence does
     not reach the private repair."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     slug = await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
     guardrail_model = GuardrailModel(block_verdict(slug, evidence="The answer cites no source."))
     llm = _TurnLLM("Renewals are up.", "Renewals are up 4% (CRM report).")
@@ -326,7 +325,7 @@ async def test_a_replace_on_violation_guardrail_ends_the_turn_with_its_message_a
 ) -> None:
     """Fails when a ``replace`` response guardrail retries the draft, shows it, or publishes the replacement without
     the shared guardrail metadata."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     slug = await _assign_workspace_guardrail(
         main.id, monkeypatch, stage="response", execution_mode="blocking", on_violation="replace"
     )
@@ -354,7 +353,7 @@ async def test_a_blocking_response_check_that_cannot_run_publishes_nothing(
 ) -> None:
     """Fails when a draft is published although its blocking guardrail could not be evaluated, including the answer
     forced after the turn budget ran out, or the failure is not recorded as failed closed."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
     llm = _TurnLLM("Private draft.", delegate_first=forced_final)
     harness = ChatHarness(monkeypatch, llm, GuardrailModel(RuntimeError("guardrail model unavailable")))
@@ -380,7 +379,7 @@ async def test_a_background_response_check_that_cannot_run_keeps_the_answer_and_
         "framework.guardrails.execution.safe_increment",
         lambda name, *, tags: failure_metrics.append((name, tags)),
     )
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="background")
     harness = ChatHarness(monkeypatch, _TurnLLM(), GuardrailModel(RuntimeError("guardrail model unavailable")))
 
@@ -409,7 +408,7 @@ async def test_a_blocking_prompt_check_stops_the_turn_before_the_agent_runs(
     """Fails when a blocked or unevaluable prompt still reaches the agent's model, a blocked prompt is not answered
     with the guardrail's message, an unevaluable one is answered at all, or the outcome is missing from the run's
     guardrail review."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     slug = await _assign_workspace_guardrail(main.id, monkeypatch, stage="prompt", execution_mode="blocking")
     llm = _TurnLLM()
     outcome = block_verdict(slug) if verdict == "block" else RuntimeError("guardrail model unavailable")
@@ -477,7 +476,7 @@ async def test_a_response_guardrail_judges_the_draft_and_its_rejection_costs_one
     """Fails when the response guardrail no longer judges a draft, when its rejection costs more than one retry or
     repair instruction, or when a rejected draft is published, on a final answer or on the answer forced after the
     turn budget ran out."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     slug = await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
     llm = _TurnLLM("First draft.", "Corrected draft (CRM report).", delegate_first=forced_final)
     harness = ChatHarness(monkeypatch, llm, GuardrailModel(block_verdict(slug, evidence="Cite a source.")))
@@ -513,7 +512,7 @@ async def test_a_stop_cancels_a_pending_response_check_at_once_and_the_run_ends_
 ) -> None:
     """Fails when a stopped turn waits for its pending blocking response guardrail to answer instead of cancelling
     it, publishes the draft, or ends as anything but cancelled."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     if artifact:
         await attach_agent_resource_with_required_tools(
             await get_database(), main.id, resource_type="artifact", resource_id=artifact_id_for("report")
@@ -552,7 +551,7 @@ async def test_a_stop_while_the_response_check_is_pending_publishes_nothing_when
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a draft whose turn the user stopped is published because its pending response check then passed."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
     release = asyncio.Event()
     guardrail_model = _GatedGuardrailModel(release)
@@ -577,7 +576,7 @@ async def test_an_answer_forced_after_the_turn_budget_is_checked_and_retried_bef
 ) -> None:
     """Fails when the answer the agent is forced to give after its last tool turn skips its response guardrail, or
     its rejected draft is published."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     slug = await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
     llm = _TurnLLM("This forced answer is too long.", "Three renew.", delegate_first=True)
     harness = ChatHarness(monkeypatch, llm, GuardrailModel(block_verdict(slug, evidence="The answer is not concise.")))
@@ -617,7 +616,7 @@ async def test_an_empty_forced_final_remains_incomplete_with_a_response_guardrai
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A delegation preamble must never become a successful final answer when the model cannot finish."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     await _assign_workspace_guardrail(main.id, monkeypatch, stage="response", execution_mode="blocking")
     llm = _PriorAnswerLLM("I analyzed the Q3 pipeline and found three at-risk deals.")
     harness = ChatHarness(monkeypatch, llm, GuardrailModel())
@@ -645,7 +644,7 @@ async def test_a_background_prompt_block_replaces_every_answer_of_a_compare_turn
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a prompt block on a compare turn leaves any variant's unscreened answer on screen."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     await assign_agent_guardrail(main.id, PII_GUARDRAIL_ID, settings=None, updated_by="turns-test")
     replacement = (await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))[
         "replacement_message"

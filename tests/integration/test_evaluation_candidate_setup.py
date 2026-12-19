@@ -61,13 +61,12 @@ from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers import agent_jobs as processor, batch_worker
-from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_manager_wait_runtime import _function_call, _tool_names
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 _MODEL = "openai/gpt-5.4"
 _LOW = {"mode": "effort", "effort": "low"}
@@ -202,7 +201,7 @@ async def _saved_setup(agent_id: str) -> list[Any]:
 @pytest.fixture
 async def lab(funded_agent_runtime, monkeypatch):
     state = funded_agent_runtime
-    register_runtime_catalog_modules()
+    # Bootstrap also gives the agent this state just created its default prompt blocks.
     await bootstrap_tenant(await get_database())
     registry = DatabaseBackedRegistry(cache_enabled=True)
     for module in (shared, evals_endpoint):

@@ -248,7 +248,7 @@ def app_for(principal: Any) -> FastAPI:
 
 @asynccontextmanager
 async def native_scenario(
-    monkeypatch, scenario: NativeScenario, *, scoped: bool = False, session_mode: str | None = None
+    monkeypatch, prepared_catalog, scenario: NativeScenario, *, scoped: bool = False, session_mode: str | None = None
 ):
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
@@ -264,7 +264,7 @@ async def native_scenario(
     shared.set_agent_registry(DatabaseBackedRegistry())
     tool_snapshot = None
     try:
-        async with background_children(monkeypatch) as start:
+        async with background_children(monkeypatch, prepared_catalog) as start:
             harness = await start(scenario.script)
             principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
             tool_snapshot = tool_registry.snapshot()
@@ -439,7 +439,7 @@ async def claim_facts(harness: BackgroundChildren, task_id: str):
 
 @pytest.mark.parametrize("session_mode", [None, "tenant_partition", "unpartitioned_paths"])
 async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_resetting_budget(
-    monkeypatch, session_mode
+    monkeypatch, prepared_catalog, session_mode
 ):
     scenario = NativeScenario()
     if session_mode is None:
@@ -453,7 +453,7 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
             raise RuntimeError("Snapshot persistence is temporarily unavailable until the native producer parks")
 
         monkeypatch.setitem(outbox_service._handlers, HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, retain_actual_snapshot)
-    async with native_scenario(monkeypatch, scenario, session_mode=session_mode) as (
+    async with native_scenario(monkeypatch, prepared_catalog, scenario, session_mode=session_mode) as (
         harness,
         client,
         principal,
@@ -702,14 +702,14 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
 
 @pytest.mark.parametrize("stop_mode", ["native", "client_switched", "legacy_completed", "legacy_failed"])
 async def test_retained_stop_drains_the_actual_producer_and_its_descendants_without_stopping_another_root(
-    monkeypatch, stop_mode
+    monkeypatch, prepared_catalog, stop_mode
 ):
     from framework.conversation_management.conversation_service import ConversationService
     from framework.utils.async_tasks import drain_background_tasks
 
     scenario = NativeScenario(mode="stop", root_failed=stop_mode == "legacy_failed")
     scenario.creator_may_finish.set()
-    async with native_scenario(monkeypatch, scenario) as (harness, client, principal, _directory):
+    async with native_scenario(monkeypatch, prepared_catalog, scenario) as (harness, client, principal, _directory):
         prepared, body, response = await start_root(harness, client)
         expected_root_status = "failed" if scenario.root_failed else "completed"
         assert response["run_status"] == expected_root_status
@@ -1122,7 +1122,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
 
 @pytest.mark.parametrize("unavailable_attempts", [2, 3, pytest.param(None, id="revoked-permission-denied")])
 async def test_scoped_native_access_denies_other_authority_and_bounds_real_resume_deferral(
-    monkeypatch, processing_tenant, unavailable_attempts
+    monkeypatch, prepared_catalog, processing_tenant, unavailable_attempts
 ):
     from framework.batch import internal_wake_jobs
     from framework.identity.scope_partition import canonical_scope_partition
@@ -1131,7 +1131,12 @@ async def test_scoped_native_access_denies_other_authority_and_bounds_real_resum
     monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 1)
     scenario = NativeScenario()
     scenario.creator_may_finish.set()
-    async with native_scenario(monkeypatch, scenario, scoped=True) as (harness, client, principal, directory):
+    async with native_scenario(monkeypatch, prepared_catalog, scenario, scoped=True) as (
+        harness,
+        client,
+        principal,
+        directory,
+    ):
         _prepared, _body, response = await start_root(harness, client)
         assert response["run_status"] == "completed"
         await asyncio.wait_for(scenario.target_ready.wait(), timeout=30)

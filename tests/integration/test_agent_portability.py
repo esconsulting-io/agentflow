@@ -41,51 +41,48 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture
-async def portable_api(processing_tenant, monkeypatch):
-    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+async def portable_api(catalog_tenant, monkeypatch):
+    async with catalog_tenant("OPENAI_API_KEY", "ANTHROPIC_API_KEY") as tenant:
+        from app.asgi import reasoning_not_supported_handler
+        from framework.llm.reasoning import ReasoningNotSupportedError
 
-    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-    from app.asgi import reasoning_not_supported_handler
-    from framework.llm.reasoning import ReasoningNotSupportedError
+        db = await get_database()
+        set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
+        owner = authenticated_principal_fixture(
+            user_id=canonical_test_user_id("portable-agent-owner"),
+            tenant_name=tenant,
+            token_scopes=("agentflow:admin",),
+        )
+        actor = [owner]
+        app = FastAPI()
+        app.add_exception_handler(ApiError, api_error_handler)
+        app.add_exception_handler(ReasoningNotSupportedError, reasoning_not_supported_handler)
+        for router in (
+            agents.router,
+            portability.router,
+            prompt_blocks.router,
+            tools.router,
+            knowledge_bases_catalog.router,
+            execution_routes.router,
+        ):
+            app.include_router(router, prefix="/api/v1")
 
-    db = await get_database()
-    await bootstrap_tenant(db)
-    set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
-    owner = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("portable-agent-owner"),
-        tenant_name=processing_tenant,
-        token_scopes=("agentflow:admin",),
-    )
-    actor = [owner]
-    app = FastAPI()
-    app.add_exception_handler(ApiError, api_error_handler)
-    app.add_exception_handler(ReasoningNotSupportedError, reasoning_not_supported_handler)
-    for router in (
-        agents.router,
-        portability.router,
-        prompt_blocks.router,
-        tools.router,
-        knowledge_bases_catalog.router,
-        execution_routes.router,
-    ):
-        app.include_router(router, prefix="/api/v1")
+        @app.middleware("http")
+        async def request_identity(request, call_next):
+            token = current_auth_principal.set(actor[0])
+            try:
+                return await call_next(request)
+            finally:
+                current_auth_principal.reset(token)
 
-    @app.middleware("http")
-    async def request_identity(request, call_next):
-        token = current_auth_principal.set(actor[0])
+        app.dependency_overrides[agents.get_current_user] = lambda: actor[0]
+        app.dependency_overrides[get_current_principal] = lambda: actor[0]
+        app.dependency_overrides[prompt_blocks._require_scoped_prompt_block_admin] = lambda: actor[0]
         try:
-            return await call_next(request)
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                yield client, owner, actor, db
         finally:
-            current_auth_principal.reset(token)
-
-    app.dependency_overrides[agents.get_current_user] = lambda: actor[0]
-    app.dependency_overrides[get_current_principal] = lambda: actor[0]
-    app.dependency_overrides[prompt_blocks._require_scoped_prompt_block_admin] = lambda: actor[0]
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            yield client, owner, actor, db
-    finally:
-        set_agent_registry(None)
+            set_agent_registry(None)
 
 
 async def _create(client, **fields):

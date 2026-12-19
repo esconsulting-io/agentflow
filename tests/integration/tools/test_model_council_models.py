@@ -26,7 +26,6 @@ from agents.model_council_agent import MODEL_COUNCIL_AGENT_NAME, ModelCouncilAge
 from app.api_errors import ApiError, api_error_handler
 from framework import conversation_part_store
 from framework.artifacts.artifact_service import ArtifactService
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversation_management.conversation_service import ConversationService
 from framework.conversation_part_store import ConversationPartStore
@@ -48,7 +47,11 @@ from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_html_canvas_persistence import _OWNER, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.prepared_catalog("OPENAI_API_KEY", "ANTHROPIC_API_KEY"),
+]
 
 # The list migration 0369 seeds into a freshly migrated tenant, whose model settings enable the whole previous pool.
 _SEEDED_DEFAULT = [
@@ -137,7 +140,6 @@ class _Council:
 async def council(processing_tenant, monkeypatch) -> AsyncIterator[_Council]:
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     db = await get_database()
-    await bootstrap_tenant(db)
     agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     conversation = await ConversationService.create_conversation(

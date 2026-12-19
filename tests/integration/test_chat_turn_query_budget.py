@@ -13,7 +13,11 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.utils.async_tasks import drain_background_tasks
-from tests.integration.test_conversation_system_prompt_frozen import _Conversation, _newest_user_text
+from tests.integration.test_conversation_system_prompt_frozen import (  # noqa: F401
+    _Conversation,
+    _newest_user_text,
+    conversation,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -57,13 +61,11 @@ async def _assign_catalog(agent_id: str, suffix: str) -> list[UUID]:
 
 
 async def test_a_turn_runs_the_same_queries_for_a_larger_catalog_and_a_longer_conversation(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
+    conversation: _Conversation,  # noqa: F811
 ) -> None:
     """Fails when a delegated chat turn (a root and one sub-agent) queries once per assigned skill, artifact type or
     earlier message, or when a change adds another full read of the conversation or of the agent's resources."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
+    conversation.llm.delegates = True
     db = await get_database()
     engine = db.engine.sync_engine
 

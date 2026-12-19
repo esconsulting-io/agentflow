@@ -19,7 +19,7 @@ from tests.integration.tools.background_children import ProviderCall, ToolUse, b
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-async def test_concurrent_children_keep_nested_event_positions_in_stream_and_reload(monkeypatch):
+async def test_concurrent_children_keep_nested_event_positions_in_stream_and_reload(monkeypatch, prepared_catalog):
     """Fails if the parent renumbers already-persisted child text or nested tool events.
 
     Both real child turn loops must reach the provider before either can continue;
@@ -46,7 +46,7 @@ async def test_concurrent_children_keep_nested_event_positions_in_stream_and_rel
         await asyncio.wait_for(both_entered.wait(), timeout=20)
         return [f"{call.agent} before nested tool.", ToolUse("load_wiki", {"action": "list"})]
 
-    async with background_children(monkeypatch) as start:
+    async with background_children(monkeypatch, prepared_catalog) as start:
         harness = await start(script)
         principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
         response = await agent_chat_execution.execute_agent_chat(

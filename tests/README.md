@@ -89,6 +89,7 @@ Registered in `pyproject.toml` (`--strict-markers` rejects any other). Blocking 
 | `live` | needs a running live server | deselected by default (`scripts/run_ci_tests.sh`) |
 | `performance` | measures performance or a benchmark budget | deselected by default (`scripts/run_ci_tests.sh`) |
 | `regression` | pins a specific production bug fix | selected wherever the test lives |
+| `prepared_catalog` | copy the tenant from one bootstrapped catalog (tests/integration/conftest.py) | selected wherever the test lives |
 | `release_history` | reads release tags with git show (runs in the CI lint job, which checks out full history) | deselected by default (`scripts/run_ci_tests.sh`) |
 <!-- /generated:test-markers -->
 

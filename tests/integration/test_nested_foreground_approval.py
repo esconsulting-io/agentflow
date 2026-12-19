@@ -21,7 +21,12 @@ from tests.fixtures.provider_http import block_external_provider_http  # noqa: F
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 from tests.integration.test_durable_approval_dispatch import restartable_redis  # noqa: F401
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("block_external_provider_http")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.usefixtures("block_external_provider_http"),
+    pytest.mark.prepared_catalog("OPENAI_API_KEY"),
+]
 
 
 @pytest.mark.protected_behavior("foreground-approval-frame-authority")
@@ -76,9 +81,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
 
     client, agent_id, conversation_id = chat
     db = await get_database()
-    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 
-    await bootstrap_tenant(db)
     principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=processing_tenant)
     configure_test_internal_proxy(monkeypatch)
     for flag in (

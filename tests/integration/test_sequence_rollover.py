@@ -73,7 +73,7 @@ async def test_durable_rollovers_coalesce_and_exclude_an_interleaved_child_range
             await ConversationService.finalize_run(run.id, status="completed")
 
 
-async def test_root_model_stream_crosses_durable_ranges_without_replay_or_child_overlap(monkeypatch):
+async def test_root_model_stream_crosses_durable_ranges_without_replay_or_child_overlap(monkeypatch, prepared_catalog):
     from framework.agents.agent import Agent
     from tests.integration.tools.background_children import background_children
 
@@ -82,7 +82,7 @@ async def test_root_model_stream_crosses_durable_ranges_without_replay_or_child_
     def script(_call):
         return pieces
 
-    async with background_children(monkeypatch) as start:
+    async with background_children(monkeypatch, prepared_catalog) as start:
         harness = await start(script)
         monkeypatch.setattr(conversation_part_store, "DEFAULT_SEQ_BLOCK_SIZE", 128)
         reserve = conversation_part_store.reserve_conversation_part_seq_block

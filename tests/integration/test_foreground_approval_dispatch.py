@@ -46,7 +46,7 @@ from tests.integration import (
 chat = admission_fixture.chat
 lease_released = admission_fixture.lease_released
 restartable_redis = approval_fixture.restartable_redis
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 @pytest.fixture

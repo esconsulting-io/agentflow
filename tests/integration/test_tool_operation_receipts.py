@@ -24,7 +24,7 @@ from tests.fixtures.fast_child import create_fast_child
 from tests.integration import test_root_turn_ownership as ownership
 
 conversation = ownership.conversation
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 @pytest.mark.parametrize(

@@ -1,14 +1,14 @@
 """A conversation's system prompt is rendered once per agent scope and never changes afterwards.
 
 Each turn runs through the real chat endpoint implementation, request preparation, tool executor, sub-agent dispatch,
-history rebuild and PostgreSQL; only the LLM is scripted. The root agent delegates to ResearchAgent on every turn, so
-each turn makes two root model calls around one sub-agent call.
+history rebuild and PostgreSQL; only the LLM is scripted. A turn is one root model call unless the test sets
+``llm.delegates``: the root then calls ResearchAgent, so the turn makes two root model calls around one sub-agent call.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 import importlib
 import json
@@ -22,6 +22,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi import HTTPException
 import pytest
+import pytest_asyncio
 import sqlalchemy as sa
 
 from app import agent_chat_execution, agent_lab_promotion
@@ -68,7 +69,6 @@ from framework.prompts import block_registry as block_registry_module
 from framework.prompts.block_registry import prompt_block_registry
 from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.service_registry import ServiceRegistry
-from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
@@ -102,7 +102,7 @@ def _principal(name: str) -> AuthenticatedPrincipal:
 
 
 class _DelegatingLLM(MockLLMService):
-    """The root delegates once per turn to ResearchAgent and answers after its result.
+    """Answers at once or, while ``delegates`` is set, calls ResearchAgent once per turn and answers after its result.
 
     Records every root and sub-agent call, and awaits ``before_child_call`` before answering the sub-agent, which
     lands between the root's two model calls of that turn.
@@ -110,6 +110,7 @@ class _DelegatingLLM(MockLLMService):
 
     def __init__(self) -> None:
         super().__init__()
+        self.delegates = False
         self.root_calls: list[list[dict[str, Any]]] = []
         self.child_calls: list[list[dict[str, Any]]] = []
         self.before_child_call: Callable[[], Awaitable[None]] | None = None
@@ -131,7 +132,7 @@ class _DelegatingLLM(MockLLMService):
             return "Frozen prompt", None  # conversation title
         last_user = max(index for index, message in enumerate(messages) if message.get("role") == "user")
         answered = any(message.get("role") == "tool" for message in messages[last_user:])
-        if _CHILD_MARKER in _newest_user_text(messages) or answered:
+        if not self.delegates or _CHILD_MARKER in _newest_user_text(messages) or answered:
             return "done", None
         assert "ResearchAgent" in {tool["function"]["name"] for tool in tools}
         arguments = json.dumps(
@@ -161,10 +162,7 @@ class _Conversation:
         )
 
     async def start(self) -> None:
-        register_runtime_catalog_modules()
-        db = await get_database()
-        await bootstrap_tenant(db)
-        agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
+        agent = await AgentDefinitionStore(await get_database()).get_agent_by_name("MainAgent")
         assert agent is not None
         self.agent_id = agent.id
         self.monkeypatch.setattr(
@@ -281,6 +279,14 @@ class _Conversation:
         return response["conversation_id"]
 
 
+@pytest_asyncio.fixture
+async def conversation(catalog_tenant, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Conversation]:
+    async with catalog_tenant("OPENAI_API_KEY"):
+        started = _Conversation(monkeypatch)
+        await started.start()
+        yield started
+
+
 async def _delete_stored_prompts(conversation_id: str) -> None:
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
@@ -304,15 +310,11 @@ def _system(messages: list[dict[str, Any]]) -> str:
     return _text(messages[0])
 
 
-async def test_system_prompt_bytes_survive_memory_date_and_catalog_changes(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_system_prompt_bytes_survive_memory_date_and_catalog_changes(conversation: _Conversation) -> None:
     """Fails when a later turn, a mid-turn model call, or a sub-agent's later invocation sends a system prompt that
     differs from the one its scope sent first, when a turn's local date moves into or out of the system prompt, or
     when a rebuilt turn's user message changes bytes."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
+    conversation.llm.delegates = True
     conversation.set_company("Initech")
     conversation.set_today(datetime(2026, 3, 2, 15, tzinfo=UTC))
     await conversation.remember("Prefers metric units.")
@@ -363,14 +365,12 @@ async def test_system_prompt_bytes_survive_memory_date_and_catalog_changes(
 
 @pytest.mark.parametrize("initial_name", ["Old company", None], ids=["populated-prefix", "empty-prefix"])
 async def test_persisted_company_edits_and_clear_reach_chat_and_wake_without_rewriting_history(
-    requires_database, monkeypatch, initial_name
+    conversation: _Conversation, initial_name
 ):
     """Real profile writes must replace stale facts without busting the frozen prompt or historical user bytes."""
     from framework.first_party.brand.assets import update_brand_assets
     from framework.first_party.brand.brand_profile_service import reset_brand_profile, update_brand_profile
 
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     await reset_brand_profile(updated_by=conversation.principal.user_id)
     await update_brand_assets({"website_url": None}, updated_by=conversation.principal.user_id)
     if initial_name:
@@ -378,6 +378,7 @@ async def test_persisted_company_edits_and_clear_reach_chat_and_wake_without_rew
         # Initial persisted fixture avoids website autofill/network I/O; clearing still uses the real writer below.
         async with (await get_database()).async_session_factory() as session, session.begin():
             await session.execute(sa.text("UPDATE tenant_config SET website_url='https://old.example/'"))
+    conversation.llm.delegates = True
     conversation_id = await conversation.send("Keep this original question.")
     prefix = _system(conversation.llm.root_calls[0])
     if initial_name:
@@ -420,6 +421,7 @@ async def test_persisted_company_edits_and_clear_reach_chat_and_wake_without_rew
 
     await reset_brand_profile(updated_by=conversation.principal.user_id)
     await update_brand_assets({"website_url": None}, updated_by=conversation.principal.user_id)
+    conversation.llm.delegates = False
     await conversation.send("The company was removed.", conversation_id)
     assert "Current tenant company context is unset" in _newest_user_text(conversation.llm.root_calls[4])
     assert _system(conversation.llm.root_calls[4]) == prefix
@@ -427,13 +429,13 @@ async def test_persisted_company_edits_and_clear_reach_chat_and_wake_without_rew
     await conversation.wake(
         conversation_id, RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
     )
-    assert "Wake company" in _newest_user_text(conversation.llm.root_calls[6])
-    assert _system(conversation.llm.root_calls[6]) == prefix
+    assert "Wake company" in _newest_user_text(conversation.llm.root_calls[5])
+    assert _system(conversation.llm.root_calls[5]) == prefix
     assert await _stored_prompts(conversation_id) == stored
 
 
 async def test_company_refresh_uses_winning_authenticated_scope_snapshot_not_cached_sibling_or_legacy_config(
-    requires_database, monkeypatch
+    conversation: _Conversation,
 ):
     """The endpoint's trusted-principal boundary must preserve canonical configuration decisions on frozen turns."""
     from dataclasses import asdict
@@ -443,8 +445,6 @@ async def test_company_refresh_uses_winning_authenticated_scope_snapshot_not_cac
     from framework.scoping.resource_binding_writes import ScopedResourceBinding
     from framework.scoping.scoped_config_effective_service import compute_effective_resource_decisions
 
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     await update_brand_profile(
         {"company_name": "Tenant baseline", "overview": None}, updated_by=conversation.principal.user_id
     )
@@ -497,23 +497,20 @@ async def test_company_refresh_uses_winning_authenticated_scope_snapshot_not_cac
     assert "Scope A" in prefix and "https://scope.example/" in prefix
     assert "Stale legacy config" not in prefix
     await conversation.send("Use my revised scope.", conversation_id, principal=scoped("Scope B"))
-    assert _system(conversation.llm.root_calls[2]) == prefix
-    reminder = _newest_user_text(conversation.llm.root_calls[2])
+    assert _system(conversation.llm.root_calls[1]) == prefix
+    reminder = _newest_user_text(conversation.llm.root_calls[1])
     assert "Scope B" in reminder and "Stale legacy config" not in reminder
     await conversation.send("Reset my scope branding.", conversation_id, principal=scoped("Removed", "remove"))
-    reminder = _newest_user_text(conversation.llm.root_calls[4])
+    reminder = _newest_user_text(conversation.llm.root_calls[2])
     assert "Tenant baseline" in reminder and "Stale legacy config" not in reminder
-    assert _system(conversation.llm.root_calls[4]) == prefix
+    assert _system(conversation.llm.root_calls[2]) == prefix
 
 
 async def test_a_conversation_without_a_stored_prompt_stores_one_on_its_next_request(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
+    conversation: _Conversation,
 ) -> None:
     """Fails when a conversation that predates stored prompts keeps rendering its system prompt live instead of
     storing the one its next request sends."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     conversation.set_company("Initech")
     conversation_id = await conversation.send("Hello there.")
     db = await get_database()
@@ -524,13 +521,13 @@ async def test_a_conversation_without_a_stored_prompt_stores_one_on_its_next_req
 
     conversation.set_company("Globex")
     await conversation.send("Next question.", conversation_id)
-    stored_root = _system(conversation.llm.root_calls[2])
+    stored_root = _system(conversation.llm.root_calls[1])
     assert "Globex" in stored_root
     assert stored_root in (await _stored_prompts(conversation_id)).values()
 
     conversation.set_company("Hooli")
     await conversation.send("One more.", conversation_id)
-    assert _system(conversation.llm.root_calls[4]) == stored_root
+    assert _system(conversation.llm.root_calls[2]) == stored_root
 
 
 async def _stored_prompt_count(user_id: str) -> int:
@@ -550,14 +547,10 @@ async def _stored_prompt_count(user_id: str) -> int:
 
 @pytest.mark.parametrize("failure", ["memory", "company_context"])
 async def test_a_system_block_failure_at_first_render_fails_the_request(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-    failure: str,
+    conversation: _Conversation, failure: str
 ) -> None:
     """Fails when the first render of a conversation's system prompt silently omits a block that failed, which would
     store a degraded prompt for the rest of the conversation."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     await conversation.remember("Prefers metric units.")
     if failure == "memory":
         conversation.fail_memory_reads()
@@ -585,13 +578,8 @@ async def test_a_system_block_failure_at_first_render_fails_the_request(
     assert [tuple(part) for part in parts] == [("user", "Hello there."), ("agent_text", "**Error**: Agent run failed.")]
 
 
-async def test_a_block_that_renders_nothing_is_not_a_failure(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_block_that_renders_nothing_is_not_a_failure(conversation: _Conversation) -> None:
     """Fails when a block that renders nothing by design (no brand settings, no memories) fails the first render."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     conversation.set_company("")
 
     conversation_id = await conversation.send("Hello there.")
@@ -601,12 +589,10 @@ async def test_a_block_that_renders_nothing_is_not_a_failure(
 
 
 async def test_later_requests_keep_frozen_blocks_and_mark_unavailable_company_context(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
+    conversation: _Conversation,
 ) -> None:
     """Frozen memory is never re-read; unavailable live company data explicitly withdraws its old facts."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
+    conversation.llm.delegates = True
     conversation.set_company("Initech")
     await conversation.remember("Prefers metric units.")
     conversation_id = await conversation.send("Hello there.")
@@ -625,14 +611,10 @@ async def test_later_requests_keep_frozen_blocks_and_mark_unavailable_company_co
 _OVERRIDE = "<response_preferences_override>"
 
 
-async def test_a_response_preference_override_applies_to_its_own_turn_only(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_response_preference_override_applies_to_its_own_turn_only(conversation: _Conversation) -> None:
     """Fails when a per-request voice override or a sub-agent tool-call voice override changes a stored system
     prompt, misses its own turn, leaks into a later turn, or changes how earlier turns replay."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
+    conversation.llm.delegates = True
     llm = conversation.llm
     conversation_id = await conversation.send("Turn one.")
     await conversation.send("Turn two.", conversation_id)
@@ -668,12 +650,10 @@ async def test_a_response_preference_override_applies_to_its_own_turn_only(
 
 
 async def test_changed_agent_defaults_reach_the_next_turn_without_replacing_its_system_prompt(
-    requires_database, monkeypatch
+    conversation: _Conversation,
 ):
     from framework.agents.configuration_service import AgentConfigurationService
 
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     db = await get_database()
     agent = await AgentDefinitionStore(db).get_agent(conversation.agent_id)
     initial_voice = agent.voice
@@ -692,10 +672,8 @@ async def test_changed_agent_defaults_reach_the_next_turn_without_replacing_its_
         await AgentConfigurationService.update_agent(conversation.agent_id, {"voice": initial_voice})
 
 
-async def test_a_changed_turn_limit_renders_a_system_prompt_stating_the_new_limit(requires_database, monkeypatch):
+async def test_a_changed_turn_limit_renders_a_system_prompt_stating_the_new_limit(conversation: _Conversation):
     """Fails when the frozen prompt keeps stating a turn limit the agent no longer runs with."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     db = await get_database()
     source = await AgentDefinitionStore(db).get_agent(conversation.agent_id)
     conversation_id = await conversation.send("First turn.")
@@ -718,9 +696,7 @@ async def test_a_changed_turn_limit_renders_a_system_prompt_stating_the_new_limi
         await deploy_turn_limit(source.max_turns)
 
 
-async def test_disabling_core_memory_excludes_previously_frozen_facts_on_chat_and_wake(requires_database, monkeypatch):
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
+async def test_disabling_core_memory_excludes_previously_frozen_facts_on_chat_and_wake(conversation: _Conversation):
     fact = "Prefers metric units for the private telescope project."
     await conversation.remember(fact)
     conversation_id = await conversation.send("Start planning.")
@@ -742,13 +718,11 @@ async def test_disabling_core_memory_excludes_previously_frozen_facts_on_chat_an
 
 
 async def test_each_participant_of_a_shared_conversation_has_their_own_system_prompt(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
+    conversation: _Conversation,
 ) -> None:
     """Fails when an editor taking a turn in a conversation another user started receives that user's identity or
     memory in the system prompt, or when either participant's prompt changes after the other's turn."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
+    conversation.llm.delegates = True
     llm = conversation.llm
     member = _principal("Bo Diddley")
     await conversation.remember("Owner prefers metric units.")
@@ -771,15 +745,10 @@ async def test_each_participant_of_a_shared_conversation_has_their_own_system_pr
     assert len(await _stored_prompts(conversation_id)) == 4
 
 
-async def test_goal_mode_guidance_rides_each_goal_turn_and_leaves_with_the_goal(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_goal_mode_guidance_rides_each_goal_turn_and_leaves_with_the_goal(conversation: _Conversation) -> None:
     """Fails when a goal started after a conversation's first turn never reaches the model (its guidance on the turn,
     the goal skill in the turn's listing), when an unattended goal wake misses the guidance, or when either outlives
     the goal: after it ends the conversation's original stored prompt is sent again."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     llm = conversation.llm
     conversation_id = await conversation.send("Turn one.")
     root_system = _system(llm.root_calls[0])
@@ -788,7 +757,7 @@ async def test_goal_mode_guidance_rides_each_goal_turn_and_leaves_with_the_goal(
 
     await conversation.start_goal(conversation_id)
     await conversation.send("Turn two.", conversation_id)
-    turn_two = llm.root_calls[2]
+    turn_two = llm.root_calls[1]
     goal_system = _system(turn_two)
     assert f"<name>{GOAL_SKILL_NAME}</name>" in goal_system
     assert "<goal_mode>" not in goal_system
@@ -797,25 +766,20 @@ async def test_goal_mode_guidance_rides_each_goal_turn_and_leaves_with_the_goal(
     follow_up = await load_goal_follow_up_context(conversation_id=conversation_id)
     assert follow_up is not None
     await conversation.wake(conversation_id, follow_up.request_context)
-    wake_call = llm.root_calls[4]
+    wake_call = llm.root_calls[2]
     assert "<goal_mode>" in _newest_user_text(wake_call)
     assert "<goal_mode>" not in _system(wake_call)
 
     await GoalService.cancel_conversation_goal(conversation_id, user_id=conversation.principal.user_id)
     await conversation.send("Turn four.", conversation_id)
-    turn_four = llm.root_calls[-2]
+    turn_four = llm.root_calls[-1]
     assert _system(turn_four) == root_system
     assert "<goal_mode>" not in _newest_user_text(turn_four)
 
 
-async def test_a_bare_wake_does_not_store_the_conversation_system_prompt(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_bare_wake_does_not_store_the_conversation_system_prompt(conversation: _Conversation) -> None:
     """Fails when an existing conversation whose first request without a stored prompt is an unattended goal wake
     stores that wake's identity-less system prompt for the rest of the conversation."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     llm = conversation.llm
     conversation_id = await conversation.send("Turn one.")
     await _delete_stored_prompts(conversation_id)
@@ -824,11 +788,11 @@ async def test_a_bare_wake_does_not_store_the_conversation_system_prompt(
     follow_up = await load_goal_follow_up_context(conversation_id=conversation_id)
     assert follow_up is not None
     await conversation.wake(conversation_id, follow_up.request_context)
-    assert "<current_user>" not in _system(llm.root_calls[2])
+    assert "<current_user>" not in _system(llm.root_calls[1])
     assert await _stored_prompts(conversation_id) == {}
 
     await conversation.send("Turn three.", conversation_id)
-    stored_root = _system(llm.root_calls[-2])
+    stored_root = _system(llm.root_calls[-1])
     assert "<current_user>" in stored_root and "Ada Lovelace" in stored_root
     assert stored_root in (await _stored_prompts(conversation_id)).values()
 
@@ -844,14 +808,11 @@ async def _assigned_knowledge_base(conversation: _Conversation, name: str) -> st
 
 
 async def test_a_changed_request_scope_gets_its_own_prompt_and_a_repeated_scope_reuses_it(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
+    conversation: _Conversation,
 ) -> None:
     """Fails when a turn that selects different knowledge bases keeps the previous turn's listing, when returning to
     an earlier selection renders a new prompt instead of reusing that selection's stored one, or when a memory saved
     between turns of one selection changes its prompt."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     llm = conversation.llm
     alpha = await _assigned_knowledge_base(conversation, f"Alpha handbook {uuid4().hex[:6]}")
     beta = await _assigned_knowledge_base(conversation, f"Beta handbook {uuid4().hex[:6]}")
@@ -862,23 +823,22 @@ async def test_a_changed_request_scope_gets_its_own_prompt_and_a_repeated_scope_
 
     await conversation.remember("Prefers metric units.")
     await conversation.send("Turn two.", conversation_id, knowledge_bases=[alpha])
-    assert _system(llm.root_calls[2]) == alpha_system
+    assert _system(llm.root_calls[1]) == alpha_system
 
     await conversation.send("Turn three.", conversation_id, knowledge_bases=[beta])
-    beta_system = _system(llm.root_calls[4])
+    beta_system = _system(llm.root_calls[2])
     assert "Beta handbook" in beta_system and "Alpha handbook" not in beta_system
 
     await conversation.send("Turn four.", conversation_id, knowledge_bases=[alpha])
-    assert _system(llm.root_calls[6]) == alpha_system
+    assert _system(llm.root_calls[3]) == alpha_system
     stored_roots = [content for content in (await _stored_prompts(conversation_id)).values() if "handbook" in content]
     assert sorted(stored_roots) == sorted([alpha_system, beta_system])
 
 
 async def test_settings_authoring_uses_stored_surface_across_turns_and_only_in_root(
-    requires_database: str, monkeypatch: pytest.MonkeyPatch
+    conversation: _Conversation,
 ) -> None:
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
+    conversation.llm.delegates = True
     marker = "<tools_settings_authoring>"
     conversation_id = await conversation.send("Design a tool.", origin_metadata={"surface": "tools_settings"})
     await conversation.send("Revise the draft.", conversation_id)
@@ -889,13 +849,10 @@ async def test_settings_authoring_uses_stored_surface_across_turns_and_only_in_r
 
 
 async def test_a_caller_system_block_edit_takes_effect_on_the_next_turn(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
+    conversation: _Conversation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a system-placed request prompt block edited mid-conversation (an Agent Lab block edit or applied
     recommendation) keeps sending the block's first version."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     llm = conversation.llm
     monkeypatch.setattr(shared_endpoints, "is_tenant_admin_principal", AsyncMock(return_value=True))
 
@@ -907,20 +864,15 @@ async def test_a_caller_system_block_edit_takes_effect_on_the_next_turn(
     assert "Answer in haiku." in first_system
 
     await conversation.send("Turn two.", conversation_id, prompt_blocks=lab_block("Answer in limericks."))
-    second_system = _system(llm.root_calls[2])
+    second_system = _system(llm.root_calls[1])
     assert "Answer in limericks." in second_system and "Answer in haiku." not in second_system
 
     await conversation.send("Turn three.", conversation_id, prompt_blocks=lab_block("Answer in limericks."))
-    assert _system(llm.root_calls[4]) == second_system
+    assert _system(llm.root_calls[2]) == second_system
 
 
-async def test_an_evaluated_candidate_renders_the_system_prompt_its_apply_saves(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_an_evaluated_candidate_renders_the_system_prompt_its_apply_saves(conversation: _Conversation) -> None:
     """Fails when a candidate's added system blocks render anywhere but where applying the candidate stores them."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     conversation.principal = authenticated_principal_fixture(
         user_id=conversation.principal.user_id,
         tenant_name=conversation.principal.tenant_name,
@@ -1015,13 +967,10 @@ async def test_an_evaluated_candidate_renders_the_system_prompt_its_apply_saves(
 
 
 async def test_a_slow_block_within_the_build_budget_renders_the_first_prompt(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
+    conversation: _Conversation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a first render fails on a block slower than the per-block cap of later, degrading builds while the
     whole build is still inside its budget."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     monkeypatch.setattr(block_registry_module, "PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS", 0.05)
 
     async def slow_overview() -> dict[str, str | None]:
@@ -1135,14 +1084,9 @@ def test_prompt_provenance_upgrade_preserves_populated_frozen_bytes(requires_dat
         engine.dispose()
 
 
-async def test_a_per_request_retrieval_mode_change_rebuilds_the_prompt(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_per_request_retrieval_mode_change_rebuilds_the_prompt(conversation: _Conversation) -> None:
     """Fails when a turn with a different retrieval mode (which decides the KB retrieval tools) reuses the previous
     mode's stored prompt, or when returning to the first mode renders again instead of reusing its prompt."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     llm = conversation.llm
 
     conversation_id = await conversation.send("Turn one.", retrieval_mode="both")
@@ -1153,18 +1097,13 @@ async def test_a_per_request_retrieval_mode_change_rebuilds_the_prompt(
 
     stored_before_turn_three = await _stored_prompts(conversation_id)
     await conversation.send("Turn three.", conversation_id, retrieval_mode="both")
-    assert _system(llm.root_calls[4]) == both_system
+    assert _system(llm.root_calls[2]) == both_system
     assert await _stored_prompts(conversation_id) == stored_before_turn_three
 
 
-async def test_a_wake_sends_the_newest_stored_root_prompt_of_its_user(
-    requires_database: str,  # noqa: ARG001 - prerequisite gate
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_wake_sends_the_newest_stored_root_prompt_of_its_user(conversation: _Conversation) -> None:
     """Fails when an unattended wake in a conversation with a stored root prompt sends a prompt of its own (without
     the user's identity) instead of the newest stored one, or stores a row."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     llm = conversation.llm
     alpha = await _assigned_knowledge_base(conversation, f"Alpha handbook {uuid4().hex[:6]}")
     beta = await _assigned_knowledge_base(conversation, f"Beta handbook {uuid4().hex[:6]}")
@@ -1175,26 +1114,25 @@ async def test_a_wake_sends_the_newest_stored_root_prompt_of_its_user(
     await conversation.wake(
         conversation_id, RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
     )
-    assert _system(llm.root_calls[2]) == alpha_system
+    assert _system(llm.root_calls[1]) == alpha_system
 
     await conversation.send("Turn two.", conversation_id, knowledge_bases=[beta])
-    beta_system = _system(llm.root_calls[4])
+    beta_system = _system(llm.root_calls[2])
     stored = await _stored_prompts(conversation_id)
     await conversation.wake(
         conversation_id, RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
     )
-    assert _system(llm.root_calls[6]) == beta_system
+    assert _system(llm.root_calls[3]) == beta_system
     assert await _stored_prompts(conversation_id) == stored
 
 
 async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_changing_prefix_or_scope(
-    requires_database, monkeypatch
+    conversation: _Conversation, monkeypatch: pytest.MonkeyPatch
 ):
     from framework.database.migration_models import AgentSkills, ArtifactModel, KnowledgeBaseModel, SkillModel
     from framework.prompts.resource_catalog_deltas import MAX_CATALOG_UPDATE_CHARS
 
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
+    conversation.llm.delegates = True
     db = await get_database()
     suffix = uuid4().hex[:10]
     root_skill, child_skill = ("zz-catalog-" + kind + "-" + suffix for kind in ("root", "child"))
@@ -1332,12 +1270,8 @@ async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_cha
 
 
 @pytest.mark.parametrize("scope", ["user", "agent"])
-async def test_core_correction_and_forget_refresh_chat_and_wake_preserving_history(
-    requires_database, monkeypatch, scope
-):
+async def test_core_correction_and_forget_refresh_chat_and_wake_preserving_history(conversation: _Conversation, scope):
     """Old frozen facts never return after a same-namespace correction or explicit forget."""
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     original = "The telescope access code is the amber constellation."
     corrected = "The telescope access code is the violet constellation."
     created = await memory_service.create_memory(
@@ -1450,7 +1384,9 @@ def test_core_withdrawal_populated_upgrade_tracks_old_scope_and_preserves_frozen
         engine.dispose()
 
 
-async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_overlays(requires_database, monkeypatch):
+async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_overlays(
+    conversation: _Conversation, monkeypatch: pytest.MonkeyPatch
+):
     """A removed instruction cannot survive as a contradictory frozen prefix, even for large edits."""
     from framework.agents.agent import Agent
 
@@ -1464,8 +1400,6 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
         return prepared
 
     monkeypatch.setattr(Agent, "prepare_request_context", capture_prepared)
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     db = await get_database()
     config = await PromptStore(db).get_prompt_config(conversation.agent_id, None)
     from framework.execution_contract import ExecutionType
@@ -1550,16 +1484,12 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
     assert "Only violet authorization is valid." not in _system(conversation.llm.root_calls[-1])
 
 
-async def test_prompt_publication_rejects_invalid_lane_order_atomically_then_accepts_retry(
-    requires_database, monkeypatch
-):
+async def test_prompt_publication_rejects_invalid_lane_order_atomically_then_accepts_retry(conversation: _Conversation):
     """A save must not create a configuration that only fails on the next process bootstrap."""
     from framework.execution_contract import ExecutionType
     from framework.prompts.prompt_config_service import PromptConfigService
     from framework.utils.prompt_errors import PromptBlockContractError
 
-    conversation = _Conversation(monkeypatch)
-    await conversation.start()
     db = await get_database()
     config = await PromptStore(db).get_prompt_config(conversation.agent_id, None)
     service = PromptConfigService()

@@ -23,12 +23,13 @@ from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
+from framework.database.postgresql import PostgreSQLSessionPool
+from framework.database.tenant_provisioning import TenantProvisioner
 from framework.guardrails import llm_evaluator
 from framework.guardrails.llm_evaluator import GuardrailModelResponse
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.service_registry import ServiceRegistry
-from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.guardrail_conversations import conversation_messages
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
@@ -132,11 +133,17 @@ class ChatHarness:
         return [message["guardrails"] for message in messages if message["role"] == "user"]
 
 
-async def bootstrapped_agents() -> tuple[Any, Any]:
-    """The tenant's MainAgent and ResearchAgent after system bootstrap."""
-    register_runtime_catalog_modules()
-    db = await get_database()
+async def provision_tenant(db: PostgreSQLSessionPool) -> None:
+    """Give a migrated tenant what provisioning a new one does: the current model defaults and the system catalog."""
+    tenant = get_current_tenant()
+    assert tenant is not None
+    await TenantProvisioner().initialize_model_defaults(tenant)
     await bootstrap_tenant(db)
+
+
+async def system_agents() -> tuple[Any, Any]:
+    """The provisioned tenant's MainAgent and ResearchAgent."""
+    db = await get_database()
     main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     research = await AgentDefinitionStore(db).get_agent_by_name("ResearchAgent")
     assert main is not None and research is not None

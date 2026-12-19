@@ -18,7 +18,12 @@ from tests.fixtures.provider_http import block_external_provider_http  # noqa: F
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 from tests.integration.test_durable_approval_dispatch import restartable_redis  # noqa: F401
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("block_external_provider_http")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.usefixtures("block_external_provider_http"),
+    pytest.mark.prepared_catalog("OPENAI_API_KEY"),
+]
 
 
 @pytest.mark.protected_behavior("foreground-safe-join-recovery")
@@ -49,7 +54,6 @@ async def test_ordinary_root_recovers_only_its_certified_join(
     from app.job_runtimes import register_app_job_runtimes
     from config import settings
     from framework.approval_config import ApprovalConfig
-    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
     from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
     from framework.budget.funder_runtime import (
         close_funder_runtime,
@@ -72,7 +76,6 @@ async def test_ordinary_root_recovers_only_its_certified_join(
 
     _client, agent_id, conversation_id = chat
     db = await get_database()
-    await bootstrap_tenant(db)
     configure_test_internal_proxy(monkeypatch)
     monkeypatch.setattr(settings.settings, "AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED", True)
     monkeypatch.setenv("OPENROUTER_API_KEY", "local-ordinary-key")

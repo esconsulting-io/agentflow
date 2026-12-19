@@ -182,9 +182,9 @@ def framework_logs(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptu
 
 
 @pytest_asyncio.fixture
-async def seq_harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[[Any], Any]]:
+async def seq_harness(monkeypatch: pytest.MonkeyPatch, prepared_catalog) -> AsyncIterator[Callable[[Any], Any]]:
     """Yield a factory that starts the scripted provider, the worker and a conversation."""
-    async with background_children(monkeypatch) as start_children:
+    async with background_children(monkeypatch, prepared_catalog) as start_children:
 
         async def start(script: Callable[[ProviderCall], Any]) -> SeqHarness:
             children = await start_children(script)

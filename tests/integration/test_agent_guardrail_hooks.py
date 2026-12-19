@@ -26,14 +26,14 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.execution import GuardrailExecutionPlan, resolve_guardrail_execution_plan
 from framework.guardrails.prompt_block import resolve_prompt_guardrail_turn
-from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_chat import (
     ChatHarness,
     GuardrailModel,
     block_verdict,
-    bootstrapped_agents,
+    provision_tenant,
     root_answers,
     run_evaluations,
+    system_agents,
 )
 from tests.utils.mock_services import MockLLMService
 
@@ -45,9 +45,8 @@ _REVISED = "Several accounts renew soon."
 
 
 @pytest.fixture
-async def guardrail_hooks_tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    async with disposable_guardrail_tenant("agent-hooks") as (name, _db):
-        monkeypatch.setenv("TENANT", name)
+async def guardrail_hooks_tenant(catalog_tenant) -> AsyncIterator[str]:
+    async with catalog_tenant("OPENAI_API_KEY", prepare=provision_tenant) as name:
         yield name
 
 
@@ -116,7 +115,7 @@ async def test_a_sub_agent_prompt_guardrail_counts_the_conversation_user_message
 ) -> None:
     """Fails when a delegated sub-agent's ``first_message`` prompt guardrail runs on a later user message's
     delegation, or never sees the conversation's dialogue."""
-    main, research = await bootstrapped_agents()
+    main, research = await system_agents()
     await assign_agent_guardrail(research.id, ADHERENCE_GUARDRAIL_ID, settings=None, updated_by="hooks-test")
     guardrail_model = GuardrailModel()
     harness = ChatHarness(monkeypatch, _ScriptedLLM(delegate=True), guardrail_model)
@@ -132,7 +131,7 @@ async def test_follow_ups_share_the_cadence_number_of_the_user_message_they_cont
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a follow-up counts as a user message, or earlier follow-up seeds shift the cadence count."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     await _assign_every_second_message(main.id, PII_GUARDRAIL_ID)
     guardrail_model = GuardrailModel()
     harness = ChatHarness(monkeypatch, _ScriptedLLM(), guardrail_model)
@@ -157,7 +156,7 @@ async def test_an_audit_only_prompt_verdict_is_flagged_and_replaces_nothing(
 ) -> None:
     """Fails when a follow-up's background prompt verdict is recorded as ``blocked`` although no answer was
     replaced."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     await assign_agent_guardrail(main.id, PII_GUARDRAIL_ID, settings=None, updated_by="hooks-test")
     guardrail_model = GuardrailModel()
     harness = ChatHarness(monkeypatch, _ScriptedLLM(), guardrail_model)
@@ -178,7 +177,7 @@ async def test_a_persisted_turn_counts_visible_user_messages_and_reads_their_dia
 ) -> None:
     """Fails when the turn of a follow-up seed counts hidden seeds, shows them in the dialogue, or an input that is
     not a message of the conversation resolves silently."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     await assign_agent_guardrail(main.id, ADHERENCE_GUARDRAIL_ID, settings=None, updated_by="hooks-test")
     harness = ChatHarness(monkeypatch, _ScriptedLLM(), GuardrailModel())
     conversation_id = await harness.chat(main.id, "user message one")
@@ -236,7 +235,7 @@ async def test_a_background_response_verdict_records_how_the_published_answer_ch
         return None
 
     monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", _no_probe)
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     pii_model = (await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"]
     setting = await create_guardrail(
         name="Renewal policy",

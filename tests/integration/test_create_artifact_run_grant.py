@@ -26,8 +26,7 @@ from framework.goals.models import GoalCreate
 from framework.model_requests.response_formats import strict_json_schema
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.utils.async_tasks import drain_background_tasks
-from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
-from tests.fixtures.guardrail_chat import ChatHarness, GuardrailModel, bootstrapped_agents, root_answers
+from tests.fixtures.guardrail_chat import ChatHarness, GuardrailModel, provision_tenant, root_answers, system_agents
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.test_agent_definition_history import history_api  # noqa: F401
 from tests.utils.mock_services import MockLLMService
@@ -39,9 +38,8 @@ _FORMAT = strict_json_schema("workflow_response", properties={"answer": {"type":
 
 
 @pytest.fixture
-async def artifact_grant_tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    async with disposable_guardrail_tenant("create-artifact-grant") as (name, _db):
-        monkeypatch.setenv("TENANT", name)
+async def artifact_grant_tenant(catalog_tenant) -> AsyncIterator[str]:
+    async with catalog_tenant("OPENAI_API_KEY", prepare=provision_tenant) as name:
         yield name
 
 
@@ -106,7 +104,7 @@ async def test_plain_chat_saves_once_without_a_tool_and_structured_output_stays_
     artifact_grant_tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    main, _ = await bootstrapped_agents()
+    main, _ = await system_agents()
     xml = "<report><title>Renewals</title><content>Three accounts renew this quarter.</content></report>"
     llm = _ScriptedLLM((xml, None), ('{"answer":"ok"}', None))
     harness = ChatHarness(monkeypatch, llm, GuardrailModel())
@@ -125,7 +123,7 @@ async def test_structured_output_without_an_authoring_catalog_or_with_an_explici
 ) -> None:
     """Fails when a response_format run gains create_artifact without any authorable artifact type (the tool-free
     evaluation judge), or when a run whose explicit selected_tools exclude it fails or receives it."""
-    _main, research = await bootstrapped_agents()
+    _main, research = await system_agents()
     db = await get_database()
     judge = await AgentDefinitionStore(db).get_agent_by_name(EVALUATION_JUDGE_AGENT_NAME)
     assert judge is not None
@@ -171,7 +169,7 @@ async def test_an_unattended_goal_turn_waits_only_on_a_draft_that_requires_revie
     """Fails when a goal wake-up, which runs as the goal owner with the hidden seed as its message, cannot create a
     draft through XML and arm wait_for_artifact_response on a review type, or when it can park the goal
     waiting on a type that has no review and so never resolves."""
-    main, _research = await bootstrapped_agents()
+    main, _research = await system_agents()
     wait_results: list[str] = []
 
     def wait_on_draft(_messages: Any) -> tuple[None, list[SimpleNamespace]]:
@@ -262,7 +260,7 @@ async def test_unavailable_chart_withdraws_the_promise_and_publishes_only_the_re
     artifact_grant_tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, research = await bootstrapped_agents()
+    _, research = await system_agents()
     rejected = (
         'Here are your charts:\n<chart>{"kind":"line","rows":[{"week":"W1","users":1200}],'
         '"label_key":"week","series":[{"key":"users","label":"Users"}]}</chart>'
@@ -288,7 +286,7 @@ async def test_saved_xml_report_flows_into_docx_without_duplicate_creation(
 
     from docx import Document
 
-    main, _ = await bootstrapped_agents()
+    main, _ = await system_agents()
     exports = []
 
     async def capture(**kwargs):

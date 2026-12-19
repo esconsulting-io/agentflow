@@ -44,7 +44,6 @@ from framework.agents.configuration_service import AgentConfigurationService
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import capture_configuration
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
@@ -58,7 +57,6 @@ from framework.database.migration_models import (
     ExecutionMetric,
     ToolModel,
 )
-from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.judge_contract import EVALUATION_JUDGE_ROLE
@@ -196,15 +194,10 @@ class ScriptedLLM(MockLLMService):
         )
 
 
-async def _bootstrap_with_improver(db: PostgreSQLSessionPool) -> None:
-    register_eval_improvement(app)
-    await bootstrap_tenant(db)
-
-
 @pytest_asyncio.fixture
 async def improver(catalog_tenant, monkeypatch) -> AsyncIterator[AuthenticatedPrincipal]:
     register_eval_improvement(app)
-    async with catalog_tenant("OPENAI_API_KEY", "ANTHROPIC_API_KEY", prepare=_bootstrap_with_improver) as tenant:
+    async with catalog_tenant("OPENAI_API_KEY", "ANTHROPIC_API_KEY") as tenant:
         monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
         monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
         ServiceRegistry.register("llm_service", ScriptedLLM([]))

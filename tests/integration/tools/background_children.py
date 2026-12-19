@@ -37,7 +37,6 @@ from framework.agents.response_write_fences import bind_response_root, standalon
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.batch.job_store import create_job, get_results, get_status, is_terminal_async_job_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget import funder_runtime
 from framework.budget.funder_authority import FunderRedisAuthority
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
@@ -60,7 +59,6 @@ from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_int
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import set_full_context_fixture
 from tests.fixtures.process_settings import configure_process_settings
-from tests.fixtures.session_database import clone_migrated_tenant
 
 MODEL = "anthropic/claude-haiku-4-5-20251001"
 SCRIPTED_AGENTS = ("MainAgent", "ResearchAgent", "DefaultSubAgent")
@@ -575,14 +573,15 @@ class BackgroundChildren:
 
 
 @asynccontextmanager
-async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
+async def background_children(monkeypatch: pytest.MonkeyPatch, prepared_catalog) -> AsyncIterator[Callable[..., Any]]:
     """Yield ``start(script)``, which starts the scripted provider, the worker and a conversation.
 
+    The tenant is a copy from the ``prepared_catalog`` fixture.
     Everything is torn down and the tenant database is dropped on exit.
     """
     tenant = f"processing-test-orch-{uuid.uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    await clone_migrated_tenant(tenant)
+    await prepared_catalog("OPENAI_API_KEY", "ANTHROPIC_API_KEY")(tenant)
     runners: list[web.AppRunner] = []
     worker_tasks: list[asyncio.Task[None]] = []
     workers: list[BatchJobWorker] = []
@@ -620,10 +619,8 @@ async def _background_children_tenant(
         configure_test_internal_proxy(monkeypatch)
         async with tenant_context(tenant):
             db = await get_database()
-            await bootstrap_tenant(db)
             registry = DatabaseBackedRegistry()
             monkeypatch.setattr(shared_registry.agent_registry_slot, "value", registry)
-            # Complete the real first-request convergence before pinning the scripted provider's model.
             await registry.ensure_tenant_ready()
             agents = {agent.name: agent for agent in await AgentCatalogStore(db).list_agents(limit=None)}
             for name in SCRIPTED_AGENTS:
