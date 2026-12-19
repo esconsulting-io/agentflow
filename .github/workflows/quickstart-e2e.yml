@@ -82,6 +82,7 @@ jobs:
         env:
           COMPOSE_FILE: ${{ github.event_name == 'pull_request' && steps.wheel.outputs.cache-hit == 'true' && 'docker-compose.yml:ci/quickstart-wheel.compose.yml' || 'docker-compose.yml' }}
           SUGARBUN_BUILDER_DIR: ${{ runner.temp }}/sugarbun-builder
+          QUICKSTART_EARLY_DEV_BUILD: ${{ github.event_name == 'pull_request' }}
         run: bash scripts/ci_quickstart_e2e.sh
 
       - name: Export the SugarBun wheel this run compiled

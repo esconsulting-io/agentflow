@@ -44,7 +44,19 @@ dump_logs() {
 }
 trap dump_logs EXIT
 
+# Hosted pull requests build the development image while the first README command builds and runs the production one.
+# `make dev-db` then finds the image it would have built. Everywhere else, pushes to main included, the two README
+# commands do all the work themselves.
+early_build=""
+if [[ "${QUICKSTART_EARLY_DEV_BUILD:-}" == true ]]; then
+  make sugarbun-source
+  docker compose --profile development build agentflow-dev >"$LOG_DIR/dev-image-build.log" 2>&1 &
+  early_build=$!
+fi
 make db-migrate-docker
+if [[ -n "$early_build" ]]; then
+  wait "$early_build" || echo "The early build failed (dev-image-build.log); make dev-db builds the image itself."
+fi
 make dev-db
 if [[ -n "${QUICKSTART_CONTAINER:-}" ]]; then
   address=$(docker compose --profile development port agentflow-dev 8000)
