@@ -403,7 +403,11 @@ def choose(path: Path, change: dict[str, tuple[str | None, str | None]], now: fl
                 targets.update((base, f"{base}.{name}") if name else (base,))
         imports = {module: with_parents(targets) for module, targets in imports.items()}
         then = {(file, owner): code for file, owner, code in database.execute("SELECT * FROM recorded_test")}
-        unrecorded = {test for test, code in code_of_tests(database).items() if then.get(test) != code}
+        present = code_of_tests(database)
+        unrecorded = {test for test, code in present.items() if then.get(test) != code}
+        both = then.keys() & present.keys()
+        if len(both & unrecorded) > (1 - SMALLEST_MATCH) * len(both):
+            raise Unusable(f"{len(both & unrecorded)} of its {len(both)} tests look changed in this checkout")
     whole = {file for file in change if _is_test_module(file) and (root / file).exists()}
     by_import = (
         set(related_tests(sorted(selection.unknown), root, imports=imports)) - whole if selection.unknown else set()

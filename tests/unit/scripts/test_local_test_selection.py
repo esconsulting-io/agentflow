@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import time
 
 import pytest
 
-from scripts.local_tests import selection, test_map
+from scripts.local_tests import code_facts, selection, test_map
 
 PRICES = "framework/prices.py"
 OTHER = "tests/unit/test_other.py"
@@ -203,3 +205,27 @@ def test_an_old_map_is_refused(root: Path) -> None:
 def test_a_map_of_other_code_is_refused(root: Path) -> None:
     with pytest.raises(selection.Unusable, match="of its 9 source files are the same in this checkout"):
         choose(root, {name: text + "\nEDITED = 1\n" for name, text in FILES.items() if name.endswith(".py")})
+
+
+def test_a_map_whose_tests_all_look_changed_is_refused(root: Path) -> None:
+    with contextlib.closing(sqlite3.connect(root.parent / "map.sqlite")) as database:
+        database.execute("UPDATE recorded_test SET code = 'made by another Python'")
+        database.commit()
+    with pytest.raises(selection.Unusable, match="11 of its 11 tests look changed in this checkout"):
+        choose(root, {PRICES: FILES[PRICES] + "# a comment\n"})
+
+
+def test_digests_are_the_same_on_every_python() -> None:
+    """CI runs this on 3.11 and test-map.yml on 3.12. The source holds what those two parse differently."""
+    source = (
+        "@mark(1)\nasync def test_it(a, *, b: int = 2) -> str:\n    return f'{a!r:>{b}} {b:{a}.{b}f}' 'end'\n"
+        "class Shop(Base):\n    def cost(self):\n        return lambda: ['', f'']\n"
+    )
+    digests = {(code.owner, code.is_function): code.digest[:16] for code in code_facts.read(source).code}
+    assert digests == {
+        ("test_it", True): "42e232639b439f3f",
+        ("test_it", False): "8d2bc970a306963f",
+        ("Shop", False): "b4a8c248bd0fc073",
+        ("Shop.cost", True): "4299edbfb7521eac",
+        ("Shop.cost", False): "0ab8c27fee6189cb",
+    }

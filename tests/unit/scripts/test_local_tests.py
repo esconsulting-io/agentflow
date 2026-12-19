@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import zipfile
@@ -154,15 +156,37 @@ def test_only_a_map_made_on_this_repositorys_main_is_downloaded(
         content.writestr("test-map.sqlite", "the map")
 
     def gh(_: str, path: str) -> bytes:
-        return archive.getvalue() if path.endswith("/2/zip") else json.dumps({"artifacts": listed}).encode()
+        return archive.getvalue() if path.endswith(("/2/zip", "/6/zip")) else json.dumps({"artifacts": listed}).encode()
 
     monkeypatch.setattr(host, "CACHE", tmp_path)
     monkeypatch.setattr(host, "gh", gh)
     with pytest.raises(host.MapUnavailable, match="main has not published one"):
         host.newest_map()
     listed.append(artifact(2, "main", 1))
-    assert host.newest_map() == tmp_path / "test-map-2.sqlite"
+    assert host.newest_map() == (tmp_path / "test-map-2.sqlite", True)
     assert (tmp_path / "test-map-2.sqlite").read_text() == "the map"
+    # GitHub is not asked again for a while, unless the map turned out to be no use.
+    listed.insert(0, artifact(6, "main", 1))
+    assert host.newest_map() == (tmp_path / "test-map-2.sqlite", False)
+    assert host.newest_map(check_now=True) == (tmp_path / "test-map-6.sqlite", True)
+
+
+def test_a_map_that_is_no_use_stops_the_run_only_while_a_newer_one_may_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AGENTFLOW_TEST_DURATIONS", "")  # main() sets it; this restores it afterwards
+    (tmp_path / "change.json").write_text('{"README.md": "before"}')
+    with contextlib.closing(sqlite3.connect(tmp_path / "map.sqlite")) as database:
+        database.execute("PRAGMA user_version = 99")
+    arguments = ["--change", str(tmp_path / "change.json"), "--map", str(tmp_path / "map.sqlite")]
+    arguments = ["run.py", *arguments, "--workers", "1", "--state", str(tmp_path)]
+    monkeypatch.setattr(run, "affected_modules", lambda *_: [])
+    monkeypatch.setattr("sys.argv", [*arguments, "--map-unchecked"])
+    assert run.main() == host.MAP_REFUSED
+    assert "no use: it was made for another version of this command." in capsys.readouterr().out
+    monkeypatch.setattr("sys.argv", arguments)
+    assert run.main() == 0
+    assert "Not using the test map: it was made for another version of this command." in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

@@ -53,6 +53,9 @@ jobs:
           restartable-redis: "true"
           redis-service-container: redis
 
+      - name: Check that this Python reads source like the one that uses the map
+        run: uv run pytest -q tests/unit/scripts/test_local_test_selection.py
+
       - name: Run every test with the recorder
         env:
           AGENTFLOW_TEST_RECORDINGS: ${{ runner.temp }}/recordings

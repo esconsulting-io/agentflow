@@ -133,9 +133,24 @@ class _Reader:
         self.file.functions[name] = Code(name, True, digest, frozenset(), uses)
 
 
+def _parse(source: str) -> ast.Module:
+    """The same tree on every Python, because the map is recorded on 3.12 and compared on 3.11.
+
+    3.12 gives functions and classes ``type_params``, and ends a nested format such as ``f"{a:{b}}"`` with an empty
+    string.
+    """
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if getattr(node, "type_params", None) == []:
+            del node.type_params  # type: ignore[attr-defined]
+        if isinstance(node, ast.JoinedStr):
+            node.values = [value for value in node.values if not isinstance(value, ast.Constant) or value.value]
+    return tree
+
+
 def read(source: str, module: str = "", *, is_package: bool = False) -> File:
     """Raises ``SyntaxError`` when ``source`` is not valid Python."""
-    tree = ast.parse(source)
+    tree = _parse(source)
     reader = _Reader(module, is_package)
     reader.note_imports(tree)
     reader.note_words(tree, "", False)

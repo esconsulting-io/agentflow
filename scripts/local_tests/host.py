@@ -45,9 +45,11 @@ SERVER_FILES = ("scripts/local_tests/server.py", "scripts/mutation_forkserver.py
 COMPOSE_FILES = ("compose.local.yml", "ci/preflight.compose.yml", "ci/tests.compose.yml")
 GIB = 1 << 30
 STATE = "/var/local-tests"  # in the container, kept between runs
-# What .github/workflows/test-map.yml publishes, at most once a day.
+# What .github/workflows/test-map.yml publishes.
 MAP_ARTIFACT = "test-map"
-MAP_CHECK_SECONDS = 6 * 3600
+MAP_CHECK_SECONDS = 15 * 60
+# run.py's exit code for a map it cannot use, when the host has not just asked for a newer one.
+MAP_REFUSED = 76
 # Interrupts the client of a run whose host process is gone. The pattern does not match the shell that runs it.
 STOP_RUN = "pkill -INT -f 'server[.]py run'"
 # One worker at its largest, and what PostgreSQL, the fork server and the sandbox need beside the workers.
@@ -240,13 +242,13 @@ class Project:
         subprocess.run(["docker", "exec", self.runner, "sh", "-c", command], check=True)
         return path
 
-    def copy_choice_inputs(self, change: dict[str, str | None]) -> list[str]:
+    def copy_choice_inputs(self, change: dict[str, str | None], *, check_now: bool = False) -> list[str]:
         """Give the container what it picks tests from. Returns the arguments for ``run.py``."""
         write = ["sh", "-c", f"mkdir -p {STATE} && cat > {STATE}/change.json"]
         self.execute(*write, input=json.dumps(change).encode())
         arguments = ["--change", f"{STATE}/change.json"]
         try:
-            test_map = newest_map()
+            test_map, checked = newest_map(check_now)
         except MapUnavailable as error:
             return [*arguments, "--no-map", str(error)]
         target = f"{STATE}/{test_map.name}"
@@ -255,19 +257,20 @@ class Project:
             self.execute("sh", "-c", f"rm -f {STATE}/test-map-*")
             subprocess.run(["docker", "cp", "-q", str(test_map), f"{self.runner}:{target}.part"], check=True)
             self.execute("mv", f"{target}.part", target)
-        return [*arguments, "--map", target]
+        return [*arguments, "--map", target, *([] if checked else ["--map-unchecked"])]
 
 
 class MapUnavailable(Exception):
     """Why there is no test map on this machine."""
 
 
-def newest_map() -> Path:
-    """The newest test map from main, downloaded with ``gh`` when the last check is some hours old."""
+def newest_map(check_now: bool = False) -> tuple[Path, bool]:
+    """The newest test map from main, and whether GitHub was asked for it now instead of some minutes ago."""
     cached = max(CACHE.glob("test-map-*.sqlite"), key=lambda path: path.stat().st_mtime, default=None)
     checked = CACHE / "test-map-checked"
-    if cached and checked.exists() and time.time() - checked.stat().st_mtime < MAP_CHECK_SECONDS:
-        return cached
+    recent = checked.exists() and time.time() - checked.stat().st_mtime < MAP_CHECK_SECONDS
+    if cached and recent and not check_now:
+        return cached, False
     listing = f"repos/{{owner}}/{{repo}}/actions/artifacts?name={MAP_ARTIFACT}&per_page=20"
     try:
         identity = from_main(json.loads(gh("api", listing))["artifacts"])
@@ -290,7 +293,7 @@ def newest_map() -> Path:
         if cached is None:
             raise
     checked.touch()
-    return cached
+    return cached, True
 
 
 def from_main(artifacts: list[dict[str, Any]]) -> int | None:
@@ -363,19 +366,28 @@ def main() -> int:
         container = project.start()
         project.copy_source(container)
         socket = project.serve()
-        what = ["--all"] if options.all else project.copy_choice_inputs(changed_files(options.base))
         terminal = sys.stdin.isatty() and sys.stdout.isatty()
-        command = ["docker", "exec", *(["-it"] if terminal else []), project.runner]
-        command += ["python", "-S", "scripts/local_tests/server.py", "run", socket, "scripts/local_tests/run.py", *what]
-        command += ["--tier", options.tier, "--workers", str(workers), "--state", STATE]
-        command += ["--started", f"{time.monotonic() - started:.2f}", "--", *options.pytest]
-        with subprocess.Popen(command, start_new_session=not terminal) as run:
-            while True:
-                try:
-                    return run.wait()
-                except KeyboardInterrupt:
-                    # Without a terminal, Docker does not pass the interrupt on. The run drops its databases and ends.
-                    subprocess.run(["docker", "exec", project.runner, "sh", "-c", STOP_RUN], check=False)
+
+        def run(what: list[str]) -> int:
+            command = ["docker", "exec", *(["-it"] if terminal else []), project.runner]
+            command += ["python", "-S", "scripts/local_tests/server.py", "run", socket, "scripts/local_tests/run.py"]
+            command += [*what, "--tier", options.tier, "--workers", str(workers), "--state", STATE]
+            command += ["--started", f"{time.monotonic() - started:.2f}", "--", *options.pytest]
+            with subprocess.Popen(command, start_new_session=not terminal) as client:
+                while True:
+                    try:
+                        return client.wait()
+                    except KeyboardInterrupt:
+                        # Without a terminal, Docker does not pass the interrupt on. The run drops its databases.
+                        subprocess.run(["docker", "exec", project.runner, "sh", "-c", STOP_RUN], check=False)
+
+        if options.all:
+            return run(["--all"])
+        change = changed_files(options.base)
+        code = run(project.copy_choice_inputs(change))
+        if code == MAP_REFUSED:
+            code = run(project.copy_choice_inputs(change, check_now=True))
+        return code
 
 
 if __name__ == "__main__":

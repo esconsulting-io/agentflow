@@ -352,6 +352,7 @@ def main() -> int:
     what.add_argument("--base", help="run what the changes against this ref affect")
     what.add_argument("--change", type=Path, help="run what these files affect: JSON, path to its text before")
     parser.add_argument("--map", type=Path, help="with --change: the test map to select with")
+    parser.add_argument("--map-unchecked", action="store_true", help="exit when the map is no use: a newer may exist")
     parser.add_argument("--no-map", help="with --change: why there is no map")
     parser.add_argument("--tier", choices=("all", "unit"), default="all")
     parser.add_argument("--workers", type=int, required=True)
@@ -387,6 +388,12 @@ def main() -> int:
             paths = in_tier(modules)
             print("\n".join(explanation))
         else:
+            if chosen and options.map_unchecked:
+                from scripts.local_tests.host import MAP_REFUSED
+
+                print(f"The test map on this machine is no use: {chosen}. Looking for a newer one.")
+                shutil.rmtree(directory)
+                return MAP_REFUSED
             if chosen:
                 print(f"Not using the test map: {chosen}. Picking whole test modules by what they import instead.")
             changed = in_child(changed_against, options.base) if options.base else list(read_change(options.change))
