@@ -10,9 +10,11 @@ joins it before the first test. It is dropped at unconfigure.
 
 The migrated template is a ``tenant-template-*`` database that runs the
 deployment migration plan once per pytest process. Under pytest-xdist the
-controller migrates one template for every worker instead
-(``SHARED_TEMPLATE_ENV``): each worker clones its session database from it,
-so the plan runs once per run and workers still share no data. ``clone_migrated_tenant``
+controller builds one migrated template and one copy of it with the system
+catalog synced (``SHARED_TEMPLATE_ENV``, ``SHARED_SESSION_ENV``): each worker
+clones its session database from that copy, so both steps run once per run and
+workers still share no data. ``make test-changed`` names both databases after
+their inputs and keeps them for its next run (``KEEP_SHARED_ENV``). ``clone_migrated_tenant``
 gives every fixture that needs a fresh, migrated tenant a copy of it
 (``CREATE DATABASE ... TEMPLATE``), so the migration plan is not replayed per
 test. The template is dropped at unconfigure with the session database.
@@ -72,8 +74,13 @@ _provisioned_databases: set[str] = set()
 _migrated_template: str | None = None
 
 # Under pytest-xdist the controller sets these before it starts the workers: the template it migrates once for
-# every worker, and the file that reports whether that migration succeeded ("ok") or failed.
+# every worker, the copy of it with the system catalog synced that workers clone their session databases from, and
+# the file that reports whether building them succeeded ("ok") or failed.
 SHARED_TEMPLATE_ENV = "AGENTFLOW_TEST_SHARED_TEMPLATE"
+SHARED_SESSION_ENV = "AGENTFLOW_TEST_SHARED_SESSION"
+# Set by scripts/local_tests/run.py with both names above: use databases of these names that already exist, and leave
+# them for the next run. The names must change whenever what the databases are built from changes.
+KEEP_SHARED_ENV = "AGENTFLOW_TEST_KEEP_SHARED"
 SHARED_TEMPLATE_READY_ENV = "AGENTFLOW_TEST_SHARED_TEMPLATE_READY"
 _SHARED_TEMPLATE_WAIT_SECONDS = 600
 
@@ -636,7 +643,7 @@ def _session_environment(server_url: str, session: str) -> dict[str, str]:
 
 @dataclass
 class _PendingProvision:
-    # The child building the session database, or None when the mutation gate builds it and reports in ``ready``.
+    # The child building the session database, or None when ``ready`` reports on databases another process builds.
     process: subprocess.Popen[bytes] | None
     template: str
     log: IO[bytes] | None
@@ -644,55 +651,64 @@ class _PendingProvision:
     shared_template: bool = False
     started: float = 0.0
     ready: Path | None = None
+    # The controller's synced database to clone once ``ready`` reports it built.
+    source: str | None = None
 
 
 _pending_provision: _PendingProvision | None = None
 
 
 @dataclass
-class _SharedTemplateBuild:
+class _SharedBuild:
     process: subprocess.Popen[bytes]
-    template: str
+    databases: tuple[str, ...]
     ready: Path
+    keep: bool
 
 
-_shared_template_build: _SharedTemplateBuild | None = None
+_shared_build: _SharedBuild | None = None
 
 
-def _start_shared_template(config: pytest.Config) -> None:
-    """On the xdist controller, start migrating the one template every worker clones its session database from.
+def _start_shared_databases(config: pytest.Config) -> None:
+    """On the xdist controller, start building the two databases every worker clones from.
 
-    The controller runs no tests. Workers inherit ``SHARED_TEMPLATE_ENV`` and ``SHARED_TEMPLATE_READY_ENV`` when
-    they start, and each worker's provisioning child waits for the ready file while the worker collects.
+    The controller runs no tests. Workers inherit the variables set here when they start, and each worker waits for
+    the ready file once it has collected.
     """
-    global _shared_template_build
+    global _shared_build
     if config.option.collectonly:
         return
-    template = f"tenant-template-{uuid.uuid4().hex[:12]}"
-    ready = Path(tempfile.gettempdir()) / f"{template}.ready"
-    ready.unlink(missing_ok=True)
-    os.environ[SHARED_TEMPLATE_ENV] = template
+    run = uuid.uuid4().hex[:12]
+    keep = os.environ.get(KEEP_SHARED_ENV) == "1"
+    if not keep:
+        os.environ[SHARED_TEMPLATE_ENV] = f"tenant-template-{run}"
+        os.environ[SHARED_SESSION_ENV] = f"session-source-{run}"
+    template, source = os.environ[SHARED_TEMPLATE_ENV], os.environ[SHARED_SESSION_ENV]
+    ready = Path(tempfile.gettempdir()) / f"shared-databases-{run}.ready"
     os.environ[SHARED_TEMPLATE_READY_ENV] = str(ready)
     process = subprocess.Popen(
-        [sys.executable, "-m", "tests.fixtures.session_database", "--shared-template", template, str(ready)],
+        [sys.executable, "-m", "tests.fixtures.session_database", "--shared", template, source, str(ready)],
         cwd=_REPO_ROOT,
         env=dict(os.environ),
         stdin=subprocess.DEVNULL,
     )
-    _shared_template_build = _SharedTemplateBuild(process=process, template=template, ready=ready)
+    _shared_build = _SharedBuild(process=process, databases=(source, template), ready=ready, keep=keep)
 
 
-def _drop_shared_template() -> None:
-    """On the xdist controller, drop the shared template once every worker has finished."""
-    global _shared_template_build
-    build = _shared_template_build
+def _drop_shared_databases() -> None:
+    """On the xdist controller, drop the shared databases once every worker has finished, unless they are kept."""
+    global _shared_build
+    build = _shared_build
     if build is None:
         return
-    _shared_template_build = None
+    _shared_build = None
     build.process.wait()
     try:
-        if build.ready.read_text(encoding="utf-8") == "ok":
-            asyncio.run(_drop_database(build.template))
+        if not build.keep:
+            for database in build.databases:
+                # A failed build may have got as far as the template.
+                if asyncio.run(_database_exists(database)):
+                    asyncio.run(_drop_database(database))
     finally:
         build.ready.unlink(missing_ok=True)
 
@@ -710,8 +726,13 @@ def provision_session_database(config: pytest.Config) -> None:
     if not server_url:
         return
     if _is_xdist_controller(config):
-        _start_shared_template(config)
+        _start_shared_databases(config)
         return
+    shared = hasattr(config, "workerinput")
+    if not shared and os.environ.get(KEEP_SHARED_ENV) == "1":
+        # A local run in one process: build the kept databases, then clone from them as a worker does.
+        _start_shared_databases(config)
+        shared = True
 
     # Collection must expose the same fixture URLs and parametrization as an
     # executing worker. No test will run, so there is no database to create.
@@ -722,7 +743,7 @@ def provision_session_database(config: pytest.Config) -> None:
     mutation = config.pluginmanager.hasplugin("scripts.mutation_probe")
     if mutation:
         Path(os.environ["MUTATION_SESSION"]).write_text(SESSION_TENANT)
-    shared_template = os.environ.get(SHARED_TEMPLATE_ENV) if mutation or hasattr(config, "workerinput") else None
+    shared_template = os.environ.get(SHARED_TEMPLATE_ENV) if mutation or shared else None
     prepared = os.environ.get(PREPARED_SESSION_READY_ENV) if mutation else None
     if prepared and shared_template:
         _pending_provision = _PendingProvision(
@@ -732,6 +753,18 @@ def provision_session_database(config: pytest.Config) -> None:
             shared_template=True,
             started=time.monotonic(),
             ready=Path(prepared),
+        )
+        return
+    source = os.environ.get(SHARED_SESSION_ENV)
+    if shared_template and source and not mutation:
+        _pending_provision = _PendingProvision(
+            process=None,
+            template=shared_template,
+            log=None,
+            shared_template=True,
+            started=time.monotonic(),
+            ready=Path(os.environ[SHARED_TEMPLATE_READY_ENV]),
+            source=source,
         )
         return
     if shared_template:
@@ -766,6 +799,8 @@ def await_session_database() -> None:
         outcome = _wait_until_ready(pending.ready, f"The session database {SESSION_TENANT}")
         if outcome != "ok":
             raise RuntimeError(f"Building the test session database failed: {outcome}")
+        if pending.source is not None:
+            asyncio.run(_clone_database(SESSION_TENANT, pending.source))
     else:
         assert pending.process is not None and pending.log is not None
         with pending.log:
@@ -808,19 +843,50 @@ def _provision_main(template: str, session: str) -> None:
     _sync_session_catalog(session, template)
 
 
-def _build_shared_template_main(template: str, ready: Path) -> None:
-    """Migrate the template every xdist worker clones, then report the outcome in ``ready``."""
+async def _database_exists(database: str) -> bool:
+    connection = await TenantProvisioner()._connect_admin_database()
+    try:
+        cursor = await connection.execute("SELECT 1 FROM pg_database WHERE datname = %s", (database,))
+        return await cursor.fetchone() is not None
+    finally:
+        await connection.close()
+
+
+def _build_under_final_name(database: str, build: Callable[[str], None]) -> None:
+    """Build ``database`` unless it exists. It gets its name once complete, so an interrupted build is never reused."""
+    if asyncio.run(_database_exists(database)):
+        return
+    staging = f"building-{uuid.uuid4().hex[:12]}"
+    build(staging)
+    asyncio.run(_rename_database(staging, database))
+
+
+def _build_shared_databases(template: str, source: str) -> None:
+    """Build the migrated template, then a copy of it with the system catalog synced."""
+    global _migrated_template
+
+    def build_source(staging: str) -> None:
+        asyncio.run(clone_migrated_tenant(staging))
+        _sync_session_catalog(staging)
+
+    _build_under_final_name(template, lambda staging: asyncio.run(_create_migrated_database(staging)))
+    _migrated_template = template
+    _build_under_final_name(source, build_source)
+
+
+def _build_shared_main(template: str, ready: Path, build: Callable[[], None]) -> None:
+    """Run ``build`` for the databases xdist workers clone, then report the outcome in ``ready``."""
     staging = ready.with_name(ready.name + ".tmp")
     started = time.monotonic()
     try:
-        asyncio.run(_create_migrated_database(template))
+        build()
     except BaseException as error:
         staging.write_text(f"failed: {error!r}", encoding="utf-8")
         staging.replace(ready)
         raise
     staging.write_text("ok", encoding="utf-8")
     staging.replace(ready)
-    print(f"Shared template {template} migrated in {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
+    print(f"Shared template {template} ready in {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
 
 
 def _wait_until_ready(ready: Path, what: str) -> str:
@@ -886,7 +952,7 @@ def _prepare_session_main(template: str, session: str) -> None:
 
 def drop_session_database() -> None:
     """Drop the session database and the migrated template, whichever this process created."""
-    _drop_shared_template()
+    _drop_shared_databases()
     if _pending_provision is not None:
         # Collection failed before the first test; the child still owns the databases until it exits.
         try:
@@ -901,7 +967,9 @@ def drop_session_database() -> None:
 if __name__ == "__main__":
     match sys.argv[1:]:
         case ["--shared-template", template, ready]:
-            _build_shared_template_main(template, Path(ready))
+            _build_shared_main(template, Path(ready), lambda: asyncio.run(_create_migrated_database(template)))
+        case ["--shared", template, source, ready]:
+            _build_shared_main(template, Path(ready), lambda: _build_shared_databases(template, source))
         case ["--from-shared", template, session]:
             _clone_from_shared_main(template, session)
         case ["--prepare", template, session]:

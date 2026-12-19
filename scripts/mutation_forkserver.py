@@ -70,7 +70,8 @@ from cold_import_worker import (  # noqa: E402
 )
 
 del sys.path[0]
-_HELPERS = frozenset({"__main__", "__mp_main__", "cold_import_worker"})
+# ``mutation_forkserver`` is this module when scripts/local_tests/server.py imports it instead of running it.
+_HELPERS = frozenset({"__main__", "__mp_main__", "cold_import_worker", "mutation_forkserver"})
 # Children put the entry Python itself would put first, then their PYTHONPATH, in front of this search path.
 _BASE_PATH = list(sys.path)
 
@@ -113,9 +114,13 @@ def _enter_child(request: dict, proto: int) -> None:
     os.dup2(log, 2)
     os.close(log)
     os.chdir(request["cwd"])
+    _reset_interpreter(request["env"], request.get("argv") or ["-c", ""])
+
+
+def _reset_interpreter(environment: dict[str, str], argv: list[str]) -> None:
+    """Give this fork what a new interpreter running ``python *argv`` here would not share with another process."""
     os.environ.clear()
-    os.environ.update(request["env"])
-    argv = request.get("argv") or ["-c", ""]
+    os.environ.update(environment)
     entry = {"-c": "", "-m": os.getcwd()}.get(argv[0]) or str(Path(argv[0]).resolve().parent)
     pythonpath = [path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep) if path]
     sys.path[:] = [entry, *pythonpath, *_BASE_PATH]

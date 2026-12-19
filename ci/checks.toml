@@ -571,7 +571,7 @@ scope = "code"
 mode = "changed"
 services = "postgres+redis"
 runner = "linux"
-command = 'make test-changed BASE=origin/main ARGS="-n $WORKERS --max-worker-restart=0 -p scripts.ci_worker_isolation"'
+command = 'uv run python -m scripts.local_tests.run --base origin/main --workers "$WORKERS"'
 
 [[checks]]
 name = "unit"

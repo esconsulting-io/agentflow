@@ -1,0 +1,83 @@
+"""pytest plugin for ``run.py``: report results as they arrive, and start the slowest tests first.
+
+The xdist controller writes one JSON line per event to ``AGENTFLOW_TEST_EVENTS``. Workers order what they collected by
+recorded duration: what earlier local runs measured, else CI's record.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from scripts.ci_test_sharding import (
+    SERIAL_DURATIONS_PATH,
+    UNIT_DURATIONS_PATH,
+    RecordedDurations,
+    front_load_slow_tests,
+)
+
+DURATIONS_ENV = "AGENTFLOW_TEST_DURATIONS"
+EVENTS_ENV = "AGENTFLOW_TEST_EVENTS"
+
+
+def recorded_seconds() -> dict[str, float]:
+    seconds: dict[str, float] = {}
+    for path in (SERIAL_DURATIONS_PATH, UNIT_DURATIONS_PATH):
+        seconds.update(RecordedDurations.load(path).seconds)
+    local = Path(os.environ[DURATIONS_ENV])
+    if local.exists():
+        seconds.update(json.loads(local.read_text()))
+    return seconds
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    workers = int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1"))
+    by_id = {item.nodeid: item for item in items}
+    if len(by_id) != len(items):
+        return
+    durations = RecordedDurations(default_seconds=0.0, seconds=recorded_seconds())
+    ordered = front_load_slow_tests(nodeids=list(by_id), durations=durations, worker_count=workers)
+    items[:] = [by_id[nodeid] for nodeid in ordered]
+
+
+class _Events:
+    def __init__(self, path: str) -> None:
+        self.stream = open(path, "a", buffering=1)  # noqa: SIM115 - open for the whole session
+        self.collected = False
+
+    def write(self, **event: object) -> None:
+        self.stream.write(json.dumps(event) + "\n")
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_xdist_node_collection_finished(self, ids: list[str]) -> None:
+        if not self.collected:
+            self.collected = True
+            self.write(event="collected", count=len(ids))
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        # A run in one process. The xdist controller collects nothing and does not get here.
+        self.write(event="collected", count=len(session.items))
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if report.failed:
+            self.write(event="error", id=report.nodeid, detail=report.longreprtext)
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        detail = report.longreprtext if report.failed else ""
+        self.write(
+            event="phase",
+            id=report.nodeid,
+            when=report.when,
+            outcome="xfailed" if hasattr(report, "wasxfail") and report.skipped else report.outcome,
+            seconds=round(report.duration, 3),
+            detail=detail,
+        )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if not hasattr(config, "workerinput"):
+        config.pluginmanager.register(_Events(os.environ[EVENTS_ENV]), "local-test-events")

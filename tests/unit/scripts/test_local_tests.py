@@ -1,0 +1,88 @@
+"""Decisions ``make test-changed`` makes before it starts pytest (``scripts/local_tests/run.py``)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from scripts.local_tests import run
+
+
+@pytest.fixture
+def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    files = {
+        "alembic.ini": "",
+        "uv.lock": "",
+        "scripts/db_migrate.py": "import framework.migrate\n",
+        "migrations/env.py": "",
+        "migrations/versions/0001.py": "from framework import models\n",
+        "framework/__init__.py": "",
+        "framework/migrate.py": "def plan():\n    import framework.lazy\n",
+        "framework/models.py": "",
+        "framework/lazy.py": "",
+        "framework/prompts/system.md": "",
+        "tests/unit/test_a.py": "",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setattr(run, "ROOT", tmp_path)
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("edited", "template_changes", "source_changes"),
+    [
+        ("migrations/versions/0001.py", True, True),
+        ("framework/models.py", True, True),
+        ("framework/lazy.py", False, True),
+        ("framework/prompts/system.md", False, True),
+        ("tests/unit/test_a.py", False, False),
+    ],
+)
+def test_kept_databases_are_rebuilt_when_what_built_them_changes(
+    checkout: Path, edited: str, template_changes: bool, source_changes: bool
+) -> None:
+    template, source = run.database_names()
+    with (checkout / edited).open("a") as stream:
+        stream.write("\n# edited\n")
+    new_template, new_source = run.database_names()
+    assert (new_template != template, new_source != source) == (template_changes, source_changes)
+
+
+@pytest.mark.parametrize(
+    ("total", "seconds", "workers"),
+    [
+        (8, [400.0, 100.0], [6, 2]),
+        (8, [1000.0, 0.5], [7, 1]),
+        (8, [3.0], [1]),
+        (8, [12.0, 0.0], [3, 1]),
+        (1, [400.0, 100.0], [1, 1]),
+    ],
+)
+def test_workers_follow_expected_time_and_none_starts_without_work(
+    total: int, seconds: list[float], workers: list[int]
+) -> None:
+    assert run.split_workers(total, seconds) == workers
+
+
+@pytest.mark.parametrize(("asked", "exit_code"), [(True, 5), (False, 0)])
+def test_a_request_that_matches_no_test_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], asked: bool, exit_code: int
+) -> None:
+    # pytest exits with 5 when it collects nothing, or deselects everything.
+    session = run.Session("unit", ["tests/unit/test_a.py"], 1, tmp_path, exit_code=5)
+    assert run.Report([session], started=0.0).finish(asked=asked) == exit_code
+    assert ("No test matches what you asked for" in capsys.readouterr().out) is asked
+
+
+def test_a_change_that_affects_no_test_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AGENTFLOW_TEST_DURATIONS", "")  # main() sets it; this restores it afterwards
+    monkeypatch.setattr("sys.argv", ["run.py", "--changed", "[]", "--workers", "1", "--state", str(tmp_path)])
+    assert run.main() == 0
+    assert "No test is affected" in capsys.readouterr().out

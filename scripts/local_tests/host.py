@@ -1,0 +1,250 @@
+"""``make test-changed``: run the tests a change affects, or all of them, without setting anything up.
+
+The tests run in a Linux container built for this machine's own architecture, next to PostgreSQL and Redis, so they
+need only Docker. The containers belong to this checkout, stay warm between runs and stop after four idle hours.
+Each run copies the files that changed since the last one, then starts ``run.py`` through the fork server
+(``server.py``), which already holds the third-party imports.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tarfile
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+CACHE = Path.home() / ".cache" / "agentflow" / "tests"
+DOCKERFILES = ("Dockerfile", "ci/preflight.Dockerfile")
+# Everything the image's `checks` stage copies in or is built from.
+IMAGE_INPUTS = (
+    *DOCKERFILES,
+    ".python-version",
+    "framework/knowledge/constants.py",
+    "pyproject.toml",
+    "sandbox/pyodide/assets.json",
+    "sandbox/sugarbun.ref",
+    "scripts/fetch_pyodide_assets.py",
+    "scripts/prefetch_semantic_model.py",
+    "uv.lock",
+)
+SERVER_FILES = ("scripts/local_tests/server.py", "scripts/mutation_forkserver.py", "scripts/cold_import_worker.py")
+COMPOSE_FILES = ("compose.local.yml", "ci/preflight.compose.yml", "ci/tests.compose.yml")
+GIB = 1 << 30
+# Interrupts the client of a run whose host process is gone. The pattern does not match the shell that runs it.
+STOP_RUN = "pkill -INT -f 'server[.]py run'"
+# One worker at its largest, and what PostgreSQL, the fork server and the sandbox need beside the workers.
+WORKER_GIB = 1.5
+SERVICES_GIB = 4
+
+
+def output(*command: str) -> str:
+    return subprocess.check_output(command, cwd=ROOT, text=True).strip()
+
+
+def digest(paths: tuple[str, ...]) -> str:
+    value = hashlib.sha256()
+    for path in paths:
+        value.update(path.encode() + b"\0" + (ROOT / path).read_bytes() + b"\0")
+    return value.hexdigest()[:12]
+
+
+def docker_limits() -> tuple[int, float]:
+    """CPUs and GiB of the Docker engine: on macOS those of its virtual machine."""
+    try:
+        cpus, memory = output("docker", "info", "--format", "{{.NCPU}} {{.MemTotal}}").split()
+    except (FileNotFoundError, subprocess.CalledProcessError, ValueError):
+        raise SystemExit(
+            "Docker is not running. The tests run in a container, so start Docker and try again."
+        ) from None
+    return int(cpus), int(memory) / GIB
+
+
+def free_gib(total: float) -> float:
+    """Memory a run can use. Linux shares it with everything else; a macOS Docker VM has its own."""
+    if platform.system() != "Linux":
+        return total
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            return min(total, int(line.split()[1]) / (1 << 20))
+    return total
+
+
+def fast_cores(available: int) -> int:
+    """Performance cores on Apple silicon: a worker on an efficiency core holds up the end of a run."""
+    if platform.system() != "Darwin":
+        return available
+    with contextlib.suppress(subprocess.CalledProcessError, ValueError):
+        return min(available, int(output("sysctl", "-n", "hw.perflevel0.physicalcpu")))
+    return available
+
+
+def worker_count(cpus: int, gib: float) -> int:
+    if override := os.environ.get("TEST_WORKERS"):
+        return max(1, int(override))
+    return max(1, min(fast_cores(cpus), int((gib - SERVICES_GIB) / WORKER_GIB)))
+
+
+class Project:
+    def __init__(self, cpus: int, gib: float) -> None:
+        name = hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]
+        self.name = f"agentflow-tests-{name}"
+        self.runner = f"{self.name}-runner-1"
+        self.image = f"agentflow-tests:{digest(IMAGE_INPUTS)}"
+        self.record = CACHE / f"{self.name}.json"
+        self.compose = ["docker", "compose", "-p", self.name]
+        for path in COMPOSE_FILES:
+            self.compose += ["-f", path]
+        self.environment = {
+            **os.environ,
+            "PREFLIGHT_IMAGE": self.image,
+            "PREFLIGHT_CPUS": str(cpus),
+            "PREFLIGHT_RUNNER_GIB": str(max(2, int(gib))),
+            # Both files are only ceilings: pages are used as databases are written.
+            "TESTS_POSTGRES_GIB": str(max(2, int(gib / 3))),
+        }
+
+    def build(self) -> None:
+        if subprocess.run(["docker", "image", "inspect", self.image], capture_output=True, check=False).returncode == 0:
+            return
+        print("Building the test image. This happens once, and again when dependencies change.", flush=True)
+        subprocess.run(["make", "--no-print-directory", "sugarbun-source"], cwd=ROOT, check=True)
+        dockerfile = "\n".join((ROOT / path).read_text() for path in DOCKERFILES)
+        build = ["docker", "build", "-f", "-", "--target", "checks", "-t", self.image]
+        build += ["--build-context", "sugarbun-source=.sugarbun-source", "."]
+        subprocess.run(build, cwd=ROOT, input=dockerfile, text=True, check=True)
+
+    def container(self) -> str | None:
+        """The running runner's id, when it uses the current image."""
+        inspect = ["docker", "inspect", "--format", "{{.State.Running}} {{.Config.Image}} {{.Id}}", self.runner]
+        found = subprocess.run(inspect, capture_output=True, text=True, check=False)
+        running, image, identity = found.stdout.split() if found.returncode == 0 else ("false", "", "")
+        return identity if running == "true" and image == self.image else None
+
+    def start(self) -> str:
+        if identity := self.container():
+            return identity
+        remove_stopped_projects()
+        self.build()
+        print("Starting PostgreSQL and the test runner.", flush=True)
+        up = [*self.compose, "up", "-d", "--wait", "--force-recreate", "runner", "postgres"]
+        done = subprocess.run(up, cwd=ROOT, env=self.environment, capture_output=True, text=True, check=False)
+        identity = self.container()
+        if done.returncode or identity is None:
+            raise SystemExit(f"The test containers did not start:\n{done.stderr}")
+        return identity
+
+    def execute(self, *command: str, **options: object) -> subprocess.CompletedProcess:
+        return subprocess.run(["docker", "exec", "-i", self.runner, *command], check=True, **options)
+
+    def copy_source(self, container: str) -> int:
+        """Make the container's tree match this one, sending only what changed since the last run."""
+        record = json.loads(self.record.read_text()) if self.record.exists() else {}
+        before = record.get("files", {}) if record.get("container") == container else {}
+        listed = output("git", "ls-files", "-z", "-co", "--exclude-standard").split("\0")
+        files = {}
+        for name in filter(None, listed):
+            with contextlib.suppress(FileNotFoundError):
+                status = (ROOT / name).lstat()
+                # The last one also moves when a tool restores the modification time.
+                files[name] = [status.st_mtime_ns, status.st_size, status.st_mode, status.st_ctime_ns]
+        changed = [name for name, stamp in files.items() if before.get(name) != stamp]
+        removed = [name for name in before if name not in files]
+        if not changed and not removed:
+            return 0
+        # A failed copy must not look complete.
+        self.record.unlink(missing_ok=True)
+        if removed:
+            self.execute("xargs", "-0", "rm", "-f", "--", input="\0".join(removed).encode())
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w") as tar:
+            for name in changed:
+                tar.add(ROOT / name, arcname=name, recursive=False)
+        self.execute("tar", "--no-same-owner", "-xf", "-", "-C", "/app", input=archive.getvalue())
+        # Some tests list the repository's files with git. The container has its own index and no history.
+        commit = "git add -A && git -c user.name=tests -c user.email=tests@localhost commit -qm sync --allow-empty"
+        self.execute("sh", "-c", f"git init -q . 2>/dev/null; {commit}", stdout=subprocess.DEVNULL)
+        CACHE.mkdir(parents=True, exist_ok=True)
+        self.record.write_text(json.dumps({"container": container, "files": files}))
+        return len(changed) + len(removed)
+
+    def serve(self) -> str:
+        """Start the fork server unless this version of it is already running; return its socket."""
+        path = f"/tmp/server-{digest(SERVER_FILES)}.sock"  # noqa: S108 - inside the container
+        modules = f"/cache/modules-{self.image.partition(':')[2]}.json"
+        command = (
+            f"touch /tmp/used; {STOP_RUN}; running=$(cat /tmp/server.pid 2>/dev/null); "
+            f'if [ -n "$running" ] && kill -0 $running 2>/dev/null; then test -S {path} && exit; kill $running; fi; '
+            f"setsid python scripts/local_tests/server.py serve {path} /app {modules} >/tmp/server.log 2>&1 & "
+            "echo $! >/tmp/server.pid; "
+            f"while ! test -S {path}; do kill -0 $! 2>/dev/null || {{ cat /tmp/server.log; exit 1; }}; sleep 0.1; done"
+        )
+        subprocess.run(["docker", "exec", self.runner, "sh", "-c", command], check=True)
+        return path
+
+
+def remove_stopped_projects() -> None:
+    """Remove the containers of checkouts whose runner has stopped after its idle time, with their databases."""
+    stopped = output(
+        *("docker", "ps", "-a", "--filter", "status=exited", "--filter", "name=^agentflow-tests-[0-9a-f]{8}-runner-1$"),
+        *("--format", "{{.Names}}"),
+    )
+    for runner in stopped.split():
+        project = runner.removesuffix("-runner-1")
+        subprocess.run(["docker", "rm", "-f", f"{project}-postgres-1", runner], capture_output=True, check=False)
+        subprocess.run(["docker", "network", "rm", f"{project}_default"], capture_output=True, check=False)
+
+
+def changed_files(base: str) -> list[str]:
+    merge_base = output("git", "merge-base", base, "HEAD")
+    names = output("git", "diff", "--no-renames", "--name-only", "-z", merge_base).split("\0")
+    names += output("git", "ls-files", "-z", "--others", "--exclude-standard").split("\0")
+    return sorted(set(filter(None, names)))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--all", action="store_true", help="run every test instead of the affected ones")
+    parser.add_argument("--base", default="origin/main", help="the change is everything since this ref")
+    parser.add_argument("--tier", choices=("all", "unit"), default="all", help="unit: no database tests")
+    parser.add_argument("pytest", nargs="*", help="after --: tests to run instead, and other pytest arguments")
+    options = parser.parse_args()
+    started = time.monotonic()
+    cpus, total = docker_limits()
+    workers = worker_count(cpus, free_gib(total))
+    project = Project(cpus, total)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with (CACHE / f"{project.name}.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Tests are already running for this checkout.") from None
+        container = project.start()
+        project.copy_source(container)
+        socket = project.serve()
+        what = ["--all"] if options.all else ["--changed", json.dumps(changed_files(options.base))]
+        terminal = sys.stdin.isatty() and sys.stdout.isatty()
+        command = ["docker", "exec", *(["-it"] if terminal else []), project.runner]
+        command += ["python", "-S", "scripts/local_tests/server.py", "run", socket, "scripts/local_tests/run.py", *what]
+        command += ["--tier", options.tier, "--workers", str(workers), "--state", "/var/local-tests"]
+        command += ["--started", f"{time.monotonic() - started:.2f}", "--", *options.pytest]
+        with subprocess.Popen(command, start_new_session=not terminal) as run:
+            while True:
+                try:
+                    return run.wait()
+                except KeyboardInterrupt:
+                    # Without a terminal, Docker does not pass the interrupt on. The run drops its databases and ends.
+                    subprocess.run(["docker", "exec", project.runner, "sh", "-c", STOP_RUN], check=False)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,21 @@
+# Overlay on ci/preflight.compose.yml for `make test-changed` (scripts/local_tests/host.py): one project per checkout
+# that stays warm between runs. Databases live in memory and nothing is published on the host.
+services:
+  runner:
+    # The command copies changed source files in. A bind mount is slow on macOS, and a worktree's .git is a file.
+    volumes: !override ["cache:/cache"]
+    # Stops by itself when no test run has touched the file for four hours.
+    command: ["sh", "-c", "touch /tmp/used; while [ -n \"$$(find /tmp/used -mmin -240)\" ]; do sleep 60; done"]
+    environment:
+      # The image turns bytecode off. Compiling the source again in every process would slow each start.
+      PYTHONDONTWRITEBYTECODE: ""
+  postgres:
+    volumes: !reset []
+    tmpfs: ["/var/lib/postgresql/data:size=${TESTS_POSTGRES_GIB:?}g"]
+  redis:
+    # The runner starts one redis-server per worker instead.
+    profiles: [unused]
+volumes:
+  cache:
+    # Shared by every checkout: only results keyed by the image they were made with.
+    name: agentflow-tests-cache

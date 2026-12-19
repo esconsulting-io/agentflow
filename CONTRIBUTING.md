@@ -96,10 +96,11 @@ Add or change tests for any behavior you change.
   environment as the CI job, so a red CI shard reproduces with its number. The whole tier takes about 80 minutes in
   one process (`scripts/ci_serial_durations.json`); CI splits it across machines
   with many workers each. Pass pytest flags with `ARGS="--collect-only -q"`.
-- **What you changed:** `make test-changed` runs the test modules that changed or import, directly or transitively,
-  a module changed against `origin/main` (`BASE=<ref>` for another). `TIER=unit` keeps only `tests/unit` and
-  `tests/component`, which need no services. The selection over-approximates and ignores non-Python changes; CI
-  still runs everything.
+- **While you work:** `make test-changed` runs the unit and integration tests your changes affect. It needs only
+  Docker: it starts PostgreSQL and Redis, picks the worker count, and keeps everything warm for the next run.
+  `make test-changed ALL=1` runs every test. To run particular tests, name them:
+  `make test-changed ARGS="tests/integration/test_agent_archived_at.py -k restorable"`. The first run builds an image.
+  The selection follows imports and ignores non-Python changes; CI still runs everything.
 
 Never commit secrets. CI runs gitleaks with [`.gitleaks.toml`](.gitleaks.toml); mark a confirmed fake fixture on its
 line with `pragma: allowlist secret`.

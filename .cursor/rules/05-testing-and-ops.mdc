@@ -253,7 +253,7 @@ make clean                # Clean containers/volumes
 make test                 # Core tests
 make test-quick           # Quick feedback
 make test-db SHARD=i/N    # One CI database-security shard (DATABASE_URL + REDIS_URL); no SHARD = whole tier
-make test-changed         # Tests related to files changed vs origin/main (TIER=unit: no services)
+make test-changed         # Tests your changes affect, in warm containers (needs only Docker); ALL=1 runs every test
 make test-env             # Check SugarBun; provision Pyodide assets and the semantic model as CI does
 make test-ci              # CI-safe tests
 make test-ci-local        # CI test command without uv --locked wrapper

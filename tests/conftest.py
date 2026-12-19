@@ -504,6 +504,9 @@ def pytest_configure(config):
     # database itself is built during collection and joined in pytest_collection_finish.
     install_connection_guard()
     provision_session_database(config)
+    if not hasattr(config, "workerinput") and getattr(config.option, "numprocesses", None):
+        # The xdist controller neither collects nor runs tests, and its workers start only once this hook returns.
+        return
 
     from framework.database.nested_leases import set_nested_lease_policy
 

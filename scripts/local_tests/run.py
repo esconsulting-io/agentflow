@@ -1,0 +1,479 @@
+"""Select and run tests inside a prepared Linux environment. ``host.py`` (``make test-changed``) and preflight call it.
+
+Service-free tests (``tests/unit``, ``tests/component``) and database tests need different environments, so each tier
+is its own pytest session, as in CI. Both run at the same time and share the workers by how long each should take.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+from collections import Counter
+from collections.abc import Callable
+import contextlib
+from dataclasses import dataclass, field
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import pickle
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+SERVICE_FREE_ROOTS = ("tests/unit", "tests/component")
+NOT_TESTS = {"__pycache__", "fixtures", "utils"}
+MARKERS = "not real_api and not live and not performance and not release_history"
+REDIS_PORT_BASE = 6400
+# A worker takes about this long to start, so a shorter share of the tests is not worth one.
+SECONDS_PER_WORKER = 5
+KEPT_DATABASES = 8
+DATABASE_SERVER = "postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres"
+# Each xdist worker moves these to its own server (scripts/ci_worker_isolation.py); one process uses the first.
+DATABASE_ENV = {
+    "REDIS_URL": f"redis://localhost:{REDIS_PORT_BASE}/0",
+    "BUDGET_TEST_REDIS_URL": f"redis://localhost:{REDIS_PORT_BASE}/1",
+    "PROVIDER_ACCOUNTING_TEST_REDIS_URL": f"redis://localhost:{REDIS_PORT_BASE}/0",
+    "CI_REDIS_WORKER_PORT_BASE": str(REDIS_PORT_BASE),
+}
+# Not part of what the product's catalog is built from.
+NOT_PRODUCT = ("tests/", "docs/", "docs-site/", "web/", "benchmarks/", "ci/", ".", "test-reports/")
+
+
+def in_child(function: Callable[..., Any], *args: Any) -> Any:
+    """Call ``function`` in a fork, so the modules it imports never reach the test sessions forked from here."""
+    reader, writer = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        status = 1
+        try:
+            os.close(reader)
+            with os.fdopen(writer, "wb") as stream:
+                stream.write(pickle.dumps(function(*args)))
+            status = 0
+        except BaseException:  # noqa: BLE001 - reported here, raised as one error by the parent
+            traceback.print_exc()
+        finally:
+            sys.stderr.flush()
+            os._exit(status)
+    os.close(writer)
+    with os.fdopen(reader, "rb") as stream:
+        body = stream.read()
+    _, status = os.waitpid(pid, 0)
+    if status:
+        raise SystemExit(f"{function.__name__} failed")
+    return pickle.loads(body)  # noqa: S301 - this process's own child wrote it
+
+
+def changed_against(base: str) -> list[str]:
+    from scripts.changed_tests import changed_files
+
+    return changed_files(base)
+
+
+def affected_modules(changed: list[str], cache: Path) -> list[str]:
+    from scripts.changed_tests import related_tests
+
+    return related_tests(changed, cache=cache)
+
+
+def all_paths() -> list[str]:
+    return sorted(
+        f"tests/{entry.name}" for entry in (ROOT / "tests").iterdir() if entry.is_dir() and entry.name not in NOT_TESTS
+    )
+
+
+def is_service_free(path: str) -> bool:
+    return path.startswith(SERVICE_FREE_ROOTS)
+
+
+def _digest(paths: list[Path]) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        digest.update(f"{path.relative_to(ROOT)}\0".encode())
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()[:16]
+
+
+def _imported_when_loaded(path: Path) -> set[str]:
+    """Names ``path`` imports while its module body runs, not those inside functions or ``TYPE_CHECKING`` blocks."""
+    names: set[str] = set()
+    pending: list[ast.stmt] = list(ast.parse(path.read_text(encoding="utf-8")).body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module)
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
+            pending.extend(node.orelse)
+        else:
+            for block in ("body", "orelse", "finalbody"):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    pending.extend(getattr(node, block, []))
+            for handler in getattr(node, "handlers", []):
+                pending.extend(handler.body)
+    return names
+
+
+def database_names() -> tuple[str, str]:
+    """Names for the migrated template and the catalog-synced copy that change whenever their inputs change.
+
+    The template depends on ``migrations/``, the code that runs it, and every product module those load. The catalog
+    sync can read any product file, so the second name covers all of them.
+    """
+    from scripts.changed_tests import _modules
+
+    modules = _modules(ROOT)
+    migrations = [path for path in (ROOT / "migrations").rglob("*") if path.is_file() and path.suffix != ".pyc"]
+    pending = [*(path for path in migrations if path.suffix == ".py"), ROOT / "scripts/db_migrate.py"]
+    inputs = {*migrations, *pending, ROOT / "alembic.ini", ROOT / "uv.lock"}
+    while pending:
+        for name in _imported_when_loaded(pending.pop()):
+            parts = name.split(".")
+            for index in range(len(parts)):
+                path = modules.get(".".join(parts[: index + 1]))
+                if path is not None and path not in inputs:
+                    inputs.add(path)
+                    pending.append(path)
+    listed = subprocess.check_output(["git", "ls-files", "-z", "-co", "--exclude-standard"], cwd=ROOT, text=True)
+    product = [ROOT / name for name in listed.split("\0") if name and not name.startswith(NOT_PRODUCT)]
+    template = _digest(list(inputs))
+    source = _digest([path for path in product if path.is_file()])
+    return f"tenant-template-kept-{template}", f"session-source-kept-{template[:6]}-{source}"
+
+
+def drop_old_databases(keep: tuple[str, ...]) -> None:
+    """Drop what interrupted runs left on this checkout's own server, and all but the newest kept databases."""
+    import psycopg
+
+    with psycopg.connect(DATABASE_SERVER.replace("+asyncpg", ""), autocommit=True) as connection:
+        rows = connection.execute("SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY oid DESC")
+        names = [name for (name,) in rows if name not in (*keep, "postgres", "agentflow")]
+        kept = [name for name in names if "-kept-" in name]
+        for name in {*names} - {*kept[:KEPT_DATABASES]}:
+            connection.execute(psycopg.sql.SQL("DROP DATABASE {} WITH (FORCE)").format(psycopg.sql.Identifier(name)))
+
+
+def expected_seconds(paths: list[str]) -> float:
+    """What the tests in ``paths`` took before. A path with no record counts as one worker's share."""
+    from scripts.local_tests.progress import recorded_seconds
+
+    recorded = recorded_seconds()
+    modules: Counter[str] = Counter()
+    for nodeid, seconds in recorded.items():
+        modules[nodeid.partition("::")[0]] += seconds
+    total = 0.0
+    for path in paths:
+        if "::" in path:
+            matching = [seconds for nodeid, seconds in recorded.items() if nodeid.startswith(path)]
+        elif path.endswith(".py"):
+            matching = [modules[path]] if path in modules else []
+        else:
+            matching = [seconds for name, seconds in modules.items() if name.startswith(path.rstrip("/") + "/")]
+        total += sum(matching) if matching else SECONDS_PER_WORKER
+    return total
+
+
+def split_workers(total: int, seconds: list[float]) -> list[int]:
+    """Share ``total`` workers between the tiers by expected time: at least one each, and none that has no work."""
+    share = [total]
+    if len(seconds) == 2:
+        first = min(max(round(total * seconds[0] / (sum(seconds) or 1)), 1), max(total - 1, 1))
+        share = [first, max(total - first, 1)]
+    return [
+        min(count, math.ceil(expected / SECONDS_PER_WORKER) or 1)
+        for count, expected in zip(share, seconds, strict=True)
+    ]
+
+
+def start_redis(workers: int) -> None:
+    for worker in range(workers):
+        port = str(REDIS_PORT_BASE + worker)
+        ready = ["redis-cli", "-p", port, "flushall"]
+        if subprocess.run(ready, capture_output=True, check=False).returncode == 0:
+            continue
+        options = ["--databases", "64", "--daemonize", "yes", "--save", "", "--appendonly", "no"]
+        subprocess.run(["redis-server", "--port", port, *options], check=True, stdout=subprocess.DEVNULL)
+        for _ in range(100):
+            if subprocess.run(ready, capture_output=True, check=False).returncode == 0:
+                break
+            time.sleep(0.05)
+        else:
+            raise SystemExit(f"redis-server did not start on port {port}")
+
+
+@dataclass
+class Session:
+    name: str
+    paths: list[str]
+    workers: int
+    directory: Path
+    pid: int = 0
+    exit_code: int | None = None
+    collected: int | None = None
+    position: int = 0
+    seconds: dict[str, float] = field(default_factory=dict)
+    outcomes: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def events(self) -> Path:
+        return self.directory / f"{self.name}.events"
+
+    @property
+    def log(self) -> Path:
+        return self.directory / f"{self.name}.log"
+
+    def start(self, environment: dict[str, str], arguments: list[str]) -> None:
+        self.events.touch()
+        argv = [*self.paths, "-m", MARKERS, "--no-cov", "--timeout=300", "-p", "scripts.local_tests.progress"]
+        argv += ["-p", "scripts.ci_worker_isolation", *arguments]
+        if self.workers > 1:
+            argv += ["--dist=worksteal"]
+        self.pid = os.fork()
+        if self.pid:
+            return
+        log = os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.dup2(log, 1)
+        os.dup2(log, 2)
+        os.environ.update(environment, AGENTFLOW_TEST_EVENTS=str(self.events))
+        if "mutation_forkserver" in sys.modules:
+            # Forked from server.py: the third-party packages are loaded, so fork the workers too.
+            from mutation_forkserver import _exit, _run_command
+
+            runner = ["scripts.local_tests.forked_workers", str(self.workers)] if self.workers > 1 else ["pytest"]
+            _exit(_run_command(["-m", *runner, *argv]))
+        if self.workers > 1:
+            argv += ["-n", str(self.workers), "--max-worker-restart=0"]
+        os.execv(sys.executable, [sys.executable, "-m", "pytest", *argv])
+
+    def read(self) -> list[dict[str, Any]]:
+        with self.events.open() as stream:
+            stream.seek(self.position)
+            text = stream.read()
+        complete = text.rpartition("\n")[0]
+        if not complete:
+            return []
+        self.position += len(complete.encode()) + 1
+        return [json.loads(line) for line in complete.split("\n")]
+
+    def poll(self) -> None:
+        if self.exit_code is None:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.exit_code = os.waitstatus_to_exitcode(status)
+
+
+class Report:
+    """Failures as they happen, one progress line, and the totals."""
+
+    def __init__(self, sessions: list[Session], started: float) -> None:
+        self.sessions = sessions
+        self.started = started
+        self.first_test: float | None = None
+        self.terminal = sys.stdout.isatty()
+        self.printed = 0.0
+        self.failures: list[str] = []
+        self.interrupted = False
+
+    def say(self, text: str = "") -> None:
+        print(("\r\033[K" if self.terminal else "") + text, flush=True)
+
+    def take(self, session: Session, event: dict[str, Any]) -> None:
+        if event["event"] == "collected":
+            session.collected = event["count"]
+            return
+        if event["event"] == "error":
+            self.fail(event["id"], "could not be collected", event["detail"])
+            return
+        if self.first_test is None:
+            self.first_test = time.monotonic() - self.started
+        name, outcome = event["id"], event["outcome"]
+        session.seconds[name] = session.seconds.get(name, 0.0) + event["seconds"]
+        if outcome == "failed":
+            self.fail(name, f"failed in {event['when']}", event["detail"])
+            session.outcomes[name] = "failed"
+        elif event["when"] == "call" or outcome != "passed":
+            session.outcomes.setdefault(name, outcome)
+
+    def fail(self, name: str, what: str, detail: str) -> None:
+        if name not in self.failures:
+            self.failures.append(name)
+        self.say(f"\nFAILED {name} ({what})\n{detail}\n")
+
+    def progress(self) -> None:
+        now = time.monotonic()
+        if now - self.printed < (0.2 if self.terminal else 15):
+            return
+        self.printed = now
+        done = sum(len(session.outcomes) for session in self.sessions)
+        counts = [session.collected for session in self.sessions]
+        total = str(sum(count or 0 for count in counts)) if all(count is not None for count in counts) else "?"
+        line = f"{done}/{total} tests, {len(self.failures)} failed, {now - self.started:.0f} s"
+        if not done:
+            line = f"Starting: {now - self.started:.0f} s"
+        if self.terminal:
+            print(f"\r\033[K{line}", end="", flush=True)
+        else:
+            print(line, flush=True)
+
+    def finish(self, *, asked: bool) -> int:
+        """Print the totals and return the exit code. ``asked``: the caller named tests or passed pytest arguments."""
+        outcomes = [outcome for session in self.sessions for outcome in session.outcomes.values()]
+        code = 0
+        for session in self.sessions:
+            # 5: no test matched the markers or the -k expression.
+            if session.exit_code not in (0, 5):
+                code = 1
+                if not self.failures and not self.interrupted:
+                    self.say(f"\nThe {session.name} session stopped with exit code {session.exit_code}:")
+                    self.say("\n".join(session.log.read_text(errors="replace").splitlines()[-40:]))
+        slowest = sorted(
+            ((seconds, name) for session in self.sessions for name, seconds in session.seconds.items()), reverse=True
+        )
+        if len(outcomes) > 20:
+            self.say("\nSlowest tests:")
+            for seconds, name in slowest[:5]:
+                self.say(f"  {seconds:6.1f} s  {name}")
+        if self.failures:
+            self.say("\nFailed:")
+            for name in self.failures:
+                self.say(f"  {name}")
+        if asked and not outcomes and code == 0:
+            self.say("\nNo test matches what you asked for. Check the test names and the -k expression.")
+            return 5
+        parts = [f"{outcomes.count(kind)} {kind}" for kind in ("passed", "failed", "skipped", "xfailed")]
+        summary = ", ".join(part for part in parts if not part.startswith("0 ")) or "No tests ran"
+        first = f" (first test after {self.first_test:.1f} s)" if self.first_test is not None else ""
+        if self.interrupted:
+            summary = f"Interrupted: {summary}"
+        self.say(f"\n{summary} in {time.monotonic() - self.started:.1f} s{first}")
+        return code
+
+
+def explain(changed: list[str] | None, paths: list[str], tier: str) -> None:
+    if changed is None:
+        print(f"Running every {'unit and component ' if tier == 'unit' else ''}test.")
+        return
+    own = [path for path in paths if path in set(changed)]
+    print(f"{len(changed)} changed files select {len(paths)} test modules:")
+    print(f"  {len(own)} changed themselves, {len(paths) - len(own)} import changed code")
+    for path in paths[:10]:
+        print(f"  {path}")
+    if len(paths) > 10:
+        print(f"  ... and {len(paths) - 10} more")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--all", action="store_true", help="run every test")
+    what.add_argument("--base", help="run what the changes against this ref affect")
+    what.add_argument("--changed", type=json.loads, help="run what these files affect, as a JSON list")
+    parser.add_argument("--tier", choices=("all", "unit"), default="all")
+    parser.add_argument("--workers", type=int, required=True)
+    parser.add_argument("--state", type=Path, help="directory kept between runs; also keeps the databases")
+    parser.add_argument("--started", type=float, default=0.0, help="seconds already spent before this process")
+    parser.add_argument("pytest", nargs="*", help="after --: tests to run instead, and other pytest arguments")
+    options = parser.parse_args()
+    started = time.monotonic() - options.started
+    directory = Path(tempfile.mkdtemp(prefix="local-tests-"))
+    state = options.state or directory
+    state.mkdir(parents=True, exist_ok=True)
+    os.environ["AGENTFLOW_TEST_DURATIONS"] = str(state / "durations.json")
+
+    changed = None
+    named = [argument for argument in options.pytest if (ROOT / argument.split("::")[0]).exists()]
+    options.pytest = [argument for argument in options.pytest if argument not in named]
+    if options.all:
+        paths = all_paths()
+    elif named:
+        paths = named
+    else:
+        changed = options.changed if options.base is None else in_child(changed_against, options.base)
+        paths = in_child(affected_modules, changed, state / "imports.pickle") if changed else []
+    if options.tier == "unit":
+        paths = [path for path in paths if is_service_free(path)]
+    if named and not options.all:
+        print(f"Running the tests you named: {', '.join(paths)}")
+    else:
+        explain(changed, paths, options.tier)
+    tiers = [
+        (name, selected)
+        for name, selected in (
+            ("database", [path for path in paths if not is_service_free(path)]),
+            ("unit", [path for path in paths if is_service_free(path)]),
+        )
+        if selected
+    ]
+    if not tiers:
+        print("No test is affected.")
+        shutil.rmtree(directory)
+        return 0
+    seconds = in_child(lambda: [expected_seconds(selected) for _, selected in tiers])
+    workers = split_workers(options.workers, seconds)
+    sessions = [
+        Session(name, selected, count, directory) for (name, selected), count in zip(tiers, workers, strict=True)
+    ]
+    print(", ".join(f"{session.workers} workers for {session.name} tests" for session in sessions), flush=True)
+    python_path = os.pathsep.join(filter(None, (str(ROOT), os.environ.get("PYTHONPATH"))))
+    common = {"OPENAI_API_KEY": "dummy-openai-key-for-testing", "OMP_NUM_THREADS": "1", "PYTHONPATH": python_path}
+    for name in ("DATABASE_URL", *DATABASE_ENV):
+        os.environ.pop(name, None)
+    for session in sessions:
+        environment = dict(common)
+        if session.name == "database":
+            start_redis(session.workers)
+            environment.update(DATABASE_ENV, DATABASE_URL=DATABASE_SERVER)
+            if options.state:
+                template, source = in_child(database_names)
+                in_child(drop_old_databases, (template, source))
+                environment.update(
+                    AGENTFLOW_TEST_KEEP_SHARED="1",
+                    AGENTFLOW_TEST_SHARED_TEMPLATE=template,
+                    AGENTFLOW_TEST_SHARED_SESSION=source,
+                )
+        session.start(environment, options.pytest)
+
+    report = Report(sessions, started)
+    with contextlib.suppress(KeyboardInterrupt):
+        while any(session.exit_code is None for session in sessions):
+            for session in sessions:
+                session.poll()
+                for event in session.read():
+                    report.take(session, event)
+            report.progress()
+            time.sleep(0.05)
+    for session in sessions:
+        for event in session.read():
+            report.take(session, event)
+    if any(session.exit_code is None for session in sessions):
+        # The sessions got the same interrupt. Let them drop their databases.
+        report.interrupted = True
+        for session in sessions:
+            if session.exit_code is None:
+                _, status = os.waitpid(session.pid, 0)
+                session.exit_code = os.waitstatus_to_exitcode(status)
+    durations = Path(os.environ["AGENTFLOW_TEST_DURATIONS"])
+    merged = json.loads(durations.read_text()) if durations.exists() else {}
+    for session in sessions:
+        merged.update({name: round(value, 2) for name, value in session.seconds.items()})
+    durations.write_text(json.dumps(merged))
+    code = report.finish(asked=bool(named or options.pytest))
+    if code == 0:
+        shutil.rmtree(directory)
+    elif not report.interrupted:
+        print(f"Full pytest logs in the container: {directory}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+    sys.exit(main())

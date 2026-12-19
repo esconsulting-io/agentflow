@@ -1,4 +1,4 @@
-"""List the test modules related to the files changed against a base ref (``make test-changed``).
+"""Find the test modules related to the files changed against a base ref, for ``make test-changed``.
 
 A test module is related when it changed, when it imports a changed first-party module directly or through other
 first-party modules, or when a ``conftest.py`` above it changed or imports changed test-side code (``tests/``).
@@ -8,19 +8,14 @@ cover them in CI.
 
 Module discovery follows ``scripts/check_cold_imports.py``; ``tests/`` and ``scripts/`` are added because tests
 import both.
-
-    python scripts/changed_tests.py                    # against the merge base with origin/main
-    python scripts/changed_tests.py --base origin/x    # against another ref
-    python scripts/changed_tests.py --tier unit        # only tests/unit and tests/component (no services)
-    python scripts/changed_tests.py --tier database    # everything else
 """
 
 from __future__ import annotations
 
-import argparse
 import ast
 from collections import defaultdict, deque
 from pathlib import Path, PurePosixPath
+import pickle
 import subprocess
 import sys
 
@@ -30,8 +25,6 @@ if str(ROOT) not in sys.path:
 
 from scripts import mutation_gate  # noqa: E402 - the repo root must be importable first
 from scripts.check_cold_imports import first_party_modules  # noqa: E402 - the repo root must be importable first
-
-SERVICE_FREE_ROOTS = ("tests/unit/", "tests/component/")
 
 
 def changed_files(base: str, root: Path = ROOT) -> list[str]:
@@ -61,8 +54,8 @@ def _modules(root: Path) -> dict[str, Path]:
     return modules
 
 
-def _imports(module: str, path: Path, known: set[str]) -> set[str]:
-    """First-party modules ``module`` imports anywhere in its body, with their parent packages."""
+def _import_targets(module: str, path: Path) -> set[str]:
+    """Every dotted name ``module`` imports anywhere in its body, with its parent packages."""
     package = module if path.name == "__init__.py" else module.rpartition(".")[0]
     targets: set[str] = set()
     try:
@@ -84,16 +77,32 @@ def _imports(module: str, path: Path, known: set[str]) -> set[str]:
     for target in targets:
         parts = target.split(".")
         reached.update(".".join(parts[: index + 1]) for index in range(len(parts)))
-    return (reached & known) - {module}
+    return reached
 
 
-def related_tests(changed: list[str], root: Path = ROOT) -> list[str]:
+def _all_import_targets(modules: dict[str, Path], cache: Path | None) -> dict[str, set[str]]:
+    """``_import_targets`` of every module. ``cache`` keeps the result of files whose size and time are unchanged."""
+    known: dict[str, tuple[tuple[int, int], set[str]]] = {}
+    if cache is not None and cache.exists():
+        known = pickle.loads(cache.read_bytes())  # noqa: S301 - this function wrote it
+    current = {}
+    for name, path in modules.items():
+        status = path.stat()
+        stamp = (status.st_mtime_ns, status.st_size)
+        entry = known.get(name)
+        current[name] = entry if entry and entry[0] == stamp else (stamp, _import_targets(name, path))
+    if cache is not None and current != known:
+        cache.write_bytes(pickle.dumps(current))
+    return {name: targets for name, (_, targets) in current.items()}
+
+
+def related_tests(changed: list[str], root: Path = ROOT, cache: Path | None = None) -> list[str]:
     modules = _modules(root)
     known = set(modules)
     by_path = {path.relative_to(root).as_posix(): name for name, path in modules.items()}
     importers: dict[str, set[str]] = defaultdict(set)
-    for name, path in modules.items():
-        for target in _imports(name, path, known):
+    for name, targets in _all_import_targets(modules, cache).items():
+        for target in (targets & known) - {name}:
             importers[target].add(name)
 
     def importers_of(start: set[str]) -> set[str]:
@@ -125,24 +134,3 @@ def related_tests(changed: list[str], root: Path = ROOT) -> list[str]:
         if path in affected_paths or any(directory in posix.parents for directory in affected_conftest_dirs):
             selected.append(path)
     return selected
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--base", default="origin/main", help="ref to diff against (merge base); default origin/main")
-    parser.add_argument(
-        "--tier",
-        choices=("all", "unit", "database"),
-        default="all",
-        help="unit: only tests/unit and tests/component; database: every other test",
-    )
-    args = parser.parse_args(argv)
-    tests = related_tests(changed_files(args.base))
-    if args.tier != "all":
-        tests = [path for path in tests if path.startswith(SERVICE_FREE_ROOTS) == (args.tier == "unit")]
-    print("\n".join(tests))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

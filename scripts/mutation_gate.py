@@ -2339,7 +2339,13 @@ def _run_shards(shards, workers, *, preflight):
             for k, v in os.environ.items()
             if not k.endswith(("_DATABASE_URL", "REDIS_URL"))
             and not k.startswith(
-                ("PYTEST_", "AGENTFLOW_TEST_SHARED_TEMPLATE", "AGENTFLOW_TEST_PREPARED_SESSION", "MUTATION_")
+                (
+                    "PYTEST_",
+                    "AGENTFLOW_TEST_SHARED_",
+                    "AGENTFLOW_TEST_KEEP_SHARED",
+                    "AGENTFLOW_TEST_PREPARED_SESSION",
+                    "MUTATION_",
+                )
             )
             and not k.startswith("CI_SERIAL_SHARD_")
         }

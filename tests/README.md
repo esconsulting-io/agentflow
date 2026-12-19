@@ -30,8 +30,8 @@ uv run pytest tests/unit/scripts/eval tests/unit/scripts/test_eval_utils.py test
 # One CI integration shard, exactly as CI runs it (needs DATABASE_URL and REDIS_URL).
 make test-db SHARD=2/4
 
-# Tests related to what you changed against origin/main; TIER=unit runs only the service-free tiers.
-make test-changed TIER=unit
+# The tests your changes affect, unit and integration, with nothing to set up but Docker. ALL=1 runs every test.
+make test-changed
 
 # CI gate: skip-policy check plus the repository CI pytest expression.
 uv run bash scripts/run_ci_tests.sh
