@@ -85,7 +85,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 
 ## Common Commands
 
-Before every PR push, run `make preflight` and fix any failures before pushing.
+Before every PR push, run `make test-changed` and fix any failures. Hosted CI runs every check after the push.
 Follow the [verification skill](.agents/skills/agentflow-code-change-verification/SKILL.md) for the full policy.
 ```bash
 # Database

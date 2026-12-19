@@ -7,7 +7,7 @@ alwaysApply: false
 
 # Pre-commit lint check
 
-Before every PR push, run `make preflight` and fix any failures before pushing.
+Before every PR push, run `make test-changed` and fix any failures. Hosted CI runs every check after the push.
 Follow the [verification skill](../../.agents/skills/agentflow-code-change-verification/SKILL.md) for the full policy.
 
 Before committing any Python file in this repo, run both ruff passes in the uv-managed environment:

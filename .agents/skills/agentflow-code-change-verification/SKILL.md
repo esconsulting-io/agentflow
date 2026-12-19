@@ -1,18 +1,23 @@
 ---
 name: agentflow-code-change-verification
-description: Verify AgentFlow changes before handoff, PR preparation, and every PR push. Use for verification requests, focused local checks, and fast preflight.
+description: Verify AgentFlow changes before handoff, PR preparation, and every PR push. Use for verification requests, focused local checks, and preflight.
 ---
 
 # AgentFlow Code Change Verification
 
 ## Verification policy
 
-Before **every PR push**, including the first, commit the changes and run `make preflight` from a clean repository
-root. The fast checks target a runtime under five minutes. If preflight fails, fix the cause, commit any fixes and
-rerun until it passes. Never push to let CI check. If blocked, report the failing check and leave the branch unpushed.
+Before **every PR push**, including the first, run the [pre-commit lint](../../../.cursor/rules/06-pre-commit-lint.mdc)
+and `make test-changed`, which runs the unit and integration tests your changes affect. If a test fails, fix the cause
+and rerun until it passes. If blocked, report the failing test and leave the branch unpushed.
+
+Then push and let hosted CI run every check. It takes a few minutes, less than a local
+preflight. Watch the checks on the latest commit and fix what your change broke.
+
+`make preflight` is optional. Use it to reproduce a CI failure or to check without pushing.
 
 When receipt reuse is enabled, CI accepts a passing Bugspray preflight receipt and skips the covered fast checks
-while full integration and mutation jobs continue on 30-core hosted CI.
+while the test and mutation jobs still run on hosted CI.
 With the repository opted in via [`.bugspray/preflight.json`](../../../.bugspray/preflight.json), the installed
 and signed-in Bugspray plugin sends the receipt automatically through `preflight-before-push`.
 
@@ -25,7 +30,7 @@ bash .agents/skills/agentflow-code-change-verification/scripts/run.sh preflight
 ```
 
 Use `scripts/run.sh quick` (the default) for fast feedback while editing. It runs Ruff lint and format checks,
-Pyright and unit tests. It is not full CI. None of the following helpers or `quick` replaces preflight.
+Pyright and unit tests. It is not full CI. None of the following helpers or `quick` replaces `make test-changed`.
 
 - `lint` checks Ruff lint and formatting.
 - `unit` runs fast unit tests.
