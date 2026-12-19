@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.agents.configure.specialist-name",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agent-settings.save",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.agents.configure.icon",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.configure.identity-validation",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.configure.main-identity",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.A",
       "workflow": "W05",
       "workflow_title": "Update identity and presentation",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.configure.model",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.B",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
@@ -87,7 +87,7 @@
     },
     {
       "id": "config.agents.configure.unavailable-model",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.B",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
@@ -97,7 +97,7 @@
     },
     {
       "id": "config.agents.configure.catalogue-unavailable",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.B",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
@@ -107,7 +107,7 @@
     },
     {
       "id": "config.agents.configure.reasoning",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
@@ -117,7 +117,7 @@
     },
     {
       "id": "config.agents.configure.unsupported-reasoning",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
@@ -127,7 +127,7 @@
     },
     {
       "id": "config.agents.configure.model-switch",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
@@ -137,7 +137,7 @@
     },
     {
       "id": "config.agents.configure.model-picker.open",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.B",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
@@ -147,7 +147,7 @@
     },
     {
       "id": "config.agents.configure.reasoning-default",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
@@ -157,7 +157,7 @@
     },
     {
       "id": "config.agents.configure.model-search",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.B",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
@@ -167,7 +167,7 @@
     },
     {
       "id": "config.agents.configure.reasoning-detail-model",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.C",
       "workflow": "W06",
       "workflow_title": "Choose model and reasoning effort",
@@ -177,7 +177,7 @@
     },
     {
       "id": "config.agents.configure.dispatch-approval",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.E",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
@@ -187,7 +187,7 @@
     },
     {
       "id": "config.agents.configure.voice",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
@@ -197,7 +197,7 @@
     },
     {
       "id": "config.agents.configure.style",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
@@ -207,7 +207,7 @@
     },
     {
       "id": "config.agents.configure.verbosity",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
@@ -217,7 +217,7 @@
     },
     {
       "id": "config.agents.configure.saved-memory",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
@@ -227,7 +227,7 @@
     },
     {
       "id": "config.agents.configure.past-conversations",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
@@ -237,7 +237,7 @@
     },
     {
       "id": "config.agents.configure.style-memory.open",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",
@@ -257,7 +257,7 @@
     },
     {
       "id": "config.agents.configure.approval-distinction",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P02.E",
       "workflow": "W08",
       "workflow_title": "Update approval, response style and memory",

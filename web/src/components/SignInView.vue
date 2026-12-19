@@ -77,8 +77,8 @@ function activate() {
 }
 
 .signin-mark-dark,
-:global(.acorn-theme[data-theme="dark"] .signin-mark-light) { display: none; }
-:global(.acorn-theme[data-theme="dark"] .signin-mark-dark) { display: block; }
+:global(.acorn-neutral-theme[data-theme="dark"] .signin-mark-light) { display: none; }
+:global(.acorn-neutral-theme[data-theme="dark"] .signin-mark-dark) { display: block; }
 
 .signin-panel {
   display: grid;

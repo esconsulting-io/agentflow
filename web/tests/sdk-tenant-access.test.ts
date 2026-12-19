@@ -10,7 +10,7 @@ function setup() {
   const observedHeaders: Headers[] = [];
   const fetcher: typeof fetch = (input, init) => { observedHeaders.push(new Headers(init?.headers)); return wire.fetcher(input, init); };
   const client = fixtureSession({endpoint:'https://sdk.example.invalid', strategy:{headers:async()=>({Authorization:'Bearer fixture-user'}),refresh:async()=>{}},
-    extra_headers:{'X-AgentFlow-Tenant':'untrusted-canonical-tenant','sNc-TeNaNt':'untrusted-legacy-tenant','X-AgentFlow-Scope-Provider':'standalone','X-AgentFlow-Scope-Id':'stale-product'}
+    extra_headers:{'X-AgentFlow-Tenant':'untrusted-canonical-tenant','X-AgentFlow-Scope-Provider':'standalone','X-AgentFlow-Scope-Id':'stale-product'}
   });
   return {wire, client, observedHeaders, access:createSdkTenantAccess({client,fetch:fetcher})};
 }
@@ -18,9 +18,9 @@ test('tenant discovery sends no stale tenant/scope selector and selection accept
   const {wire,access,observedHeaders}=setup();assert.throws(()=>access.select('standalone_dev_a'));
   const tenants=await access.list(signal());assert.deepEqual(tenants,[{tenant:'standalone_dev_a',role:'admin'},{tenant:'standalone_dev_b',role:'admin'}]);
   assert.equal(wire.calls[0].tenantHeader,null);assert.deepEqual(wire.calls[0].scopeHeaders,{});assert.equal(wire.calls[0].authenticated,true);
-  assert.equal(observedHeaders[0]!.get('x-agentflow-tenant'),null); assert.equal(observedHeaders[0]!.get('snc-tenant'),null);
+  assert.equal(observedHeaders[0]!.get('x-agentflow-tenant'),null);
   tenants.push({tenant:'injected-client-choice',role:'admin'});assert.throws(()=>access.select('injected-client-choice'));assert.throws(()=>access.select('unknown-from-url'));
-  const selected=access.select('standalone_dev_a');assert.equal(selected.client.transport.extra_headers['x-agentflow-tenant'],'standalone_dev_a'); assert.equal(new Headers(selected.client.transport.extra_headers).get('snc-tenant'),null);
+  const selected=access.select('standalone_dev_a');assert.equal(selected.client.transport.extra_headers['x-agentflow-tenant'],'standalone_dev_a');
 });
 test('tenant-bound SDK clients keep independently stored Model state and remove product/scope headers',async()=>{
   const {wire,access}=setup();await access.list(signal());

@@ -58,7 +58,7 @@ test('tool approval and question stay in the turn when nested activity is closed
     await expect(approval.getByText('Check calendar', { exact: true })).toBeVisible();
     await expect(approval.getByText('Rehearsals', { exact: true })).toBeVisible();
     const approvalSurface = approval.getByRole('group', { name: 'Approval required' });
-    await expect(approvalSurface).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(approvalSurface).toHaveCSS('background-color', 'rgb(255, 247, 230)');
     await expect(approvalSurface).toHaveCSS('padding', '16px');
     await expect(approval.getByLabel('Complete tool parameters')).toBeHidden();
     await approvalSurface.screenshot({ path: testInfo.outputPath('tool-approval-summary.png') });

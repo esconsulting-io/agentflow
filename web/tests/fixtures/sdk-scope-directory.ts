@@ -1,16 +1,16 @@
 import type { ScopeOption, ScopePath } from "../../src/lib/responses/resources/admin_scopes.ts";
 import { productId, otherProductId, sdkApiFixture } from "./sdk-agents-api.ts";
 
-export function hierarchy(api: ReturnType<typeof sdkApiFixture>, style: 'standalone' | 'xplor' = 'standalone') {
+export function hierarchy(api: ReturnType<typeof sdkApiFixture>, style: 'standalone' | 'fabrikam' = 'standalone') {
   const provider = api.scopeProviders[0];
-  const [childLevel, leafLevel] = style === 'xplor' ? ['HQ', 'Account'] : ['Division', 'Squad'];
+  const [childLevel, leafLevel] = style === 'fabrikam' ? ['HQ', 'Account'] : ['Division', 'Squad'];
   const childType = childLevel.toLowerCase(), leafType = leafLevel.toLowerCase();
   provider.levels.push(...[childLevel, leafLevel].map((label, i) => ({ ...provider.levels[0], id: label.toLowerCase(), label, parent_level_id: i ? childType : "product", required: false })));
   const product = api.scopeOptions[0];
-  if (style === 'xplor') {
-    provider.provider_id = provider.id = 'xplor';
-    product.ref = { ...product.ref, provider: 'xplor' };
-    api.effectiveByProvider.set('xplor', { ...api.effective, provider_id: 'xplor' });
+  if (style === 'fabrikam') {
+    provider.provider_id = provider.id = 'fabrikam';
+    product.ref = { ...product.ref, provider: 'fabrikam' };
+    api.effectiveByProvider.set('fabrikam', { ...api.effective, provider_id: 'fabrikam' });
   }
   const option = (id: string, label: string, level: string, parent: ScopeOption): ScopeOption => ({ ...product, id, value: id, label, display_name: label, level_id: level, ref: { ...product.ref, scope_type: level, scope_id: id }, parent_level_id: parent.level_id, parent_value: parent.value, parent_ref: parent.ref });
   const second = { ...product, id: otherProductId, value: otherProductId, label: "Second product", display_name: "Second product", ref: { ...product.ref, scope_id: otherProductId } };

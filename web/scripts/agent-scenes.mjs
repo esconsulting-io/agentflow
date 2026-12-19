@@ -42,7 +42,7 @@ export function buildManifests() {
     }
     const [, id, basis, scene, checkpoint] = row;
     if (!workflow) throw new Error(`Behavior ${id} appears before a workflow heading.`);
-    if (!["Xplor", "Correction", "Standalone"].includes(basis)) throw new Error(`Unknown basis for ${id}: ${basis}`);
+    if (!["Reference", "Correction", "Standalone"].includes(basis)) throw new Error(`Unknown basis for ${id}: ${basis}`);
     if (seen.has(id)) throw new Error(`Behavior ${id} is mapped more than once.`);
     const registered = registry.get(id);
     if (!registered) throw new Error(`Behavior ${id} is not registered in docs/behaviors.json.`);

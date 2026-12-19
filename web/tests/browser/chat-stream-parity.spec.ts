@@ -271,7 +271,7 @@ test('a reconnect adds recovered prose while retaining newer artifact metadata',
   }
 });
 
-test('snc-spa live deltas use retained Acorn progress and partial-result readers before the final answer',async({page,context},info)=>{
+test('live deltas use retained Acorn progress and partial-result readers before the final answer',async({page,context},info)=>{
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='warning'&&m.text().startsWith('acorn-'))errors.push(m.text());});
  const wire=sdkChatApi();wire.events([{...liveChatStreamContract[0],type:'delta',content:'<artifact-marker type="report" id="report-live" stream_status="executing" />'},...liveChatStreamContract.slice(1)]);wire.answer('Hello from Core <artifact-marker type="report" id="report-live" stream_status="complete" />');wire.artifacts.set('report-live',{id:'report-live',conversation_id:savedChatId,artifact_type:'report',content:{title:'Notes report',content:'Initial report section.'},state:{stream_status:'executing'}});wire.hold();const {close}=await connectLiveChat(context,page,wire);
  try{

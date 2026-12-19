@@ -379,7 +379,7 @@ export function createSdkEvaluationsRepository(options: {
     fence.throwIfAborted();
     const authHeaders = new Headers(headers);
     const bearer = /^Bearer (\S+)$/i.exec(authHeaders.get("Authorization") ?? "");
-    if (!bearer || (authHeaders.has("x-agentflow-tenant") || authHeaders.has("snc-tenant"))) {
+    if (!bearer || authHeaders.has("x-agentflow-tenant")) {
       throw new Error("Your evaluation session could not be verified.");
     }
     const sdk = buildSdk(headers, fence);

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { parseTenantBudget, parseUserBudget, parseUsageUserBreakdown } from "../src/lib/responses/usage.ts";
 import {costSdkBudget,costSdkPolicy,costSdkReportingWithoutAuthority,costSdkServerIdentity,costSdkSummary,costSdkUserBudget,costSdkUserDetail} from '../src/lib/cost-sdk-data.ts';
 import {costReportingApi} from './fixtures/cost-reporting-api.ts';
-const target={provider:'xplor',scope_type:'account',scope_id:'cost-account-b'};
-function override(){return {provider_id:'xplor',scope_type:'account',scope_id:'cost-account-b',override:{provider:'xplor',scope_type:'account',scope_id:'cost-account-b',lock_version:7,override_document:{appearance:{retained:true},budget:{monthly_budget_usd:null,partition_mode:'inherit',pool_enabled:null}}}};}
+const target={provider:'fabrikam',scope_type:'account',scope_id:'cost-account-b'};
+function override(){return {provider_id:'fabrikam',scope_type:'account',scope_id:'cost-account-b',override:{provider:'fabrikam',scope_type:'account',scope_id:'cost-account-b',lock_version:7,override_document:{appearance:{retained:true},budget:{monthly_budget_usd:null,partition_mode:'inherit',pool_enabled:null}}}};}
 
 test('Cost requires actual server tenant/user identity and never accepts defaults as an authenticated session',()=>{
  assert.deepEqual(costSdkServerIdentity({tenant_name:'server-tenant',user_id:'server-user'}),{tenantId:'server-tenant',userId:'server-user'});
@@ -57,6 +57,6 @@ test('Cost keeps valid reporting-only accounting without manufacturing unavailab
  const report=costSdkReportingWithoutAuthority(unavailable);assert.equal(report.primary_budget.effective_cap_usd,undefined);assert.equal(report.primary_budget.authority_status,'not_enrolled');assert.deepEqual(report.rollups,raw.rollups);
  assert.throws(()=>costSdkReportingWithoutAuthority({...unavailable,primary_budget:{...unavailable.primary_budget,effective_cap_usd:0}}));
  assert.throws(()=>costSdkReportingWithoutAuthority({...unavailable,primary_budget:{...unavailable.primary_budget,authority_status:'unknown'}}));
- assert.throws(()=>costSdkReportingWithoutAuthority({...unavailable,primary_budget:{...unavailable.primary_budget,subject:{provider:'xplor'}}}));
+ assert.throws(()=>costSdkReportingWithoutAuthority({...unavailable,primary_budget:{...unavailable.primary_budget,subject:{provider:'fabrikam'}}}));
  assert.throws(()=>costSdkReportingWithoutAuthority({...unavailable,reporting_only:false}));
 });

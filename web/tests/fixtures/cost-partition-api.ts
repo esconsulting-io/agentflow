@@ -4,7 +4,7 @@ export function costPartitionApi(base:CostFixtureBase='XP'){
  const api=costTemplateApi(base),previous=api.fetch.bind(api),partitionWrites:Array<Record<string,unknown>>=[];
  const partitionControl={loseResponse:false,dropBeforeWrite:false,failConfirmation:false,failReporting:false};
  if(base==='XP'){api.records.policy.monthlyBudgetUsd=25.5;api.records.budget.monthly_budget_usd=25.5;}
- const accountSubject={provider:'xplor',subject_type:'account',subject_id:base==='XI'?'cost-account-b':'cost-account-a',display_name:null},poolSubject={provider:'xplor',subject_type:'hq_pool',subject_id:'cost-hq-a',display_name:null};
+ const accountSubject={provider:'fabrikam',subject_type:'account',subject_id:base==='XI'?'cost-account-b':'cost-account-a',display_name:null},poolSubject={provider:'fabrikam',subject_type:'hq_pool',subject_id:'cost-hq-a',display_name:null};
  async function fetch(url:URL,method='GET',body:unknown=null){
   if(method==='GET'||url.pathname.split('/').at(-1)!=='partition')return previous(url,method,body);
   api.calls.push({view:'partition',method,url:new URL(url),body:structuredClone(body)});

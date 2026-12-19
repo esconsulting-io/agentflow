@@ -30,8 +30,8 @@ test('Cost SDK scoped override uses saved lock and full canonical ancestry while
  await repository.setCap({kind:'scoped',value:17.015,expectedLockVersion:policy.lockVersion},signal());
  const saved=await repository.policy(signal());assert.equal(saved.monthlyBudgetUsd,17.015);assert.equal(saved.lockVersion,policy.lockVersion+1);
  const patch=wire.calls.find(call=>call.method==='PATCH')!;
- assert.deepEqual(patch.body,{provider_id:'xplor',scope_type:'account',scope_id:'cost-account-b',expected_lock_version:policy.lockVersion,fields:{monthly_budget_usd:17.015},path:wire.context.path!.path});
- assert.equal(patch.headers.get('x-agentflow-scope-id'),'cost-account-b');assert.deepEqual(JSON.parse(patch.headers.get('x-agentflow-scope-path')!),[{provider:'xplor',scopeType:'product',scopeId:'cost-product'},{provider:'xplor',scopeType:'hq_pool',scopeId:'cost-hq-a'},{provider:'xplor',scopeType:'account',scopeId:'cost-account-b'}]);
+ assert.deepEqual(patch.body,{provider_id:'fabrikam',scope_type:'account',scope_id:'cost-account-b',expected_lock_version:policy.lockVersion,fields:{monthly_budget_usd:17.015},path:wire.context.path!.path});
+ assert.equal(patch.headers.get('x-agentflow-scope-id'),'cost-account-b');assert.deepEqual(JSON.parse(patch.headers.get('x-agentflow-scope-path')!),[{provider:'fabrikam',scopeType:'product',scopeId:'cost-product'},{provider:'fabrikam',scopeType:'hq_pool',scopeId:'cost-hq-a'},{provider:'fabrikam',scopeType:'account',scopeId:'cost-account-b'}]);
  assert.deepEqual(wire.policy().override.override_document.appearance,{keep:'unrelated'});
  await assert.rejects(repository.setCap({kind:'scoped',value:21,expectedLockVersion:policy.lockVersion},signal()),(error:unknown)=>error instanceof CostMutationError&&error.outcome==='conflict');
 });

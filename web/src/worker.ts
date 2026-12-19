@@ -1,5 +1,5 @@
 import { isTenantKey, tenantHeader } from "./lib/standalone-access.ts";
-import { hasAuthSettings, isAuth0Domain, isAuthPath, isProxyPath, type RuntimeConfig } from "./lib/runtime-config.ts";
+import { hasAuthSettings, isAuth0Domain, isAuthPath, isClaimNamespace, isProxyPath, type RuntimeConfig } from "./lib/runtime-config.ts";
 
 export interface Env {
   APP_NAME?: string;
@@ -9,6 +9,7 @@ export interface Env {
   AUTH_REQUIRED?: string;
   AUTH_CALLBACK_PATH?: string;
   AUTH_LOGOUT_PATH?: string;
+  AUTH_CLAIM_NAMESPACE?: string;
   AUTH0_AUDIENCE?: string;
   AUTH0_CLIENT_ID?: string;
   AUTH0_DOMAIN?: string;
@@ -54,6 +55,8 @@ function runtimeConfig(env: Env): RuntimeConfig {
   const callbackPath = env.AUTH_CALLBACK_PATH?.trim() || "/auth/callback";
   const logoutPath = env.AUTH_LOGOUT_PATH?.trim() || "/auth/logout";
   const domain = env.AUTH0_DOMAIN?.trim();
+  const namespace = env.AUTH_CLAIM_NAMESPACE?.trim();
+  const claimNamespace = namespace && !namespace.endsWith("/") ? `${namespace}/` : namespace;
   const auth0 = {
     audience: env.AUTH0_AUDIENCE?.trim() || null,
     clientId: env.AUTH0_CLIENT_ID?.trim() || null,
@@ -70,6 +73,7 @@ function runtimeConfig(env: Env): RuntimeConfig {
       required: true,
       callbackPath: isAuthPath(callbackPath) ? callbackPath : "/auth/callback",
       logoutPath: isAuthPath(logoutPath) ? logoutPath : "/auth/logout",
+      ...(isClaimNamespace(claimNamespace) ? { claimNamespace } : {}),
       auth0,
     },
     agentflow: {
@@ -84,6 +88,7 @@ function runtimeConfig(env: Env): RuntimeConfig {
   const tenantModeValid = env.AGENTFLOW_TENANT_MODE === undefined || ["token", "standalone", "fixed"].includes(env.AGENTFLOW_TENANT_MODE);
   const liveConfigured = tenantModeValid && hasAuthSettings(config) && apiOrigin(env) &&
     isProxyPath(proxyPath) && isAuthPath(callbackPath) && isAuthPath(logoutPath) &&
+    (!claimNamespace || isClaimNamespace(claimNamespace)) &&
     (!fixed || isTenantKey(env.AGENTFLOW_TENANT ?? "") && env.AGENTFLOW_TENANT_SWITCHING !== "true") &&
     (env.AUTH_REQUIRED === undefined || env.AUTH_REQUIRED.trim().toLowerCase() === "true");
   const requestedMode = env.APP_PREVIEW_MODE?.trim().toLowerCase();
@@ -141,13 +146,9 @@ async function proxyAgentFlow(request: Request, env: Env, config: RuntimeConfig)
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
-  const canonicalTenant = request.headers.get(tenantHeader);
-  const legacyTenant = request.headers.get("snc-tenant");
-  const selectedTenant = canonicalTenant ?? legacyTenant;
+  const selectedTenant = request.headers.get(tenantHeader);
   if (config.agentflow.tenantMode === "fixed") headers.set(tenantHeader, config.agentflow.tenant!);
   else if ((config.agentflow.tenantSwitching || config.agentflow.tenantMode === "standalone") && selectedTenant !== null) {
-    if (canonicalTenant !== null && legacyTenant !== null && canonicalTenant !== legacyTenant)
-      return apiError("invalid_tenant", "Conflicting tenant headers.", 400);
     if (!isTenantKey(selectedTenant)) return apiError("invalid_tenant", "Select a valid AgentFlow tenant.", 400);
     headers.set(tenantHeader, selectedTenant);
   }

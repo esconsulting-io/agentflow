@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.agents.resources.open-detail",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.A",
       "workflow": "W21",
       "workflow_title": "Open assigned resources, a chooser or resource details",
@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agents.resources.detail-error",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.A",
       "workflow": "W21",
       "workflow_title": "Open assigned resources, a chooser or resource details",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.resources.skill.file-select",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.B",
       "workflow": "W37",
       "workflow_title": "Inspect assigned resource details and nested views",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.resources.skill.file-switch",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.B",
       "workflow": "W37",
       "workflow_title": "Inspect assigned resource details and nested views",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.resources.skill.file-error",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.B",
       "workflow": "W37",
       "workflow_title": "Inspect assigned resource details and nested views",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.resources.artifact.preview",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.C",
       "workflow": "W37",
       "workflow_title": "Inspect assigned resource details and nested views",
@@ -77,7 +77,7 @@
     },
     {
       "id": "config.agents.resources.knowledge.overview",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.D",
       "workflow": "W37",
       "workflow_title": "Inspect assigned resource details and nested views",
@@ -87,7 +87,7 @@
     },
     {
       "id": "config.agents.resources.knowledge.files",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.D",
       "workflow": "W37",
       "workflow_title": "Inspect assigned resource details and nested views",
@@ -97,7 +97,7 @@
     },
     {
       "id": "config.agents.resources.knowledge.content",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.D",
       "workflow": "W37",
       "workflow_title": "Inspect assigned resource details and nested views",
@@ -107,7 +107,7 @@
     },
     {
       "id": "config.agents.resources.knowledge.search",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.D",
       "workflow": "W37",
       "workflow_title": "Inspect assigned resource details and nested views",
@@ -117,7 +117,7 @@
     },
     {
       "id": "config.agents.resources.guardrail.inspect",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P13.E",
       "workflow": "W37",
       "workflow_title": "Inspect assigned resource details and nested views",

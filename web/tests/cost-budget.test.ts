@@ -12,8 +12,8 @@ test('Cost cap validation preserves valid sub-cent precision and distinguishes a
  assert.equal(costExactMoney(.001,'0.001'),'0.001 USD');assert.equal(costExactMoney(0,'0.001'),'0.001 USD');assert.throws(()=>parseCostBudget({}));assert.equal(costExactMoney(0,'0'),'$0.00');assert.equal(costExactMoney(null),'—');const inherited=costApi();inherited.records.budget.monthly_budget_usd=null;assert.equal(parseCostBudget(inherited.records.budget).monthly_budget_usd,null);
 });
 test('Cost cap writes require the accepted owner, explicit permission and matching capability',()=>{
- const api=costApi('XP'),budget=parseCostBudget(api.records.budget),host=parseCostHost({...api.records.host,canManageBudget:true,target:{provider:'xplor',subject_type:'account',subject_id:'cost-account-a'}}),policy={lockVersion:4,monthlyBudgetUsd:null,partitionMode:null,poolEnabled:null};
- assert.equal(canEditCostCap(host,budget,policy),false);host.target={provider:'xplor',subject_type:'hq_pool',subject_id:'cost-hq-a'};assert.equal(canEditCostCap(host,budget,policy),true);
+ const api=costApi('XP'),budget=parseCostBudget(api.records.budget),host=parseCostHost({...api.records.host,canManageBudget:true,target:{provider:'fabrikam',subject_type:'account',subject_id:'cost-account-a'}}),policy={lockVersion:4,monthlyBudgetUsd:null,partitionMode:null,poolEnabled:null};
+ assert.equal(canEditCostCap(host,budget,policy),false);host.target={provider:'fabrikam',subject_type:'hq_pool',subject_id:'cost-hq-a'};assert.equal(canEditCostCap(host,budget,policy),true);
  host.canManageBudget=false;assert.equal(canEditCostCap(host,budget,policy),false);host.canManageBudget=true;host.capabilities=host.capabilities.filter(x=>x!=='setScopedCap');assert.equal(canEditCostCap(host,budget,policy),false);
 });
 test('a lost Cost write response blocks another write until an independent check reads server state',async()=>{

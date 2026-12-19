@@ -107,19 +107,19 @@ test("workspace selection uses the SDK directory and guards dirty drafts before 
 });
 
 test("an organization-scoped session identifies its tenant before and after opening agents", async ({ page, context }) => {
-  const payload = Buffer.from(JSON.stringify({ "https://useagentflow.co/tenant": "esconsulting" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ "https://tokens.example.invalid/tenant": "fabrikam" })).toString("base64url");
   await connect(context, page, "", api => { api.scopeOptions.length = 0; }, "/configuration/agents", `fixture.${payload}.signature`);
 
-  await expect(page.getByRole("heading", { name: "esconsulting", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "fabrikam", exact: true })).toBeVisible();
   await expect(page.getByText("No scopes are available below the tenant level.")).toBeVisible();
   await page.getByRole("button", { name: "Open agents", exact: true }).click();
-  await expect(page.getByRole("main").getByText("esconsulting", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("main").getByText("fabrikam", { exact: true })).toHaveCount(0);
   await page.getByRole("link", { name: "SDK Specialist", exact: true }).click();
   const detailHeader = page.locator("acorn-surface-header.agents-detail-header");
   await expect(detailHeader.getByRole("heading", { name: "SDK Specialist", exact: true })).toBeVisible();
-  await expect(detailHeader.getByText("esconsulting", { exact: true })).toHaveCount(0);
+  await expect(detailHeader.getByText("fabrikam", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Expand navigation", exact: true }).click();
-  await expect(page.getByRole("navigation", { name: "Product areas" }).getByText("esconsulting", { exact: true })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Product areas" }).getByText("fabrikam", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Change workspace", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Change tenant", exact: true })).toHaveCount(0);
 });

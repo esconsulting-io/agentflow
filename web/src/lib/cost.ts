@@ -12,7 +12,7 @@ export const costRanges = [{value:'mtd',label:'This month'},{value:'7d',label:'L
 export type CostRange = typeof costRanges[number]['value'];
 export type CostPresentation = 'package' | 'scoped';
 export type CostSubject={provider:string;subject_type:string;subject_id:string};
-export type CostHost = {enabled:boolean;state:'ready'|'checking'|'target-selection'|'provisioning'|'verification-error';canManageTenant:boolean|null;canManageBudget?:boolean;target?:CostSubject|null;presentation:CostPresentation;isXplor:boolean;clock:string;tenantId:string;authEpoch:number;capabilities:string[]};
+export type CostHost = {enabled:boolean;state:'ready'|'checking'|'target-selection'|'provisioning'|'verification-error';canManageTenant:boolean|null;canManageBudget?:boolean;target?:CostSubject|null;presentation:CostPresentation;pooledBudgets:boolean;clock:string;tenantId:string;authEpoch:number;capabilities:string[]};
 export type CostSummary = UsageSummary & { caching: CostCachingData };
 export type CostCachingReport = {
   range: CostRange;
@@ -63,7 +63,7 @@ export const costCount=(value:number|null|undefined)=>value==null?'—':new Intl
 export function costObject(value:unknown):Record<string,unknown>{if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid Cost response.');return value as Record<string,unknown>;}
 export function parseCostHost(value:unknown):CostHost {
  const v=costObject(value);
- if(typeof v.enabled!=='boolean'||!['ready','checking','target-selection','provisioning','verification-error'].includes(String(v.state))||v.canManageTenant!==null&&typeof v.canManageTenant!=='boolean'||!['package','scoped'].includes(String(v.presentation))||typeof v.isXplor!=='boolean'||typeof v.clock!=='string'||typeof v.tenantId!=='string'||v.state==='ready'&&!v.tenantId.trim()||typeof v.authEpoch!=='number'||!Number.isSafeInteger(v.authEpoch)||v.authEpoch<0||!Array.isArray(v.capabilities)||v.capabilities.some(x=>typeof x!=='string'))throw new Error('Invalid Cost workspace.');
+ if(typeof v.enabled!=='boolean'||!['ready','checking','target-selection','provisioning','verification-error'].includes(String(v.state))||v.canManageTenant!==null&&typeof v.canManageTenant!=='boolean'||!['package','scoped'].includes(String(v.presentation))||typeof v.pooledBudgets!=='boolean'||typeof v.clock!=='string'||typeof v.tenantId!=='string'||v.state==='ready'&&!v.tenantId.trim()||typeof v.authEpoch!=='number'||!Number.isSafeInteger(v.authEpoch)||v.authEpoch<0||!Array.isArray(v.capabilities)||v.capabilities.some(x=>typeof x!=='string'))throw new Error('Invalid Cost workspace.');
  if(v.canManageBudget!==undefined&&typeof v.canManageBudget!=='boolean')throw new Error('Invalid Cost budget permission.');
  if(v.target!=null){const target=costObject(v.target);if(['provider','subject_type','subject_id'].some(key=>typeof target[key]!=='string'||!(target[key] as string).trim()))throw new Error('Invalid Cost target.');}
  return v as unknown as CostHost;

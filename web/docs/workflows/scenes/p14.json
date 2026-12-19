@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.agents.parents.view",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.A",
       "workflow": "W28",
       "workflow_title": "Inspect agent relationships",
@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agents.parents.options.open",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.A",
       "workflow": "W28",
       "workflow_title": "Inspect agent relationships",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.delegation.toggle",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.parents.remove",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.parents.self",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.parents.error",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
@@ -87,7 +87,7 @@
     },
     {
       "id": "config.agents.parents.cancel-config",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.B",
       "workflow": "W29",
       "workflow_title": "Update delegation relationships",
@@ -97,7 +97,7 @@
     },
     {
       "id": "config.agents.availability.change",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
@@ -107,7 +107,7 @@
     },
     {
       "id": "config.agents.availability.source",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
@@ -117,7 +117,7 @@
     },
     {
       "id": "config.agents.availability.confirm",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
@@ -127,7 +127,7 @@
     },
     {
       "id": "config.agents.availability.error",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.D",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
@@ -137,7 +137,7 @@
     },
     {
       "id": "config.agents.availability.retry",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.D",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
@@ -147,7 +147,7 @@
     },
     {
       "id": "config.agents.availability.busy",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
@@ -157,7 +157,7 @@
     },
     {
       "id": "config.agents.availability.no-target",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.D",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
@@ -167,7 +167,7 @@
     },
     {
       "id": "config.agents.availability.enable-new",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
@@ -187,7 +187,7 @@
     },
     {
       "id": "config.agents.availability.cancel-config",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.D",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",
@@ -197,7 +197,7 @@
     },
     {
       "id": "config.agents.availability.event-isolation",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P14.C",
       "workflow": "W30",
       "workflow_title": "Change availability in the active scope",

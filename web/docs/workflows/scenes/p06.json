@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.agents.create.prompt.defaults",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P06.A",
       "workflow": "W36",
       "workflow_title": "Compose and preview an agent before it exists",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.agents.create.instructions",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P06.B",
       "workflow": "W36",
       "workflow_title": "Compose and preview an agent before it exists",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.create.prompt.preview",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P06.D",
       "workflow": "W36",
       "workflow_title": "Compose and preview an agent before it exists",

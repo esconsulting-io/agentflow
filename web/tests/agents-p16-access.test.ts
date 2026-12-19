@@ -15,10 +15,10 @@ test("a token's grants are read from every place Core reads them", () => {
   assert.deepEqual(tokenGrants(jwt({ scope: "openid  profile agentflow:admin" })), ["openid", "profile", "agentflow:admin"]);
   assert.deepEqual(tokenGrants(jwt({ permissions: ["agentflow:admin", " tools:write ", ""] })), ["agentflow:admin", "tools:write"]);
   // A namespaced permissions claim, whatever the namespace: the app cannot know which one Core is configured with.
-  assert.deepEqual(tokenGrants(jwt({ "https://useagentflow.co/permissions": ["agentflow:admin"] })), ["agentflow:admin"]);
-  assert.deepEqual(tokenGrants(jwt({ "https://syncly.us/permissions": ["a"], "https://example.compermissions": ["b"] })), ["a", "b"]);
+  assert.deepEqual(tokenGrants(jwt({ "https://claims.example.com/permissions": ["agentflow:admin"] })), ["agentflow:admin"]);
+  assert.deepEqual(tokenGrants(jwt({ "https://tokens.example.com/permissions": ["a"], "https://example.compermissions": ["b"] })), ["a", "b"]);
   // A custom claim object, whatever its key.
-  assert.deepEqual(tokenGrants(jwt({ agentflow: { permissions: ["agentflow:admin"] }, syncly: { permissions: ["x"] } })), ["agentflow:admin", "x"]);
+  assert.deepEqual(tokenGrants(jwt({ agentflow: { permissions: ["agentflow:admin"] }, fabrikam: { permissions: ["x"] } })), ["agentflow:admin", "x"]);
   // All of them together, each grant once.
   assert.deepEqual(tokenGrants(jwt({ scope: "a b", permissions: ["b", "c"], "https://n/permissions": ["d"], custom: { permissions: ["a", "e"] } })), ["a", "b", "c", "d", "e"]);
   // A token that carries none is known to grant nothing: that is not "cannot tell".
@@ -38,7 +38,7 @@ test("management permission is Core's tenant-admin permission, exact or by wildc
   assert.equal(canManageAgents(null), true);
   assert.equal(canManageAgents(tokenGrants("opaque-access-token")), true);
   assert.equal(canManageAgents(tokenGrants(jwt({ scope: "openid", permissions: ["agentflow:admin"] }))), true);
-  assert.equal(canManageAgents(tokenGrants(jwt({ scope: "openid", "https://useagentflow.co/permissions": ["agentflow:*"] }))), true);
+  assert.equal(canManageAgents(tokenGrants(jwt({ scope: "openid", "https://claims.example.com/permissions": ["agentflow:*"] }))), true);
   assert.equal(canManageAgents(tokenGrants(jwt({ scope: "openid profile email" }))), false);
 });
 test("without management permission every agent is read and none can be changed, created or switched", () => {

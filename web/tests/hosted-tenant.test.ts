@@ -8,7 +8,7 @@ import { authorizeHostedTenant, hostedTenantContext, hostedTenantDirectory } fro
 const environment = {
   APP_PREVIEW_MODE: "false", AUTH_PROVIDER: "auth0", AUTH_REQUIRED: "true",
   AUTH0_DOMAIN: "login.example.invalid", AUTH0_CLIENT_ID: "site-client", AUTH0_AUDIENCE: "https://api.example.invalid",
-  AGENTFLOW_API_URL: "https://api.example.invalid", AGENTFLOW_TENANT_MODE: "fixed", AGENTFLOW_TENANT: "esconsulting",
+  AGENTFLOW_API_URL: "https://api.example.invalid", AGENTFLOW_TENANT_MODE: "fixed", AGENTFLOW_TENANT: "fabrikam",
 };
 const request = (headers?: HeadersInit) => new Request("https://site.example.invalid/api/agentflow/api/v1/settings", { headers });
 
@@ -16,7 +16,7 @@ test("a live fixed-tenant site requires real Auth0, a valid tenant and no tenant
   const config = await (await worker.fetch(new Request("https://site.example.invalid/api/runtime-config"), environment)).json();
   assert.equal(config.mode, "live");
   assert.equal(config.auth.required, true);
-  assert.equal(config.agentflow.tenant, "esconsulting");
+  assert.equal(config.agentflow.tenant, "fabrikam");
   assert.equal(config.agentflow.tenantSwitching, false);
   assert.equal(isRuntimeConfig(config), true);
   assert.equal(isRuntimeConfig({ ...config, auth: { ...config.auth, required: false } }), false);
@@ -35,22 +35,22 @@ test("the site Worker pins the tenant, strips scope and identity overrides, and 
   const result = await worker.fetch(request({ Authorization: "Bearer actor", "x-agentflow-tenant": "other", "snc-tenant": "another", "snc-userid": "forged", "x-agentflow-scope-provider": "standalone", "x-agentflow-scope-type": "team", "x-agentflow-scope-id": "elsewhere", "x-agentflow-scope-path": "[]" }), environment);
   assert.equal(result.status, 403);
   assert.equal(calls[0].get("authorization"), "Bearer actor");
-  assert.equal(calls[0].get("x-agentflow-tenant"), "esconsulting");
+  assert.equal(calls[0].get("x-agentflow-tenant"), "fabrikam");
   assert.equal([...calls[0].keys()].some(key => key.startsWith("x-agentflow-scope-") || key.startsWith("snc-")), false);
   assert.equal((await worker.fetch(request(), environment)).status, 401);
   assert.equal(calls.length, 1);
 });
 
 test("only a backend-verified tenant-wide identity receives the flat site context", async t => {
-  let role = "admin", returnedTenant = "esconsulting";
+  let role = "admin", returnedTenant = "fabrikam";
   const paths: string[] = [];
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
     const path = new URL(String(input)).pathname; paths.push(path);
-    return Response.json(path.endsWith("/tenants") ? [{ tenant: "esconsulting", role }] : { settings: {}, user_id: "real-actor", tenant_name: returnedTenant });
+    return Response.json(path.endsWith("/tenants") ? [{ tenant: "fabrikam", role }] : { settings: {}, user_id: "real-actor", tenant_name: returnedTenant });
   });
-  const client = fixtureSession({ endpoint: "https://api.example.invalid", strategy: { async headers() { return { Authorization: "Bearer actor" }; }, async refresh() {} }, extra_headers: { "x-agentflow-tenant": "esconsulting" } });
+  const client = fixtureSession({ endpoint: "https://api.example.invalid", strategy: { async headers() { return { Authorization: "Bearer actor" }; }, async refresh() {} }, extra_headers: { "x-agentflow-tenant": "fabrikam" } });
     assert.equal(hostedTenantContext(client), null);
-  await authorizeHostedTenant(client, "esconsulting");
+  await authorizeHostedTenant(client, "fabrikam");
   const context = hostedTenantContext(client)!;
   assert.equal(context.singleTenant, true);
   assert.equal(context.localDevelopment, undefined);
@@ -61,10 +61,10 @@ test("only a backend-verified tenant-wide identity receives the flat site contex
   await assert.rejects(directory.resolve(context.provider, { provider: "standalone", scope_type: "team", scope_id: "forged" }, new AbortController().signal), /no scope/);
   assert.deepEqual(paths, ["/api/v1/standalone/access/tenants", "/api/v1/settings"]);
   role = "member";
-  await assert.rejects(authorizeHostedTenant(client, "esconsulting"), /tenant-wide/);
+  await assert.rejects(authorizeHostedTenant(client, "fabrikam"), /tenant-wide/);
   assert.equal(hostedTenantContext(client), null);
   role = "admin"; returnedTenant = "other";
-  await assert.rejects(authorizeHostedTenant(client, "esconsulting"), /identity/);
+  await assert.rejects(authorizeHostedTenant(client, "fabrikam"), /identity/);
   assert.equal(hostedTenantContext(client), null);
   await assert.rejects(authorizeHostedTenant(client, "other"), /authenticated fixed-tenant/);
 });

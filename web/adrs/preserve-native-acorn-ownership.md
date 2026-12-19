@@ -6,8 +6,8 @@ The app supplies data, layout and workflow state. Acorn supplies component appea
 
 ## Decision
 
-- Use the shared Syncly theme and native Acorn tables, tablists and controls. Local CSS owns host geometry, spacing and responsive composition. Let the native Table handle horizontal overflow, reserve column space before truncating identity, and preserve companion sizing when the catalog's geometry must remain visible.
-- Place collection action hosts through the supplied Acorn API and keep the corresponding Vue menu and events in the original owner. When upgrading disconnected examples, upgrade descendants before the parent reads child APIs. Give the supported Acorn icon set precedence and keep the three existing Tabler paths that the pinned set lacks. The Syncly mark comes from `SIconSynclyLightBGMark.vue` in the SNC app.
+- Use the shared neutral theme and native Acorn tables, tablists and controls. Local CSS owns host geometry, spacing and responsive composition. Let the native Table handle horizontal overflow, reserve column space before truncating identity, and preserve companion sizing when the catalog's geometry must remain visible.
+- Place collection action hosts through the supplied Acorn API and keep the corresponding Vue menu and events in the original owner. When upgrading disconnected examples, upgrade descendants before the parent reads child APIs. Give the supported Acorn icon set precedence and keep the three existing Tabler paths that the pinned set lacks.
 - Accept controlled selections synchronously when the native contract requires it. Reveal validation targets during dispatch, let Vue and native validation settle, and then restore a rejected value. The document preview handles Escape within the enclosing panel while nested native controls handle their own events. It returns Copy to idle after a clipboard denial. After a rejected tab change return focus to the accepted sibling to avoid activating the declined tab again.
 - Preserve focus on the original action or the closest enabled replacement when an item moves or a collection rerenders. Include native controls inside open shadow roots. After navigation to Skills, wait for its enabled Create action and let the new workspace own focus. After split removal, check for a newer owner-selected target and leave a user's subsequent focus alone.
 - When a collection-hosted table is projected into a focus-trapping review panel, wait for the collection to create its action controls before attaching the table. This keeps the table after those controls in visual and keyboard order.
@@ -18,4 +18,4 @@ The app supplies data, layout and workflow state. Acorn supplies component appea
 
 The app can move and reproject controls without duplicating Acorn or browser interaction logic. Focus tests need to follow the actual native target, including targets projected through slots and located inside an open shadow tree.
 
-[App design guidance](../.agents/skills/acorn-ui-product-design-extension/SKILL.md) · [Focus helper](../src/lib/tools-focus.ts) · [Acorn lint follow-up](https://linear.app/synclyus/issue/ES-993/remove-standalone-inline-suppressions-for-supported-acorn-patterns)
+[App design guidance](../.agents/skills/acorn-ui-product-design-extension/SKILL.md) · [Focus helper](../src/lib/tools-focus.ts) · Acorn lint follow-up: ES-993

@@ -55,7 +55,7 @@ export function staticCommands(base) {
     { name: 'Vue types', argv: ['pnpm', 'exec', 'vue-tsc', '-p', 'tsconfig.json', '--noEmit'] },
     { name: 'test types', argv: ['pnpm', 'exec', 'vue-tsc', '-p', 'tsconfig.tests.json', '--noEmit'] },
     { name: 'Worker build and deploy dry run', argv: ['sh', '-c', 'vite build && wrangler deploy --dry-run --config dist/worker/wrangler.json'],
-      env: { CLOUDFLARE_ENV: 'web-dev', WRANGLER_SEND_METRICS: 'false', PATH: 'node_modules/.bin:' + process.env.PATH } },
+      env: { WRANGLER_SEND_METRICS: 'false', PATH: 'node_modules/.bin:' + process.env.PATH } },
     { name: 'scene coverage', argv: ['pnpm', 'scenes:coverage'] },
     { name: 'viewport coverage', argv: [process.execPath, 'scripts/ci/viewport-coverage.mjs'] },
     { name: 'secret scan', argv: secrets },

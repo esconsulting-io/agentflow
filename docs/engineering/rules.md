@@ -3903,7 +3903,7 @@ def downgrade() -> None:
 
 - Mode: ratchet
 - Detector: script in `rules/neut_1_customer_names.py`
-- Scope: .env.sample, .github, agents, app, config, connection_providers, content_packs, examples, framework, main.py, migrations, prompts, pyproject.toml, scripts, tests, tools
+- Scope: .env.sample, .github, agents, app, config, connection_providers, content_packs, examples, framework, main.py, migrations, prompts, pyproject.toml, scripts, tests, tools, web
 - Waiver: none
 - Why: Core is open source and serves every deployment; a customer's name in it leaks who the customers are and couples Core to one deployment.
 - Fix: Move customer-specific code, defaults and fixtures into that customer's AgentFlowExtension and use a neutral name here (see examples/hello_extension).

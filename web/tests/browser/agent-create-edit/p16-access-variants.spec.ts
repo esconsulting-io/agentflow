@@ -266,7 +266,7 @@ test("sdk/config.agents.access.owner", async ({ page, context, browser }) => {
   const managers: [string, (target: BrowserContext) => void][] = [
     ["the token's scope claim", target => grantAccessToken(target, { scope: "openid profile email agentflow:admin" })],
     ["the permissions claim only", target => grantAccessToken(target, { scope: "openid profile email", permissions: ["agentflow:admin"] })],
-    ["a wildcard in a namespaced permissions claim", target => grantAccessToken(target, { scope: "openid", "https://useagentflow.co/permissions": ["agentflow:*"] })],
+    ["a wildcard in a namespaced permissions claim", target => grantAccessToken(target, { scope: "openid", "https://tokens.example.invalid/permissions": ["agentflow:*"] })],
     ["a custom claim object", target => grantAccessToken(target, { agentflow: { permissions: ["agentflow:admin"] } })],
     ["an opaque token whose response names a scope without it", target => grantScope(target, "openid profile email")],
   ];

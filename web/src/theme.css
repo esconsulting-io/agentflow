@@ -1,7 +1,10 @@
-@import "@esconsulting-io/acorn-ui-tokens/themes/syncly.css";
+@import "@esconsulting-io/acorn-ui-tokens/themes/neutral.css";
 @import "./components/settings/settings-forms.css";
 
-:root.acorn-theme {
+:root.acorn-neutral-theme {
+  /* stylelint-disable-next-line property-disallowed-list -- Acorn's neutral preset leaves the UI font to the host app. */
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --acorn-chart-series-1: var(--acorn-app-accent-color);
   --acorn-heading-sm-font-size: 0.8125rem;
   --acorn-heading-sm-line-height: 1.125rem;
   --acorn-heading-md-font-size: 0.875rem;
@@ -13,6 +16,8 @@
   --acorn-heading-2xl-font-size: 1.5rem;
   --acorn-heading-2xl-line-height: 2rem;
   --acorn-metric-flush-card-value-font-size: var(--acorn-heading-2xl-font-size);
+  --acorn-form-field-font-size: var(--acorn-text-md-font-size);
+  --acorn-form-field-line-height: var(--acorn-text-md-line-height);
   --app-create-form-max-inline-size: 680px;
   --acorn-drawer-width-sm: 36rem;
   --acorn-drawer-width-md: 48rem;
@@ -23,20 +28,14 @@
   --acorn-dialog-backdrop: rgb(229 231 235 / 0.5);
 }
 
-:root.acorn-theme:not([data-theme="dark"]) {
-  --acorn-theme-primary-background: var(--acorn-theme-link);
-  --acorn-theme-information-background: var(--acorn-avatar-palette-light-blue-background);
-  --acorn-theme-information-foreground: var(--acorn-avatar-palette-light-blue-foreground);
-}
-
-:root.acorn-theme p {
+:root.acorn-neutral-theme p {
   /* stylelint-disable-next-line property-disallowed-list -- Standalone paragraphs use Acorn's 14px body text token. */
   font-size: var(--acorn-text-md-font-size);
 }
 
 acorn-navigation [data-acorn-navigation-icon],
 acorn-navigation [data-acorn-navigation-icon] > .app-icon,
-.acorn-theme acorn-information-list dt .app-icon {
+.acorn-neutral-theme acorn-information-list dt .app-icon {
   inline-size: 1rem;
   block-size: 1rem;
 }

@@ -6,7 +6,7 @@ import type { ScopePath } from "../src/lib/responses/resources/admin_scopes.ts";
 import {getBudgetApiV1AdminBudgetGet} from '@es-agentflow/sdk';
 import {scopedCoreSession} from '../src/lib/scoped-core-session.ts';
 
-for (const [provider,types] of [['standalone',['product','division','team']],['xplor',['product','hq_pool','account']]] as const) {
+for (const [provider,types] of [['standalone',['product','division','team']],['fabrikam',['product','hq_pool','account']]] as const) {
  test(`scoped budget HTTP headers identify one ${provider} owner when the root session already carries scope headers`,async()=>{
   const refs=types.map((scope_type,index)=>({provider,scope_type,scope_id:`synthetic-${index}`}));
   const path:ScopePath={provider_id:provider,path:refs,segments:[],scope:refs.at(-1)!,resolved:true};

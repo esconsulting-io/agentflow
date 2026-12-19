@@ -13,7 +13,7 @@ import {
 import type {WorkspaceSession} from './core-session.ts';
 import {scopedCoreSession} from './scoped-core-session.ts';
 import{validateScopePath}from'./scoped-sdk.ts';
-import{sameRef,validateContext,type WorkspaceContext}from'./workspace-scope.ts';
+import{sameRef,usesPooledBudgets,validateContext,type WorkspaceContext}from'./workspace-scope.ts';
 import{createUsageCache}from'./usage-lifecycle.ts';
 import{parseUsageComparison,parseUsageMetrics,type UsageHost,type UsageMetrics,type UsageRange,type UsageRepository}from'./usage.ts';
 import{usageTools,type UsageTool}from'./usage-tables.ts';
@@ -37,7 +37,7 @@ export function createSdkUsageRepository(options:{client:WorkspaceSession;sessio
  const latestMetrics=new Map<UsageRange,{revision:number;identityKey:string;value:UsageMetrics}>();
  let latestTools:{revision:number;identityKey:string;value:UsageTool[]}|null=null;
  const warmFlight=createWarmFlight<{host:UsageHost;metrics?:UsageMetrics;tools?:UsageTool[];metricsError?:unknown}>();
- const presentation=context.path||context.provider.provider_id==='xplor'?'scoped':'package';
+ const presentation=context.path||usesPooledBudgets(context.provider)?'scoped':'package';
  function clearSnapshots(){latestMetrics.clear();latestTools=null;}
  function isEnded(){return !alive||retired.has(session)||retired.has(options.client);}
  function active(signal:AbortSignal){signal.throwIfAborted();if(isEnded()){warmFlight.cancel();cache.clear();clearSnapshots();throw new AuthenticationError('The Usage session ended.',{status_code:401});}}

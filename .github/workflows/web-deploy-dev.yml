@@ -1,7 +1,8 @@
 name: Deploy web app to web-dev
 
-# https://web-dev.useagentflow.co, Worker agentflow-web-dev. The old standalone-dev site and its Worker belong to
-# esconsulting-io/agentflow-standalone-app; nothing here may deploy to them.
+# Worker agentflow-web-dev. Its hostname, API and Auth0 settings are variables on the web-dev GitHub environment;
+# web/scripts/ci/deploy-config.mjs adds them to the generic build. The old standalone-dev site and its Worker belong
+# to esconsulting-io/agentflow-standalone-app; nothing here may deploy to them.
 on:
   push:
     branches: [main]
@@ -40,9 +41,7 @@ jobs:
         env:
           GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
         uses: ./.github/actions/install-web-dependencies
-      - name: Build the web-dev Worker once
-        env:
-          CLOUDFLARE_ENV: web-dev
+      - name: Build the Worker once
         run: pnpm build
       - name: Verify the build used the published Acorn files
         env:
@@ -106,8 +105,6 @@ jobs:
         uses: ./.github/actions/install-web-dependencies
       - name: Rebuild Worker after an exact-key cache miss
         if: steps.candidate.outputs.current == 'true' && steps.worker-build.outputs.cache-hit != 'true'
-        env:
-          CLOUDFLARE_ENV: web-dev
         run: pnpm build
       - name: Verify the cached client and Worker builds
         if: steps.candidate.outputs.current == 'true'
@@ -127,6 +124,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           AUTH0_CLIENT_ID: ${{ vars.AUTH0_CLIENT_ID }}
+          AUTH0_DOMAIN: ${{ vars.AUTH0_DOMAIN }}
+          AUTH0_AUDIENCE: ${{ vars.AUTH0_AUDIENCE }}
+          AUTH_CLAIM_NAMESPACE: ${{ vars.AUTH_CLAIM_NAMESPACE }}
           AGENTFLOW_API_URL: ${{ vars.AGENTFLOW_API_URL }}
           WEB_DEV_WORKER_ORIGIN: ${{ vars.WEB_DEV_WORKER_ORIGIN }}
           WRANGLER_SEND_METRICS: 'false'
@@ -136,32 +136,21 @@ jobs:
             echo '::error::Set the ES account ID on the web-dev GitHub environment and make the CLOUDFLARE_API_TOKEN secret available to this repository.'
             exit 1
           fi
-          if [[ ! "$AUTH0_CLIENT_ID" =~ ^[A-Za-z0-9_-]{1,128}$ || "$AGENTFLOW_API_URL" != "https://api-dev.useagentflow.co" ]]; then
-            echo '::error::Set the reviewed ES dev SPA client ID and the existing ES dev API origin.'
-            exit 1
-          fi
-
-          if [[ "$WEB_DEV_WORKER_ORIGIN" != "https://web-dev.useagentflow.co" ]]; then
-            echo '::error::Set the approved web-dev custom origin on the web-dev GitHub environment.'
-            exit 1
-          fi
-          hostname=${WEB_DEV_WORKER_ORIGIN#https://}
           worker=agentflow-web-dev
           deploy_config=dist/worker/wrangler.json
-          jq -e --arg worker "$worker" --arg hostname "$hostname" '
-            .name == $worker and .workers_dev == false and .preview_urls == false and
-            .routes == [{pattern: $hostname, custom_domain: true}]
-          ' "$deploy_config" > /dev/null
+          node scripts/ci/deploy-config.mjs "$deploy_config"
+          hostname=${WEB_DEV_WORKER_ORIGIN#https://}
+          zone=${hostname#*.}
 
           cloudflare_get() {
             printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" |
               curl --fail --silent --show-error --max-time 15 --config - "https://api.cloudflare.com/client/v4/$1"
           }
-          zone_id=$(cloudflare_get "zones?name=useagentflow.co&account.id=$CLOUDFLARE_ACCOUNT_ID&status=active" |
-            jq -er --arg account "$CLOUDFLARE_ACCOUNT_ID" '
+          zone_id=$(cloudflare_get "zones?name=$zone&account.id=$CLOUDFLARE_ACCOUNT_ID&status=active" |
+            jq -er --arg account "$CLOUDFLARE_ACCOUNT_ID" --arg zone "$zone" '
               select(.success) |
-              [.result[] | select(.name == "useagentflow.co" and .status == "active" and .account.id == $account)] |
-              if length == 1 then .[0].id else error("Expected the active useagentflow.co zone in the ES account") end |
+              [.result[] | select(.name == $zone and .status == "active" and .account.id == $account)] |
+              if length == 1 then .[0].id else error("Expected the active zone of the web-dev hostname in the configured account") end |
               select(test("^[a-f0-9]{32}$"))
             ')
           domain_owner=$(cloudflare_get "accounts/$CLOUDFLARE_ACCOUNT_ID/workers/domains?hostname=$hostname&zone_id=$zone_id" |
@@ -192,10 +181,6 @@ jobs:
               has("/api/v1/standalone/scopes")
             ' > /dev/null
 
-          jq --arg client "$AUTH0_CLIENT_ID" --arg api "$AGENTFLOW_API_URL" \
-            '.vars += {AUTH0_CLIENT_ID: $client, AGENTFLOW_API_URL: $api}' "$deploy_config" > "$deploy_config.tmp"
-          mv "$deploy_config.tmp" "$deploy_config"
-
           node scripts/ci/superseded-deploy.mjs
           if ! grep -qx 'current=true' "$GITHUB_OUTPUT"; then
             echo 'deployed=false' >> "$GITHUB_OUTPUT"
@@ -220,12 +205,16 @@ jobs:
         env:
           WORKER_ORIGIN: ${{ steps.wrangler.outputs.origin }}
           AUTH0_CLIENT_ID: ${{ vars.AUTH0_CLIENT_ID }}
+          AUTH0_DOMAIN: ${{ vars.AUTH0_DOMAIN }}
+          AUTH0_AUDIENCE: ${{ vars.AUTH0_AUDIENCE }}
+          AUTH_CLAIM_NAMESPACE: ${{ vars.AUTH_CLAIM_NAMESPACE }}
         run: |
           # A new custom domain needs a few minutes for its DNS record and certificate.
           curl --fail --silent --show-error --max-time 15 --retry 20 --retry-delay 15 --retry-all-errors "$WORKER_ORIGIN/api/runtime-config" |
-            jq -e --arg client "$AUTH0_CLIENT_ID" '
+            jq -e --arg client "$AUTH0_CLIENT_ID" --arg domain "$AUTH0_DOMAIN" \
+              --arg audience "$AUTH0_AUDIENCE" --arg namespace "$AUTH_CLAIM_NAMESPACE" '
               .mode == "live" and .auth.required and .auth.callbackPath == "/auth/callback" and
-              .auth.auth0.clientId == $client and .auth.auth0.domain == "agentflow-dev.us.auth0.com" and
-              .auth.auth0.audience == "https://api.useagentflow.co" and
+              .auth.auth0.clientId == $client and .auth.auth0.domain == $domain and
+              .auth.auth0.audience == $audience and .auth.claimNamespace == $namespace and
               .agentflow.enabled and .agentflow.tenantSwitching
             '

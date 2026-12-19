@@ -131,7 +131,6 @@ function summary(id: string, block: PromptBlockCatalogItem | undefined): PromptB
   const kind = block.source_kind === "managed_runtime" ? "runtime" : !block.capabilities.can_edit || block.ownership === "framework" ? "managed" : "editable";
   return { id, label: block.label?.trim() || titled(id), description: block.description ?? "", source, kind };
 }
-/** The instructions and the other included blocks of a prompt read (Xplor `promptInstructionsFromCatalog`). */
 export function instructionsFromPrompt(read: { config: Pick<AgentPromptConfig, "prompt_block_ids" | "effective_prompt_block_ids" | "revision" | "catalog_revision">; blocks: Pick<AgentPromptBlocksList, "blocks"> }): Omit<InstructionsSnapshot, "conflict" | "conflictText"> {
   const { config, blocks } = read, byId = new Map(blocks.blocks.map(block => [block.id, block]));
   // The same reading the agent's detail uses (sdk-context.ts).
@@ -447,23 +446,12 @@ export function promptOrderAllowed(ids: readonly string[], proposed: readonly st
   return false;
 }
 const slotRanks = (slots: readonly SlottedBlock[]) => { const ranks = new Map<string, number>(), byId = new Map<string, number>();slots.forEach((block, index) => { if (!ranks.has(block.slot_id)) ranks.set(block.slot_id, index);byId.set(block.id, ranks.get(block.slot_id)!); });return byId; };
-/**
- * The selection with the instructions block at its place: Core puts a new block in the last slot of
- * the "Agent instructions" part, and within that slot it goes first (Xplor put it first of all,
- * which Core accepts only when no selected block belongs to an earlier slot).
- */
 export function withInstructionsPlaced(ids: readonly string[], defaults: Pick<CreationPromptDefaults, "slots">): string[] {
   const rank = slotRanks(defaults.slots), own = rank.get(instructionsBlockId) ?? -1, next = ids.filter(id => id !== instructionsBlockId);
   const before = next.findIndex(id => (rank.get(id) ?? Infinity) >= own);
   next.splice(before < 0 ? next.length : before, 0, instructionsBlockId);
   return next;
 }
-/**
- * The prompt composition of a creation draft (Xplor `buildSubAgentCreatePayload`): the block IDs in
- * order and, only when the trimmed text is not blank, the instructions block created and included.
- * It stays where `blockIds` already places it (`withInstructionsPlaced`); otherwise it goes first.
- * The create request and the prospective preview both send exactly this.
- */
 export function creationPromptDraft(text: string | undefined, blockIds: readonly string[]): Pick<import("../responses/resources/agents.ts").AgentPreviewOptions,"prompt_config">["prompt_config"] {
   const body = (text ?? "").trim(), others = blockIds.filter(id => id !== instructionsBlockId);
   if (!body) return { prompt_block_ids: others };

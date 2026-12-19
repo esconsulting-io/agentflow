@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agents.edit.save-done",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P15.A",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.agents.edit.error",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P15.C",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.edit.retry",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P15.C",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.edit.busy",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P15.A",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.edit.partial-save",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P15.C",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.edit.save-noop",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P15.A",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
@@ -107,7 +107,7 @@
     },
     {
       "id": "config.agents.edit.save-order",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P15.B",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",
@@ -117,7 +117,7 @@
     },
     {
       "id": "config.agents.edit.builder-text-conflict",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P15.D",
       "workflow": "W31",
       "workflow_title": "Save one section or all pending changes",

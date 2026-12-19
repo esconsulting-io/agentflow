@@ -13,7 +13,7 @@ function parseTenants(value: unknown): AuthorizedTenant[] {
 }
 export function createSdkTenantAccess(options: {client: WorkspaceSession; fetch?: typeof fetch}) {
   let authorized: AuthorizedTenant[] | null = null, sequence = 0;
-  const headers = () => Object.fromEntries(Object.entries(options.client.transport.extra_headers).filter(([key]) => !['x-agentflow-tenant','snc-tenant'].includes(key.toLowerCase()) && !key.toLowerCase().startsWith('x-agentflow-scope-')));
+  const headers = () => Object.fromEntries(Object.entries(options.client.transport.extra_headers).filter(([key]) => key.toLowerCase() !== 'x-agentflow-tenant' && !key.toLowerCase().startsWith('x-agentflow-scope-')));
   const directory = createClient({
     baseUrl: options.client.endpoint,
     fetch: authenticatedFetch(options.client.auth, async (input, init) => {

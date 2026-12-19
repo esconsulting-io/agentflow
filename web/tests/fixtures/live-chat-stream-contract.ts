@@ -1,5 +1,3 @@
-// Adapted from SNC-SPA's committed liveStreamContract.json and live-delta tests at
-// 66a630e7cb610f07703fcff569897c480fe40c71. Only the HTTP boundary is synthetic.
 import {savedChatId} from './sdk-chat-api.ts';
 const root={call_id:'root-call',root_call_id:'root-call'};
 const tool={call_id:'tool-call',parent_call_id:'root-call',root_call_id:'root-call'};

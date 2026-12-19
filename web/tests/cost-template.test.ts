@@ -13,8 +13,8 @@ test('account default updates retain the complete template document and loaded l
  assert.deepEqual(template,snapshot);assert.equal(typeof template.document.monthly_cap_usd,'string');
  assert.throws(()=>parseCostTemplate({...snapshot,policy_id:'foreign-template'}));
 });
-test('account default editing requires current root Xplor authority and the template write capability',()=>{
- const host={...parseCostHost(costTemplateApi().records.host),target:{provider:'xplor',subject_type:'tenant',subject_id:'tenant-a'}};
+test('account default editing requires current tenant authority in a pooled hierarchy and the template write capability',()=>{
+ const host={...parseCostHost(costTemplateApi().records.host),target:{provider:'fabrikam',subject_type:'tenant',subject_id:'tenant-a'}};
  assert.equal(canEditCostTemplate(host),true);
  for(const kind of ['account','hq_pool'])assert.equal(hasCostAccountDefault({...host,target:{...host.target,subject_type:kind}}),false);
  assert.equal(canEditCostTemplate({...host,presentation:'package'}),false);

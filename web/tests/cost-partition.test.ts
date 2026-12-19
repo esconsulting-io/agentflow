@@ -8,7 +8,7 @@ import {defaultDemoContext} from '../src/lib/demo-scope-directory.ts';
 test('partition actions use loaded authority while a null HQ pool defaults enabled',()=>{
  const api=costPartitionApi('XH'),host=parseCostHost(api.records.host),policy=parseCostPolicy(api.records.policy),budget=parseCostBudget(api.records.budget);
  assert.deepEqual(costPartitionAction(host,policy,budget),{label:'Disable shared pool',fields:{pool_enabled:false}});
- const account={...host,target:{provider:'xplor',subject_type:'account',subject_id:'cost-account-a'}};
+ const account={...host,target:{provider:'fabrikam',subject_type:'account',subject_id:'cost-account-a'}};
  assert.equal(isCostAccountPooled(account,{...policy,partitionMode:'independent'},budget),true);
  assert.deepEqual(costPartitionAction(account,policy,budget).fields,{partition_mode:'independent'});
  assert.equal(hasCostPartition({...host,target:{...host.target!,subject_type:'tenant'}}),false);

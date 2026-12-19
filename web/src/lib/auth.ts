@@ -23,13 +23,13 @@ export interface AuthStatus {
   error: string | null;
 }
 
-function tenantLabelFromAccessToken(token: string | undefined): string | undefined {
+function tenantLabelFromAccessToken(token: string | undefined, claimNamespace: string | undefined): string | undefined {
   const segments = token?.split(".");
-  if (segments?.length !== 3) return undefined;
+  if (!claimNamespace || segments?.length !== 3) return undefined;
   try {
     // Display only. AgentFlow verifies the token and authorizes workspace requests.
     const payload = atob(segments[1].replace(/-/g, "+").replace(/_/g, "/"));
-    const tenant: unknown = JSON.parse(payload)?.["https://useagentflow.co/tenant"];
+    const tenant: unknown = JSON.parse(payload)?.[`${claimNamespace}tenant`];
     return typeof tenant === "string" ? tenant.trim() || undefined : undefined;
   } catch {
     return undefined;
@@ -96,7 +96,8 @@ export async function restoreWorkspace(
         agentflow,
         tenantAccess,
         scopeAdmin: tenantAccess || fixedTenant ? undefined : createScopeAdmin(endpoint, token),
-        tenantLabel: fixedTenant ?? (tenantAccess ? undefined : tenantLabelFromAccessToken(accessToken)),
+        tenantLabel: fixedTenant ?? (tenantAccess ? undefined : tenantLabelFromAccessToken(accessToken, config.auth.claimNamespace)),
+        claimNamespace: config.auth.claimNamespace,
         tenantRole: fixedRole,
         tenantMode: config.agentflow.tenantMode ?? "token",
         displayName,

@@ -123,9 +123,11 @@ test("the Node server refuses paths, targets, hosts and methods that could reach
 });
 
 test("the Node server serves health, assets and the app shell beside the Worker routes", async t => {
-  const { send } = await start(t, unreachable, { APP_ORIGIN: "https://agentflow.example.com" });
+  const { send } = await start(t, unreachable, { APP_ORIGIN: "https://agentflow.example.com", AUTH_CLAIM_NAMESPACE: "https://tokens.example.com/" });
   assert.equal((await send("/healthz")).status, 200);
-  assert.equal(JSON.parse((await send("/api/runtime-config")).body).mode, "live");
+  const runtime = JSON.parse((await send("/api/runtime-config")).body);
+  assert.equal(runtime.mode, "live");
+  assert.equal(runtime.auth.claimNamespace, "https://tokens.example.com/");
   assert.equal(JSON.parse((await send("/.well-known/agentflow-cli.json")).body).endpoint, "https://agentflow.example.com/api/agentflow");
   const script = await send("/assets/app-hash.js");
   assert.equal(script.body, "export {};");

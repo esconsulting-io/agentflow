@@ -93,7 +93,7 @@ function setGroup(event: CustomEvent<TabsChangeRequestDetail>) {
 const liveContext = 'tenant=standalone_dev_b&provider=standalone&scopeType=tenant';
 const routedLink = (path: string) => path === '/configuration/artifacts'
   ? location.pathname + location.search
-  : 'https://web-dev.useagentflow.co' + path + '?' + liveContext;
+  : path + '?' + liveContext;
 const menuOpen = ref(false);
 const navReturn = ref<HTMLElement | null>(null);
 function openNavigation(button: HTMLButtonElement) {

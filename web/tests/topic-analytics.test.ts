@@ -71,6 +71,7 @@ function live(claims: Record<string, unknown>, options: {
   tenant?: { tenant: string; role: "admin" | "member" };
   response?: () => Response | Promise<Response>;
   headers?: () => Promise<Record<string, string>>;
+  claimNamespace?: string;
 } = {}) {
   const calls: { url: URL; request: RequestInit }[] = [];
   const client = fixtureSession({
@@ -79,7 +80,7 @@ function live(claims: Record<string, unknown>, options: {
     strategy: { headers: options.headers ?? (async () => ({ Authorization: bearer(claims) })), refresh: async () => assert.fail("Unexpected retry") },
   });
   const repository = createSdkTopicAnalyticsRepository({
-    client, tenant: options.tenant, fetch: async (url, request) => {
+    client, tenant: options.tenant, claimNamespace: options.claimNamespace, fetch: async (url, request) => {
       calls.push({ url: new URL(String(url)), request: request! });
       return options.response ? await options.response() : Response.json(report);
     },
@@ -110,6 +111,17 @@ test("a narrow grant, an unrelated permissions claim, or a selected member role 
   ]) {
     await assert.rejects(host.repository.read(bounds, new AbortController().signal), kind("denied"));
     assert.equal(host.calls.length, 0);
+  }
+});
+
+test("a namespaced permissions claim grants analytics only under the configured namespace", async () => {
+  const claims = { "https://tokens.example.com/permissions": ["agentflow:admin"] };
+  const configured = live(claims, { claimNamespace: "https://tokens.example.com/" });
+  assert.deepEqual(await configured.repository.read(bounds, new AbortController().signal), report);
+  for (const claimNamespace of [undefined, "https://other.example.com/"]) {
+    const other = live(claims, { claimNamespace });
+    await assert.rejects(other.repository.read(bounds, new AbortController().signal), kind("denied"));
+    assert.equal(other.calls.length, 0);
   }
 });
 

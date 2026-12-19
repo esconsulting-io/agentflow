@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import synclyMarkUrl from "../../../src/assets/syncly-mark.svg";
+import markUrl from "../../../src/assets/acorn-ai-mark.svg";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   AcornAppLayout, AcornBox, AcornButton, AcornDrawer,
@@ -94,7 +94,7 @@ onBeforeUnmount(() => {
       <ShellNavigation slot="application-navigation" class="application-navigation" region="primary" :current-area="currentArea" :current-page="currentPage" :administrator="administrator" :collapsed="collapsed" @navigate="navigate">
         <template #heading>
             <a :href="homePath" class="brand" aria-label="AgentFlow home" @click="navigate($event, homePath)">
-              <img data-acorn-navigation-logo :src="synclyMarkUrl" width="28" height="28" alt="" />
+              <img data-acorn-navigation-logo :src="markUrl" width="28" height="28" alt="" />
               <span data-acorn-navigation-label class="brand-name">AgentFlow<span>Admin</span></span>
             </a>
         </template>

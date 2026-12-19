@@ -42,7 +42,6 @@ test("P09 builds one versioned save: update, create, include again, or leave out
   // Cleared (blank counts): the block leaves the prompt and nothing is rewritten.
   assert.deepEqual(instructionsSavePayload(included, ""), { prompt_block_ids: ["tone"], ...revisions });
   assert.deepEqual(instructionsSavePayload(included, " \n\t"), { prompt_block_ids: ["tone"], ...revisions });
-  // Created: first in the prompt, with the description Xplor gives it.
   const none = instructionsFromPrompt(prompt([block("tone")], ["tone"]));
   assert.deepEqual(instructionsSavePayload(none, "First text"), { prompt_block_ids: ["instructions", "tone"], ...revisions, block_mutations: [{ action: "create", block_id: "instructions", block_type: "static", body: "First text", description: instructionsBlockDescription, message: "system", mode: "cached", scope: "conversation", tags: [] }] });
   // Catalogued but not included: updated and included again, first.

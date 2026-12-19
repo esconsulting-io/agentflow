@@ -1434,7 +1434,6 @@ test("p14/parents cannot be changed while a Config save is in flight, and a chan
 
 test("p14/Cancel goes back to the top only when its message is about parent agents", async ({ page, context }) => {
   await openEditing(page, context);
-  // Agent relationships now sits near the top of Config (snc-spa order, 2026-11-18), so the page is scrolled from a section further down.
   const lowerDown = (target: Page) => main(target).getByRole("heading", { name: "Delete agent", exact: true });
   // A draft only: Cancel from the relationships section leaves the page where it is.
   await descriptionBox(page).fill("Draft");

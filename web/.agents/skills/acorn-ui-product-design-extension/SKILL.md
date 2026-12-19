@@ -9,7 +9,7 @@ Applies to user-facing UI in the AgentFlow standalone Vue app and its workflow p
 
 ## Native Acorn styling
 
-Use the published Acorn Elements CSS and the Syncly preset from [theme.css](../../../src/theme.css). The exact Acorn version is documented in the [README](../../../README.md#theme). Secondary text and table headers share the existing secondary foreground tokens. This app currently has no application theme overrides. Do not add app-owned component fonts, colors, backgrounds, borders, radii, hover/selected states, focus outlines, or control sizing. Use existing component variants and public size choices.
+Use the published Acorn Elements CSS and the neutral preset from [theme.css](../../../src/theme.css). The exact Acorn version is documented in the [README](../../../README.md#theme). Secondary text and table headers share the existing secondary foreground tokens. This app currently has no application theme overrides. Do not add app-owned component fonts, colors, backgrounds, borders, radii, hover/selected states, focus outlines, or control sizing. Use existing component variants and public size choices.
 
 Apply Acorn's strict [approved-palette policy](https://github.com/esconsulting-io/agentflow-ui-neutral/blob/main/context/product-design/visual-design.md#use-only-the-approved-palette) to application UI and workflow previews: use existing palette colors through shared semantic tokens. Do not invent a shade or local opacity/blend for a one-off visual adjustment. New palette colors must be rare, explicitly approved design-system additions; keep their justification and verification with the canonical shared palette.
 

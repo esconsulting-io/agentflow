@@ -26,8 +26,8 @@ import markDark from "../assets/acorn-ai-mark-dark.svg";
 .startup-status { align-items: center; }
 .startup-mark { inline-size: clamp(1.625rem, 6.5vmin, 3rem); }
 .startup-mark-dark,
-:global(.acorn-theme[data-theme="dark"] .startup-mark-light) { display: none; }
-:global(.acorn-theme[data-theme="dark"] .startup-mark-dark) { display: block; }
+:global(.acorn-neutral-theme[data-theme="dark"] .startup-mark-light) { display: none; }
+:global(.acorn-neutral-theme[data-theme="dark"] .startup-mark-dark) { display: block; }
 
 .startup-announcement {
   position: absolute;

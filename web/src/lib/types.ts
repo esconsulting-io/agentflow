@@ -18,6 +18,7 @@ export interface AuthenticatedWorkspace {
   scopes: string[] | null;
   email: string | null;
   tenantLabel?: string;
+  claimNamespace?: string;
   /** Role returned by the standalone tenant directory for the selected tenant. */
   tenantRole?: "admin" | "member";
   scopeAdmin?: ScopeAdmin;

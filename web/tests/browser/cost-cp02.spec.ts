@@ -15,7 +15,7 @@ const inspect=(page:Page,id='cost-user-1')=>page.getByRole('button',{name:`View 
 
 test('local/cost.breakdown.model',async({page})=>{
  const api=await installCost(page);await breakdown(page);await expect(models(page).getByRole('rowheader')).toHaveText(['synthetic-model-1','synthetic-model-3','synthetic-model-5','synthetic-model-2','synthetic-model-4','Other']);await expect(models(page).getByRole('row',{name:'Other 4.125',exact:true})).toHaveCount(1);
- api.records.host.presentation='scoped';api.records.host.isXplor=true;await breakdown(page);await expect(models(page).getByRole('rowheader')).toHaveText(['synthetic-model-1','synthetic-model-3','synthetic-model-2','synthetic-model-4','Other']);await expect(models(page).getByRole('row',{name:'Other 9.125',exact:true})).toHaveCount(1);await expect(users(page)).toHaveCount(0);
+ api.records.host.presentation='scoped';api.records.host.pooledBudgets=true;await breakdown(page);await expect(models(page).getByRole('rowheader')).toHaveText(['synthetic-model-1','synthetic-model-3','synthetic-model-2','synthetic-model-4','Other']);await expect(models(page).getByRole('row',{name:'Other 9.125',exact:true})).toHaveCount(1);await expect(users(page)).toHaveCount(0);
 });
 test('local/cost.breakdown.model-colors · related models share a color family and a labeled group across charts', async ({ page }) => {
  const api = await installCost(page);
@@ -74,7 +74,7 @@ test('local/cost.breakdown.model-colors · related models share a color family a
   swatches.map(swatch => getComputedStyle(swatch).backgroundColor))).toEqual(packageColors.legend);
 
  api.records.host.presentation = 'scoped';
- api.records.host.isXplor = true;
+ api.records.host.pooledBudgets = true;
  await page.setViewportSize({ width: 390, height: 844 });
  await breakdown(page);
  await expect.poll(async () => new Set((await colors()).legend).size).toBe(5);

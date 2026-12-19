@@ -12,8 +12,8 @@ const assignedTopic = { id: "onboarding", name: "Onboarding", active: true };
 const signedOwner = "afp:v1:human:YXV0aDA:aXNzdWVy:b3duZXI";
 const otherOwner = "afp:v1:human:YXV0aDA:aXNzdWVy:b3RoZXI";
 const recordedScope = { status: "recorded", version: 1, path: [
-  { provider: "xplor", scope_type: "product", scope_id: "recorded-product", display_name: "Payments" },
-  { provider: "xplor", scope_type: "account", scope_id: "recorded-account", display_name: "Harbor Fitness" },
+  { provider: "fabrikam", scope_type: "product", scope_id: "recorded-product", display_name: "Payments" },
+  { provider: "fabrikam", scope_type: "account", scope_id: "recorded-account", display_name: "Harbor Fitness" },
 ] };
 function record(id: string, title: string, day: string, owner = signedOwner, origin = "user_chat") {
   return {

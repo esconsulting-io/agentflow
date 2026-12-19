@@ -22,7 +22,7 @@ export function createSdkKbCatalogSession(options:{client:WorkspaceSession;sessi
   const fetcher:typeof fetch=async(input,init)=>{active(signal);const method=(init?.method??'GET').toUpperCase();const writing=!['GET','HEAD','OPTIONS'].includes(method);if(writing)dispatched=true;const response=await(options.fetch??fetch)(input,{...init,cache:'no-store',signal:AbortSignal.any([signal,lifetime.signal,...(init?.signal?[init.signal]:[])])});if(response.status===401){retire();throw new KbAvailabilitySessionError();}if(writing&&response.status>=400&&response.status<500&&![408,425,429].includes(response.status))rejection=response.status===403?'forbidden':response.status===409?'conflict':'rejected';active(signal);return response;};
   function forTenant(selected: string|null, scoped: boolean) {
    const fixed=new Headers(options.client.transport.extra_headers);
-   for(const key of [...fixed.keys()]) if(key.startsWith('x-agentflow-scope-')||key==='snc-tenant'||key==='x-agentflow-tenant')fixed.delete(key);
+   for(const key of [...fixed.keys()]) if(key.startsWith('x-agentflow-scope-')||key==='x-agentflow-tenant')fixed.delete(key);
    if(selected!==null)fixed.set('x-agentflow-tenant',selected);
    if(scoped)Object.entries(scopeSelectionHeaders(scope)).forEach(([key,value])=>fixed.set(key,value));
    headers.forEach((value,key)=>fixed.set(key,value));

@@ -8,11 +8,11 @@ import {
 } from "./topic-analytics.ts";
 import type { AuthorizedTenant } from "./sdk-tenant-access.ts";
 
-function hasAnalyticsGrant(token: string) {
+function hasAnalyticsGrant(token: string, claimNamespace?: string) {
   const claims = accessTokenClaims(token);
   if (!claims) return false;
   const custom = claims.agentflow as { permissions?: unknown } | undefined;
-  const permissions = [claims.permissions, claims["https://useagentflow.co/permissions"], claims["https://syncly.us/permissions"], custom?.permissions];
+  const permissions = [claims.permissions, claimNamespace && claims[`${claimNamespace}permissions`], custom?.permissions];
   const scopes = typeof claims.scope === "string" ? claims.scope.split(/\s+/) : [];
   for (const list of permissions) {
     if (Array.isArray(list)) scopes.push(...list.filter(item => typeof item === "string").map(item => item.trim()));
@@ -22,8 +22,8 @@ function hasAnalyticsGrant(token: string) {
 
 /** Uses Core's versioned tenant endpoint through the trusted workspace client and same-origin proxy. */
 export function createSdkTopicAnalyticsRepository({
-  client, tenant, fetch: fetcher = fetch,
-}: { client: WorkspaceSession; tenant?: AuthorizedTenant; fetch?: typeof fetch }): TopicAnalyticsRepository {
+  client, tenant, claimNamespace, fetch: fetcher = fetch,
+}: { client: WorkspaceSession; tenant?: AuthorizedTenant; claimNamespace?: string; fetch?: typeof fetch }): TopicAnalyticsRepository {
   const selectedTenant = tenant?.tenant ?? null;
   const cache = createSwrCache<ReturnType<typeof parseTopicAnalytics>>({ ttlMs: 120_000, maxEntries: 20 });
   return {
@@ -44,7 +44,7 @@ export function createSdkTopicAnalyticsRepository({
         throw new TopicAnalyticsError("session");
       }
       // Inspect only the granted claims the stock Core guard recognizes. Core verifies the bearer.
-      if (!hasAnalyticsGrant(bearer[1])) {
+      if (!hasAnalyticsGrant(bearer[1], claimNamespace)) {
         cache.clear();
         throw new TopicAnalyticsError("denied");
       }

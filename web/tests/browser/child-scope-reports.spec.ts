@@ -11,7 +11,7 @@ import { chooseUsageRange } from './fixtures/usage';
 for (const kind of ['Cost', 'Usage'] as const) {
   test(`${kind} compares direct children and opens a read-only child report`, async ({ context, page }, testInfo) => {
     const wire = sdkUsageApi();
-    const scopes = hierarchy(wire.directory, 'xplor');
+    const scopes = hierarchy(wire.directory, 'fabrikam');
     const calls: { scope: string; range: string }[] = [];
     const endpoint = kind === 'Cost' ? '/api/v1/admin/usage/summary' : '/api/v1/admin/usage/metrics';
     let wrongPeriod = true;
@@ -67,7 +67,7 @@ for (const kind of ['Cost', 'Usage'] as const) {
     const auth = await callbackFixture(context);
     const evidence = Boolean(process.env.BUGSPRAY_CHILD_SCOPE_EVIDENCE);
     if (evidence) await page.emulateMedia({ reducedMotion: 'reduce' });
-    const root = `/configuration/${kind.toLowerCase()}?provider=xplor&scopeType=`;
+    const root = `/configuration/${kind.toLowerCase()}?provider=fabrikam&scopeType=`;
     await page.goto(root + 'product&scopeId=' + scopes.product.ref.scope_id);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await auth.tokenRequested;

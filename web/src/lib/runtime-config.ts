@@ -6,6 +6,7 @@ export interface RuntimeConfig {
     required: boolean;
     callbackPath: string;
     logoutPath: string;
+    claimNamespace?: string;
     auth0: {
       audience: string | null;
       clientId: string | null;
@@ -31,6 +32,10 @@ export function isAuthPath(value: unknown): value is string {
 export function isProxyPath(value: unknown): value is string {
   return isLocalPath(value) && value.startsWith("/api/") && !value.endsWith("/") &&
     value !== "/api/runtime-config" && !value.startsWith("/api/runtime-config/");
+}
+
+export function isClaimNamespace(value: unknown): value is string {
+  return typeof value === "string" && value.endsWith("/") && /^https?:\/\/\S+$/.test(value) && URL.canParse(value);
 }
 
 export function isAuth0Domain(value: unknown): value is string {
@@ -61,6 +66,7 @@ export function isRuntimeConfig(value: unknown): value is RuntimeConfig {
     (value.mode !== "preview" && value.mode !== "live" && value.mode !== "local" && value.mode !== "setup_required") ||
     typeof auth.required !== "boolean" || (auth.provider !== null && auth.provider !== "auth0") ||
     !isAuthPath(auth.callbackPath) || !isAuthPath(auth.logoutPath) ||
+    (auth.claimNamespace !== undefined && !isClaimNamespace(auth.claimNamespace)) ||
     !nullableText(auth0.audience) || !nullableText(auth0.clientId) ||
     !(auth0.domain === null || isAuth0Domain(auth0.domain)) ||
     typeof agentflow.enabled !== "boolean" || !isProxyPath(agentflow.proxyPath) ||

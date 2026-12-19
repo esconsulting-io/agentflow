@@ -32,6 +32,8 @@ export async function loadConfiguredScopeProvider(directory: ScopeDirectory, sig
   if (providers.length !== 1) throw new Error("Expected one configured workspace hierarchy.");
   return providers[0];
 }
+export const usesPooledBudgets = (provider: Pick<ScopeProvider, "levels">) =>
+  provider.levels.some(level => level.id === "hq" || level.id === "hq_pool") && provider.levels.some(level => level.id === "account");
 export const sameRef = (a: ScopeRef, b: ScopeRef) => a.provider === b.provider && a.scope_type === b.scope_type && a.scope_id === b.scope_id;
 export function contextLabel(context: WorkspaceContext): string {
   return context.path?.segments.map(segment => segment.display_name || segment.label).join(" / ") || "Tenant level";

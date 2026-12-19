@@ -58,7 +58,7 @@ function prepareUser(id:string){const operation=userOperationFor(id);operation.m
 const ready=computed(()=>host.status.value==='ready'&&host.data.value?.enabled&&host.data.value.state==='ready'&&host.data.value.canManageTenant===true);
 const showUserBudgets = computed(() => {
  const currentHost = host.data.value;
- return Boolean(currentHost && !(currentHost.presentation === 'scoped' && currentHost.isXplor));
+ return Boolean(currentHost && !(currentHost.presentation === 'scoped' && currentHost.pooledBudgets));
 });
 const userBudgetRows = computed(() => {
  const currentHost = host.data.value;
@@ -137,7 +137,7 @@ async function loadReporting() {
  if (['ready', 'error'].includes(reporting.status.value)) reportingSettled.value = true;
 }
 async function loadMonthlyReporting() {
- if(host.data.value?.presentation!=='scoped'||!host.data.value.isXplor||!supports('reporting')){monthlyReporting.unavailable();return;}
+ if(host.data.value?.presentation!=='scoped'||!host.data.value.pooledBudgets||!supports('reporting')){monthlyReporting.unavailable();return;}
  await monthlyReporting.load(signal=>props.repository.reporting('mtd',signal),{retainData:true});
 }
 async function loadEnforcement(){if(supports('enforcement'))await enforcement.load(signal=>props.repository.enforcement(signal));else enforcement.unavailable();}
@@ -275,7 +275,7 @@ holdStartupWhile(() => checkingHost.value || tab.value !== 'caching' && Object.v
         <template #range-reporting>
           <slot name="child-report" :range="range" :since="summary.data.value?.range === range ? summary.data.value.since : null"
             :period-unavailable="summary.status.value === 'error'" :show-child-rows="(value: boolean) => hasChildReportRows = value" />
-          <CostReportingPanel v-if="host.data.value.presentation==='scoped'&&host.data.value.isXplor" :host="host.data.value" :report="reporting.data.value" :status="reporting.status.value" :error="reporting.error.value" :range="range" :budget="budget.data.value" :budget-status="budget.status.value" :hide-account-table="hasChildReportRows" @retry="loadReporting"/>
+          <CostReportingPanel v-if="host.data.value.presentation==='scoped'&&host.data.value.pooledBudgets" :host="host.data.value" :report="reporting.data.value" :status="reporting.status.value" :error="reporting.error.value" :range="range" :budget="budget.data.value" :budget-status="budget.status.value" :hide-account-table="hasChildReportRows" @retry="loadReporting"/>
         </template>
        </CostOverview>
       </template>

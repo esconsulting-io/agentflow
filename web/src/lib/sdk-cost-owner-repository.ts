@@ -19,7 +19,7 @@ import {CostMutationError} from './cost-mutations.ts';
 import {accountDefaultPolicyId,parseCostTemplate} from './cost-template.ts';
 import {costSdkBudget,costSdkPolicy,costSdkReportingWithoutAuthority,costSdkSummary,costSdkUserBudget,costSdkUserDetail} from './cost-sdk-data.ts';
 import {validateScopePath} from './scoped-sdk.ts';
-import {contextLabel, type WorkspaceContext} from './workspace-scope.ts';
+import {contextLabel, usesPooledBudgets, type WorkspaceContext} from './workspace-scope.ts';
 import { costCachingData } from './cost-caching.ts';
 
 export interface CostSdkOperation {
@@ -39,10 +39,11 @@ export interface SdkCostOwnerOptions {
 export function createSdkCostOwnerRepository(options:SdkCostOwnerOptions):CostRepository {
  const context=structuredClone(options.context),owner=structuredClone(parseCostHost(options.host));
  const scope=context.path?validateScopePath(context.path,context.provider.provider_id):null;
- if(owner.isXplor!==(context.provider.provider_id==='xplor'))throw new Error('Cost host belongs to another provider.');
+ if(owner.pooledBudgets!==usesPooledBudgets(context.provider))throw new Error('Cost host belongs to another provider.');
+ const defaultPolicyId=accountDefaultPolicyId(context.provider.provider_id);
  const tenantRoot=owner.target?.provider===context.provider.provider_id&&owner.target?.subject_type==='tenant'&&owner.target.subject_id===owner.tenantId;
  const sameTarget=scope&&owner.target?.provider===scope.scope.provider&&owner.target?.subject_type===scope.scope.scope_type&&owner.target?.subject_id===scope.scope.scope_id;
- if(scope?(owner.presentation!=='scoped'||!sameTarget&&!(owner.isXplor&&scope.scope.scope_type==='product'&&tenantRoot)):(owner.presentation==='package'?owner.target!=null:!tenantRoot))throw new Error('Cost host belongs to another scope.');
+ if(scope?(owner.presentation!=='scoped'||!sameTarget&&!(owner.pooledBudgets&&scope.scope.scope_type==='product'&&tenantRoot)):(owner.presentation==='package'?owner.target!=null:!tenantRoot))throw new Error('Cost host belongs to another scope.');
  const cacheScope = scope?.provider_id === 'standalone'
   && (scope.scope.scope_type === 'product' || scope.scope.scope_type === 'division') ? scope.scope : null;
  const authority=costAuthorityKey(owner);
@@ -129,7 +130,7 @@ export function createSdkCostOwnerRepository(options:SdkCostOwnerOptions):CostRe
    });
   },
   async policy(signal){required('policy');const target=scopedTarget();return run(signal,async({request,response})=>{await getScopedConfigOverrideApiV1AdminScopesOverridesGet({...request(),query:{provider_id:target.provider_id,scope_type:target.scope_type,scope_id:target.scope_id}});const raw=response('GET','/api/v1/admin/scopes/overrides');parseScopedConfigOverrideResult(raw);return costSdkPolicy(raw,scope!.scope);});},
-  async template(signal){required('template');return run(signal,async({request,response})=>{await getBudgetPolicyTemplateApiV1AdminBudgetTemplatesPolicyIdGet({...request(),path:{policy_id:accountDefaultPolicyId}});const raw=response('GET','/api/v1/admin/budget/templates/'+accountDefaultPolicyId);parseBudgetPolicyTemplate(raw);return parseCostTemplate(raw);});},
+  async template(signal){required('template');return run(signal,async({request,response})=>{await getBudgetPolicyTemplateApiV1AdminBudgetTemplatesPolicyIdGet({...request(),path:{policy_id:defaultPolicyId}});const raw=response('GET','/api/v1/admin/budget/templates/'+defaultPolicyId);parseBudgetPolicyTemplate(raw);const template=parseCostTemplate(raw);if(template.policy_id!==defaultPolicyId)throw new Error('Invalid account default template.');return template;});},
   async userDetail(userId,range,signal){
    required('userDetail');if(!userId.trim()||!isCostRange(range))throw new Error('Invalid Cost user or range.');
    return run(signal,async({request,response})=>{const query={user_id:userId,range};
@@ -152,21 +153,21 @@ export function createSdkCostOwnerRepository(options:SdkCostOwnerOptions):CostRe
    }
   },
   async setTemplate(update,signal){
-   if(!owner.isXplor||owner.presentation!=='scoped'||owner.target?.subject_type!=='tenant')throw new CostMutationError('rejected','Account defaults belong to the tenant Cost workspace.');
+   if(!owner.pooledBudgets||owner.presentation!=='scoped'||owner.target?.subject_type!=='tenant')throw new CostMutationError('rejected','Account defaults belong to the tenant Cost workspace.');
    const value=Number(update.document.monthly_cap_usd);if(!Number.isFinite(value)||value<.01||typeof update.document.monthly_cap_usd==='string'&&!update.document.monthly_cap_usd.trim())throw new CostMutationError('rejected','Enter at least $0.01.');
    if(!Number.isSafeInteger(update.expected_lock_version)||update.expected_lock_version<1)throw new CostMutationError('rejected','Reload the saved account default before saving.');
-   const captured=structuredClone(update);await write('setTemplate',signal,async({request})=>{parseBudgetPolicyTemplate((await putBudgetPolicyTemplateApiV1AdminBudgetTemplatesPolicyIdPut({...request(),path:{policy_id:accountDefaultPolicyId},body:captured})).data);});
+   const captured=structuredClone(update);await write('setTemplate',signal,async({request})=>{parseBudgetPolicyTemplate((await putBudgetPolicyTemplateApiV1AdminBudgetTemplatesPolicyIdPut({...request(),path:{policy_id:defaultPolicyId},body:captured})).data);});
   },
   async setPartition(update,signal){
    const target=scopedTarget(),fields=structuredClone(update.fields),keys=Object.keys(fields);
-   const hq=owner.isXplor&&owner.target?.subject_type==='hq_pool'&&keys.length===1&&keys[0]==='pool_enabled'&&typeof fields.pool_enabled==='boolean';
-   const account=owner.isXplor&&owner.target?.subject_type==='account'&&keys.length===1&&keys[0]==='partition_mode'&&['inherit','independent'].includes(String(fields.partition_mode));
+   const hq=owner.pooledBudgets&&owner.target?.subject_type==='hq_pool'&&keys.length===1&&keys[0]==='pool_enabled'&&typeof fields.pool_enabled==='boolean';
+   const account=owner.pooledBudgets&&owner.target?.subject_type==='account'&&keys.length===1&&keys[0]==='partition_mode'&&['inherit','independent'].includes(String(fields.partition_mode));
    if(!hq&&!account||!Number.isSafeInteger(update.expected_lock_version)||update.expected_lock_version<0)throw new CostMutationError('rejected','Reload the saved Cost partition before saving.');
    const budgetFields:Record<string,boolean|string>={};if(hq)budgetFields.pool_enabled=fields.pool_enabled!;else budgetFields.partition_mode=fields.partition_mode!;
    await write('setPartition',signal,async({request})=>{parseScopedConfigOverride((await patchScopedBudgetOverrideApiV1AdminScopesOverridesBudgetPatch({...request(),body:{...target,expected_lock_version:update.expected_lock_version,fields:budgetFields}})).data);});
   },
   async setUserCap(userId,value,signal){
-   finiteCap(value);if(!userId.trim()||owner.isXplor&&owner.presentation==='scoped')throw new CostMutationError('rejected','User caps are unavailable in this Cost workspace.');
+   finiteCap(value);if(!userId.trim()||owner.pooledBudgets&&owner.presentation==='scoped')throw new CostMutationError('rejected','User caps are unavailable in this Cost workspace.');
    let saved:CostUserBudget;
    try{saved=await repository.userBudget(userId,signal);}
    catch{throw new CostMutationError('rejected','The saved user cap could not be checked. The update was not sent.');}

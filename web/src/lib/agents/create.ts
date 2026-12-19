@@ -116,7 +116,6 @@ export interface CreateRepository {
 /** Every operation of CreateRepository. Keep it complete: the compiler rejects a missing name. */
 export const createOperations = operations<CreateRepository>()(["createSpecialist", "creationModels", "creationCatalog", "creationGuardrails", "creationSpecialists", "knownAgent", "creationScopePlan", "setUpCreatedScope", "createdScopeSetup"]);
 
-// ---- Scope setup after the create (P07; source: Xplor useAgentsSettingsPanel.ts saveSubAgent) -----
 export const scopeSetupSteps = ["p07.suppress-product", "p07.enable-scope"] as const;
 export type ScopeSetupStep = typeof scopeSetupSteps[number];
 /** One scope write of a create, with what it does in words (no IDs). */
@@ -137,7 +136,6 @@ export function scopeSetupPlan(scope: ScopePath | null): ScopeSetupPlanStep[] {
 }
 /** The selected scope's name, as the list and notices say it. Null at tenant scope. */
 export const creationScopeLabel = (scope: ScopePath | null) => scope ? labelFor(scope, scope.scope) : null;
-/** The binding each step saves. The documents are the ones Xplor writes, which `policy` and `availability` read back. */
 function scopeBinding(scope: ScopePath, step: ScopeSetupStep) {
   const creation = { scoped_creation_scope_type: scope.scope.scope_type, scoped_creation_scope_id: scope.scope.scope_id };
   if (step === "p07.enable-scope") return { scope_type: scope.scope.scope_type, scope_id: scope.scope.scope_id, path: scope.path, binding_action: "add" as const, binding_document: { enabled: true, scoped_creation: true, ...creation } };

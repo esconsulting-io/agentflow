@@ -60,7 +60,13 @@ services:
 
 Every setting in [Configure shared Auth0 sign-in](../README.md#configure-shared-auth0-sign-in) and
 [Use one tenant on the hosted API](../README.md#use-one-tenant-on-the-hosted-api) works the same way as an environment
-variable. Leave out a setting you do not use; an empty `AGENTFLOW_TENANT_MODE` is not valid. The container adds:
+variable. Leave out a setting you do not use; an empty `AGENTFLOW_TENANT_MODE` is not valid.
+
+If your tokens carry the tenant label or permissions as custom claims, also set `AUTH_CLAIM_NAMESPACE` to their prefix,
+such as `https://example.com/`, with the same value as Core. Without it the app reads only standard claims, and an
+invalid value makes the app report that it needs setup.
+
+The container adds:
 
 | Variable | Default | Meaning |
 |---|---|---|

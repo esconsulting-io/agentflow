@@ -17,7 +17,7 @@ export type ChildScopeReport = {
 export type ChildScopeReportRead = (context: WorkspaceContext, period: ChildScopePeriod, signal: AbortSignal) => Promise<ChildScopeReport>;
 
 export function supportsChildScopeMetrics(scope: ScopeRef): boolean {
-  return scope.provider === 'xplor' && ['hq', 'hq_pool', 'account'].includes(scope.scope_type);
+  return ['hq', 'hq_pool', 'account'].includes(scope.scope_type);
 }
 
 export function createChildScopeReportRead(repositories: {

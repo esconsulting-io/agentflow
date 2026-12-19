@@ -231,14 +231,14 @@ test('saved media previews render inline and other saved artifacts open native p
       ['Follow-up task', 'Send the renewal summary'],
       ['Linear draft', 'Add renewal filters'],
       ['Follow-up tasks', 'Confirm the renewal date'],
-      ['Linked tasks', 'Linked task details require the Syncly task service.'],
+      ['Linked tasks', /^Linked task details require the .+ task service\.$/],
       ['Weekly digest', 'Prepare the renewal digest'],
       ['Council review', 'Use the lower estimate.'],
       ['Estimate ballot', 'Winner: Conservative'],
-    ]) {
+    ] as [string, string | RegExp][]) {
       await opener(page, title!).click();
       const body = companion(page);
-      await expect(body.getByText(text!, { exact: true }).filter({ visible: true }).first()).toBeVisible();
+      await expect(body.getByText(text, { exact: true }).filter({ visible: true }).first()).toBeVisible();
       if (title === 'Follow-up task') await expect(body.getByRole('button', { name: 'Create task', exact: true })).toBeDisabled();
       if (title === 'Linear draft') await expect(body.getByRole('button', { name: 'Create issue', exact: true })).toBeHidden();
       await page.getByRole('button', { name: 'Close artifact', exact: true }).click();

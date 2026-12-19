@@ -276,15 +276,15 @@ function contrast(foreground:string,background:string){
  const luminance=(color:string)=>{const values=(color.match(/[\d.]+/g)??[]).slice(0,3).map(Number).map(value=>color.startsWith('color(')?value:value/255).map(value=>value<=.04045?value/12.92:((value+.055)/1.055)**2.4);return values.reduce((sum,value,index)=>sum+value*[.2126,.7152,.0722][index]!,0);};
  const a=luminance(foreground),b=luminance(background);return(Math.max(a,b)+.05)/(Math.min(a,b)+.05);
 }
-test('primary integration action uses white text in light theme and stays readable in normal, hover and pressed states',async({page})=>{
+test('primary integration action uses light text in light theme and stays readable in normal, hover and pressed states',async({page})=>{
  await installIntegrationTesting(page);await page.goto(route);
  const add=page.getByRole('button',{name:'Add integration',exact:true});await expect(add).toBeEnabled();
- await expect(add).toHaveCSS('color','rgb(255, 255, 255)');
+ await expect(add).toHaveCSS('color','rgb(250, 250, 250)');
  const ratio=async()=>add.evaluate(element=>{const style=getComputedStyle(element);return{foreground:style.color,background:style.backgroundColor};});
  const normal=await ratio();expect(contrast(normal.foreground,normal.background)).toBeGreaterThanOrEqual(4.5);
  await add.hover();await page.waitForTimeout(200);const hover=await ratio();expect(contrast(hover.foreground,hover.background)).toBeGreaterThanOrEqual(4.5);
  await page.mouse.down();await page.waitForTimeout(200);const pressed=await ratio();await page.mouse.up();expect(contrast(pressed.foreground,pressed.background)).toBeGreaterThanOrEqual(4.5);
  await panel(page).getByRole('button',{name:'Close integration settings',exact:true}).click();
  await page.evaluate(()=>{document.documentElement.dataset.theme='dark';});
- await expect(add).toHaveCSS('color','rgb(19, 19, 19)');
+ await expect(add).toHaveCSS('color','rgb(23, 23, 23)');
 });

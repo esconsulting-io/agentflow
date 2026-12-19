@@ -16,4 +16,4 @@ Connected checks can encounter real authentication metadata, saved content or co
 
 Local, connected and pinned-source checks can be rerun without borrowing an existing session or local mirror configuration. Runner upgrades require verifying that failure output still excludes page snapshots.
 
-[Connected runner](../scripts/test-connected-signin.ts) · [Playwright follow-up](https://linear.app/synclyus/issue/ES-994/replace-or-verify-the-connected-playwright-snapshot-opt-out-on)
+[Connected runner](../scripts/test-connected-signin.ts) · Playwright follow-up: ES-994

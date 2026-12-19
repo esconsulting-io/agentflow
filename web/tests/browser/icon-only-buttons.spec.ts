@@ -84,7 +84,7 @@ test("supplied SVG icons keep native Button sizes square through variants and st
     const wrapper = document.createElement("acorn-button"), button = document.createElement("button");
     button.type = "button"; button.setAttribute("aria-label", "Native icon action");
     button.append(node.firstElementChild!.cloneNode(true)); wrapper.append(button); fixture.append(wrapper);
-    document.querySelector(".acorn-theme")!.append(fixture);
+    document.querySelector(".acorn-neutral-theme")!.append(fixture);
   });
   await settings.getByRole("button", { name: "Close Compare settings", exact: true }).click();
   const control = page.getByRole("button", { name: "Native icon action", exact: true });

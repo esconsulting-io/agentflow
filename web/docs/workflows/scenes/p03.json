@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.agents.response.modal",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.A",
       "workflow": "W09",
       "workflow_title": "Open response-format settings",
@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agents.response.open.saved",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.A",
       "workflow": "W09",
       "workflow_title": "Open response-format settings",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.agents.response.reopen-draft",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.A",
       "workflow": "W09",
       "workflow_title": "Open response-format settings",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.response.open.read-only",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.A",
       "workflow": "W09",
       "workflow_title": "Open response-format settings",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.response.enable",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.response.fields",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.response.choices",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.C",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -77,7 +77,7 @@
     },
     {
       "id": "config.agents.response.optional",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -87,7 +87,7 @@
     },
     {
       "id": "config.agents.response.invalid-names",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.E",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -97,7 +97,7 @@
     },
     {
       "id": "config.agents.response.invalid-choices",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.C",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -107,7 +107,7 @@
     },
     {
       "id": "config.agents.response.empty",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.E",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -117,7 +117,7 @@
     },
     {
       "id": "config.agents.response.view-json",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -127,7 +127,7 @@
     },
     {
       "id": "config.agents.response.incomplete",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.E",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -137,7 +137,7 @@
     },
     {
       "id": "config.agents.response.edit-json",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -147,7 +147,7 @@
     },
     {
       "id": "config.agents.response.invalid-json",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.E",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -157,7 +157,7 @@
     },
     {
       "id": "config.agents.response.invalid-schema",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.E",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -167,7 +167,7 @@
     },
     {
       "id": "config.agents.response.advanced",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -177,7 +177,7 @@
     },
     {
       "id": "config.agents.response.reset-builder",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -187,7 +187,7 @@
     },
     {
       "id": "config.agents.response.cancel",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.F",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -197,7 +197,7 @@
     },
     {
       "id": "config.agents.response.mode",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -207,7 +207,7 @@
     },
     {
       "id": "config.agents.response.schema-name",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -217,7 +217,7 @@
     },
     {
       "id": "config.agents.response.field-name",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -227,7 +227,7 @@
     },
     {
       "id": "config.agents.response.field-description",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -237,7 +237,7 @@
     },
     {
       "id": "config.agents.response.field-type",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -247,7 +247,7 @@
     },
     {
       "id": "config.agents.response.list-item-type",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -257,7 +257,7 @@
     },
     {
       "id": "config.agents.response.apply",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.F",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -277,7 +277,7 @@
     },
     {
       "id": "config.agents.response.field-add",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -287,7 +287,7 @@
     },
     {
       "id": "config.agents.response.field-remove",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.B",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -297,7 +297,7 @@
     },
     {
       "id": "config.agents.response.choice-add",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.C",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -307,7 +307,7 @@
     },
     {
       "id": "config.agents.response.choice-edit",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.C",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -317,7 +317,7 @@
     },
     {
       "id": "config.agents.response.choice-remove",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.C",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -327,7 +327,7 @@
     },
     {
       "id": "config.agents.response.edit-json.confirm",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -337,7 +337,7 @@
     },
     {
       "id": "config.agents.response.edit-json.cancel",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -347,7 +347,7 @@
     },
     {
       "id": "config.agents.response.reset-builder.confirm",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",
@@ -357,7 +357,7 @@
     },
     {
       "id": "config.agents.response.reset-builder.cancel",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P03.D",
       "workflow": "W10",
       "workflow_title": "Update the response format",

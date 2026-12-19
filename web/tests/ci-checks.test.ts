@@ -68,7 +68,6 @@ test('static checks include secrets, dependencies and a Worker deploy dry run', 
   assert.deepEqual(staticCommands(sha).find(command => command.name === 'test types')!.argv, ['pnpm', 'exec', 'vue-tsc', '-p', 'tsconfig.tests.json', '--noEmit']);
   assert.match(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).scripts['lint:js'], /^eslint src tests scripts /);
   const dryRun = staticCommands(sha).find(command => command.name === 'Worker build and deploy dry run')!;
-  assert.equal(dryRun.env?.CLOUDFLARE_ENV, 'web-dev');
   assert.match(dryRun.argv.join(' '), /wrangler deploy --dry-run/);
 });
 

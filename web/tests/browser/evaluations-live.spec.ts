@@ -592,12 +592,12 @@ test("an uncertain drawer save is confirmed by a read without repeating the writ
   expect(writes).toBe(1);
 });
 
-test("local/lab.evals.runs.browse New evaluation uses white text in the light theme", async ({ page, context }) => {
+test("local/lab.evals.runs.browse New evaluation uses light text in the light theme", async ({ page, context }) => {
   await open(context, page);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   const action = page.getByRole("button", { name: "New evaluation", exact: true });
   await expect(action).toBeVisible();
-  await expect(action).toHaveCSS("color", "rgb(255, 255, 255)");
+  await expect(action).toHaveCSS("color", "rgb(250, 250, 250)");
 });
 
 test("local/lab.evals.runs.browse shows the shared empty collection panel on desktop and phone", async ({ page, context }, info) => {

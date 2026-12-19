@@ -70,10 +70,6 @@ export const modelMessages = {
   unsupportedEffort: "This model doesn’t support the selected reasoning effort. Choose Default or a supported effort.",
   specialistName: "Enter a specialist name.",
 } as const;
-/**
- * Temperature and the advanced model settings (snc-spa: advancedAgentLlmFields.ts). `wire` is the
- * `llm_config` key. `sampling` settings depend on the model; maximum output tokens does not.
- */
 export const samplingFields = [
   { key: "temperature", wire: "temperature", name: "p02.temperature", label: "Temperature", min: 0, max: 2, integer: false, sampling: true, invalid: "Enter a temperature from 0 to 2, or leave it blank to use the model’s default." },
   { key: "maxTokens", wire: "max_tokens", name: "p02.maxTokens", label: "Maximum output tokens", min: 1, max: null, integer: true, sampling: false, invalid: "Enter a whole number of 1 or more for maximum output tokens, or leave it blank." },

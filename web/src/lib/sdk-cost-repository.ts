@@ -5,7 +5,7 @@ import { AgentFlowError, AuthenticationError, PermissionDeniedError } from "./re
 import {toRaw} from 'vue';
 import type {CostHost,CostRepository} from './cost';
 import type {WorkspaceContext} from './workspace-scope';
-import {sameRef,validateContext} from './workspace-scope.ts';
+import {sameRef,usesPooledBudgets,validateContext} from './workspace-scope.ts';
 import {getSettingsApiV1SettingsGet,getScopePathApiV1AdminScopesPathGet,getEffectiveConfigApiV1AdminScopesEffectiveConfigGet,postEffectiveConfigApiV1AdminScopesEffectiveConfigPost} from '@es-agentflow/sdk';
 import {scopedCoreSession} from './scoped-core-session.ts';
 import type {WorkspaceSession} from './core-session.ts';
@@ -136,12 +136,12 @@ export function createSdkCostRepository(options:SdkCostOptions):CostRepository{
   if(costContextKey({provider,path:resolvedPath})!==contextKey)throw new Error('The accepted Cost ancestry changed.');return true;
  }
  function hostFor(identity:Identity|null,state:CostHost['state'],canManageTenant:boolean|null):CostHost{
-  const isXplor=context.provider.provider_id==='xplor',presentation=context.path||isXplor?'scoped':'package';
-  const root=isXplor&&(!context.path||context.path.scope.scope_type==='product');
-  const target=root&&identity?{provider:'xplor',subject_type:'tenant',subject_id:identity.tenantId}:context.path?{provider:context.path.scope.provider,subject_type:context.path.scope.scope_type,subject_id:context.path.scope.scope_id}:null;
+  const pooledBudgets=usesPooledBudgets(context.provider),presentation=context.path||pooledBudgets?'scoped':'package';
+  const root=pooledBudgets&&(!context.path||context.path.scope.scope_type==='product');
+  const target=root&&identity?{provider:context.provider.provider_id,subject_type:'tenant',subject_id:identity.tenantId}:context.path?{provider:context.path.scope.provider,subject_type:context.path.scope.scope_type,subject_id:context.path.scope.scope_id}:null;
   const ready=state==='ready'&&canManageTenant===true,capabilities=ready?['summary','budget']:[];
-  if(ready){if(presentation==='package')capabilities.push('enforcement','userDetail','userBudget','setTenantCap','setUserCap');else{capabilities.push('reporting');if(target?.subject_type==='tenant')capabilities.push('setTenantCap');else capabilities.push('policy','setScopedCap');if(isXplor&&target?.subject_type==='tenant')capabilities.push('template','setTemplate');if(isXplor&&['hq_pool','account'].includes(target?.subject_type??''))capabilities.push('setPartition');if(!isXplor)capabilities.push('userBudget','setUserCap');}}
-  const host=parseCostHost({enabled:true,state,canManageTenant,canManageBudget:ready,target,presentation,isXplor,clock:clock(),tenantId:identity?.tenantId??'',authEpoch:identity?.epoch??0,capabilities});
+  if(ready){if(presentation==='package')capabilities.push('enforcement','userDetail','userBudget','setTenantCap','setUserCap');else{capabilities.push('reporting');if(target?.subject_type==='tenant')capabilities.push('setTenantCap');else capabilities.push('policy','setScopedCap');if(pooledBudgets&&target?.subject_type==='tenant')capabilities.push('template','setTemplate');if(pooledBudgets&&['hq_pool','account'].includes(target?.subject_type??''))capabilities.push('setPartition');if(!pooledBudgets)capabilities.push('userBudget','setUserCap');}}
+  const host=parseCostHost({enabled:true,state,canManageTenant,canManageBudget:ready,target,presentation,pooledBudgets,clock:clock(),tenantId:identity?.tenantId??'',authEpoch:identity?.epoch??0,capabilities});
   if(identity)knownHosts.set(host,identity);return host;
  }
  function publish(host:CostHost){if(host.state!=='ready'||host.canManageTenant!==true)warmFlight.cancel();currentHost=host;for(const listener of listeners)listener(host);}

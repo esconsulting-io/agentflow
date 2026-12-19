@@ -3,7 +3,7 @@
   "state": "ready",
   "canManageTenant": true,
   "presentation": "package",
-  "isXplor": false,
+  "pooledBudgets": false,
   "fixtureBase": "P",
   "clock": "2026-04-15T12:00:00.000Z",
   "capabilities": [

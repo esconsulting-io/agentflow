@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.agents.create.configure-disabled",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.B",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agents.edit.start",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.B",
       "workflow": "W04",
       "workflow_title": "Open saved settings and enter Edit",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.agents.edit.saved-values",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.A",
       "workflow": "W04",
       "workflow_title": "Open saved settings and enter Edit",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.edit.tab-drafts",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.C",
       "workflow": "W04",
       "workflow_title": "Open saved settings and enter Edit",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.edit.reopen",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.A",
       "workflow": "W04",
       "workflow_title": "Open saved settings and enter Edit",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.edit.agent-switch",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.A",
       "workflow": "W04",
       "workflow_title": "Open saved settings and enter Edit",
@@ -77,7 +77,7 @@
     },
     {
       "id": "config.agents.edit.done-clean",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.D",
       "workflow": "W32",
       "workflow_title": "Finish editing, discard or leave",
@@ -87,7 +87,7 @@
     },
     {
       "id": "config.agents.edit.done-dirty",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.D",
       "workflow": "W32",
       "workflow_title": "Finish editing, discard or leave",
@@ -137,7 +137,7 @@
     },
     {
       "id": "config.agents.edit.reload-dirty",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.D",
       "workflow": "W32",
       "workflow_title": "Finish editing, discard or leave",
@@ -147,7 +147,7 @@
     },
     {
       "id": "config.agents.edit.nested-cancel",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.D",
       "workflow": "W32",
       "workflow_title": "Finish editing, discard or leave",
@@ -167,7 +167,7 @@
     },
     {
       "id": "config.agents.edit.cancel",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.D",
       "workflow": "W32",
       "workflow_title": "Finish editing, discard or leave",
@@ -177,7 +177,7 @@
     },
     {
       "id": "config.agents.edit.source-close",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P08.D",
       "workflow": "W32",
       "workflow_title": "Finish editing, discard or leave",

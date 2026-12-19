@@ -19,7 +19,7 @@ test('authoritative user eligibility overrides stale summary permission and excl
  enforcement.principals=[{...enforcement.primary_budget,principal_id:'cost-user-1',principal_kind:'human',can_update:false} as unknown as UsageEnforcementDiagnostic];
  const denied=costUserRows(summary,enforcement,'package')[0];assert.equal(denied.editable,false);assert.equal(canEditCostUser(host,denied),false);
  const row=costUserRows(summary,null,'package')[0];assert.equal(canEditCostUser(host,row),true);
- assert.equal(canEditCostUser({...host,canManageTenant:null},row),false);assert.equal(canEditCostUser({...host,presentation:'scoped',isXplor:true},row),false);
+ assert.equal(canEditCostUser({...host,canManageTenant:null},row),false);assert.equal(canEditCostUser({...host,presentation:'scoped',pooledBudgets:true},row),false);
  assert.equal(canEditCostUser(host,{...row,userId:null}),false);assert.equal(canEditCostUser({...host,capabilities:[]},row),false);
  assert.equal(canEditCostUser(host,row,{...parseCostUserBudget(api.users.get('cost-user-1')),can_update:false}),false);
 });

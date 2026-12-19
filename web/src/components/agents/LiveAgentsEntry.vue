@@ -102,7 +102,7 @@ const tenant = shallowRef<AuthorizedTenant | null>(null), tenants = ref<Authoriz
 let authorityCache = createSessionAuthorityCache();
 const client = shallowRef(props.workspace.agentflow), directory = shallowRef(hostedFixed ? hostedTenantDirectory(client.value)! : singleTenant ? localDirectory : createSdkScopeDirectory(client.value, authorityCache.seedFetch(fetch), { cache: true }));
 const analyticsRepository = computed(() => createSdkTopicAnalyticsRepository({
-  client: client.value, tenant: tenant.value ?? props.verifiedTenant,
+  client: client.value, tenant: tenant.value ?? props.verifiedTenant, claimNamespace: props.workspace.claimNamespace,
 }));
 const activeTenant = computed(() => tenant.value ?? props.verifiedTenant);
 const verifiedRole = computed(() => activeTenant.value?.role ?? props.workspace.tenantRole);

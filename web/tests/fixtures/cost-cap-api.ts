@@ -1,7 +1,7 @@
 import {costApi,type CostFixtureBase} from './cost-api.ts';
 export function costCapApi(base:CostFixtureBase='P'){
  const api=costApi(base),readFetch=api.fetch.bind(api);
- Object.assign(api.records.host,{canManageBudget:true,target:base==='P'?null:{provider:base.startsWith('X')?'xplor':'standalone',subject_type:base==='XT'?'tenant':base==='XH'?'hq_pool':'account',subject_id:base==='XH'?'cost-hq-a':base==='XP'?'cost-account-a':base==='XI'?'cost-account-b':'cost-tenant-a'}});
+ Object.assign(api.records.host,{canManageBudget:true,target:base==='P'?null:{provider:base.startsWith('X')?'fabrikam':'standalone',subject_type:base==='XT'?'tenant':base==='XH'?'hq_pool':'account',subject_id:base==='XH'?'cost-hq-a':base==='XP'?'cost-account-a':base==='XI'?'cost-account-b':'cost-tenant-a'}});
  api.records.budget.primary_budget=structuredClone(api.records.budget.primary_budget);api.records.reporting.primary_budget=structuredClone(api.records.reporting.primary_budget);
  const control={loseResponse:false,dropBeforeWrite:false,failConfirmation:false,normalizedCap:null as number|null,forcedConflict:false};
  const budgetDefault=base==='P'?100:125.5;

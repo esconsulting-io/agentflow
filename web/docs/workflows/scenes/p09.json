@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.agents.instructions.view",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agents.instructions.empty",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.agents.instructions.expand",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.instructions.full-preview",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.B",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.instructions.preview-empty",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.B",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.instructions.preview-error",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.B",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.instructions.preview-retry",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.B",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -77,7 +77,7 @@
     },
     {
       "id": "config.agents.instructions.preview-mode-switch",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.B",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -87,7 +87,7 @@
     },
     {
       "id": "config.agents.instructions.managed-read-only",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -97,7 +97,7 @@
     },
     {
       "id": "config.agents.instructions.view.full",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -107,7 +107,7 @@
     },
     {
       "id": "config.agents.instructions.view.blocks",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -117,7 +117,7 @@
     },
     {
       "id": "config.agents.instructions.block-collapse",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -127,7 +127,7 @@
     },
     {
       "id": "config.agents.instructions.empty.custom",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -137,7 +137,7 @@
     },
     {
       "id": "config.agents.instructions.empty.blocks",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.A",
       "workflow": "W15",
       "workflow_title": "Inspect instructions and the assembled prompt",
@@ -147,7 +147,7 @@
     },
     {
       "id": "config.agents.instructions.draft",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.C",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
@@ -157,7 +157,7 @@
     },
     {
       "id": "config.agents.instructions.clear",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.C",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
@@ -167,7 +167,7 @@
     },
     {
       "id": "config.agents.instructions.save-confirmation",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.D",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
@@ -177,7 +177,7 @@
     },
     {
       "id": "config.agents.instructions.rebase",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.E",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
@@ -187,7 +187,7 @@
     },
     {
       "id": "config.agents.instructions.reload",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.E",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
@@ -197,7 +197,7 @@
     },
     {
       "id": "config.agents.instructions.refresh-error",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.E",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
@@ -207,7 +207,7 @@
     },
     {
       "id": "config.instructions.save",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.D",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
@@ -217,7 +217,7 @@
     },
     {
       "id": "config.instructions.conflict-recover",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.E",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
@@ -227,7 +227,7 @@
     },
     {
       "id": "config.agents.instructions.save-rejected",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.D",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",
@@ -237,7 +237,7 @@
     },
     {
       "id": "config.agents.instructions.target",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P09.C",
       "workflow": "W16",
       "workflow_title": "Update plain-text instructions",

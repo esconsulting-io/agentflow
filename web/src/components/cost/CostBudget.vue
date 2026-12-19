@@ -20,8 +20,8 @@ const explicit=computed(()=>scoped.value?props.policy?.monthlyBudgetUsd??null:pr
 const cap=computed(()=>costAmount(props.budget?.primary_budget?.effective_cap_usd??props.budget?.effective_monthly_budget_usd,props.budget?.primary_budget?.effective_cap_usd_exact));
 const pooled=computed(()=>props.host.presentation==='scoped'&&props.host.target?.subject_type==='account'&&props.budget?.primary_budget?.subject.subject_type==='hq_pool'&&!sameCostSubject(props.host.target,props.budget.primary_budget.subject));
 const unavailable=computed(()=>props.budgetStatus==='error'||scoped.value&&props.policyStatus==='error');
-const notEnrolled=computed(()=>props.host.isXplor&&props.host.target?.subject_type==='tenant'&&props.budgetStatus==='error'&&props.reporting?.primary_budget.authority_status==='not_enrolled'&&props.reporting.primary_budget.enforcement_error===props.budgetError);
-const title=computed(()=>pooled.value?'Shared HQ pool budget':props.host.isXplor&&props.host.target?.subject_type==='tenant'?'Tenant budget for unscoped requests':props.host.target?.subject_type==='hq_pool'?'HQ pool budget':scoped.value?'Account budget':'Budget limits');
+const notEnrolled=computed(()=>props.host.pooledBudgets&&props.host.target?.subject_type==='tenant'&&props.budgetStatus==='error'&&props.reporting?.primary_budget.authority_status==='not_enrolled'&&props.reporting.primary_budget.enforcement_error===props.budgetError);
+const title=computed(()=>pooled.value?'Shared HQ pool budget':props.host.pooledBudgets&&props.host.target?.subject_type==='tenant'?'Tenant budget for unscoped requests':props.host.target?.subject_type==='hq_pool'?'HQ pool budget':scoped.value?'Account budget':'Budget limits');
 const explicitKnown=computed(()=>scoped.value||props.budget?.explicit_cap_known!==false);
 const explicitLabel=computed(()=>pooled.value?'Stored account override':'Explicit cap');
 const explicitValue=computed(()=>!explicitKnown.value?'Current override could not be verified.':explicit.value===null?pooled.value?'Inherited / default':'Inherited / default cap':costExactMoney(explicit.value));

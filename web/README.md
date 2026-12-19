@@ -37,7 +37,7 @@ Acorn supplies the Content Preview header variant for skill file readers, with t
 
 Acorn's ResourceAssignment details presentation preserves supplied row order until sorting is requested, separates bounded descriptions from single-line identities, uses native small icons and row menus, and retains availability consequences beside the identity when descriptions collapse. It exposes the inspected identity's expanded state and opener so details return focus to the correct button or row. P12 uses its native drawer and keeps pending, failed and confirmed feedback with the assignment.
 
-Chat uses Acorn’s `--acorn-chat-workflow-background` token, mapped by Syncly to `--acorn-theme-chat-background`: `#fcfcfc` in light mode and the existing charcoal surface in dark mode. The shared workflow owns the canvas for live, retained and authoring conversations; application CSS does not override its color.
+Chat uses Acorn’s `--acorn-chat-workflow-background` token, and the neutral theme keeps Acorn's default for it. The shared workflow owns the canvas for live, retained and authoring conversations; application CSS does not override its color.
 
 The shared Chat mounts expose `showConversationInfo` as an opt-in for hosts. Standalone Chat enables it for verified tenant admins with access to a saved conversation. The popover reads owner, cost, messages, tool calls, artifacts, and span on open and shows context utilization when available.
 
@@ -47,17 +47,17 @@ The response-format and saved-agent editors choose the `xs` gap for their compac
 
 SettingsSection shows settings content directly in a visible section; use its framed card by default and its plain form variant when appropriate. Model Access explicitly uses split sections. Agent Config places labels beside compact fields when space allows and above multiline fields. Settings sections stay expanded so people can scan and compare routine settings. Use plain Disclosure for task-specific content such as optional creation fields, expandable records, or technical details; omit the section variant. Model Access retains its Source, Providers and Embedding tabs. Usage and Cost use Acorn's default 40px grouped tab row with the range selector at its inline end. Cost range refreshes preserve the existing chart, scroll position and current-month budget scope. Cap editors replace the displayed value and return to the updated value after confirmation. Released Acorn keeps Select labels synchronized after discard.
 
-The app pins the Acorn dependencies and overrides to the published Acorn 0.87.98 stable release in GitHub Packages and installs it without patches. The document root opts into Acorn's menu model picker (`data-acorn-model-picker-presentation="menu"`) and dropdown filter chips (`data-acorn-filter-chip-presentation="dropdown"`); `src/theme.css` sets the drawer widths and `src/surface-motion.css` maps the workspace motion onto Acorn's surface motion tokens. Acorn restores picker opening when a compact filter gains additional options. Acorn provides report exports, Settings row spacing, and inline artifact hover. Acorn supplies the 14px text and 20px line height shared by default and compact tables. Default badges use 13px text. Acorn EmptyState also supplies the layout for chat list and conversation retry states. The app loads the Syncly preset through `src/theme.css`. The document root uses `class="acorn-theme" data-theme="light"` and loads the font families required by that preset. Set `data-theme="dark"` to select Acorn's shipped dark palette. Acorn supplies settings components, disabled-action tooltips, shared field and card shadows, and the compact Vue filters.
+The app pins the Acorn dependencies and overrides to the published Acorn 0.87.98 stable release in GitHub Packages and installs it without patches. The document root opts into Acorn's menu model picker (`data-acorn-model-picker-presentation="menu"`) and dropdown filter chips (`data-acorn-filter-chip-presentation="dropdown"`); `src/theme.css` sets the drawer widths and `src/surface-motion.css` maps the workspace motion onto Acorn's surface motion tokens. Acorn restores picker opening when a compact filter gains additional options. Acorn provides report exports, Settings row spacing, and inline artifact hover. Acorn supplies the 14px text and 20px line height shared by default and compact tables. Default badges use 13px text. Acorn EmptyState also supplies the layout for chat list and conversation retry states. The app loads Acorn's neutral preset through `src/theme.css`. The document root uses `class="acorn-neutral-theme" data-theme="light"` and loads the font families required by that preset. Set `data-theme="dark"` to select Acorn's shipped dark palette. Acorn supplies settings components, disabled-action tooltips, shared field and card shadows, and the compact Vue filters.
 
-Shadowed Syncly light ReportCard and framed ContentSection surfaces use a 1px outer ring with elevation and a transparent layout border, producing one crisp edge. Flat, dark and forced-color surfaces retain their visible borders. Control shadows remain independent.
+Shadowed light ReportCard and framed ContentSection surfaces use a 1px outer ring with elevation and a transparent layout border, producing one crisp edge. Flat, dark and forced-color surfaces retain their visible borders. Control shadows remain independent.
 
-Standalone maps its light primary background to the Syncly link blue with white text and icons. Acorn darkens the fill on hover and press to keep the white labels readable. DataTable activates supplied identity controls, so tool rows have native hover and click behavior while switches retain independent actions.
+Standalone maps its light primary background to the theme's link color with white text and icons. Acorn darkens the fill on hover and press to keep the white labels readable. DataTable activates supplied identity controls, so tool rows have native hover and click behavior while switches retain independent actions.
 
 Standalone maps Acorn’s public heading tokens to `sm` 13/18px, `md` 14/20px, `lg` 16/24px, `xl` 20/28px and `2xl` 24/32px. Headings retain their medium weight and body text keeps its existing scale.
 
 Usage Overview and Latency use Acorn metric cards. The compact theme maps the metric value size to its 24px heading token.
 
-The app and shell preview consume Syncly's shared semantic palette for navigation surfaces, text, hover, selection and keyboard focus. They do not override Navigation colors. Use existing palette tokens for visual changes; new colors require an explicitly approved design-system addition.
+The app and shell preview consume Acorn's shared semantic palette for navigation surfaces, text, hover, selection and keyboard focus. They do not override Navigation colors. Use existing palette tokens for visual changes; new colors require an explicitly approved design-system addition.
 
 Acorn keeps empty Panel header regions hidden during resize measurement and stabilizes equivalent fractional Disclosure insets. This prevents resize feedback when Mentions details, search results and narrow RTL disclosures update.
 
@@ -71,7 +71,7 @@ Supplied content uses Acorn Heading, Text, Badge, Avatar, and InformationList. `
 
 AppLayout retains application navigation and MainWorkArea as its two primary children. Application-level detail splits live directly within that MainWorkArea. SurfaceHeader owns its native inset, row sizing and scroll-aware bottom fade, including inside Panel. The shared package shows a fade only over an adjacent overflowing pane that has scrolled beneath its header; returning to the top clears it.
 
-Application Navigation supplies Acorn's marked header, primary, custom and footer regions. Acorn aligns its header with adjacent SurfaceHeaders through their shared medium-control row budget and block inset, keeps the supplied Syncly SVG mark in a 28px logo box, owns the 6px link inset, and anchors the full-width utility footer. Its native toggle receives the directional collapse/expand glyph; Vue owns the boolean state and click action. The app and shell preview share `src/assets/syncly-mark.svg`, adapted from snc-spa's `SIconSynclyLightBGMark.vue`. AppIcon renders the shared Acorn Tabler SVG artwork and follows each component's supplied-icon placement contract.
+Application Navigation supplies Acorn's marked header, primary, custom and footer regions. Acorn aligns its header with adjacent SurfaceHeaders through their shared medium-control row budget and block inset, keeps the supplied SVG mark in a 28px logo box, owns the 6px link inset, and anchors the full-width utility footer. Its native toggle receives the directional collapse/expand glyph; Vue owns the boolean state and click action. The app and shell preview share `src/assets/acorn-ai-mark.svg`. AppIcon renders the shared Acorn Tabler SVG artwork and follows each component's supplied-icon placement contract.
 
 Agent collections use MainWorkArea's `shell-navigation` variant; agent details use `resource-detail-with-navigation` with one shared resource header. Complete SurfaceHeaders are supplied through `surface-header` and `navigation-header`, and bodies use `main-content`. Standard bodies, including Agents, Skills, Usage and Cost, use native `AcornMainContent variant="constrained"` and MainWorkArea's `main-content-scroll="auto"`. MainContent owns the shared responsive inset and centered cap; there is no additional page Box. Usage and Cost keep the page title, shared controls and page-level tabs in one MainContent through SettingsPage. The tabbed Tools page uses generic composition so its SurfaceHeader remains the direct Acorn Tabs tablist; each catalog's existing body scroller contains constrained MainContent, and the workspace split stays outside Tabs. The [four component examples](https://github.com/esconsulting-io/agentflow-standalone-app/blob/d9a7e22d48efa9f48782b6778c3bdda0ae00f96f/prototypes/acorn-main-work-area/README.md) also exercise generic and resource-detail, with both scroll owners.
 
@@ -154,7 +154,7 @@ Run local browser checks with `pnpm test:browser` (install Chromium with `pnpm e
 
 Agent Lab's local browser suite maps 30 browse behaviors as `local/<Behavior ID>` and checks shared history, cancellation, unsaved-agent navigation, responsive scrolling and the explicit demo-runtime gate. These tests do not execute the separate `e2e/<Behavior ID>` connected mappings.
 
-The SDK browser suite exercises the 27 approved Agents browse outcomes and four additional detail candidates as `sdk/<Behavior ID>` using the installed SDK and synthetic Core HTTP responses. It also checks session restoration, scoped authorization, persistence after reload, save failures and workspace switching. Use `AGENTFLOW_LOCAL_TEST_PORT=5203 pnpm test:browser` when another local task owns the default test port. These tests do not establish Honeycomb authorization, database persistence, or real-data acceptance.
+The SDK browser suite exercises the 27 approved Agents browse outcomes and four additional detail candidates as `sdk/<Behavior ID>` using the installed SDK and synthetic Core HTTP responses. It also checks session restoration, scoped authorization, persistence after reload, save failures and workspace switching. Use `AGENTFLOW_LOCAL_TEST_PORT=5203 pnpm test:browser` when another local task owns the default test port. These tests do not establish backend authorization, database persistence, or real-data acceptance.
 
 The guarded `pnpm test:e2e` selects only `e2e/auth.signin.start`, requiring explicit user authorization and approved non-production public settings before starting a browser. `pnpm test:e2e:callback` separately selects `e2e/auth.callback.success`, additionally requiring explicit callback/code-exchange authorization through `AGENTFLOW_E2E_ALLOW_CALLBACK=true` and an operator to complete hosted login in each fresh visible browser context. Neither definition has been connected-executed. `pnpm test:e2e --list` discovers both without execution; `pnpm test:e2e:check` or `pnpm test:e2e:callback --check` only validates supplied prerequisite syntax without network access. Missing prerequisites fail instead of becoming skipped-pass. See the [sign-in runbook](docs/workflows/auth.signin.start.md#connected-verification-and-remaining-conditions) and [callback runbook](docs/workflows/auth.callback.success.md#deferred-connected-callback-run). Diagnostics are restricted and captured media/saved sessions are disabled. Tenant authorization remains separate from signed-in confirmation.
 
@@ -183,15 +183,17 @@ Set these values in `wrangler.jsonc` or the Cloudflare Worker environment for th
   "AUTH_REQUIRED": "true",
   "AUTH_CALLBACK_PATH": "/auth/callback",
   "AUTH_LOGOUT_PATH": "/auth/logout",
-  "AUTH0_AUDIENCE": "https://api.useagentflow.co",
+  "AUTH0_AUDIENCE": "<API audience>",
   "AUTH0_CLIENT_ID": "<Auth0 SPA client ID>",
   "AUTH0_DOMAIN": "<Auth0 tenant domain>",
-  "AGENTFLOW_API_URL": "https://api.useagentflow.co",
+  "AGENTFLOW_API_URL": "https://<your AgentFlow API>",
   "AGENTFLOW_SCOPES": "agentflow:admin agentflow:conversations agentflow:agent:chat"
 }
 ```
 
 Register the deployed app origin and `/auth/callback` in the Auth0 SPA client's allowed callback URLs, and register the origin in its allowed web origins. Live mode requires `AUTH_REQUIRED=true`. Callback/logout paths must be non-root paths outside `/api/`. The API URL must be an HTTPS origin with no credentials, path, query, or fragment. Enable refresh-token rotation/offline access for the shared SPA client/API as required by the approved auth model. The Auth0 SDK caches tokens in `localStorage`, so a reload or a tab the browser discarded while asleep restores the session from the rotating refresh token instead of a third-party-cookie session check. Configure refresh-token rotation with reuse detection, an inactivity lifetime of about 14 days and an absolute lifetime of about 30 days. Sign-out clears the cache. Core still authorizes every workspace request; see [Persist the Auth0 token cache](adrs/persist-the-auth0-token-cache.md). A profile alone does not grant workspace access.
+
+The optional `AUTH_CLAIM_NAMESPACE` is the prefix of your identity provider's custom access-token claims, such as `https://example.com/`. Use the same value as Core's claim namespace. The app reads `<namespace>tenant` for the workspace label and `<namespace>permissions` for analytics access. Without it, the app reads only the standard `scope` and `permissions` claims.
 
 The optional `AGENTFLOW_PROXY_PATH` must be a local prefix below `/api/`, distinct from `/api/runtime-config`; the advertised prefix and Worker routing use the same validated value. Only AgentFlow `/api/v1/*` suffixes are proxied. The Worker forwards the bearer token and supported request headers. It strips caller identity headers and cookies. The backend authorizes the active tenant from the verified token. The SDK's four `X-AgentFlow-Scope-*` selection headers (Provider, Type, Id, Path) pass through unchanged for backend validation, including incomplete selections; they do not establish tenant or user identity. Preview/setup requests receive 503; live requests without a bearer token receive 401. Authenticated responses are never cached.
 
@@ -203,7 +205,7 @@ Keep the Wrangler compatibility flags `enable_request_signal` and `request_signa
 
 ## web-dev tenant switching
 
-Set `AGENTFLOW_TENANT_SWITCHING=true` on the web-dev Worker when its Auth0 client and API are ready for [the ES access extension](https://github.com/esconsulting-io/honeycomb-agentflow-extensions/pull/6). The Worker then forwards the selected tenant as `x-agentflow-tenant`. The extension checks it against the verified user's grants and admitted tenants.
+Set `AGENTFLOW_TENANT_SWITCHING=true` on the web-dev Worker when its Auth0 client and API are ready for the standalone access extension. The Worker then forwards the selected tenant as `x-agentflow-tenant`. The extension checks it against the verified user's grants and admitted tenants.
 
 The app loads the allowed tenant list after sign-in. Admins use the existing Agents workspace in the selected tenant. Members browse the authorized hierarchy and exchange their Auth0 token for a scoped session before seeing the agent catalog. A member with only Team access can browse the Team’s ancestors but cannot open them as workspaces. Changing tenants aborts pending requests and clears the prior scope and catalog.
 
@@ -215,27 +217,39 @@ Add the standalone app’s origin to Core’s `MCP_OAUTH_COMPLETION_ORIGINS` whe
 
 ## Backend ownership
 
-The Python directory extension, migrations, backend verification and hierarchy operator CLI are owned by [honeycomb-agentflow-extensions](https://github.com/esconsulting-io/honeycomb-agentflow-extensions), starting with [release v0.1.1](https://github.com/esconsulting-io/honeycomb-agentflow-extensions/releases/tag/v0.1.1). This app owns the Vue frontend, Worker proxy and API-consumer tests; its tests and build require no Python, Docker or Core source checkout.
+The Python directory extension, migrations, backend verification and hierarchy operator CLI belong to the separate `standalone-agentflow-extension` package, starting with release v0.1.1. This app owns the Vue frontend, Worker proxy and API-consumer tests; its tests and build require no Python, Docker or Core source checkout.
 
-The release preserves distribution `standalone-agentflow-extension`, module `standalone_agentflow`, extension ID/provider `standalone-agentflow`/`standalone`, `/api/v1/standalone` routes and payloads, environment contracts, and migration revisions `standalone_agentflow_0001` → `standalone_agentflow_0002` in the same extension-owned schema. Existing IDs, hierarchy paths and revision checks remain compatible. The [release compatibility receipt](https://github.com/esconsulting-io/honeycomb-agentflow-extensions/releases/download/v0.1.1/compatibility-receipt.json) records immutable source/Core pins, wheel checksum, unchanged migration hashes and the disposable-database upgrade check.
+The release preserves distribution `standalone-agentflow-extension`, module `standalone_agentflow`, extension ID/provider `standalone-agentflow`/`standalone`, `/api/v1/standalone` routes and payloads, environment contracts, and migration revisions `standalone_agentflow_0001` → `standalone_agentflow_0002` in the same extension-owned schema. Existing IDs, hierarchy paths and revision checks remain compatible. The release's compatibility receipt records immutable source/Core pins, wheel checksum, unchanged migration hashes and the disposable-database upgrade check.
 
-Run hierarchy administration from the extensions checkout using its [operator instructions](https://github.com/esconsulting-io/honeycomb-agentflow-extensions/tree/v0.1.1#operator-cli). The `pnpm directory` command and its implementation/tests no longer live in this app. Keep the browser-facing SDK and consumer contracts here. Source relocation does not provision tenants, run remote migrations or activate the extension in Honeycomb dev.
+Run hierarchy administration from the extensions checkout using its operator instructions. The `pnpm directory` command and its implementation/tests no longer live in this app. Keep the browser-facing SDK and consumer contracts here. Source relocation does not provision tenants, run remote migrations or activate the extension in any environment.
 
 ## Cloudflare
 
 ### web-dev
 
-`.github/workflows/web-deploy-dev.yml` deploys the Worker `agentflow-web-dev` to `https://web-dev.useagentflow.co`. It runs after a merge to `main` that changes `web/`, a `web-*` workflow or the `install-web-dependencies` action. After a failed deployment, resolve the cause and merge a fresh revision so the workflow validates and deploys it on its first attempt. A newer web deployment run supersedes the previous one; a later merge that only changes Core does not.
+`.github/workflows/web-deploy-dev.yml` deploys the Worker `agentflow-web-dev` to the web-dev site. It runs after a merge to `main` that changes `web/`, a `web-*` workflow or the `install-web-dependencies` action. After a failed deployment, resolve the cause and merge a fresh revision so the workflow validates and deploys it on its first attempt. A newer web deployment run supersedes the previous one; a later merge that only changes Core does not.
 
 `https://standalone-dev.useagentflow.co` and the Worker `agentflow-standalone-app-es-dev` belong to the old [agentflow-standalone-app](https://github.com/esconsulting-io/agentflow-standalone-app) repository. Never deploy to them, rename them or detach their domain from here.
 
-After an ES dev API outage, check that the [ES dev API schema](https://api-dev.useagentflow.co/openapi.json) returns HTTP 200 and lists the tenant access, scope grants, products, and scopes endpoints before merging the next release revision. The deployment runs this check before publishing the Worker.
+After an ES dev API outage, check that `/openapi.json` on the configured API returns HTTP 200 and lists the tenant access, scope grants, products, and scopes endpoints before merging the next release revision. The deployment runs this check before publishing the Worker.
 
-The `web-dev` GitHub environment deploys from `main` only. It uses `WEB_DEV_WORKER_ORIGIN=https://web-dev.useagentflow.co`, `AGENTFLOW_API_URL=https://api-dev.useagentflow.co`, and the ES Cloudflare account and standalone SPA client IDs. `CLOUDFLARE_API_TOKEN` and `GH_PACKAGES_TOKEN` are organization secrets. For the first deployment, the Cloudflare token needs permission to create the Worker in the ES account. Scope Workers Routes Write, Zone Read, and DNS Read to `useagentflow.co`.
+The `web-dev` GitHub environment deploys from `main` only. `scripts/ci/deploy-config.mjs` adds these environment variables to the generic build, and the deployment stops when one is missing:
 
-The standalone SPA uses `agentflow-dev.us.auth0.com` and the `https://api.useagentflow.co` audience. Add `https://web-dev.useagentflow.co/auth/callback` to Allowed Callback URLs and `https://web-dev.useagentflow.co` to Allowed Logout URLs and Allowed Web Origins. Keep the `standalone-dev` and localhost entries.
+| Variable | Value |
+| --- | --- |
+| `CLOUDFLARE_ACCOUNT_ID` | Account that owns the Worker and its zone |
+| `WEB_DEV_WORKER_ORIGIN` | HTTPS origin of the site, directly below the zone |
+| `AGENTFLOW_API_URL` | HTTPS origin of the AgentFlow API |
+| `AUTH0_DOMAIN` | Auth0 tenant domain |
+| `AUTH0_AUDIENCE` | Auth0 API audience |
+| `AUTH0_CLIENT_ID` | Auth0 SPA client ID |
+| `AUTH_CLAIM_NAMESPACE` | Custom claim prefix, ending in `/` |
 
-The workflow verifies that the custom domain is available or already attached to this Worker in the active `useagentflow.co` zone. It checks the API routes for tenant discovery, scope creation, and grants, then verifies the live Auth0 and tenant-switching configuration after publishing.
+`CLOUDFLARE_API_TOKEN` and `GH_PACKAGES_TOKEN` are organization secrets. For the first deployment, the Cloudflare token needs permission to create the Worker in the account. Scope Workers Routes Write, Zone Read, and DNS Read to the site's zone.
+
+In the Auth0 SPA client, add `<site origin>/auth/callback` to Allowed Callback URLs and the site origin to Allowed Logout URLs and Allowed Web Origins. Keep the `standalone-dev` and localhost entries.
+
+The workflow verifies that the custom domain is available or already attached to this Worker in the active zone. It checks the API routes for tenant discovery, scope creation, and grants, then verifies the live Auth0 and tenant-switching configuration after publishing.
 
 The app uses Cloudflare's Vite plugin and Workers Static Assets. Wrangler deploys the Worker and SPA together.
 
@@ -245,7 +259,7 @@ pnpm deploy:dry-run
 pnpm deploy
 ```
 
-`pnpm deploy` without `CLOUDFLARE_ENV` publishes the preview-mode Worker `agentflow-web`. Add `GH_PACKAGES_TOKEN` with read access to both private package organizations to any remote build that runs `pnpm install`.
+`pnpm deploy` publishes the preview-mode Worker `agentflow-web`. Add `GH_PACKAGES_TOKEN` with read access to both private package organizations to any remote build that runs `pnpm install`.
 
 ## Container image
 
@@ -269,7 +283,7 @@ AUTH_REQUIRED=true
 AUTH0_DOMAIN=<existing-auth0-domain>
 AUTH0_CLIENT_ID=<existing-spa-client-id>
 AUTH0_AUDIENCE=<existing-api-audience>
-AGENTFLOW_API_URL=https://api-dev.useagentflow.co
+AGENTFLOW_API_URL=<https-origin-of-the-deployed-api>
 AGENTFLOW_TENANT_MODE=fixed
 AGENTFLOW_TENANT=<site-tenant>
 AGENTFLOW_TENANT_SWITCHING=false

@@ -7,11 +7,6 @@ import type { SdkApiFixture } from "./helpers";
 import { setCreationModels } from "../../fixtures/sdk/create";
 import { runtimeModel } from "../../fixtures/sdk/config";
 
-// P02 · The saved agent's Config page in the order and with the model settings of the snc-spa agent
-// details: temperature beside the model, and an Advanced model settings section. Settings sections are
-// always open here (main dropped collapsible groups), so the section is found as a named region.
-// Every test drives the real app and installed SDK against the synthetic Auth0 and Core boundaries.
-// Local results only; not connected verification.
 
 type Api = SdkApiFixture;
 const specialistPatch = `PATCH ${wirePaths.specialist}`;
@@ -49,7 +44,7 @@ async function openEdit(page: Page, context: BrowserContext, prepare?: (api: Api
   return api;
 }
 
-test("p02/Config follows the snc-spa order: identity, parents, model, response format, approval, style, advanced, prompts", async ({ page, context }) => {
+test("p02/Config keeps its section order: identity, parents, model, response format, approval, style, advanced, prompts", async ({ page, context }) => {
   await connect(context, page, undefined, seeded("model-ready"));await openSpecialist(page);
   await expect(textbox(page, "Temperature")).toBeVisible();
   // Each landmark is found by role or text and placed by where it is drawn.

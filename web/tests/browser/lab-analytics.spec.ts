@@ -48,7 +48,7 @@ async function live(context: BrowserContext, page: Page, options: {
 } = {}) {
   grantAccessToken(context, {
     scope: options.grant ?? "agentflow:admin",
-    ...(options.tokenTenant ? { "https://useagentflow.co/tenant": options.tokenTenant } : {}),
+    ...(options.tokenTenant ? { "https://tokens.example.invalid/tenant": options.tokenTenant } : {}),
   });
   if (options.tenant) {
     await context.route("**/api/runtime-config", async route => {

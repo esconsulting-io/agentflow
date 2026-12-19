@@ -49,7 +49,6 @@ declare module "./drafts.ts" {
 }
 
 export type PromptLane = PromptBlockCatalogItem["lane"];
-/** The lanes of a prompt, in the order they are sent (Xplor `PROMPT_BLOCK_LANES`). */
 export const promptLanes: readonly { value: PromptLane; label: string; description: string }[] = [
   { value: "agent_instructions", label: "Agent instructions", description: "Identity, role, policies and response behavior." },
   { value: "conversation_context", label: "Conversation context", description: "Context resolved once for the conversation." },
@@ -283,7 +282,6 @@ export function builderBlocks(saved: Pick<PromptCompositionSnapshot, "blocks">, 
 export const libraryBlocks = (blocks: readonly BuilderBlock[]) => blocks.filter(block => block.canRemove && !block.missing && !block.disabled);
 /** Selected blocks the prompt can no longer include: the library no longer has them, or has turned them off. They are in no lane; they can only be removed. */
 export const missingBlocks = (blocks: readonly BuilderBlock[], draft: Pick<PromptComposition, "blockIds">) => blocks.filter(block => (block.missing || block.disabled) && draft.blockIds.includes(block.id));
-/** Library search: name, description, category, block type and tags (Xplor `promptBlockMatchesQuery`). */
 export function blockMatches(block: BuilderBlock, query: string): boolean {
   const wanted = query.trim().toLowerCase();
   if (!wanted) return true;
@@ -296,11 +294,6 @@ export interface LaneRun {
   blocks: BuilderBlock[];
 }
 export interface ComposedLane { lane: PromptLane; label: string; description: string; blocks: BuilderBlock[]; runs: LaneRun[] }
-/**
- * The prompt order: for each lane, the selected blocks by slot, with every block the prompt always
- * includes in its own place (Xplor `composePromptBlockLanes`). Lanes with no block are left out.
- * A run is a stretch of selected, reorderable blocks of one slot; everything else is fixed.
- */
 export function composeLanes(blocks: readonly BuilderBlock[], draft: Pick<PromptComposition, "blockIds">, effectiveBlockIds: readonly string[]): ComposedLane[] {
   const byId = new Map(blocks.map(block => [block.id, block]));
   const selectedIds = new Set(draft.blockIds);
@@ -326,7 +319,6 @@ export function composeLanes(blocks: readonly BuilderBlock[], draft: Pick<Prompt
     return { lane, label, description, blocks: composed, runs };
   }).filter(lane => lane.blocks.length > 0);
 }
-/** The text the builder can assemble itself: the bodies of the composed blocks, in order (Xplor `compilePromptPreview`). `instructions` replaces the instruction block's saved text. */
 export function compilePreview(lanes: readonly ComposedLane[], instructions?: string): string {
   return lanes.flatMap(lane => lane.blocks).map(block => block.instructions && instructions !== undefined ? instructions : block.body ?? "").filter(body => body.trim()).join("\n\n");
 }
@@ -365,14 +357,6 @@ export function rememberOrder(remembered: readonly string[], blockIds: readonly 
   });
   return order;
 }
-/**
- * Leave a block out of the prompt. Only the selection changes: the block stays in the library, and
- * so does whatever is staged for it (registry row config.agents.prompt.remove; Xplor's
- * `onRemoveBlock` filters the selection and leaves `blockMutations` alone). A block staged for
- * creation is still listed, unticked, and a staged change to a block's text is kept, so nothing
- * typed is lost by unticking; ticking it again brings it back as it was. The page's Save submits
- * every staged mutation (row config.agents.prompt.save), and its Cancel discards them.
- */
 export function removeBlock(draft: PromptComposition, id: string): PromptComposition {
   return draft.blockIds.includes(id) ? { ...draft, blockIds: draft.blockIds.filter(item => item !== id) } : draft;
 }
@@ -381,7 +365,6 @@ export function deselectOptional(draft: PromptComposition, blocks: readonly Buil
   const optional = new Set(libraryBlocks(blocks).map(block => block.id));
   return draft.blockIds.filter(id => optional.has(id)).reduce(removeBlock, draft);
 }
-/** An ID no block has: `<id>_copy`, then `<id>_copy_2` … (Xplor `uniquePromptBlockId`). */
 export function availableBlockId(name: string, taken: readonly string[]): string {
   const base = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 120) || "prompt_block";
   if (!taken.includes(base)) return base;
@@ -421,7 +404,6 @@ export const sameComposition = same;
 export function compositionDraft(draft: Pick<PromptComposition, "blockIds" | "mutations">): PromptConfigurationDraft {
   return { prompt_block_ids: [...draft.blockIds], ...(draft.mutations.length ? { block_mutations: draft.mutations.map(mutation => ({ ...mutation })) } : {}) };
 }
-/** The `prompts.save` request for a draft, against the prompt it started from (Xplor `AFPromptSettingsPanel` save). */
 export function compositionSavePayload(base: Pick<PromptCompositionSnapshot, "revision" | "catalogRevision">, draft: PromptComposition): PromptConfigurationSaveOptions {
   return { ...compositionDraft(draft), expected_revision: base.revision, expected_catalog_revision: base.catalogRevision };
 }

@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.subagent.create",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P07.A",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.agents.create.retry",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P07.A",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.create.scope-setup",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P07.B",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.create.scope-error",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P07.C",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.create.scope-retry",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P07.C",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.create.confirmation-error",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P07.C",
       "workflow": "W03",
       "workflow_title": "Create the agent and finish scope setup",

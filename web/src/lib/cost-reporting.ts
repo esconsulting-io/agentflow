@@ -3,7 +3,7 @@ import {costAmount} from './cost-budget.ts';
 export type CostAccountRow={key:string;id:string;name:string;cost:number|null;requests:number|null};
 export function costReportingView(host:CostHost,report:CostReporting,budget:CostBudget|null){
  const notes:string[]=[],rows:CostAccountRow[]=[],seen=new Set<string>();
- const lineage=report.lineage.filter(row=>row.provider==='xplor'&&row.subject_type==='account');
+ const lineage=report.lineage.filter(row=>row.provider===host.target?.provider&&row.subject_type==='account');
  for(const row of lineage){
   if(typeof row.subject_id!=='string'||!row.subject_id||seen.has(row.subject_id)){notes.push('Account identities are incomplete.');continue;}
   seen.add(row.subject_id);const cost=costAmount(row.direct_cost_usd,row.direct_cost_usd_exact),requests=costAmount(row.direct_requests);

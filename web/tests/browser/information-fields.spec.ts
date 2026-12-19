@@ -66,19 +66,19 @@ test('Config fields use inset focus outlines and gray dropdown interaction color
   const help = page.getByText('Shown when people choose this agent.', { exact: true });
   const model = agentModelPicker(page);
 
-  for (const { theme, secondary, highlight, pressed } of [
-    { theme: 'light', secondary: 'rgb(115, 115, 115)', highlight: 'rgb(243, 244, 246)', pressed: 'rgb(229, 231, 235)' },
-    { theme: 'dark', secondary: 'rgb(161, 161, 166)', highlight: 'rgb(43, 43, 45)', pressed: 'rgb(32, 32, 33)' },
+  for (const { theme, secondary, highlight, pressed, focus } of [
+    { theme: 'light', secondary: 'rgb(112, 112, 112)', highlight: 'rgb(240, 240, 240)', pressed: 'rgb(229, 229, 229)', focus: 'rgb(37, 99, 235)' },
+    { theme: 'dark', secondary: 'rgb(163, 163, 163)', highlight: 'rgb(50, 50, 50)', pressed: 'rgb(64, 64, 64)', focus: 'rgb(107, 151, 255)' },
   ]) {
     await page.locator('html').evaluate((node, value) => { node.dataset.theme = value; }, theme);
     await expect(help).toHaveCSS('color', secondary);
     await name.click();
-    await expect(name).toHaveCSS('outline-color', 'rgb(6, 125, 255)');
+    await expect(name).toHaveCSS('outline-color', focus);
     await name.press('Tab');
     await expect(description).toBeFocused();
     await expect(description).toHaveCSS('outline-width', '2px');
     await expect(description).toHaveCSS('outline-offset', '-2px');
-    await expect(description).toHaveCSS('outline-color', 'rgb(6, 125, 255)');
+    await expect(description).toHaveCSS('outline-color', focus);
     await description.press('Shift+Tab');
     await expect(name).toBeFocused();
     await expect(name).toHaveCSS('outline-width', '2px');
@@ -87,7 +87,7 @@ test('Config fields use inset focus outlines and gray dropdown interaction color
     await children.click();
     await expect(children).toBeFocused();
     await expect(children).toHaveCSS('outline-offset', '-2px');
-    await expect(children).toHaveCSS('outline-color', 'rgb(6, 125, 255)');
+    await expect(children).toHaveCSS('outline-color', focus);
     await model.hover();
     await page.mouse.down();
     try {
@@ -112,7 +112,7 @@ test('Config fields use inset focus outlines and gray dropdown interaction color
     if (await model.getAttribute('aria-expanded') === 'true') await page.keyboard.press('Escape');
     await expect(model).toBeFocused();
     await expect(model).toHaveCSS('outline-offset', '-2px');
-    await expect(model).toHaveCSS('outline-color', 'rgb(6, 125, 255)');
+    await expect(model).toHaveCSS('outline-color', focus);
   }
 });
 

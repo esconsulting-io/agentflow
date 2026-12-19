@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agents.access.owner",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P16.A",
       "workflow": "W33",
       "workflow_title": "Apply scope, role and managed-agent restrictions",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.agents.access.inherited",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P16.A",
       "workflow": "W33",
       "workflow_title": "Apply scope, role and managed-agent restrictions",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.access.unrelated",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P16.A",
       "workflow": "W33",
       "workflow_title": "Apply scope, role and managed-agent restrictions",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.access.system",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P16.A",
       "workflow": "W33",
       "workflow_title": "Apply scope, role and managed-agent restrictions",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.access.main-always-on",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P16.B",
       "workflow": "W33",
       "workflow_title": "Apply scope, role and managed-agent restrictions",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.access.section-feature",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P16.B",
       "workflow": "W33",
       "workflow_title": "Apply scope, role and managed-agent restrictions",

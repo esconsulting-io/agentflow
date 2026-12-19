@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.agents.delete.confirm",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P17.A",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agents.delete.cancel",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P17.A",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.subagent.delete",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P17.B",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.delete.error",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P17.B",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.delete.retry",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P17.B",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.delete.restricted",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P17.A",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.delete.busy",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P17.B",
       "workflow": "W34",
       "workflow_title": "Delete a custom agent",

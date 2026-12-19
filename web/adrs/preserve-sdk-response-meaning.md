@@ -19,4 +19,4 @@ The pinned SDK turns some missing values into defaults, coalesces budget fields 
 
 The app can distinguish inheritance, unknown authorization and genuine zero without suggesting the operator replace a value the server did not return. Raw capture adds a second decoding path while the SDK types are lossy. Remove that path as the corresponding SDK results preserve these distinctions.
 
-[Cost mapping](../src/lib/cost-sdk-data.ts) · [Guardrails repository](../src/lib/sdk-guardrails-repository.ts) · [SDK follow-up](https://linear.app/synclyus/issue/ES-989/replace-standalone-wire-capture-with-lossless-sdk-response-types)
+[Cost mapping](../src/lib/cost-sdk-data.ts) · [Guardrails repository](../src/lib/sdk-guardrails-repository.ts) · SDK follow-up: ES-989

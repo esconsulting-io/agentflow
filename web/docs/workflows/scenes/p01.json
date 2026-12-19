@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.agents.create.modal",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P01.A",
       "workflow": "W01",
       "workflow_title": "Open or cancel agent creation",
@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agents.create.cancel",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P01.A",
       "workflow": "W01",
       "workflow_title": "Open or cancel agent creation",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.agents.create.open.denied",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P01.A",
       "workflow": "W01",
       "workflow_title": "Open or cancel agent creation",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.create.reopen",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P01.A",
       "workflow": "W01",
       "workflow_title": "Open or cancel agent creation",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.create.invalid-name",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P01.B",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.create.invalid-description",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P01.B",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.create.defaults",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P01.B",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
@@ -77,7 +77,7 @@
     },
     {
       "id": "config.agents.create.no-model",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P01.B",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
@@ -87,7 +87,7 @@
     },
     {
       "id": "config.agents.create.guardrail-defaults",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P01.E",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",
@@ -97,7 +97,7 @@
     },
     {
       "id": "config.agents.create.default-resolution",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P01.B",
       "workflow": "W02",
       "workflow_title": "Initialize and validate a new agent",

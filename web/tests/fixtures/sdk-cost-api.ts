@@ -17,14 +17,14 @@ export function sdkCostApi(base:CostFixtureBase='P'){
  const identities=new Map<string,Principal>([['cost-owner-a',{tenantId:'cost-tenant-a',userId:'sdk-cost-user-a',admin:true,tenantGrants:['cost-tenant-a','cost-tenant-b']}],['cost-owner-b',{tenantId:'cost-tenant-b',userId:'sdk-cost-user-b',admin:true}],['local-fixture-access-token',{tenantId:'cost-tenant-a',userId:'sdk-cost-user-a',admin:true,tenantGrants:['cost-tenant-a','cost-tenant-b']}]]);
  const tenantRoles=new Map<string,'admin'|'member'>([['cost-tenant-a','admin'],['cost-tenant-b','admin']]);
  host.capabilities.push('userBudget');
- const provider=structuredClone(directory.scopeProviders[0]!);provider.provider_id=provider.id=base.startsWith('X')?'xplor':'standalone';
+ const provider=structuredClone(directory.scopeProviders[0]!);provider.provider_id=provider.id=base.startsWith('X')?'fabrikam':'standalone';
  let scope:ScopePath|null=null;
  if(base!=='P'){
   scope=structuredClone(authorizedPath);const type=base==='XT'?'product':host.target?.subject_type??'account',id=base==='XT'?'cost-product':host.target?.subject_id??'cost-account';
   const leaf={provider:provider.provider_id,scope_type:type,scope_id:id},product={provider:provider.provider_id,scope_type:'product',scope_id:'cost-product'},hq={provider:provider.provider_id,scope_type:'hq_pool',scope_id:'cost-hq-a'};
   scope.provider_id=provider.provider_id;scope.path=base==='XT'?[product]:base==='XH'?[product,hq]:base.startsWith('X')?[product,hq,leaf]:[leaf];scope.scope=scope.path.at(-1)!;
   const template=scope.segments[0]!;scope.segments=scope.path.map((ref,index)=>({...template,id:ref.scope_id,value:ref.scope_id,ref,level_id:ref.scope_type,parent_level_id:scope!.path[index-1]?.scope_type??null,parent_ref:scope!.path[index-1]??null,parent_value:scope!.path[index-1]?.scope_id??null}));
-  provider.levels=scope.path.map((ref,index)=>({...provider.levels[0]!,id:ref.scope_type,parent_level_id:scope!.path[index-1]?.scope_type??null}));
+  const levels=base.startsWith('X')?['product','hq_pool','account']:scope.path.map(ref=>ref.scope_type);provider.levels=levels.map((id,index)=>({...provider.levels[0]!,id,parent_level_id:levels[index-1]??null}));
  }
  const context:WorkspaceContext={provider,path:scope};
  const calls:Array<{path:string;method:string;body:Record<string,unknown>;headers:Headers;signal:AbortSignal|null|undefined}>=[];
@@ -75,7 +75,7 @@ export function sdkCostApi(base:CostFixtureBase='P'){
   else if(path==='/api/v1/admin/budget/usage'){view='reporting';target.searchParams.set('days',url.searchParams.get('days')??'30');}
   else if(path==='/api/v1/admin/scopes/overrides'){view='policy';}
   else if(path==='/api/v1/admin/scopes/overrides/budget'){view=Object.hasOwn(body.fields,'monthly_budget_usd')?'cap':'partition';requestMethod='PATCH';payload={expected_lock_version:body.expected_lock_version,fields:body.fields};}
-  else if(path==='/api/v1/admin/budget/templates/xplor-independent-account'){view='template';requestMethod=method==='GET'?'GET':'PATCH';}
+  else if(path==='/api/v1/admin/budget/templates/fabrikam-independent-account'){view='template';requestMethod=method==='GET'?'GET':'PATCH';}
   else if(path==='/api/v1/admin/budget/users/query'){
    const ids=body.user_ids as string[];if(control.emptyUserQuery)return Response.json({users:[]});
    const users=[];for(const id of ids){const result=await server.fetch(new URL('https://fixture.invalid/demo/cost/userBudget?userId='+encodeURIComponent(id)),'GET');if(result.status!==200)return Response.json({detail:'Saved user unavailable'},{status:result.status});const raw=structuredClone(result.json) as Record<string,unknown>;if(control.omitExplicit)delete raw.monthly_budget_usd;users.push(raw);}

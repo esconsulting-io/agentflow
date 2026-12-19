@@ -25,6 +25,15 @@ test('CLI discovery uses public environment settings and preserves the standalon
   assert.equal((await worker.fetch(request('/.well-known/agentflow-cli.json', { method: 'POST' }), live)).status, 405);
 });
 
+test('the claim namespace reaches the browser in one form and an invalid one blocks live mode',async()=>{
+  const read=async(value?:string)=>(await worker.fetch(request('/api/runtime-config'),{...live,AUTH_CLAIM_NAMESPACE:value})).json();
+  for(const value of ['https://tokens.example.com','https://tokens.example.com/']){
+    const config=await read(value);assert.equal(config.mode,'live');assert.equal(config.auth.claimNamespace,'https://tokens.example.com/');assert.equal(isRuntimeConfig(config),true);
+  }
+  assert.equal('claimNamespace' in (await read()).auth,false);
+  const invalid=await read('tokens.example.com');assert.equal(invalid.mode,'setup_required');assert.equal('claimNamespace' in invalid.auth,false);
+});
+
 test('standalone mode is explicit, browser-validated and rejects an unknown deployment mode',async()=>{
   const standalone=await (await worker.fetch(request('/api/runtime-config'),{...live,AGENTFLOW_TENANT_MODE:'standalone'})).json();
   assert.equal(standalone.mode,'live');assert.equal(standalone.agentflow.tenantMode,'standalone');assert.equal(isRuntimeConfig(standalone),true);
@@ -37,8 +46,8 @@ test('standalone proxy forwards the selected tenant for backend authorization wi
   t.mock.method(globalThis,'fetch',async(_url:URL,init:RequestInit)=>{wire.push(new Headers(init.headers));return Response.json({detail:'Backend verifies the signed grant'},{status:403});});
   const cases: {selected:string|null;identity:Record<string,string>}[] = [
     {selected:'standalone_dev_a',identity:{'x-agentflow-tenant':'standalone_dev_a'}},
-    {selected:'standalone_dev_a',identity:{'snc-tenant':'standalone_dev_a'}},
-    {selected:'standalone_dev_a',identity:{'x-agentflow-tenant':'standalone_dev_a','snc-tenant':'standalone_dev_a'}},
+    {selected:null,identity:{'snc-tenant':'standalone_dev_a'}},
+    {selected:'standalone_dev_a',identity:{'x-agentflow-tenant':'standalone_dev_a','snc-tenant':'standalone_dev_b'}},
     {selected:'unknown-unlisted-tenant',identity:{'x-agentflow-tenant':'unknown-unlisted-tenant'}},
     {selected:null,identity:{}},
   ];
@@ -47,9 +56,6 @@ test('standalone proxy forwards the selected tenant for backend authorization wi
     const response=await worker.fetch(request('/api/agentflow/api/v1/llm/config',{headers}),{...live,AGENTFLOW_TENANT_MODE:'standalone'});
     assert.equal(response.status,403);assert.equal(wire.at(-1)?.get('x-agentflow-tenant'),selected);assert.equal(wire.at(-1)?.get('snc-tenant'),null);assert.equal(wire.at(-1)?.get('snc-userid'),null);assert.equal(wire.at(-1)?.get('x-agentflow-scope-admin'),null);assert.equal(wire.at(-1)?.get('x-agentflow-scope-provider'),'standalone');
   }
-  const beforeConflict=wire.length;
-  const conflict=await worker.fetch(request('/api/agentflow/api/v1/llm/config',{headers:{...authorized,'x-agentflow-tenant':'standalone_dev_a','snc-tenant':'standalone_dev_b'}}),{...live,AGENTFLOW_TENANT_MODE:'standalone'});
-  assert.equal(conflict.status,400);assert.equal(wire.length,beforeConflict);
   await worker.fetch(request('/api/agentflow/api/v1/standalone/access/tenants',{headers:authorized}),{...live,AGENTFLOW_TENANT_MODE:'standalone'});assert.equal(wire.at(-1)?.get('x-agentflow-tenant'),null);
 });
 

@@ -200,7 +200,6 @@ test("the fixture lists a catalog as Core does and its default selection names c
   const unordered = createWireState();
   seedPromptDefaults(unordered, { blocks: [requiredBlock("safety", "agent_instructions", { order: null }), builderBlock("zeta", "agent_instructions", { order: null }), builderBlock("persona", "agent_instructions"), requiredBlock("identity", "agent_instructions", { order: null }), builderBlock("alpha", "agent_instructions", { order: null })] });
   assert.deepEqual(promptDefaults(unordered).blocks.map(item => [item.id, item.slot_id]), [["persona", "agent_instructions:0"], ["alpha", "agent_instructions:0"], ["identity", "agent_instructions:locked:identity"], ["safety", "agent_instructions:locked:safety"], ["zeta", "agent_instructions:2"]]);
-  // The created instructions block lands between the two fixed blocks; the app's placement is the one Core accepts, and Xplor's "first of all" is not.
   const placed = withInstructionsPlaced(["persona", "alpha", "zeta"], creationPromptDefaults(list(promptDefaults(unordered).blocks, [])));
   assert.deepEqual(placed, ["persona", "alpha", "instructions", "zeta"]);
   assert.equal(createPromptRefusal(unordered, { prompt_block_ids: placed, block_mutations: [mutation("x")] }), null);

@@ -1696,7 +1696,7 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
 
 <style scoped>
 .agents-brand-mark-dark,
-:global(.acorn-theme[data-theme="dark"] .agents-brand-mark-light) { display: none; }
+:global(.acorn-neutral-theme[data-theme="dark"] .agents-brand-mark-light) { display: none; }
 
-:global(.acorn-theme[data-theme="dark"] .agents-brand-mark-dark) { display: block; }
+:global(.acorn-neutral-theme[data-theme="dark"] .agents-brand-mark-dark) { display: block; }
 </style>

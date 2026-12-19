@@ -22,7 +22,7 @@ function localAuthRuntime(): Plugin {
     server.middlewares.use('/api/runtime-config', async (_request, response) => {
       const result = await worker.fetch(new Request('https://app.example.invalid/api/runtime-config'), {
         APP_PREVIEW_MODE: process.env.AGENTFLOW_REPLAY_PREVIEW === 'true' ? 'true' : 'false', AUTH_PROVIDER: 'auth0', AUTH0_DOMAIN: 'login.example.invalid',
-        AUTH0_CLIENT_ID: 'local-shared-client', AUTH0_AUDIENCE: 'https://api.example.invalid',
+        AUTH0_CLIENT_ID: 'local-shared-client', AUTH0_AUDIENCE: 'https://api.example.invalid', AUTH_CLAIM_NAMESPACE: 'https://tokens.example.invalid/',
         AGENTFLOW_API_URL: 'https://api.example.invalid', AGENTFLOW_SCOPES: 'agentflow:admin',
       });
       response.writeHead(result.status, Object.fromEntries(result.headers));

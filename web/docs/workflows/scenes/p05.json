@@ -7,7 +7,7 @@
   "behaviors": [
     {
       "id": "config.agents.chips.view",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.A",
       "workflow": "W13",
       "workflow_title": "Inspect suggested starting prompts",
@@ -17,7 +17,7 @@
     },
     {
       "id": "config.agents.chips.source",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.A",
       "workflow": "W13",
       "workflow_title": "Inspect suggested starting prompts",
@@ -27,7 +27,7 @@
     },
     {
       "id": "config.agents.chips.add",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -37,7 +37,7 @@
     },
     {
       "id": "config.agents.chips.edit",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -47,7 +47,7 @@
     },
     {
       "id": "config.agents.chips.reorder",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -57,7 +57,7 @@
     },
     {
       "id": "config.agents.chips.remove",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -67,7 +67,7 @@
     },
     {
       "id": "config.agents.chips.empty-override",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.D",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -77,7 +77,7 @@
     },
     {
       "id": "config.agents.chips.defaults",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.D",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -87,7 +87,7 @@
     },
     {
       "id": "config.agents.chips.limit",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.C",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -97,7 +97,7 @@
     },
     {
       "id": "config.agents.chips.invalid",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.C",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -107,7 +107,7 @@
     },
     {
       "id": "config.agents.chips.edit-label",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -117,7 +117,7 @@
     },
     {
       "id": "config.agents.chips.edit-prompt",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -127,7 +127,7 @@
     },
     {
       "id": "config.agents.chips.edit-icon",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.B",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -147,7 +147,7 @@
     },
     {
       "id": "config.agents.chips.trim",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.C",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",
@@ -157,7 +157,7 @@
     },
     {
       "id": "config.agents.chips.feedback",
-      "basis": "Xplor",
+      "basis": "Reference",
       "checkpoint": "P05.C",
       "workflow": "W14",
       "workflow_title": "Update suggested starting prompts",

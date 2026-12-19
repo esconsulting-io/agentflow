@@ -18,7 +18,7 @@ function edit(row:CostUserRow,button:HTMLButtonElement){if(!canEditCostUser(prop
 async function closeInline(row:CostUserRow,restore:boolean){inline.value=new Set([...inline.value].filter(id=>id!==row.userId));await nextTick();if(restore){const target=buttons.get(row.key);if(target?.isConnected)target.focus();else if(props.fallbackFocus?.isConnected)props.fallbackFocus.focus();else root.value?.focus();}}
 function capReason(row:CostUserRow):string|null{
  if(!row.userId)return 'No user is associated with this usage.';
- if(!props.host.capabilities.includes('setUserCap')||props.host.presentation==='scoped'&&props.host.isXplor)return 'User cap editing is not supported in this workspace.';
+ if(!props.host.capabilities.includes('setUserCap')||props.host.presentation==='scoped'&&props.host.pooledBudgets)return 'User cap editing is not supported in this workspace.';
  if(props.host.canManageTenant!==true||props.host.canManageBudget===false)return 'Administrator access is required to edit user caps.';
  if(!canEditCostUser(props.host,row))return 'This user’s monthly cap is read-only.';
  if(inline.value.has(row.userId))return 'The monthly cap editor is already open.';

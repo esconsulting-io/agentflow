@@ -6,7 +6,7 @@ import { connect } from "./sdk-workspace-fixture";
 
 test("the Agents catalog keeps scope management in the main navigation on desktop and mobile", async ({ page, context }) => {
   const tenant = "sdk-tenant";
-  grantAccessToken(context, { scope: "agentflow:admin", "https://useagentflow.co/tenant": tenant });
+  grantAccessToken(context, { scope: "agentflow:admin", "https://tokens.example.invalid/tenant": tenant });
   await connect(context, page);
 
   const scopeSwitcher = page.getByRole("button", { name: /^Switch product and scope\. Current:/ }).filter({ visible: true });
@@ -64,7 +64,7 @@ for (const screen of ["Agents catalog", "agent detail"]) {
 }
 
 test("a tenant admin provisions the first scope hierarchy and manages direct user access", async ({ page, context }) => {
-  const tenant = "esconsulting";
+  const tenant = "fabrikam";
   const otherTenant = "another_dev_tenant";
   const subject = "auth0|scope-member";
   const divisionId = "90000000-0000-4000-8000-000000000011";
@@ -131,7 +131,7 @@ test("a tenant admin provisions the first scope hierarchy and manages direct use
   }, "/configuration/scopes");
   await expect(page.getByRole("heading", { name: "Choose your tenant" })).toBeVisible();
   await page.getByRole("combobox", { name: "Tenant", exact: true }).click();
-  await page.getByRole("option", { name: "esconsulting · Admin" }).click();
+  await page.getByRole("option", { name: "fabrikam · Admin" }).click();
   await page.getByRole("button", { name: "Open tenant" }).click();
   await expect(page.getByRole("heading", { name: "Scopes", exact: true })).toBeVisible();
   await expect(page.getByText(tenant, { exact: true })).toBeVisible();
