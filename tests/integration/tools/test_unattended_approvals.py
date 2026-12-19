@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 import uuid
 
@@ -25,6 +26,7 @@ from framework.database.connection import tenant_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalStatus, RequiredApproval
 from framework.models.executable import Event, EventType
+from framework.tools import approval_manager
 from framework.tools.approval_manager import get_approval_manager
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
@@ -198,13 +200,25 @@ async def test_an_unattended_denial_records_the_outcome_and_does_not_run_the_too
 @pytest.mark.asyncio
 async def test_an_unanswered_unattended_approval_expires_with_a_timeout_outcome(monkeypatch) -> None:
     monkeypatch.setattr(settings.settings, "UNATTENDED_APPROVAL_TIMEOUT_SECONDS", 30)
+    expires = asyncio.Event()
+    waits: list[float] = []
+
+    async def wait_until_expiry(seconds: float) -> None:
+        waits.append(seconds)
+        await expires.wait()
+
+    # The manager sleeps for the request's whole timeout; only that sleep ends early here.
+    monkeypatch.setattr(approval_manager, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": wait_until_expiry}))
     executed: list[str] = []
     run = _Run(_delete_tool(executed, ApprovalConfig(enabled=True)), {"record_id": "opp-3"}, _automated())
     await run.start()
     required, _request = await _pending_request(run)
     assert required.content["timeout"] == 30
+    assert waits == [30]
+    assert not run.of(EventType.APPROVAL_TIMEOUT)
 
-    await run.finished(timeout=90)
+    expires.set()
+    await run.finished(timeout=30)
 
     assert executed == []
     assert run.of(EventType.APPROVAL_TIMEOUT)

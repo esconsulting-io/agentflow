@@ -132,11 +132,20 @@ async def test_image_replaces_placeholder_on_first_attempt_once_slack_has_proces
     client.chat_delete.assert_not_awaited()
 
 
-async def test_image_still_processing_past_the_bound_leaves_delivery_for_outbox_retry(image_delivery):
+async def test_image_still_processing_past_the_bound_leaves_delivery_for_outbox_retry(image_delivery, monkeypatch):
+    now = 0.0
+
+    async def pass_time(seconds):
+        nonlocal now
+        now += seconds
+
+    clock = SimpleNamespace(get_running_loop=lambda: SimpleNamespace(time=lambda: now), sleep=pass_time)
+    monkeypatch.setattr(file_delivery, "asyncio", clock)
     client = _ProcessingSlack(processing_polls=100)
     payload = image_delivery(client)
     with pytest.raises(RuntimeError, match=r"not finished processing uploaded files \['F1'\]"):
         await file_delivery.share_file(payload, session=object())
+    assert 7 < now <= 8
     client.chat_update.assert_not_awaited()
     client.chat_postMessage.assert_not_awaited()
     client.chat_delete.assert_not_awaited()

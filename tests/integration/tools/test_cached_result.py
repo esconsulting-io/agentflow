@@ -134,7 +134,8 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
     tool_name = "fixture_cached_query"
     config = result_summarizers._CacheConfig(lambda value: {"total": value["total"]}, "records")
     monkeypatch.setitem(result_summarizers._REGISTRY, tool_name, config)
-    runtime = _runtime(conversation_id, budget_tokens=4_000)
+    # About 16 pages for 4,000 rows: every page reads and fits the whole stored result again.
+    runtime = _runtime(conversation_id, budget_tokens=32_000)
     legacy = {"records": [{"index": 0, "company": "Acme"}], "fields": ["index", "company"], "total": 1}
     cache = get_result_cache()
     encoded, size = _encode_payload(legacy)

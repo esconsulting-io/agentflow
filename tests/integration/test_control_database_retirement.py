@@ -1,15 +1,28 @@
 """Optional deployment evidence preserves populated accounting across rollback."""
 
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+from uuid import uuid4
+
 import pytest
 import sqlalchemy as sa
 
+from framework.database.tenant_provisioning import TenantProvisioner
 from framework.tenant_scope import CURRENT_TENANT
-from tests.integration.test_execution_charge_persistence_postgres import (
-    _disposable_database,
-    _run_alembic,
-)
+from tests.fixtures.session_database import clone_migrated_tenant
+from tests.integration.test_execution_charge_persistence_postgres import _sync_root_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
+
+
+@asynccontextmanager
+async def _migrated_database() -> AsyncIterator[str]:
+    name = f"control-retirement-{uuid4().hex[:10]}"
+    await clone_migrated_tenant(name)
+    try:
+        yield sa.engine.make_url(_sync_root_url()).set(database=name).render_as_string(hide_password=False)
+    finally:
+        await TenantProvisioner().deprovision_tenant(name, force=True, deprovision_s3_bucket=False)
 
 
 async def test_tenant_routing_and_background_usage_stay_in_the_selected_database(monkeypatch):
@@ -28,12 +41,10 @@ async def test_tenant_routing_and_background_usage_stay_in_the_selected_database
 
     monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "context")
     monkeypatch.setenv("TENANT", "tenant-a")
-    async with _disposable_database() as url_a, _disposable_database() as url_b:
+    async with _migrated_database() as url_a, _migrated_database() as url_b:
         databases = {}
         engines = []
         for tenant, url in (("tenant-a", url_a), ("tenant-b", url_b)):
-            status, output = await _run_alembic(url, "upgrade", "head")
-            assert status == 0, output
             engine = create_async_engine(url.replace("+psycopg", "+asyncpg"))
             engines.append(engine)
             databases[tenant] = SimpleNamespace(async_session_factory=async_sessionmaker(engine))

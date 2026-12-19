@@ -28,6 +28,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.mark.parametrize("mode", ["complete", "stream", "first-error", "after-error", "cancel"])
 async def test_native_xai_exact_receipt_or_unknown_hold(processing_tenant, funded_processing_tenant, monkeypatch, mode):
+    # A cancelled stream that never ends is given up after this wait for its receipt.
+    monkeypatch.setattr("config.settings.LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT", 0.2)
     model, suffix = "xai/grok-4", uuid4().hex
     conversation_id, key = f"conv_xai_{suffix}", f"usage_xai_{suffix}"
     user = "auth0|native-xai-test"

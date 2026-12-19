@@ -157,6 +157,7 @@ async def test_settled_call_replaces_its_hold_before_returning_and_worker_replay
 async def provider_server():
     """Answer each request with the scripted response of the current case."""
     script: dict = {}
+    closing = asyncio.Event()
 
     async def handle(request: web.Request) -> web.StreamResponse:
         await request.read()
@@ -164,7 +165,7 @@ async def provider_server():
         if kind == "status":
             return web.json_response({"error": {"message": "scripted", "code": value}}, status=value)
         if kind == "hang":
-            await asyncio.sleep(value)
+            await asyncio.wait_for(closing.wait(), timeout=value)
             return web.json_response({})
         stream = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
         await stream.prepare(request)
@@ -186,6 +187,7 @@ async def provider_server():
     try:
         yield script, f"http://127.0.0.1:{port}"
     finally:
+        closing.set()
         await runner.cleanup()
 
 
@@ -238,7 +240,7 @@ PROVIDER_RESPONSES = [
     # The same 400 code inside an accepted stream arrives after the provider took the call.
     ("openrouter/deepseek/deepseek-v4-flash", True, ("stream_error", 400), "unknown"),
     ("openrouter/deepseek/deepseek-v4-flash", True, ("stream_error_after_text", 400), "unknown"),
-    ("openrouter/deepseek/deepseek-v4-flash", False, ("hang", 3), "unknown"),
+    ("openrouter/deepseek/deepseek-v4-flash", False, ("hang", 30), "unknown"),
 ]
 
 
