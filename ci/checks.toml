@@ -420,8 +420,7 @@ ci_step = "./.github/actions/install-sugarbun"
 action_step = "Install SugarBun"
 ci_setup = '''
 set -euo pipefail
-timeout 120s sudo apt-get -o Acquire::Retries=2 update
-timeout 180s sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libjavascriptcoregtk-6.0-1
+"$GITHUB_ACTION_PATH/install-javascriptcore.sh"
 '''
 scope = "code"
 services = "none"
