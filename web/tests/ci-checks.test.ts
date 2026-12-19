@@ -74,29 +74,37 @@ test('static checks include secrets, dependencies and a Worker deploy dry run', 
 test('CI reports static, unit and browser suites as separate checks', () => {
   const ci = workflow('web-ci');
   assert.deepEqual(Object.keys(ci.on).sort(), ['pull_request', 'workflow_call', 'workflow_dispatch']);
-  assert.deepEqual(Object.keys(ci.jobs), ['changes', 'static', 'unit', 'main-status', 'browser']);
-  for (const job of Object.values(ci.jobs) as { 'runs-on': string; strategy?: unknown }[]) {
+  assert.deepEqual(Object.keys(ci.jobs), ['changes', 'static', 'unit', 'main-status', 'browser-shards', 'browser']);
+  for (const job of Object.values(ci.jobs) as { 'runs-on': string }[]) {
     assert.match(job['runs-on'], /^ubicloud-standard-\d+$/, 'every job runs on an x64 Ubicloud runner');
-    assert.equal(job.strategy, undefined, 'no job is split into shards');
   }
   assert.ok(ci.jobs.static.steps.some((step: { run?: string }) => step.run === 'node scripts/ci/checks.mjs'));
   assert.ok(ci.jobs.unit.steps.some((step: { run?: string }) => step.run === 'pnpm test'));
-  const browser = ci.jobs.browser.steps.find((step: { run?: string }) => step.run?.startsWith('pnpm test:browser'));
-  assert.match(browser.run, /--grep-invert=@responsive-only/);
-  assert.match(browser.run, /browser-timing-reporter/);
-  assert.equal(ci.jobs.browser.env.CI_VIEWPORT_LANE, 'functional');
+  assert.equal(ci.jobs['browser-shards'].env.CI_VIEWPORT_LANE, 'functional');
+  assert.equal(ci.jobs.browser.name, 'web browser tests', 'branch protection and main-browser-status.mjs use this name');
 });
 
-test('main is green only when every browser job of a finished run passed', () => {
-  assert.equal(browserVerdict([{ name: 'ci / web browser tests', conclusion: 'success' },
-    { name: 'ci / main browser status', conclusion: 'skipped' }, { name: 'deploy', conclusion: 'failure' }]), 'green');
-  assert.equal(browserVerdict([{ name: 'ci / web browser tests', conclusion: 'failure' }]), 'red');
-  assert.equal(browserVerdict([{ name: 'ci / web browser tests', conclusion: 'timed_out' }]), 'red');
-  assert.equal(browserVerdict([{ name: 'ci / web browser tests (1/8)', conclusion: 'success' },
-    { name: 'ci / web browser tests (2/8)', conclusion: 'failure' }]), 'red');
-  assert.equal(browserVerdict([{ name: 'ci / web browser tests', conclusion: 'cancelled' }]), null);
-  assert.equal(browserVerdict([{ name: 'ci / web browser tests', conclusion: 'skipped' }]), null);
+const runJobs = (gate: string | null, shards: string[]) => [
+  ...shards.map((conclusion, index) => ({ name: `ci / web browser shard ${index + 1} of 6`, conclusion })),
+  ...(gate ? [{ name: 'ci / web browser tests', conclusion: gate }] : []),
+  { name: 'ci / main browser status', conclusion: 'skipped' }, { name: 'deploy', conclusion: 'failure' },
+];
+const fiveGreen = Array(5).fill('success');
+
+test('main is green only when the final browser job of a finished run passed', () => {
+  assert.equal(browserVerdict(runJobs('success', [...fiveGreen, 'success'])), 'green');
+  assert.equal(browserVerdict([{ name: 'web browser tests', conclusion: 'success' }]), 'green');
+  assert.equal(browserVerdict(runJobs('timed_out', [...fiveGreen, 'success'])), 'red');
+  assert.equal(browserVerdict(runJobs('cancelled', [...fiveGreen, 'success'])), null);
+  assert.equal(browserVerdict(runJobs('skipped', [])), null);
+  assert.equal(browserVerdict(runJobs(null, [...fiveGreen, 'success'])), null, 'green shards without the final job prove nothing');
   assert.equal(browserVerdict([{ name: 'build-worker', conclusion: 'success' }]), null);
+});
+
+test('a red or cancelled shard on main makes main red, and re-running only that shard makes it green', () => {
+  assert.equal(browserVerdict(runJobs('failure', [...fiveGreen, 'failure'])), 'red');
+  assert.equal(browserVerdict(runJobs('failure', [...fiveGreen, 'cancelled'])), 'red');
+  assert.equal(browserVerdict(runJobs('success', [...fiveGreen, 'success'])), 'green');
 });
 
 test('the newest decisive main run sets the verdict, and no decisive run means PRs run the suite', async () => {
@@ -115,10 +123,14 @@ test('PRs skip the browser suite only while main is green, and run it if the sta
   const ci = workflow('web-ci');
   assert.match(ci.jobs['main-status'].if, /github\.event_name == 'pull_request'/);
   assert.equal(ci.jobs['main-status'].permissions.actions, 'read');
-  assert.deepEqual(ci.jobs.browser.needs, ['changes', 'main-status']);
-  assert.match(ci.jobs.browser.if, /github\.event_name != 'pull_request'/);
-  assert.match(ci.jobs.browser.if, /needs\.main-status\.result != 'success'/);
-  assert.match(ci.jobs.browser.if, /run-browser == 'true'/);
+  const shards = ci.jobs['browser-shards'];
+  assert.deepEqual(shards.needs, ['changes', 'main-status']);
+  assert.match(shards.if, /github\.event_name != 'pull_request'/);
+  assert.match(shards.if, /needs\.main-status\.result != 'success'/);
+  assert.match(shards.if, /run-browser == 'true'/);
+  assert.deepEqual(ci.jobs.browser.needs, ['changes', 'main-status', 'browser-shards']);
+  assert.equal(ci.jobs.browser.if, shards.if.replace('!cancelled()', 'always()'),
+    'the final job runs exactly when the shards should have run, also in a cancelled run, where a skipped job would count as passed');
 });
 
 test('a PR that cannot affect the web app skips every suite, and an unknown answer runs them', () => {
@@ -126,7 +138,7 @@ test('a PR that cannot affect the web app skips every suite, and an unknown answ
   assert.equal(changes.if, "github.event_name == 'pull_request'");
   for (const job of Object.values(suites) as { needs: string | string[]; if: string }[]) {
     assert.ok([job.needs].flat().includes('changes'));
-    assert.match(job.if, /^\$\{\{ !cancelled\(\) && .*needs\.changes\.outputs\.web != 'false'/);
+    assert.match(job.if, /^\$\{\{ (!cancelled|always)\(\) && .*needs\.changes\.outputs\.web != 'false'/);
   }
   const { 'non-code': glob } = changes.steps.find((step: { id?: string }) => step.id === 'diff').with;
   const skipped = (path: string) => spawnSync('bash', ['-c', '[[ "$1" == $2 ]]', '_', path, glob]).status === 0;

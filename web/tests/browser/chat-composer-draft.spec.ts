@@ -36,12 +36,14 @@ for (const turns of [20, 60]) {
       { id: `prompt-${index}`, role: 'user', content: `What do we need for release ${index}?` },
       { id: `answer-${index}`, role: 'assistant', call_id: `turn-${index}`, status: 'completed', content: reply + `\n\nEnd of reply ${index}` },
     ]).flat());
+    const savedAttachments = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/api/v1/attachments'), { timeout: 0 });
     const { close } = await connectLiveChat(context, page, wire);
     try {
       const composer = page.getByRole('textbox', { name: 'Message', exact: true });
       await expect(composer).toBeVisible({ timeout: turns === 60 ? 150_000 : 45_000 });
       const transcript = page.locator('.acorn-chat-workflow__transcript:visible');
       await expect(transcript.getByText(`End of reply ${turns - 1}`, { exact: true })).toBeVisible({ timeout: 20_000 });
+      await (await savedAttachments).finished();
       await composer.fill('Draft ');
       const waitForPaint = () => page.evaluate(() => new Promise<void>(resolve => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));

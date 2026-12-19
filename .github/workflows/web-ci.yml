@@ -119,17 +119,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/main-browser-status.mjs
 
-  browser:
-    name: web browser tests
+  browser-shards:
+    name: web browser shard ${{ matrix.shard }} of 6
     needs: [changes, main-status]
     if: ${{ !cancelled() && needs.changes.outputs.web != 'false' && (github.event_name != 'pull_request' || needs.main-status.result != 'success' || needs.main-status.outputs.run-browser == 'true') }}
-    runs-on: ubicloud-standard-30
-    timeout-minutes: 30
+    runs-on: ubicloud-standard-16
+    timeout-minutes: 20
+    strategy:
+      # Every shard finishes, so one run lists all failures.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     container:
       image: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
       options: --shm-size=8g --user 1001:1001
     env:
       CI_VIEWPORT_LANE: functional
+    # Each shard fills only its own output; GitHub joins them. Re-running one shard keeps the others' outputs.
+    outputs:
+      shard-1: ${{ steps.tests.outputs.shard-1 }}
+      shard-2: ${{ steps.tests.outputs.shard-2 }}
+      shard-3: ${{ steps.tests.outputs.shard-3 }}
+      shard-4: ${{ steps.tests.outputs.shard-4 }}
+      shard-5: ${{ steps.tests.outputs.shard-5 }}
+      shard-6: ${{ steps.tests.outputs.shard-6 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -143,8 +156,13 @@ jobs:
       - uses: ./.github/actions/install-web-dependencies
         env:
           GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
-      - name: Run the full functional browser suite
-        run: pnpm test:browser --fully-parallel --workers=100% --grep-invert=@responsive-only --reporter=line,./scripts/browser-timing-reporter.mjs
+      - name: Run this shard of the functional browser suite
+        id: tests
+        env:
+          JOB_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/job/${{ job.check_run_id }}
+          # The machine has 8 real cores; more workers only slow each other down.
+          BROWSER_WORKERS: 75%
+        run: node scripts/ci/browser-shard.mjs ${{ matrix.shard }} 6
       # Artifact uploads are unavailable while the org storage quota is full, so print failure context to the log.
       - name: Print browser failure context
         if: failure()
@@ -152,3 +170,29 @@ jobs:
       - name: Verify the tested checkout remained unchanged
         if: always()
         run: node --input-type=module -e "import { assertCleanCandidate } from './scripts/ci/checks.mjs'; assertCleanCandidate()"
+
+  # The required check. always(), unlike the shards: a cancelled run must fail here, because a skipped job counts as passed.
+  browser:
+    name: web browser tests
+    needs: [changes, main-status, browser-shards]
+    if: ${{ always() && needs.changes.outputs.web != 'false' && (github.event_name != 'pull_request' || needs.main-status.result != 'success' || needs.main-status.outputs.run-browser == 'true') }}
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: web/scripts
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: web/.node-version
+      - name: Require every collected test to pass in exactly one shard
+        env:
+          SHARDS_RESULT: ${{ needs.browser-shards.result }}
+          SHARD_1: ${{ needs.browser-shards.outputs.shard-1 }}
+          SHARD_2: ${{ needs.browser-shards.outputs.shard-2 }}
+          SHARD_3: ${{ needs.browser-shards.outputs.shard-3 }}
+          SHARD_4: ${{ needs.browser-shards.outputs.shard-4 }}
+          SHARD_5: ${{ needs.browser-shards.outputs.shard-5 }}
+          SHARD_6: ${{ needs.browser-shards.outputs.shard-6 }}
+        run: node scripts/ci/browser-gate.mjs 6

@@ -1,14 +1,23 @@
 import { createHash } from 'node:crypto';
 import { relative } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { stripVTControlCharacters } from 'node:util';
 
-const digest = ids => createHash('sha256').update([...ids].sort().join('\n')).digest('hex');
+export const digest = ids => createHash('sha256').update([...ids].sort().join('\n')).digest('hex');
+
+const testFile = test => relative(process.cwd(), test.location.file).replaceAll('\\', '/');
+
+const failure = (test, result) => ({
+  title: test.titlePath().slice(3).join(' › '), location: `${testFile(test)}:${test.location.line}`,
+  error: stripVTControlCharacters(result.errors.map(error => [error.message, error.snippet].filter(Boolean).join('\n')).join('\n\n')).slice(0, 4000),
+});
 
 export default class BrowserTimingReporter {
   output = console;
   expected = new Map();
   completed = new Map();
   problems = [];
+  failures = [];
   config = null;
 
   onBegin(config, suite) {
@@ -17,7 +26,7 @@ export default class BrowserTimingReporter {
       if (config.projects.some(project => project.retries !== 0)) this.problems.push('Test retries must remain disabled.');
       for (const test of suite.allTests()) {
         if (this.expected.has(test.id)) this.problems.push(`Duplicate collected test: ${test.id}`);
-        this.expected.set(test.id, relative(process.cwd(), test.location.file).replaceAll('\\', '/'));
+        this.expected.set(test.id, testFile(test));
         if (test.expectedStatus !== 'passed') this.problems.push(`Non-passing test annotation: ${test.id}`);
       }
       if (!this.expected.size) this.problems.push('No tests were collected.');
@@ -37,6 +46,7 @@ export default class BrowserTimingReporter {
       if (result.retry !== 0) this.problems.push(`Retried test: ${test.id}`);
       if (!Number.isFinite(result.duration) || result.duration < 0) this.problems.push(`Invalid test duration: ${test.id}`);
       if (result.status !== 'passed') this.problems.push(`Non-passing test result (${result.status}): ${test.id}`);
+      if (result.status !== 'passed') this.failures.push(failure(test, result));
       this.completed.set(test.id, { durationMs: result.duration, status: result.status });
     } catch (error) { this.problems.push(`Unable to record execution: ${error.message}`); }
   }
@@ -68,6 +78,7 @@ export default class BrowserTimingReporter {
         files: [...files.values()].sort((a, b) => a.file.localeCompare(b.file)), problems: this.problems,
       };
       this.output.log(`CI_BROWSER_FILE_TIMES ${JSON.stringify(report)}`);
+      if (process.env.CI_BROWSER_REPORT) writeFileSync(process.env.CI_BROWSER_REPORT, JSON.stringify({ ...report, failures: this.failures }));
       if (this.problems.length) {
         this.output.error(`Browser execution accounting failed:\n${this.problems.join('\n')}`);
         return { status: 'failed' };

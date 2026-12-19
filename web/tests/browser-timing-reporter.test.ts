@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Reporter from '../scripts/browser-timing-reporter.mjs';
 
-const entry = (id: string) => ({ id, expectedStatus: 'passed', location: { file: join(process.cwd(), 'tests/browser/example.spec.ts') } });
+const entry = (id: string) => ({ id, expectedStatus: 'passed', location: { file: join(process.cwd(), 'tests/browser/example.spec.ts'), line: 1 },
+  titlePath: () => ['', '', 'example.spec.ts', id] });
 const config = { projects: [{ retries: 0 }], shard: { current: 1, total: 8 } };
-const passed = { status: 'passed', retry: 0, duration: 10 };
+const passed = { status: 'passed', retry: 0, duration: 10, errors: [] };
 const reporterControl = () => { const reporter = new Reporter(); reporter.output = { log() {}, error() {} } as unknown as Console; return reporter; };
 
 test('a selected shard must execute exactly the cases planned before browser setup', async t => {

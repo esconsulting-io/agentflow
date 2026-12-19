@@ -3,10 +3,12 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { githubApi } from './github-api.mjs';
 
+const isBrowserGate = ({ name }) => /^(ci \/ )?web browser tests$/.test(name);
+
 export function browserVerdict(jobs) {
-  const browser = jobs.filter(job => /browser tests/i.test(job.name));
-  if (!browser.length || browser.some(job => !['success', 'failure', 'timed_out'].includes(job.conclusion))) return null;
-  return browser.every(job => job.conclusion === 'success') ? 'green' : 'red';
+  const gates = jobs.filter(isBrowserGate);
+  if (!gates.length || gates.some(job => !['success', 'failure', 'timed_out'].includes(job.conclusion))) return null;
+  return gates.every(job => job.conclusion === 'success') ? 'green' : 'red';
 }
 
 export async function mainBrowserState(runs, jobsFor) {
