@@ -15,6 +15,7 @@ from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from datetime import date, timedelta
 from decimal import Decimal
+from functools import cache
 import math
 import random
 from typing import Any, Literal
@@ -61,6 +62,7 @@ def _days() -> list[date]:
     return [FIXTURE_START + timedelta(days=offset) for offset in range((FIXTURE_END - FIXTURE_START).days + 1)]
 
 
+@cache
 def _daily_revenue(region_index: int, day: date) -> int:
     offset = (day - FIXTURE_START).days
     seasonal = round(300 * math.sin(2 * math.pi * offset / 365.25 + region_index))
@@ -68,7 +70,8 @@ def _daily_revenue(region_index: int, day: date) -> int:
     return _BASE[region_index] + seasonal + _WEEKDAY_LIFT[day.weekday()] + (offset // 7) * (region_index + 1) + noise
 
 
-def _daily_orders(region_index: int, day: date) -> list[int]:
+@cache
+def _daily_orders(region_index: int, day: date) -> tuple[int, ...]:
     """Split one region-day's revenue into deterministic order amounts that sum to it exactly."""
     offset = (day - FIXTURE_START).days
     count = 4 + (offset + region_index) % 4
@@ -76,7 +79,7 @@ def _daily_orders(region_index: int, day: date) -> list[int]:
     rng = random.Random(_SEED * 7 + region_index * 100_000 + offset)
     cuts = sorted(rng.sample(range(1, revenue), count - 1))
     bounds = [0, *cuts, revenue]
-    return [bounds[i + 1] - bounds[i] for i in range(count)]
+    return tuple(bounds[i + 1] - bounds[i] for i in range(count))
 
 
 # Hourly behaviour. Each region-day total is redistributed across its 24 hours, so every coarser grain keeps

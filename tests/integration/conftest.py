@@ -277,7 +277,20 @@ async def _clone_prepared_catalog():
 
 
 @pytest.fixture
-def prepared_catalog(_clone_prepared_catalog, monkeypatch: pytest.MonkeyPatch) -> PreparedCatalog:
+def managed_catalog(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """Make the agent and tool registries load the tenant's catalog on first use instead of bootstrapping it again."""
+
+    def enable() -> None:
+        for registry in (database_registry, tenant_registry):
+            monkeypatch.setattr(registry, "AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+
+    return enable
+
+
+@pytest.fixture
+def prepared_catalog(
+    _clone_prepared_catalog, managed_catalog: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+) -> PreparedCatalog:
     """Copy a tenant that real tenant bootstrap prepared once in this worker process.
 
     ``prepared_catalog("OPENAI_API_KEY")`` makes those the platform's only provider keys, for the bootstrap and for
@@ -291,8 +304,7 @@ def prepared_catalog(_clone_prepared_catalog, monkeypatch: pytest.MonkeyPatch) -
     def setup(*provider_keys: str, prepare: CatalogPreparation = bootstrap_tenant) -> Callable[[str], Awaitable[None]]:
         use_platform_provider_keys(monkeypatch, *provider_keys)
         register_runtime_catalog_modules()
-        for registry in (database_registry, tenant_registry):
-            monkeypatch.setattr(registry, "AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+        managed_catalog()
         return partial(_clone_prepared_catalog, (frozenset(provider_keys), prepare), partial(_prepare_catalog, prepare))
 
     return setup
