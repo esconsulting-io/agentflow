@@ -595,6 +595,17 @@
     "kwargs:var_keyword?"
    ]
   },
+  "framework.extensions.ScopeLevel": {
+   "kind": "class",
+   "params": [
+    "id:positional_or_keyword",
+    "label:positional_or_keyword",
+    "parent:positional_or_keyword?",
+    "can_enter:positional_or_keyword?",
+    "can_grant:positional_or_keyword?",
+    "can_create:positional_or_keyword?"
+   ]
+  },
   "framework.extensions.ScopeOption": {
    "kind": "class",
    "params": [

@@ -40,6 +40,13 @@ from framework.plugins.registry import (
     is_builtin_provider,
     plugin_registry,
 )
+from framework.plugins.scope_levels import (
+    ScopeLevelResponse,
+    provider_levels,
+    provider_metadata,
+    string_value,
+    titleize,
+)
 from framework.scoping._scoped_storage_common import validate_key, validate_required_string
 from framework.scoping.resource_binding_writes import ScopedResourceBinding
 from framework.scoping.scoped_config_effective_service import (
@@ -64,20 +71,6 @@ router = APIRouter(prefix="/admin/scopes", tags=["admin-scopes"])
 runtime_router = APIRouter(prefix="/scopes", tags=["scopes"])
 
 _ADMIN_DETAIL = "Tenant admin permission required for scope administration."
-
-
-class ScopeLevelResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    id: str
-    label: str
-    description: str | None = None
-    parent_level_id: str | None = None
-    required: bool = True
-    placeholder: str | None = None
-    search_placeholder: str | None = None
-    empty_label: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class ScopeProviderResponse(BaseModel):
@@ -478,10 +471,6 @@ def _session_scope_metadata(principal: AuthenticatedPrincipal) -> dict[str, str]
     return metadata
 
 
-def _titleize(value: str) -> str:
-    return " ".join(part.capitalize() for part in value.replace("_", "-").replace(":", "-").split("-") if part) or value
-
-
 def _plugin_principal(
     current_principal: AuthenticatedPrincipal,
     *,
@@ -608,96 +597,14 @@ def _scope_ref_from_request(ref: ScopeRefRequest, *, default_provider_id: str) -
     return _scope_ref_from_parts(provider_id=provider_id, scope_type=ref.scope_type, scope_id=ref.scope_id)
 
 
-def _mapping_get(raw: object, keys: tuple[str, ...]) -> Any:
-    if isinstance(raw, Mapping):
-        for key in keys:
-            if key in raw:
-                return raw[key]
-        return None
-    for key in keys:
-        value = getattr(raw, key, None)
-        if value is not None:
-            return value
-    return None
-
-
-def _string_value(raw: object, keys: tuple[str, ...]) -> str | None:
-    value = _mapping_get(raw, keys)
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    return None
-
-
-def _bool_value(raw: object, keys: tuple[str, ...]) -> bool | None:
-    value = _mapping_get(raw, keys)
-    return value if isinstance(value, bool) else None
-
-
-def _dict_value(raw: object, keys: tuple[str, ...]) -> dict[str, Any]:
-    value = _mapping_get(raw, keys)
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _provider_metadata(provider: object) -> dict[str, Any]:
-    metadata = getattr(provider, "metadata", None)
-    if isinstance(metadata, Mapping):
-        return dict(metadata)
-    provider_metadata = getattr(provider, "provider_metadata", None)
-    if isinstance(provider_metadata, Mapping):
-        return dict(provider_metadata)
-    return {}
-
-
-def _coerce_scope_level(raw: object) -> ScopeLevelResponse | None:
-    if isinstance(raw, str):
-        level_id = raw.strip()
-        if not level_id:
-            return None
-        return ScopeLevelResponse(id=level_id, label=_titleize(level_id))
-
-    level_id = _string_value(raw, ("id", "level_id", "scope_type", "type", "key", "name"))
-    if level_id is None:
-        return None
-    label = _string_value(raw, ("label", "display_label", "display_name", "name")) or _titleize(level_id)
-    required = _bool_value(raw, ("required", "is_required"))
-    return ScopeLevelResponse(
-        id=level_id,
-        label=label,
-        description=_string_value(raw, ("description", "summary")),
-        parent_level_id=_string_value(raw, ("parent_level_id", "parent_level", "parent_id")),
-        required=required if required is not None else True,
-        placeholder=_string_value(raw, ("placeholder",)),
-        search_placeholder=_string_value(raw, ("search_placeholder", "search_placeholder_text")),
-        empty_label=_string_value(raw, ("empty_label",)),
-        metadata=_dict_value(raw, ("metadata",)),
-    )
-
-
-def _provider_levels(provider: object) -> list[ScopeLevelResponse]:
-    raw_levels = getattr(provider, "scope_levels", None)
-    if raw_levels is None:
-        raw_levels = getattr(provider, "levels", None)
-    if raw_levels is None:
-        metadata = _provider_metadata(provider)
-        raw_levels = metadata.get("scope_levels") or metadata.get("levels")
-
-    if isinstance(raw_levels, list | tuple):
-        levels = [_coerce_scope_level(raw_level) for raw_level in raw_levels]
-        return [level for level in levels if level is not None] or [
-            ScopeLevelResponse(id="scope", label="Scope", required=True)
-        ]
-
-    return [ScopeLevelResponse(id="scope", label="Scope", required=True)]
-
-
 def _provider_response(provider_id: str, provider: object) -> ScopeProviderResponse:
-    metadata = _provider_metadata(provider)
+    metadata = provider_metadata(provider)
     label = (
-        _string_value(provider, ("label", "display_label", "display_name", "name"))
-        or _string_value(metadata, ("label", "display_label", "display_name", "name"))
-        or _titleize(provider_id)
+        string_value(provider, ("label", "display_label", "display_name", "name"))
+        or string_value(metadata, ("label", "display_label", "display_name", "name"))
+        or titleize(provider_id)
     )
-    description = _string_value(provider, ("description", "summary")) or _string_value(
+    description = string_value(provider, ("description", "summary")) or string_value(
         metadata, ("description", "summary")
     )
     return ScopeProviderResponse(
@@ -706,7 +613,7 @@ def _provider_response(provider_id: str, provider: object) -> ScopeProviderRespo
         label=label,
         display_name=label,
         description=description,
-        levels=_provider_levels(provider),
+        levels=provider_levels(provider),
         metadata=metadata,
     )
 

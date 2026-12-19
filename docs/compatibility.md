@@ -29,6 +29,14 @@ for stable, the promotion record.
   next minor. The API-contract workflows (`api-contract-impact.yml`) flag breaking changes on every PR.
 - A patch never changes the API, except to fix a bug that contradicts the documented contract.
 
+### Scope level declarations
+
+Extension API v1 adds optional [typed levels](extending.md#scope-directory-levels). Existing providers need no
+changes. Text, dictionary and plain object levels keep their existing fields. Even if they contain similarly named
+properties, their `can_enter`, `can_grant` and `can_create` values are unstated. Clients reading
+`GET /api/v1/admin/scopes/providers` should treat missing fields on older servers and JSON `null` alike.
+Keep explicit `false` distinct. These fields never authorize a request.
+
 ## Extension contract
 
 - While Core is `0.x`, only `framework.extensions` (the `AgentFlowExtension` contract loaded from

@@ -168,6 +168,7 @@ if TYPE_CHECKING:
         register_scope_resolver,
         register_tenant_mapping_provider,
     )
+    from framework.plugins.scope_levels import ScopeLevel
     from framework.provider_catalog.integrations import (
         IntegrationAgentBinding,
         IntegrationField,
@@ -220,6 +221,7 @@ __all__ = [
     "ScopeDirectoryError",
     "ScopeDirectoryLoadingError",
     "ScopeDirectoryProvider",
+    "ScopeLevel",
     "ScopeOption",
     "ScopePath",
     "ScopeRef",
@@ -341,6 +343,7 @@ __all__ = [
 ]
 
 _EXPORT_MODULES: dict[str, str] = {
+    "ScopeLevel": "framework.plugins.scope_levels",
     **dict.fromkeys(["RuntimeSessionError"], "framework.execution.runtime_session_tokens"),
     **dict.fromkeys(
         [

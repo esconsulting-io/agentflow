@@ -23,6 +23,7 @@ from framework.plugins.defaults import (
     NoopScopeResolver,
     NoopTenantMappingProvider,
 )
+from framework.plugins.scope_levels import validate_scope_levels
 
 ProviderKind = Literal["admin_auth", "runtime_auth", "scope_directory", "scope_resolver", "tenant_mapping"]
 
@@ -118,6 +119,9 @@ class PluginRegistry:
             raise InvalidPluginProviderError(
                 f"{kind} provider {provider_id!r} must implement {provider_protocol.__name__}"
             )
+
+        if kind == "scope_directory":
+            validate_scope_levels(provider_id, provider)
 
         with self._lock:
             providers = self._providers[kind]

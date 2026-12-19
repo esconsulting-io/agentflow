@@ -21,6 +21,7 @@ from framework.extensions import (
     ExtensionApiRouterMount,
     InvalidExtensionError,
     RequestUserProfile,
+    ScopeLevel,
     SharedIntegrationActionRequest,
     SharedIntegrationActionResult,
     SharedIntegrationGrantRequest,
@@ -36,6 +37,7 @@ from framework.extensions import (
     register_platform_model_policy,
     register_resource_policy,
     register_scheduled_job,
+    register_scope_directory_provider,
     register_shared_integration_provider,
     register_streaming_tags,
     register_workflow_event_provider,
@@ -71,6 +73,7 @@ from framework.llm.model_registry import (
     is_supported_model,
 )
 from framework.llm.tenant_model_policy import TenantModelPolicy
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
 from framework.plugins.contributed_resources import contributed_resources
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
@@ -1524,3 +1527,57 @@ def test_resource_policy_rejects_conflicting_owners():
     register_resource_policy("skill", "skill-authoring", default_agents=("MainAgent",))
     with pytest.raises(ExtensionContributionError, match="already registered"):
         register_resource_policy("skill", "skill-authoring", default_agents=("ResearchAgent",))
+
+
+def test_directory_with_request_only_levels_registers_without_logging_exception_text(caplog) -> None:
+    class Directory:
+        @property
+        def levels(self):
+            raise RuntimeError("private client details")
+
+        async def list_scope_options(
+            self, *, principal: AuthPrincipal, parent: ScopeRef | None = None
+        ) -> list[ScopeOption]:
+            return []
+
+    directory = Directory()
+    logger = get_logger().logger
+    logger.addHandler(caplog.handler)
+    try:
+        register_scope_directory_provider("lazy", directory)
+    finally:
+        logger.removeHandler(caplog.handler)
+    assert plugin_registry.get_scope_directory_provider("lazy") is directory
+    assert "RuntimeError" in caplog.text
+    assert "private client details" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("levels", "error"),
+    [
+        (ScopeLevel("a", "A"), "use a list or tuple"),
+        ((ScopeLevel("a", "A", parent="b"),), "missing parent 'b'"),
+        ((ScopeLevel("a", "A"), ScopeLevel("a", "Other")), "duplicate id 'a'"),
+        ((ScopeLevel("a", "A", parent="b"), ScopeLevel("b", "B", parent="a")), "parent cycle at 'a'"),
+        ((ScopeLevel("a", "A", can_enter=1),), "can_enter must be a boolean or None"),
+        ((ScopeLevel("a", " "),), "expected nonblank id and label"),
+    ],
+)
+def test_invalid_scope_levels_stop_extension_loading(monkeypatch, levels, error) -> None:
+    class Directory:
+        scope_levels = levels
+
+        async def list_scope_options(
+            self, *, principal: AuthPrincipal, parent: ScopeRef | None = None
+        ) -> list[ScopeOption]:
+            return []
+
+    module = ModuleType("places_extension")
+    module.extension = AgentFlowExtension(
+        id="places", version="1.0.0", register=lambda: register_scope_directory_provider("directory", Directory())
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    with pytest.raises(ExtensionLoadError) as exc:
+        load_extensions([module.__name__], registry=ExtensionRegistry())
+    assert "Failed to register AgentFlow extension 'places'" in str(exc.value)
+    assert f"level 'a': {error}" in str(exc.value)

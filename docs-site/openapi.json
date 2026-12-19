@@ -46380,6 +46380,39 @@
       "ScopeLevelResponse": {
         "additionalProperties": false,
         "properties": {
+          "can_create": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Create"
+          },
+          "can_enter": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Enter"
+          },
+          "can_grant": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Grant"
+          },
           "description": {
             "anyOf": [
               {

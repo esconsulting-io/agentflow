@@ -12,6 +12,7 @@ from app.asgi import app
 from app.endpoints import admin_scopes, budget
 from app.middleware.auth import get_current_principal
 from config import settings as config_settings
+from framework.extensions import ScopeLevel, register_scope_directory_provider
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -42,7 +43,7 @@ class _FakeScopeDirectoryProvider:
     label = "Teams"
     description = "Team and user scopes"
     scope_levels = [
-        {"id": "team", "label": "Team", "search_placeholder": "Search teams"},
+        {"id": "team", "label": "Team", "search_placeholder": "Search teams", "can_create": False},
         {"id": "user", "label": "User", "parent_level_id": "team"},
     ]
 
@@ -587,6 +588,34 @@ async def test_provider_list_is_refused_to_a_caller_without_the_admin_permission
 
 
 @pytest.mark.asyncio
+async def test_provider_rules_follow_declarations_across_siblings(scope_api_client, monkeypatch) -> None:
+    provider = scope_api_client.directory_provider
+    provider.scope_levels = (
+        ScopeLevel("region", label="Region", can_enter=False, can_create=True),
+        ScopeLevel("plant", label="Plant", parent="region", can_enter=True, can_grant=True, can_create=False),
+        ScopeLevel("office", label="Office", parent="region", can_grant=False),
+        "work_site",
+        SimpleNamespace(key="desk", display_name="My desk", parent_id="office", can_enter=True),
+    )
+    register_scope_directory_provider("places", provider)
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "places")
+    response = await scope_api_client.client.get("/api/v1/admin/scopes/providers")
+    assert response.status_code == 200
+    levels = response.json()["providers"][0]["levels"]
+    assert [
+        (item["id"], item["label"], item["parent_level_id"], item["can_enter"], item["can_grant"], item["can_create"])
+        for item in levels
+    ] == [
+        ("region", "Region", None, False, None, True),
+        ("plant", "Plant", "region", True, True, False),
+        ("office", "Office", "region", None, False, None),
+        ("work_site", "Work Site", None, None, None, None),
+        ("desk", "My desk", "office", None, None, None),
+    ]
+    assert provider.calls == []
+
+
+@pytest.mark.asyncio
 async def test_list_providers_and_options_use_configured_registry_provider(scope_api_client: SimpleNamespace) -> None:
     providers_response = await scope_api_client.client.get("/api/v1/admin/scopes/providers")
 
@@ -608,6 +637,9 @@ async def test_list_providers_and_options_use_configured_registry_provider(scope
                         "required": True,
                         "placeholder": None,
                         "search_placeholder": "Search teams",
+                        "can_enter": None,
+                        "can_grant": None,
+                        "can_create": None,
                         "empty_label": None,
                         "metadata": {},
                     },
@@ -619,6 +651,9 @@ async def test_list_providers_and_options_use_configured_registry_provider(scope
                         "required": True,
                         "placeholder": None,
                         "search_placeholder": None,
+                        "can_enter": None,
+                        "can_grant": None,
+                        "can_create": None,
                         "empty_label": None,
                         "metadata": {},
                     },

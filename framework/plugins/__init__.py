@@ -37,6 +37,7 @@ from framework.plugins.registry import (
     register_scope_resolver,
     register_tenant_mapping_provider,
 )
+from framework.plugins.scope_levels import ScopeLevel
 
 __all__ = [
     "DEFAULT_PROVIDER_ID",
@@ -53,6 +54,7 @@ __all__ = [
     "ScopeDirectoryError",
     "ScopeDirectoryLoadingError",
     "ScopeDirectoryProvider",
+    "ScopeLevel",
     "ScopeOption",
     "ScopePath",
     "ScopeRef",

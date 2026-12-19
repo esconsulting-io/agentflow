@@ -7987,6 +7987,9 @@ class ScopeLevelResponse(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    can_create: bool | None = Field(None, title='Can Create')
+    can_enter: bool | None = Field(None, title='Can Enter')
+    can_grant: bool | None = Field(None, title='Can Grant')
     description: str | None = Field(None, title='Description')
     empty_label: str | None = Field(None, title='Empty Label')
     id: str = Field(..., title='Id')

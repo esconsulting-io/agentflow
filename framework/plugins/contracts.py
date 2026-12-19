@@ -263,7 +263,11 @@ RuntimeAuthProvider = AuthProvider
 
 @runtime_checkable
 class ScopeDirectoryProvider(Protocol):
-    """List selectable external scopes available to a principal."""
+    """List selectable external scopes available to a principal.
+
+    Providers may declare a list or tuple of ScopeLevel as scope_levels.
+    This is optional so existing providers still satisfy the protocol.
+    """
 
     async def list_scope_options(
         self,

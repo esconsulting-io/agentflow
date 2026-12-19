@@ -24397,6 +24397,18 @@ export type SavedAgentEvaluationResult = {
  */
 export type ScopeLevelResponse = {
     /**
+     * Can Create
+     */
+    can_create?: boolean | null;
+    /**
+     * Can Enter
+     */
+    can_enter?: boolean | null;
+    /**
+     * Can Grant
+     */
+    can_grant?: boolean | null;
+    /**
      * Description
      */
     description?: string | null;

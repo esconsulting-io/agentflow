@@ -955,7 +955,7 @@ Supported extension capabilities are:
 | Agents and sub-agents | decorators plus `AgentFactory.register_implementation` in `register()` |
 | Resource assignment and access policy | `register_resource_policy` in `register()` |
 | Tools | `@tool` modules imported by `register()` |
-| Admin/runtime auth, scope directory/resolution, tenant mapping | `register_admin_auth_provider`, `register_runtime_auth_provider`, `register_scope_directory_provider`, `register_scope_resolver` and `register_tenant_mapping_provider` with the `AuthProvider`, `AuthPrincipal`, `ScopeRef`, `ScopePath`, `ScopeOption` and `TenantMapping` contracts, all in `framework.extensions` |
+| Admin/runtime auth, scope directory/resolution, tenant mapping | `register_admin_auth_provider`, `register_runtime_auth_provider`, `register_scope_directory_provider`, `register_scope_resolver` and `register_tenant_mapping_provider` with the `AuthProvider`, `AuthPrincipal`, `ScopeRef`, `ScopePath`, `ScopeLevel`, `ScopeOption` and `TenantMapping` contracts, all in `framework.extensions` |
 | Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
 | Bindings for an existing core integration | `register_integration_manifest_bindings(...)` in `framework.extensions` |
 | Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
@@ -1074,6 +1074,47 @@ was disabled, so the migration cannot distinguish a previous user choice from a 
 disablement. Later user changes remain authoritative. Configured installation exclusions
 are applied during tenant bootstrap. Removing an extension policy
 does not reactivate its previously excluded assignments; they can be reassigned normally.
+
+### Scope directory levels
+
+Declare a list or tuple on your existing directory provider. Register the provider as usual in the extension's
+`register()` callback. The example returns no options until you supply the lookup for the requesting principal.
+
+```python
+from framework.extensions import AuthPrincipal, ScopeLevel, ScopeOption, ScopeRef, register_scope_directory_provider
+
+
+class Places:
+    scope_levels = (
+        ScopeLevel("region", label="Region", can_enter=False, can_create=True),
+        ScopeLevel("plant", label="Plant", parent="region", can_enter=True, can_grant=True, can_create=True),
+    )
+
+    async def list_scope_options(
+        self, *, principal: AuthPrincipal, parent: ScopeRef | None = None
+    ) -> list[ScopeOption]:
+        return []
+
+
+def register() -> None:
+    register_scope_directory_provider("places", Places())
+```
+
+Each level has at most one parent. Several levels can share a parent. Use its ID in `parent`, which appears as
+`parent_level_id` in `GET /api/v1/admin/scopes/providers`. Declaration order controls display order.
+Registration rejects blank or whitespace-padded IDs and labels, duplicate IDs, missing parents, cycles and
+non-boolean rule values other than `None` for typed levels.
+
+| Rule | What the level supports |
+| --- | --- |
+| `can_enter` | Choosing a scope as the current place of work |
+| `can_grant` | Granting access at this level |
+| `can_create` | Adding a scope from the web app |
+
+Each rule describes the level and **never grants permission to a person**. The server must authorize each request
+for the specific person and scope. If access is unclear, deny it. Omitted rules mean unstated (`None` in Python,
+`null` in JSON). Explicit `False` means the level does not support the action. In the example, regions cannot
+be entered and the provider says nothing about granting access to a region.
 
 ### Transactional scope reference guards
 
