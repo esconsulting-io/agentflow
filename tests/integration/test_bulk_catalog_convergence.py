@@ -22,6 +22,7 @@ from framework.execution_contract import ExecutionType
 from framework.tools.registry import CodeToolSnapshot, tool_registry
 from framework.tools.tool import Tool
 from tests.fixtures.skills import build_skill_default
+from tests.integration.test_agent_model_access_removal import wait_until_blocked
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -419,15 +420,19 @@ async def test_concurrent_same_name_tenant_create_skips_only_the_colliding_defau
         text("INSERT INTO skills (id, name, description, body) VALUES (:id, 'race-collision', 'Tenant', 'Owned')"),
         {"id": str(uuid4())},
     )
+    tenant_pid = await tenant.scalar(text("SELECT pg_backend_pid()"))
+    converging = asyncio.create_task(sync_resource_defaults(db, [accepted_default, colliding_default], [], {}))
 
-    async def commit_later():
-        await asyncio.sleep(0.5)
-        await tenant.commit()
-        await tenant_scope.__aexit__(None, None, None)
+    async def commit_once_converger_waits():
+        try:
+            await wait_until_blocked(db.async_session_factory, tenant_pid, converging)
+            await tenant.commit()
+        finally:
+            await tenant_scope.__aexit__(None, None, None)
 
-    committer = asyncio.create_task(commit_later())
+    committer = asyncio.create_task(commit_once_converger_waits())
     try:
-        accepted, _ = await sync_resource_defaults(db, [accepted_default, colliding_default], [], {})
+        accepted, _ = await converging
         assert accepted == [accepted_default]
         async with db.async_session_factory() as session:
             rows = (

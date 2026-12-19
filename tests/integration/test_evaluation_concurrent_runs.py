@@ -110,6 +110,29 @@ async def _hold_sessions(harness: _Harness, count: int, release: asyncio.Event, 
     return holders
 
 
+@contextlib.contextmanager
+def _quick_refusals(monkeypatch):
+    """Refuse a saturated admission after 0.1 s instead of the production wait, which these tests do not measure."""
+    registry = connection._active_tenant_database_registry()
+    with monkeypatch.context() as patch:
+        patch.setattr(registry, "settings", registry.settings.model_copy(update={"admission_timeout_seconds": 0.1}))
+        yield
+
+
+def _observe_refusals(monkeypatch) -> SimpleNamespace:
+    """Count the pauses the admission retry takes after a refusal; ``skipped_seconds`` moves its deadline clock."""
+    loop = asyncio.get_running_loop()
+    seen = SimpleNamespace(refusals=0, skipped_seconds=0)
+
+    async def pause(seconds: float) -> None:
+        seen.refusals += 1
+        await asyncio.sleep(seconds)
+
+    clock = SimpleNamespace(time=lambda: loop.time() + seen.skipped_seconds)
+    monkeypatch.setattr(admission_retry, "asyncio", SimpleNamespace(get_running_loop=lambda: clock, sleep=pause))
+    return seen
+
+
 async def _start_run(harness: _Harness, run: str) -> str:
     created = await harness.run([f"{run}{number}: six times seven?" for number in range(_QUESTIONS_PER_RUN)])
     return created["id"]
@@ -187,7 +210,7 @@ async def test_cancelling_a_run_that_waits_for_a_turn_ends_it_without_dispatch(c
     assert len(provider.requests) == 2 * _QUESTIONS_PER_RUN
 
 
-async def test_background_sessions_leave_interactive_admission_free(concurrent_runs_harness) -> None:
+async def test_background_sessions_leave_interactive_admission_free(concurrent_runs_harness, monkeypatch) -> None:
     """Fails when work retrying admission can hold every tenant admission slot, so that an interactive read waits
     for it or is refused, or when the background session past the cap is refused instead of waiting for a slot."""
     harness, _provider = concurrent_runs_harness
@@ -195,12 +218,14 @@ async def test_background_sessions_leave_interactive_admission_free(concurrent_r
     cap = background_admission_limit(registry.settings.tenant_admission_limit)
     assert cap < registry.settings.tenant_admission_limit
     release = asyncio.Event()
+    admission = _observe_refusals(monkeypatch)
     holders = await _hold_sessions(harness, cap, release, background=True)
-    blocked = asyncio.create_task(_hold_sessions(harness, 1, release, background=True))
     try:
-        listed = await harness.client.get("/api/v1/evals/runs")
-        assert listed.status_code == 200, listed.text
-        await asyncio.sleep(2 * registry.settings.admission_timeout_seconds)
+        with _quick_refusals(monkeypatch):
+            blocked = asyncio.create_task(_hold_sessions(harness, 1, release, background=True))
+            listed = await harness.client.get("/api/v1/evals/runs")
+            assert listed.status_code == 200, listed.text
+            await _eventually(lambda: admission.refusals >= 2)
         assert not blocked.done()
     finally:
         release.set()
@@ -214,17 +239,7 @@ async def test_evaluation_waits_out_saturated_tenant_admission_and_completes(
     """Fails when an evaluation run, answer or verdict is lost because tenant admission stayed saturated for longer
     than one admission retry lasts (about 17 s before the evaluation retry scope waited longer)."""
     harness, provider = concurrent_runs_harness
-    loop = asyncio.get_running_loop()
-    skipped_seconds = refusals = 0
-
-    async def pause(seconds: float) -> None:
-        nonlocal refusals
-        refusals += 1
-        await asyncio.sleep(seconds)
-
-    # The retry measures its deadline on this clock, so skipping 20 s of it stands for 20 s of refusals.
-    clock = SimpleNamespace(time=lambda: loop.time() + skipped_seconds)
-    monkeypatch.setattr(admission_retry, "asyncio", SimpleNamespace(get_running_loop=lambda: clock, sleep=pause))
+    admission = _observe_refusals(monkeypatch)
     provider.answering.set()
     run_id = await _start_run(harness, "A")
     release = asyncio.Event()
@@ -234,12 +249,14 @@ async def test_evaluation_waits_out_saturated_tenant_admission_and_completes(
         release,
         background=False,
     )
-    work = asyncio.create_task(_process(harness, run_id))
     try:
-        await _eventually(lambda: refusals > 0)
-        skipped_seconds = 20
-        refused = refusals
-        await _eventually(lambda: refusals >= refused + 3)
+        with _quick_refusals(monkeypatch):
+            work = asyncio.create_task(_process(harness, run_id))
+            await _eventually(lambda: admission.refusals > 0)
+            # The retry measures its deadline on this clock, so skipping 20 s of it stands for 20 s of refusals.
+            admission.skipped_seconds = 20
+            refused = admission.refusals
+            await _eventually(lambda: admission.refusals >= refused + 3)
         assert not work.done()
         assert provider.requests == []
     finally:

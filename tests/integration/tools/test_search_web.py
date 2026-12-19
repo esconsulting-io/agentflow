@@ -59,7 +59,12 @@ from tests.fixtures.workspace_keys import (
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research.search_web import search_web
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.asyncio(loop_scope="module"),
+    pytest.mark.usefixtures("short_retry_backoff"),
+]
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 _TENANT_PREFIX = "processing-test-search-web-"

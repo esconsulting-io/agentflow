@@ -94,3 +94,15 @@ async def tenant(embedding_provider: DeterministicEmbeddingProvider, budget_runt
         if entry is not None:
             await entry.close()
         await provisioner.deprovision_tenant(name, force=True, deprovision_s3_bucket=False)
+
+
+@pytest.fixture
+def short_retry_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry a transient provider failure at once: what these suites assert is the retry, not its 0.5-1 s pause."""
+    from framework.integrations import web_search_client
+    from tools.research import url_context
+    from tools.youtube import client_singleton
+
+    monkeypatch.setattr(web_search_client, "PROVIDER_RETRY_BACKOFF_SECONDS", (0.0, 0.01))
+    monkeypatch.setattr(url_context, "FETCH_RETRY_BACKOFF_SECONDS", (0.0, 0.01))
+    monkeypatch.setattr(client_singleton, "YOUTUBE_RETRY_BACKOFF_SECONDS", (0.0, 0.01))

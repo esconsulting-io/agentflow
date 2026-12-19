@@ -31,6 +31,7 @@ from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
+from tests.integration.test_agent_model_access_removal import wait_until_blocked
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -640,8 +641,9 @@ async def test_an_assignment_racing_an_unshare_never_leaves_a_private_tool_on_an
     others_agent = await _create_agent(owner_client)
     async with (await get_database()).async_session_factory() as unsharing:
         assert await ToolService.set_tool_public(tool["id"], False, session=unsharing) is not None
+        unsharing_pid = await unsharing.scalar(text("SELECT pg_backend_pid()"))
         assignment = asyncio.create_task(owner_client.put(f"/api/v1/agents/{others_agent['id']}/tools/{tool['id']}"))
-        await asyncio.sleep(1)
+        await wait_until_blocked((await get_database()).async_session_factory, unsharing_pid, assignment)
         await unsharing.commit()
     assigned = await assignment
     assert (assigned.status_code, assigned.json()["code"]) == (404, "tool_not_found"), assigned.text

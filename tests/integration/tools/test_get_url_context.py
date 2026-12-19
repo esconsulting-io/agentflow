@@ -43,7 +43,12 @@ from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research import url_context as url_context_module
 from tools.research.url_context import get_url_context
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.asyncio(loop_scope="module"),
+    pytest.mark.usefixtures("short_retry_backoff"),
+]
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "web_pages"
 _TENANT_PREFIX = "processing-test-url-context-"

@@ -35,7 +35,12 @@ from tests.utils.real_data_factory import RealTestDataFactory
 from tools.youtube.client_singleton import YOUTUBE_INTEGRATION_ID, YouTubeClient, get_youtube_client
 from tools.youtube.youtube_tools import list_youtube_videos, search_youtube_videos
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.asyncio(loop_scope="module"),
+    pytest.mark.usefixtures("short_retry_backoff"),
+]
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "youtube" / "data_api"
 _TENANT_PREFIX = "processing-test-youtube-api-"
