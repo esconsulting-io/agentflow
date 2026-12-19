@@ -5915,11 +5915,12 @@ export const routedViews = {
         'hosted-fixed-tenant-shell': {
           name: 'Hosted single-tenant website', kind: 'application-shell', reviewPath: '/chat',
           files: ['src/App.vue', 'src/components/agents/LiveAgentsEntry.vue', 'src/components/agents/AgentsWorkspace.vue',
-            'src/components/chat/MemberWorkspace.vue', 'src/lib/hosted-tenant.ts', 'src/lib/auth.ts', 'src/lib/runtime-config.ts', 'src/worker.ts'],
+            'src/components/chat/MemberWorkspace.vue', 'src/components/DeploymentNotice.vue', 'src/lib/hosted-tenant.ts', 'src/lib/auth.ts', 'src/lib/runtime-config.ts', 'src/worker.ts'],
           facts: { task: 'use-one-hosted-tenant', authentication: 'auth0', hierarchy: 'none', tenantSwitching: 'absent', scopeSelection: 'absent' },
           modes: {
             authorized: { name: 'Open the configured tenant', facts: { entry: 'chat', authorization: 'backend-verified-tenant-admin' } },
             member: { name: 'Chat as a tenant member', facts: { entry: 'chat', authorization: 'backend-verified-tenant-member' } },
+            'chat-only': { name: 'Offer only Chat to everyone', facts: { entry: 'chat', authorization: 'signed-in-user', setting: 'workspace-chat' } },
             denied: { name: 'Refuse unavailable tenant access', facts: { displays: 'access-denied', grants: 'unchanged' } },
           },
         },

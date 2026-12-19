@@ -6,7 +6,10 @@ export interface OidcSettings {
 }
 
 export interface RuntimeConfig {
-  app: { name: string; slug: string };
+  app: {
+    name: string; slug: string;
+    notice?: string;
+  };
   mode: "preview" | "live" | "local" | "setup_required";
   auth: {
     provider: "auth0" | "oidc" | null;
@@ -25,7 +28,14 @@ export interface RuntimeConfig {
     enabled: boolean; proxyPath: string; scopes: string[]; tenantSwitching?:boolean; tenantMode?:"token"|"standalone"|"single"|"fixed"; tenant?: string;
     /** Sections of this app that can be turned off for a deployment (P16). A feature that is not named is on. It hides UI only. */
     features?: { knowledgeBases?: boolean };
+    workspace?: "chat";
   };
+}
+
+export const maxNoticeLength = 300;
+
+export function isNotice(value: unknown): value is string {
+  return typeof value === "string" && value.trim() === value && value.length > 0 && value.length <= maxNoticeLength && !/\p{Cc}/u.test(value);
 }
 
 function isLocalPath(value: unknown): value is string {
@@ -88,7 +98,7 @@ export function isRuntimeConfig(value: unknown): value is RuntimeConfig {
   const { app, auth, agentflow } = value;
   if (!record(auth.auth0)) return false;
   const auth0 = auth.auth0;
-  if (!text(app.name) || !text(app.slug) ||
+  if (!text(app.name) || !text(app.slug) || (app.notice !== undefined && !isNotice(app.notice)) ||
     (value.mode !== "preview" && value.mode !== "live" && value.mode !== "local" && value.mode !== "setup_required") ||
     typeof auth.required !== "boolean" || (auth.provider !== null && auth.provider !== "auth0" && auth.provider !== "oidc") ||
     (auth.oidc !== undefined && (auth.provider !== "oidc" || !isOidcSettings(auth.oidc))) ||
@@ -102,6 +112,8 @@ export function isRuntimeConfig(value: unknown): value is RuntimeConfig {
     !Array.isArray(agentflow.scopes) || !agentflow.scopes.every((scope) => text(scope) && !/\s/.test(scope)) ||
     !(agentflow.features === undefined || record(agentflow.features) &&
       (agentflow.features.knowledgeBases === undefined || typeof agentflow.features.knowledgeBases === "boolean"))) return false;
+  if (agentflow.workspace !== undefined && (agentflow.workspace !== "chat" || agentflow.tenantSwitching === true ||
+    (agentflow.tenantMode !== undefined && agentflow.tenantMode !== "token"))) return false;
   if (agentflow.tenantMode === "fixed") return value.mode === "live" && agentflow.enabled && hasAuthSettings(value as unknown as RuntimeConfig) &&
     agentflow.tenantSwitching === false && typeof agentflow.tenant === "string" && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(agentflow.tenant);
   if (agentflow.tenant !== undefined) return false;

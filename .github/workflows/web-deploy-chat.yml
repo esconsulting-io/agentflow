@@ -1,0 +1,183 @@
+name: Deploy web app to web-chat
+
+# Worker agentflow-web-chat: a site where a signed-in user can only chat. It is deployed by hand, never by a merge. Its
+# hostname, API, sign-in provider, scopes and notice are variables on the web-chat GitHub environment; web/README.md explains each.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: web
+
+jobs:
+  ci:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/web-ci.yml
+    secrets: inherit
+  deploy:
+    needs: ci
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 30
+    concurrency:
+      group: web-worker-web-chat
+      cancel-in-progress: false
+    environment:
+      name: web-chat
+      url: ${{ steps.wrangler.outputs.origin }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: web/.node-version
+      - name: Install locked dependencies
+        env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+        uses: ./.github/actions/install-web-dependencies
+      - name: Build the Worker
+        run: pnpm build
+      - name: Verify the build used the published Acorn files
+        env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+        run: node scripts/ci/acorn-installed.mjs
+      - name: Reject unpublished Acorn dependencies before publishing
+        run: node scripts/ci/acorn-release.mjs --lockfile
+      - name: Deploy and record the Worker URL
+        id: wrangler
+        shell: bash
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AUTH_PROVIDER: ${{ vars.AUTH_PROVIDER }}
+          AUTH0_CLIENT_ID: ${{ vars.AUTH0_CLIENT_ID }}
+          AUTH0_DOMAIN: ${{ vars.AUTH0_DOMAIN }}
+          AUTH0_AUDIENCE: ${{ vars.AUTH0_AUDIENCE }}
+          OIDC_ISSUER: ${{ vars.OIDC_ISSUER }}
+          OIDC_CLIENT_ID: ${{ vars.OIDC_CLIENT_ID }}
+          OIDC_PROVIDER: ${{ vars.OIDC_PROVIDER }}
+          OIDC_AUDIENCE: ${{ vars.OIDC_AUDIENCE }}
+          AGENTFLOW_API_URL: ${{ vars.AGENTFLOW_API_URL }}
+          AGENTFLOW_SCOPES: ${{ vars.AGENTFLOW_SCOPES }}
+          WEB_CHAT_WORKER_ORIGIN: ${{ vars.WEB_CHAT_WORKER_ORIGIN }}
+          WEB_CHAT_NOTICE: ${{ vars.WEB_CHAT_NOTICE }}
+          WEB_CHAT_VISIBILITY: ${{ vars.WEB_CHAT_VISIBILITY }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          if [[ ! "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ || -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo '::error::Set the Cloudflare account ID on the web-chat GitHub environment and make the CLOUDFLARE_API_TOKEN secret available to this repository.'
+            exit 1
+          fi
+          if [[ "$WEB_CHAT_VISIBILITY" != closed && "$WEB_CHAT_VISIBILITY" != open ]]; then
+            echo '::error::Set WEB_CHAT_VISIBILITY to closed or open on the web-chat GitHub environment.'
+            exit 1
+          fi
+          worker=agentflow-web-chat
+          deploy_config=dist/worker/wrangler.json
+          node scripts/ci/deploy-config.mjs "$deploy_config" web-chat
+          hostname=${WEB_CHAT_WORKER_ORIGIN#https://}
+          zone=${hostname#*.}
+
+          cloudflare_get() {
+            printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" |
+              curl --fail --silent --show-error --max-time 15 --config - "https://api.cloudflare.com/client/v4/$1"
+          }
+          zone_id=$(cloudflare_get "zones?name=$zone&account.id=$CLOUDFLARE_ACCOUNT_ID&status=active" |
+            jq -er --arg account "$CLOUDFLARE_ACCOUNT_ID" --arg zone "$zone" '
+              select(.success) |
+              [.result[] | select(.name == $zone and .status == "active" and .account.id == $account)] |
+              if length == 1 then .[0].id else error("Expected the active zone of the web-chat hostname in the configured account") end |
+              select(test("^[a-f0-9]{32}$"))
+            ')
+          domain_owner=$(cloudflare_get "accounts/$CLOUDFLARE_ACCOUNT_ID/workers/domains?hostname=$hostname&zone_id=$zone_id" |
+            jq -er --arg hostname "$hostname" --arg zone "$zone_id" '
+              select(.success and (.result | type == "array")) |
+              if .result == [] then ""
+              elif (.result | length) == 1 and .result[0].hostname == $hostname and .result[0].zone_id == $zone
+              then .result[0].service | select(type == "string" and length > 0)
+              else error("Unexpected custom domain lookup result") end
+            ')
+          if [[ -z "$domain_owner" ]]; then
+            if ! cloudflare_get "zones/$zone_id/dns_records?name.exact=$hostname" |
+              jq -e '.success and .result == []' > /dev/null; then
+              echo '::error::The custom hostname already has DNS records or DNS could not be checked.'
+              exit 1
+            fi
+          elif [[ "$domain_owner" != "$worker" ]]; then
+            echo '::error::The custom hostname is attached to another Worker.'
+            exit 1
+          fi
+
+          # The API must exist and refuse a visitor who is not signed in. Its OpenAPI document may be turned off.
+          status=$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' "$AGENTFLOW_API_URL/api/v1/conversations" || true)
+          if [[ "$status" != 401 ]]; then
+            echo "::error::AGENTFLOW_API_URL answered $status instead of 401 to an anonymous request for conversations."
+            exit 1
+          fi
+
+          # A closed site must be behind Cloudflare Access before the app reaches it. A hostname that is not attached yet
+          # cannot answer, so it first gets a Worker that contains nothing and answers 503.
+          if [[ "$WEB_CHAT_VISIBILITY" == closed ]]; then
+            if [[ -z "$domain_owner" ]]; then
+              closed_config=$RUNNER_TEMP/closed-site.json
+              jq --arg main "$PWD/scripts/ci/closed-site-worker.mjs" \
+                '{name, compatibility_date, workers_dev, preview_urls, routes, main: $main}' "$deploy_config" > "$closed_config"
+              pnpm exec wrangler deploy --config "$closed_config" --message "Closed site, GitHub Actions run $GITHUB_RUN_ID"
+            fi
+            if ! node scripts/ci/access-closed.mjs "$WEB_CHAT_WORKER_ORIGIN"; then
+              echo '::error::The app was not published.'
+              exit 1
+            fi
+          fi
+
+          export WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/web-chat-wrangler.jsonl"
+          pnpm exec wrangler deploy --config "$deploy_config" --tag "$GITHUB_SHA" --message "GitHub Actions run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
+
+          version=$(jq -ers --arg worker "$worker" --arg target "$hostname (custom domain)" '
+            [.[] | select(.type == "deploy")] |
+            if length == 1 and .[0].worker_name == $worker and .[0].targets == [$target]
+            then .[0].version_id | select(type == "string" and length > 0)
+            else error("Wrangler did not report the expected Worker and custom domain") end
+          ' "$WRANGLER_OUTPUT_FILE_PATH")
+          printf 'origin=%s\n' "$WEB_CHAT_WORKER_ORIGIN" >> "$GITHUB_OUTPUT"
+          printf 'Worker URL: %s\n\nWorker version: `%s`\n\nCommit: `%s`\n' "$WEB_CHAT_WORKER_ORIGIN" "$version" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the site is closed, or that its configuration is live
+        shell: bash
+        env:
+          WORKER_ORIGIN: ${{ steps.wrangler.outputs.origin }}
+          VISIBILITY: ${{ vars.WEB_CHAT_VISIBILITY }}
+          PROVIDER: ${{ vars.AUTH_PROVIDER }}
+          CLIENT_ID: ${{ vars.AUTH_PROVIDER == 'oidc' && vars.OIDC_CLIENT_ID || vars.AUTH0_CLIENT_ID }}
+          NOTICE: ${{ vars.WEB_CHAT_NOTICE }}
+        run: |
+          if [[ "$VISIBILITY" == closed ]]; then
+            if node scripts/ci/access-closed.mjs "$WORKER_ORIGIN"; then exit 0; fi
+            echo '::error::The site may be PUBLIC, but WEB_CHAT_VISIBILITY is closed. Remove the custom domain from the Worker agentflow-web-chat, or restore its Cloudflare Access application now.'
+            exit 1
+          fi
+          # A new custom domain needs a few minutes for its DNS record and certificate, so the check retries.
+          body=$RUNNER_TEMP/runtime-config.json
+          for attempt in $(seq 1 20); do
+            : > "$body"
+            answer=$(curl --silent --show-error --max-time 15 --output "$body" --write-out '%{http_code} %{redirect_url}' "$WORKER_ORIGIN/api/runtime-config" || true)
+            if [[ "$answer" == 200* ]] && jq -e --arg provider "$PROVIDER" --arg client "$CLIENT_ID" --arg notice "$NOTICE" '
+                .mode == "live" and .app.notice == $notice and .auth.required and .auth.provider == $provider and
+                (if $provider == "oidc" then .auth.oidc else .auth.auth0 end).clientId == $client and
+                .agentflow.enabled and .agentflow.workspace == "chat" and (.agentflow.tenantSwitching | not)
+              ' "$body" > /dev/null; then
+              echo "The deployed configuration is live (attempt $attempt)."
+              exit 0
+            fi
+            if [ "$attempt" -lt 20 ]; then sleep 15; fi
+          done
+          echo '::error::The site did not answer as expected after 20 attempts.'
+          exit 1

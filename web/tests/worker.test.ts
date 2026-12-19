@@ -274,6 +274,37 @@ test("the Knowledge Bases feature is on unless the deployment sets it to false, 
   assert.equal(isRuntimeConfig({ ...off, agentflow: { ...off.agentflow, features: {} } }), true);
 });
 
+test("a notice is plain text off by default, and one the app cannot show blocks live mode instead of disappearing", async () => {
+  const read = async (APP_NOTICE?: string) => (await worker.fetch(request("/api/runtime-config"), { ...live, APP_NOTICE })).json();
+  for (const value of [undefined, "", "  "]) assert.equal("notice" in (await read(value)).app, false);
+  const markup = "<b>Shared</b> & cleared daily";
+  const shown = await read(` ${markup} `);
+  assert.equal(shown.app.notice, markup);
+  assert.equal(shown.mode, "live");
+  assert.equal(isRuntimeConfig(shown), true);
+  for (const value of ["x".repeat(301), "two\nlines"]) {
+    const refused = await read(value);
+    assert.equal(refused.mode, "setup_required");
+    assert.equal("notice" in refused.app, false);
+  }
+  assert.equal(isRuntimeConfig({ ...shown, app: { ...shown.app, notice: "x".repeat(301) } }), false);
+});
+
+test("the chat workspace is opt-in and works only in the token's own tenant", async () => {
+  const read = async (extra: Record<string, string>) => (await worker.fetch(request("/api/runtime-config"), { ...live, ...extra })).json();
+  assert.equal("workspace" in (await read({})).agentflow, false);
+  const chat = await read({ AGENTFLOW_WORKSPACE: "chat" });
+  assert.equal(chat.mode, "live");
+  assert.equal(chat.agentflow.workspace, "chat");
+  assert.equal(isRuntimeConfig(chat), true);
+  assert.equal(isRuntimeConfig({ ...chat, agentflow: { ...chat.agentflow, tenantSwitching: true } }), false);
+  const refused: Record<string, string>[] = [{ AGENTFLOW_WORKSPACE: "" }, { AGENTFLOW_WORKSPACE: "Chat" },
+    { AGENTFLOW_WORKSPACE: "chat", AGENTFLOW_TENANT_SWITCHING: "true" },
+    { AGENTFLOW_WORKSPACE: "chat", AGENTFLOW_TENANT_MODE: "fixed", AGENTFLOW_TENANT: "acme" },
+    { AGENTFLOW_WORKSPACE: "chat", AGENTFLOW_TENANT_MODE: "standalone" }];
+  for (const extra of refused) assert.equal((await read(extra)).mode, "setup_required", JSON.stringify(extra));
+});
+
 test("standalone tenant switching forwards only a canonical selector with the bearer token", async () => {
   const original = globalThis.fetch;
   const captured: Headers[] = [];

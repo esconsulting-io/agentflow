@@ -1,10 +1,11 @@
 import { isTenantKey, tenantHeader } from "./lib/standalone-access.ts";
-import { hasAuthSettings, isAuth0Domain, isAuthPath, isClaimNamespace, isOidcSettings, isProxyPath, type RuntimeConfig } from "./lib/runtime-config.ts";
+import { hasAuthSettings, isAuth0Domain, isAuthPath, isClaimNamespace, isNotice, isOidcSettings, isProxyPath, type RuntimeConfig } from "./lib/runtime-config.ts";
 
 export interface Env {
   APP_NAME?: string;
   APP_SLUG?: string;
   APP_PREVIEW_MODE?: string;
+  APP_NOTICE?: string;
   AUTH_PROVIDER?: string;
   AUTH_REQUIRED?: string;
   AUTH_CALLBACK_PATH?: string;
@@ -26,6 +27,7 @@ export interface Env {
   AGENTFLOW_TENANT_SWITCHING?: string;
   AGENTFLOW_TENANT_MODE?: string;
   AGENTFLOW_TENANT?: string;
+  AGENTFLOW_WORKSPACE?: string;
 }
 
 const PROXY_PREFIX = "/api/agentflow";
@@ -64,6 +66,9 @@ export function authConflict(env: Env): string | null {
 
 function runtimeConfig(env: Env): RuntimeConfig {
   const fixed = env.AGENTFLOW_TENANT_MODE === "fixed";
+  const chatOnly = env.AGENTFLOW_WORKSPACE === "chat" && env.AGENTFLOW_TENANT_SWITCHING !== "true" &&
+    (env.AGENTFLOW_TENANT_MODE === undefined || env.AGENTFLOW_TENANT_MODE === "token");
+  const notice = env.APP_NOTICE?.trim();
   const proxyPath = env.AGENTFLOW_PROXY_PATH?.trim() || PROXY_PREFIX;
   const callbackPath = env.AUTH_CALLBACK_PATH?.trim() || "/auth/callback";
   const logoutPath = env.AUTH_LOGOUT_PATH?.trim() || "/auth/logout";
@@ -85,6 +90,7 @@ function runtimeConfig(env: Env): RuntimeConfig {
     app: {
       name: env.APP_NAME?.trim() || "AgentFlow",
       slug: env.APP_SLUG?.trim() || "agentflow-standalone-app",
+      ...(isNotice(notice) ? { notice } : {}),
     },
     mode: "setup_required",
     auth: {
@@ -103,10 +109,11 @@ function runtimeConfig(env: Env): RuntimeConfig {
       proxyPath: isProxyPath(proxyPath) ? proxyPath : PROXY_PREFIX,
       scopes: parseScopes(env.AGENTFLOW_SCOPES),
       ...(env.AGENTFLOW_FEATURE_KNOWLEDGE_BASES?.trim().toLowerCase() === "false" ? { features: { knowledgeBases: false } } : {}),
+      ...(chatOnly ? { workspace: "chat" as const } : {}),
     },
   };
   const tenantModeValid = env.AGENTFLOW_TENANT_MODE === undefined || ["token", "standalone", "fixed"].includes(env.AGENTFLOW_TENANT_MODE);
-  const liveConfigured = tenantModeValid && hasAuthSettings(config) && apiOrigin(env) &&
+  const liveConfigured = tenantModeValid && (env.AGENTFLOW_WORKSPACE === undefined || chatOnly) && (!notice || isNotice(notice)) && hasAuthSettings(config) && apiOrigin(env) &&
     isProxyPath(proxyPath) && isAuthPath(callbackPath) && isAuthPath(logoutPath) &&
     (!claimNamespace || isClaimNamespace(claimNamespace)) &&
     (!fixed || isTenantKey(env.AGENTFLOW_TENANT ?? "") && env.AGENTFLOW_TENANT_SWITCHING !== "true") &&

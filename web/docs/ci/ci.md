@@ -47,6 +47,10 @@ build succeeded in the same run. A revision skips deployment when a newer run of
 does not supersede a web deployment.
 The existing account, hostname, API and hosted-configuration checks remain.
 
+`.github/workflows/web-deploy-chat.yml` deploys the web-chat Worker. It runs only by manual dispatch on main, calls the
+same `Web CI` workflow first, and reads the `web-chat` GitHub environment. [The README](../../README.md#web-chat) lists its
+variables and how the site stays closed.
+
 ## Container image
 
 `web-image.yml` builds `web/Dockerfile` on every PR that changes `web/`, checks that the package token is not in the

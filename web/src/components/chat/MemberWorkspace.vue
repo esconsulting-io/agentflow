@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue';
 import { AcornButton, AcornHeading, AcornMainWorkArea, AcornSplitLayout, AcornSurfaceHeader, type AcornSplitLayoutRef } from '@esconsulting-io/acorn-ui-vue';
-import { createSdkChatRepository } from '../../lib/sdk-chat-repository';
+import { createSdkChatRepository, retireSdkChatSession } from '../../lib/sdk-chat-repository';
 import { holdStartupWhile } from '../../composables/startup-readiness';
 import type { AuthenticatedWorkspace } from '../../lib/types';
 import LiveChatSurface from './LiveChatSurface.vue';
@@ -31,7 +31,10 @@ function signOut() {
   if (surface.value) surface.value.requestWorkspaceLeave(() => emit('sign-out'));
   else emit('sign-out');
 }
-onBeforeUnmount(() => repository.retire());
+onBeforeUnmount(() => {
+  repository.retire();
+  retireSdkChatSession(props.workspace.agentflow);
+});
 </script>
 
 <template>

@@ -11752,6 +11752,7 @@
         "src/components/agents/LiveAgentsEntry.vue",
         "src/components/agents/AgentsWorkspace.vue",
         "src/components/chat/MemberWorkspace.vue",
+        "src/components/DeploymentNotice.vue",
         "src/lib/hosted-tenant.ts",
         "src/lib/auth.ts",
         "src/lib/runtime-config.ts",
@@ -11779,6 +11780,15 @@
           "facts": {
             "entry": "chat",
             "authorization": "backend-verified-tenant-member"
+          }
+        },
+        {
+          "id": "chat-only",
+          "name": "Offer only Chat to everyone",
+          "facts": {
+            "entry": "chat",
+            "authorization": "signed-in-user",
+            "setting": "workspace-chat"
           }
         },
         {

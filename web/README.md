@@ -301,6 +301,48 @@ In the Auth0 SPA client, add `<site origin>/auth/callback` to Allowed Callback U
 
 The workflow verifies that the custom domain is available or already attached to this Worker in the active zone. It checks the API routes for tenant discovery, scope creation, and grants, then verifies the live Auth0 and tenant-switching configuration after publishing.
 
+### web-chat
+
+`.github/workflows/web-deploy-chat.yml` deploys a second Worker, `agentflow-web-chat`, for a site where every signed-in user can only chat. It runs only when someone dispatches it on `main`. A merge never deploys it. It can use a different API and sign-in provider from web-dev.
+
+The `web-chat` GitHub environment holds its settings. Allow only `main` to deploy to it. The deployment stops when a required variable is missing or malformed:
+
+| Variable | Value |
+| --- | --- |
+| `CLOUDFLARE_ACCOUNT_ID` | Account that owns the Worker and its zone |
+| `WEB_CHAT_WORKER_ORIGIN` | HTTPS origin of the site, directly below the zone |
+| `WEB_CHAT_VISIBILITY` | `closed` while Cloudflare Access protects the site, `open` when it is public |
+| `WEB_CHAT_NOTICE` | Plain text shown above every page: one line, 1 to 300 characters |
+| `AGENTFLOW_API_URL` | HTTPS origin of the AgentFlow API |
+| `AGENTFLOW_SCOPES` | Scopes to request, separated by spaces. Tenant-admin scopes are refused. `agentflow:conversations` is enough for chat; add `offline_access` when an OIDC provider needs it to issue a refresh token |
+| `AUTH_PROVIDER` | `auth0` or `oidc` |
+| `AUTH0_DOMAIN`, `AUTH0_AUDIENCE`, `AUTH0_CLIENT_ID` | Required with `auth0`, ignored with `oidc` |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_PROVIDER` | Required with `oidc`, ignored with `auth0`. See [Sign in with any OpenID Connect provider](#sign-in-with-any-openid-connect-provider) |
+| `OIDC_AUDIENCE` | Optional with `oidc` |
+
+It uses the same two organization secrets as web-dev, and the Cloudflare token needs the same permissions on this site's zone. In the sign-in client, allow `<site origin>/auth/callback` as a callback URL and the site origin as a logout URL and web origin. The access token must name the tenant by itself, because the app sends no organization when it starts sign-in.
+
+Keep the site closed until its owner approves opening it:
+
+1. Before the first deployment, create a Cloudflare Access application for the whole hostname that allows only the people who test it.
+2. Set `WEB_CHAT_VISIBILITY=closed` and dispatch the workflow. It publishes the app only after Access answers for the hostname, and checks again afterwards. On the first deployment it attaches the hostname to an empty Worker that answers 503, because a hostname without a Worker cannot be checked.
+3. To open the site, remove the Access application, set `WEB_CHAT_VISIBILITY=open` and dispatch the workflow again. It then compares the public configuration with the variables.
+
+The check proves that an anonymous visitor meets the Access sign-in. It cannot see whom the Access policy admits, so review that policy yourself.
+
+Access closes the site, not the API. Someone with a login can call the API directly, so the API must limit what that login may do.
+
+### Notice and chat-only settings
+
+Both Worker settings are off by default and work on any deployment:
+
+- `APP_NOTICE` shows plain text above every page, including the sign-in page. Markup is not interpreted. An empty value shows nothing.
+- `AGENTFLOW_WORKSPACE=chat` offers only Chat, to any user of the token's own tenant. Every other address opens Chat, and the app makes no tenant-admin request. It cannot be combined with `AGENTFLOW_TENANT_SWITCHING=true` or with the `fixed` and `standalone` tenant modes. It hides pages and grants or removes no access.
+
+An invalid value shows the setup page instead of the app.
+
+### Worker build
+
 The app uses Cloudflare's Vite plugin and Workers Static Assets. Wrangler deploys the Worker and SPA together.
 
 ```sh

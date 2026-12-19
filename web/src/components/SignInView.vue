@@ -11,6 +11,7 @@ const props = defineProps<{
   available: boolean;
   canRetry: boolean;
   error: string | null;
+  product?: string;
 }>();
 const emit = defineEmits<{ signIn: []; retry: [] }>();
 
@@ -27,7 +28,7 @@ function activate() {
       <div class="product-identity">
         <img class="signin-mark-light" :src="markLight" width="40" height="40" alt="Acorn" />
         <img class="signin-mark-dark" :src="markDark" width="40" height="40" alt="Acorn" />
-        <AcornText><span><strong>AgentFlow Admin</strong></span></AcornText>
+        <AcornText><span><strong>{{ product ?? 'AgentFlow Admin' }}</strong></span></AcornText>
       </div>
       <AcornCard body-inset="flush" data-testid="signin-entry">
         <AcornBox inset="xl">

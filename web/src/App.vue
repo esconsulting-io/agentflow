@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, nextTick, onMounted, provide, ref, shal
 import SignInView from "./components/SignInView.vue";
 import CallbackView from "./components/CallbackView.vue";
 import StartupLoadingView from "./components/StartupLoadingView.vue";
+import DeploymentNotice from "./components/DeploymentNotice.vue";
 import { startupLoadingKey, startupReadsKey } from "./composables/startup-readiness";
 import { AsyncChunkError } from "./composables/lazy-component";
 import {MCP_CALLBACK_PATH} from "./lib/mcp-oauth";
@@ -30,6 +31,7 @@ const McpOauthCallback = defineAsyncComponent({
 });
 const previewEntry = shallowRef<typeof import("./components/agents/AgentsWorkspace.vue")["default"]>();
 const standaloneEntry = shallowRef<typeof import("./components/agents/StandaloneWorkspaceEntry.vue")["default"]>();
+const chatEntry = shallowRef<typeof import("./components/chat/MemberWorkspace.vue")["default"]>();
 const liveEntry = shallowRef<typeof import("./components/agents/LiveAgentsEntry.vue")["default"]>();
 function preloadRouteChunk(pathname: string) {
   let promise: Promise<unknown> | null = null;
@@ -80,6 +82,7 @@ const liveWorkspace = shallowRef<AuthenticatedWorkspace | null>(null);
 let sessionRequest = 0;
 
 const config = shallowRef<RuntimeConfig | null>(null);
+const chatOnly = computed(() => config.value?.agentflow.workspace === "chat");
 const loading = ref(true);
 const pending = ref(false);
 provide(sessionSignInKey, { start: startSignIn, pending });
@@ -145,6 +148,14 @@ async function loadConfiguration() {
       preloadRouteChunk(window.location.pathname);
       return;
     }
+    if (config.value.mode === "live" && chatOnly.value) {
+      document.title = config.value.app.name;
+      mcpCallbackActive.value = false;
+      if (incoming.pathname !== config.value.auth.callbackPath) {
+        window.history.replaceState(null, document.title, chatPath);
+        workspaceRequested.value = true;
+      }
+    }
     if (config.value.mode === "live" && config.value.agentflow.tenantMode === "fixed" && incoming.pathname === "/") {
       window.history.replaceState(null, document.title, "/chat" + incoming.search + incoming.hash);
       workspaceRequested.value = true;
@@ -193,7 +204,7 @@ async function loadConfiguration() {
       window.history.replaceState(null, document.title, "/");
       if (available.value) {
         callbackPhase.value = "pending";
-        if (config.value.mode === "live") {
+        if (config.value.mode === "live" && !chatOnly.value) {
           prefetchedEntry = prefetchStandalone
             ? import("./components/agents/StandaloneWorkspaceEntry.vue")
             : import("./components/agents/LiveAgentsEntry.vue");
@@ -201,7 +212,7 @@ async function loadConfiguration() {
         }
         const result = await completeCallback(config.value, incoming.href);
         if (result.status === "authenticated") {
-          const returnTo = result.returnTo === "/" && config.value.agentflow.tenantMode === "fixed" ? "/chat" : config.value.agentflow.tenantSwitching && result.returnTo === "/" ? agentsPath : result.returnTo;
+          const returnTo = chatOnly.value ? chatPath : result.returnTo === "/" && config.value.agentflow.tenantMode === "fixed" ? "/chat" : config.value.agentflow.tenantSwitching && result.returnTo === "/" ? agentsPath : result.returnTo;
           window.history.replaceState(null, document.title, returnTo);
           const returnPath = new URL(returnTo, incoming.origin).pathname;
           workspaceRequested.value = returnTo.startsWith(agentsPath) || isAdminSurfacePath(returnPath) || [scopesPath,modelAccessPath,"/configuration/cost","/configuration/usage","/configuration/tools","/configuration/artifacts","/configuration/skills","/configuration/guardrails","/configuration/mentions","/context/knowledge-bases","/context/files","/context/wiki","/context/about-you","/context/brand","/chat",chatPath].includes(returnPath);
@@ -215,6 +226,14 @@ async function loadConfiguration() {
     if (!available.value) error.value = "Sign-in is unavailable. Contact your administrator.";
     if ((mcpCallbackActive.value || workspaceRequested.value) && config.value.mode === 'live') {
       const expected = config.value;
+      if (chatOnly.value) {
+        const [entry, result] = await Promise.all([import("./components/chat/MemberWorkspace.vue"), restoreWorkspace(expected)]);
+        if (request !== sessionRequest || pending.value || config.value !== expected) return;
+        chatEntry.value = entry.default;
+        liveWorkspace.value = result.workspace;
+        if (result.error) error.value = result.error;
+        return;
+      }
       if (!prefetchedEntry) {
         prefetchedEntry = prefetchStandalone
           ? import("./components/agents/StandaloneWorkspaceEntry.vue")
@@ -276,21 +295,26 @@ onMounted(loadConfiguration);
 
 <template>
   <StartupLoadingView v-if="startupLoading && startupLogoVisible" />
-  <div v-if="mcpCallbackActive || !loading || startupComplete" class="startup-destination" :inert="startupLoading" :aria-hidden="startupLoading || undefined">
-    <ArtifactDemoSetup v-if="artifactDemo && liveWorkspace?.tenantRole === 'admin' && config?.agentflow.tenantMode === 'fixed'" :client="liveWorkspace.agentflow" :tenant="config.agentflow.tenant!" />
-    <McpOauthCallback v-if="mcpCallbackActive" :config="config" :workspace="liveWorkspace" :session-resolved="!loading" :href="incoming.href" @done="returnFromMcp" />
-    <component v-else-if="previewEntry && demoWorkspace && demoRepository && demoContext && demoScopeDirectory" :is="previewEntry" :repository="demoRepository" :active-context="demoContext" :scope-directory="demoScopeDirectory" :demo-repositories="demoWorkspaceRepositories ?? undefined" @apply-context="applyDemoContext" />
-    <component v-else-if="standaloneEntry && liveWorkspace?.tenantAccess && workspaceRequested" :is="standaloneEntry" :workspace="liveWorkspace" @sign-out="endSession" />
-    <component v-else-if="liveEntry && liveWorkspace && workspaceRequested" :is="liveEntry" :workspace="liveWorkspace" :knowledge-bases="config?.agentflow.features?.knowledgeBases !== false" @sign-out="endSession" />
-    <template v-else-if="!startupLoading">
-      <CallbackView v-if="callbackPhase === 'complete' && !error" :pending="false" />
-      <SignInView v-else :loading="loading" :pending="pending" :available="available" :can-retry="config === null && !loading" :error="error" @sign-in="startSignIn" @retry="loadConfiguration" />
-    </template>
+  <div v-if="mcpCallbackActive || !loading || startupComplete" class="startup-destination" :class="{ 'startup-destination-noticed': config?.app.notice }" :inert="startupLoading" :aria-hidden="startupLoading || undefined">
+    <DeploymentNotice v-if="config?.app.notice" :text="config.app.notice" />
+    <div class="startup-content">
+      <ArtifactDemoSetup v-if="artifactDemo && liveWorkspace?.tenantRole === 'admin' && config?.agentflow.tenantMode === 'fixed'" :client="liveWorkspace.agentflow" :tenant="config.agentflow.tenant!" />
+      <McpOauthCallback v-if="mcpCallbackActive" :config="config" :workspace="liveWorkspace" :session-resolved="!loading" :href="incoming.href" @done="returnFromMcp" />
+      <component v-else-if="previewEntry && demoWorkspace && demoRepository && demoContext && demoScopeDirectory" :is="previewEntry" :repository="demoRepository" :active-context="demoContext" :scope-directory="demoScopeDirectory" :demo-repositories="demoWorkspaceRepositories ?? undefined" @apply-context="applyDemoContext" />
+      <component v-else-if="standaloneEntry && liveWorkspace?.tenantAccess && workspaceRequested" :is="standaloneEntry" :workspace="liveWorkspace" @sign-out="endSession" />
+      <component v-else-if="chatEntry && liveWorkspace && workspaceRequested" :is="chatEntry" :workspace="liveWorkspace" @sign-out="endSession" />
+      <component v-else-if="liveEntry && liveWorkspace && workspaceRequested" :is="liveEntry" :workspace="liveWorkspace" :knowledge-bases="config?.agentflow.features?.knowledgeBases !== false" @sign-out="endSession" />
+      <template v-else-if="!startupLoading">
+        <CallbackView v-if="callbackPhase === 'complete' && !error" :pending="false" />
+        <SignInView v-else :product="chatOnly && config ? config.app.name : undefined" :loading="loading" :pending="pending" :available="available" :can-retry="config === null && !loading" :error="error" @sign-in="startSignIn" @retry="loadConfiguration" />
+      </template>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.startup-destination { block-size: 100%; }
+.startup-destination, .startup-content { block-size: 100%; }
+.startup-destination-noticed { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 
 .startup-destination[inert] {
   position: fixed;
