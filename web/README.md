@@ -84,10 +84,16 @@ The Agent catalog composes Collection with DataTable. Released Acorn supplies co
 This mode opens Chat directly against one local installation. It does not use Auth0, tenant switching, scope
 directories, Cloudflare, or preview fixtures. Core still checks each request through its development principal.
 
-1. In the matching AgentFlow Core checkout, run `make local`. It starts isolated storage, migrates and seeds the
-   database, and starts the API at `http://127.0.0.1:8001`.
-2. Configure a real model-provider key in Core's ignored `.env.local` and restart Core, or use Model Access in the UI.
-3. In this checkout, install and start the app:
+Run `make up` at the repository root. It installs this app's packages, starts isolated storage and the API, and serves
+the app; the [root README](../README.md#run-agentflow-locally) lists its requirements and settings.
+
+To run the app in its own terminal instead:
+
+1. At the repository root, run `make local`. It starts isolated storage, migrates and seeds the database, and starts
+   the API at `http://127.0.0.1:8001`.
+2. Configure a real model-provider key in the root `.env.local` (ignored by Git) and restart the API, or use Model
+   Access in the UI.
+3. In `web/`, install and start the app:
 
 ```sh
 # Node >=22.23.4 <25; the packageManager field pins pnpm 10.32.1.
@@ -99,7 +105,7 @@ corepack pnpm dev:local
 Open `http://127.0.0.1:5173`. Select an available agent/model and send a message. Conversations are saved in Core's
 local PostgreSQL volume and remain available after reloading the browser or restarting both applications.
 
-If Core uses another port, set `AGENTFLOW_LOCAL_API_URL=http://127.0.0.1:<port>` before starting the app.
+If you start the app yourself and Core uses another port, set `AGENTFLOW_LOCAL_API_URL=http://127.0.0.1:<port>` before starting the app.
 The target must be a loopback HTTP origin. The local proxy strips bearer, tenant, user-selection and scope headers;
 all requests use Core's one configured local developer. Cross-origin browser requests are refused.
 Local mode is a Vite development-server mode and cannot be built for deployment. Normal `pnpm dev`, `pnpm build`,
@@ -197,7 +203,7 @@ Keep the Wrangler compatibility flags `enable_request_signal` and `request_signa
 
 ## web-dev tenant switching
 
-Set `AGENTFLOW_TENANT_SWITCHING=true` on the web-dev Worker when its Auth0 client and API are ready for [the ES access extension](https://github.com/esconsulting-io/honeycomb-agentflow-extensions/pull/6). The Worker then forwards an exact `snc-tenant` selector. The extension checks it against the verified user's grants and admitted tenants.
+Set `AGENTFLOW_TENANT_SWITCHING=true` on the web-dev Worker when its Auth0 client and API are ready for [the ES access extension](https://github.com/esconsulting-io/honeycomb-agentflow-extensions/pull/6). The Worker then forwards the selected tenant as `x-agentflow-tenant`. The extension checks it against the verified user's grants and admitted tenants.
 
 The app loads the allowed tenant list after sign-in. Admins use the existing Agents workspace in the selected tenant. Members browse the authorized hierarchy and exchange their Auth0 token for a scoped session before seeing the agent catalog. A member with only Team access can browse the Team’s ancestors but cannot open them as workspaces. Changing tenants aborts pending requests and clears the prior scope and catalog.
 

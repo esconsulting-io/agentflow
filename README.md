@@ -2,8 +2,9 @@
 
 FastAPI backend for a production AI agent framework. Modular agents with
 tool sharing, knowledge bases (RAG with PGVector), SSE streaming,
-database-per-tenant isolation, and cooperative cancellation. This repository is
-the backend only; clients talk to it over HTTP and Server-Sent Events.
+database-per-tenant isolation, and cooperative cancellation. The web app is in
+[`web/`](web/README.md); it and other clients talk to the backend over HTTP and
+Server-Sent Events, and the backend installs and deploys without it.
 
 ## Working on the clients
 
@@ -11,38 +12,47 @@ the backend only; clients talk to it over HTTP and Server-Sent Events.
 
 Run `make cli-setup` for the local JavaScript workspace, `make sdk-gen` after an API change, and `make cli-pack-test` to exercise the CLI and SDK as installed packages. After merging to `main`, run `make release-npm` to publish the TypeScript SDK and CLI under the public npm `core` tag.
 
-## Local website with the standalone app
+## Run AgentFlow locally
 
-For one local installation with no sign-in, tenant switching, scopes, or customer extension (unless you opt in
-below):
+`make up` runs the API and the web app as one local installation with no sign-in, tenant switching, scopes, or
+customer extension (unless you opt in below). It requires:
+
+- Docker with Compose v2, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/) 0.13.x
+- Node `>=22.23.4 <25` and pnpm (`corepack enable pnpm`)
+- `GH_PACKAGES_TOKEN`, a classic GitHub token with the `read:packages` scope. Only installing the web app's packages
+  needs it, because the Acorn UI packages are private.
 
 ```bash
-make local
+export GH_PACKAGES_TOKEN=<token>
+make up
 ```
 
-This installs the locked Python dependencies, starts this checkout's isolated PostgreSQL and Redis containers,
-migrates and seeds the `agentflow` database, and runs the API at `http://127.0.0.1:8001`.
-It requires Docker Compose v2, Python 3.11 or 3.12, and uv 0.13.x. Storage ports are 15432 and 16379 so existing
-development databases are left alone. The API and storage bind to loopback only.
+Open `http://127.0.0.1:5173`. It opens Chat directly and uses the real API at `http://127.0.0.1:8001`, without Auth0 or
+Cloudflare. `make up` checks the prerequisites, installs the locked Python and web packages, starts this checkout's
+isolated PostgreSQL and Redis containers, migrates and seeds the `agentflow` database, then starts the API and the web
+app. It installs the web packages only when they are missing or `web/pnpm-lock.yaml` has changed. Everything binds to
+loopback only.
 
 The first start creates an ignored `.env.local` with a persistent encryption key. Add a model-provider key there
-(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`), then restart `make local`.
-Alternatively configure a provider through the web app's Model Access page. Model keys are required for real chat;
-starting the server does not supply a model or simulated responses.
+(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`) and restart, or configure a provider on the web app's
+Model Access page. Real chat needs a model key; nothing simulates responses without one.
 
-In a separate checkout of `agentflow-standalone-app`, install its locked packages and run `pnpm dev:local`.
-Open `http://127.0.0.1:5173`: it opens Chat directly and uses the real Core API, without Auth0 or Cloudflare.
-The standalone README documents its Node and package-registry prerequisites.
+Ctrl-C stops the API and the web app. `make local-stop` stops this checkout's storage containers and keeps
+conversations, settings, and encrypted credentials. Never use this unauthenticated development mode as a hosted
+deployment.
 
-Ctrl-C stops the API. `make local-stop` stops this checkout's storage containers while preserving conversations,
-settings, and encrypted credentials. Restart with `make local`. Never use this unauthenticated development mode
-as a hosted deployment. `AGENTFLOW_LOCAL_API_PORT`, `AGENTFLOW_LOCAL_POSTGRES_PORT`, and
-`AGENTFLOW_LOCAL_REDIS_PORT` in `.env.local` override the local ports; point standalone's
-`AGENTFLOW_LOCAL_API_URL` at the corresponding loopback API origin.
+Storage uses ports 15432 and 16379, so existing development databases are left alone. If a port is taken, set
+`AGENTFLOW_LOCAL_WEB_PORT`, `AGENTFLOW_LOCAL_API_PORT`, `AGENTFLOW_LOCAL_POSTGRES_PORT`, or
+`AGENTFLOW_LOCAL_REDIS_PORT` in `.env.local`.
 
-`make local` runs Core alone: it does not inherit `AGENTFLOW_EXTENSION_MODULES` or
-`AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` from your shell. To develop an extension against it, opt in from
-`.env.local` and restart `make local`:
+### API only
+
+`make local` starts the same storage and API without the web app. It needs no Node, pnpm, or package token.
+
+### Extensions
+
+Neither command inherits `AGENTFLOW_EXTENSION_MODULES` or `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` from your shell.
+To develop an extension locally, opt in from `.env.local` and restart:
 
 ```bash
 # .env.local (PYTHONPATH is relative to this checkout)

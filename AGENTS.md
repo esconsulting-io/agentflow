@@ -1,14 +1,17 @@
 # AGENTS.md - AgentFlow
 
 ## Project
-Production AI agent framework: FastAPI backend, modular agents with tool-sharing, knowledge base (RAG), real-time streaming. No frontend in this repo.
+Production AI agent framework: FastAPI backend, modular agents with tool-sharing, knowledge base (RAG), real-time streaming. The Vue web app lives in `web/`.
 
 ## Repository Context
 - This repository is AgentFlow Core. All work branches from and targets `main`. Product and customer content belongs
   in `AgentFlowExtension` packages (`docs/extending.md`, `examples/hello_extension/`), not in Core.
-- Client applications (a web UI and an application API that owns records and mentions) live in their own
-  repositories. Cross-repo agent-chat work usually spans client mention UI, application data providers, and AgentFlow
-  runtime hydration/enrichment.
+- The web app is in [`web/`](web/) with its own instructions in [`web/AGENTS.md`](web/AGENTS.md). It is a separate pnpm
+  project: `web/pnpm-lock.yaml` is isolated from the root `package.json` and `package-lock.json` (SDK and CLI workspace),
+  which must not gain anything from `web/`. Core must install, test and deploy without `web/` or Node.
+- Other client applications, such as an application API that owns records and mentions, live in their own repositories.
+  Agent-chat mention work usually spans the client mention UI, application data providers, and AgentFlow runtime
+  hydration/enrichment.
 - Customer-facing Mintlify documentation lives in [`docs-site/`](docs-site/) (with scoped instructions in
   [`docs-site/AGENTS.md`](docs-site/AGENTS.md)); internal engineering docs live in [`docs/`](docs/).
 
@@ -23,6 +26,8 @@ Keep local investigation notes and generated evidence in an ignored `.scratch/` 
 
 ## Quick Start
 ```bash
+make up                                  # API and web app together, no sign-in (needs Node, pnpm, GH_PACKAGES_TOKEN)
+make local                               # The same API without the web app
 uv sync --locked
 uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json   # Local dev
 make dev                                 # Docker dev

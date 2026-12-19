@@ -21,6 +21,11 @@ ROOT = Path(__file__).resolve().parent.parent
 LOCAL_OPT_IN_DEFAULTS = {"AGENTFLOW_EXTENSION_MODULES": "", "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED": "false"}
 
 
+def require_valid_port(port: str) -> None:
+    if not port.isdecimal() or not 1024 <= int(port) <= 65535:
+        raise ValueError("Local ports must be integers between 1024 and 65535")
+
+
 def local_environment() -> dict[str, str]:
     """Keep the encryption key across restarts; isolate local identity and storage from hosted configuration."""
     path = ROOT / ".env.local"
@@ -40,8 +45,7 @@ def local_environment() -> dict[str, str]:
     postgres_port = env.get("AGENTFLOW_LOCAL_POSTGRES_PORT", "15432")
     redis_port = env.get("AGENTFLOW_LOCAL_REDIS_PORT", "16379")
     for port in (postgres_port, redis_port, env.get("AGENTFLOW_LOCAL_API_PORT", "8001")):
-        if not port.isdecimal() or not 1024 <= int(port) <= 65535:
-            raise ValueError("Local ports must be integers between 1024 and 65535")
+        require_valid_port(port)
     env.update(
         ENVIRONMENT="development",
         LOCAL_DEVELOPMENT="true",
@@ -62,13 +66,18 @@ def local_environment() -> dict[str, str]:
     return env
 
 
+def compose_command() -> list[str]:
+    """Compose invocation for this checkout's own storage project."""
+    project = "agentflow-local-" + hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]
+    return ["docker", "compose", "-p", project, "-f", str(ROOT / "compose.local.yml")]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("start", "stop"), nargs="?", default="start")
     args = parser.parse_args()
     env = local_environment()
-    project = "agentflow-local-" + hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]
-    compose = ["docker", "compose", "-p", project, "-f", str(ROOT / "compose.local.yml")]
+    compose = compose_command()
     if args.action == "stop":
         subprocess.run([*compose, "down"], cwd=ROOT, env=env, check=True)
         return
@@ -78,7 +87,7 @@ def main() -> None:
     print(f"Local Core: http://127.0.0.1:{port} (one installation, no sign-in)", flush=True)
     if env["AGENTFLOW_EXTENSION_MODULES"]:
         print(f"Extensions from .env.local: {env['AGENTFLOW_EXTENSION_MODULES']}", flush=True)
-    print("Open standalone with `pnpm dev:local`. Ctrl-C stops the API; `make local-stop` stops storage.", flush=True)
+    print("Ctrl-C stops the API; `make local-stop` stops storage.", flush=True)
     os.chdir(ROOT)
     os.execve(
         sys.executable,

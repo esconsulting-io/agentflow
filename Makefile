@@ -37,6 +37,7 @@ PYODIDE_DIR := $(HOME)/.cache/agentflow-pyodide/assets
 help: ## Show this help message
 	@echo -e "$(BLUE)AgentFlow Commands$(NC)\n"
 	@echo -e "$(YELLOW)Quick Start:$(NC)"
+	@echo -e "  make up             - Run the API and the web app locally"
 	@echo -e "  make sync           - Create or update the local uv environment"
 	@echo -e "  make dev-db         - Start development containers with Postgres"
 	@echo -e "  make doctor         - Check local env, Docker, and probes"
@@ -67,6 +68,13 @@ else
 	@$(UV_SYNC)
 	@$(PYTHON_BIN) scripts/local_dev.py
 endif
+
+.PHONY: up
+up: ## Start the local API and the web app together (Docker storage, native Python and Node)
+	@command -v $(UV) >/dev/null || { echo "uv is not installed. See https://docs.astral.sh/uv/getting-started/installation/"; exit 1; }
+	@$(UV) run --no-project --python 3.11 python scripts/local_up.py check
+	@$(UV_SYNC)
+	@$(PYTHON_BIN) -m scripts.local_up
 
 local-stop: ## Stop this checkout's local storage, preserving conversations and settings
 	@$(PYTHON_BIN) scripts/local_dev.py stop
