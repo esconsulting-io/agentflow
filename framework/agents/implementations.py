@@ -6,6 +6,7 @@ from config.settings import AGENTFLOW_AGENT_PACKAGES
 from framework.agent_catalog.definitions import agent_definitions
 import framework.agents as agent_types
 from framework.agents.discovery import register_agent_package
+from framework.content_sources.registry import registering_report
 from framework.installation import loader
 from framework.models.agent_models import AgentAccess
 from framework.observability.enhanced_logger import get_logger
@@ -60,6 +61,8 @@ class AgentImplementations:
             return
 
         cls._implementations[agent_name] = implementation_class
+        if (report := registering_report.get()) is not None:
+            report.add("agent", agent_name)
         logger.debug(f"Registered agent implementation: {agent_name} -> {implementation_class.__name__}")
 
     @classmethod

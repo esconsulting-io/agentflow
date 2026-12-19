@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.content_sources.registry import ExtensionReport
 from framework.observability.enhanced_logger import get_logger
 from framework.utils.validation import is_exact_str
 
@@ -140,7 +141,7 @@ def member_levels(provider_id: str, provider: object) -> list[ScopeLevelResponse
     if not isinstance(raw, list | tuple):
         return []
     # Properties may have been unavailable during registration. Validate the same snapshot we expose.
-    _validate_declarations(provider_id, raw)
+    _validate_declarations(provider_id, raw, owner=type(provider).__name__)
     if not all(isinstance(level, ScopeLevel) and level.can_enter is not None for level in raw):
         return []
     if not any(level.can_enter is True for level in raw):
@@ -148,27 +149,37 @@ def member_levels(provider_id: str, provider: object) -> list[ScopeLevelResponse
     return [parsed for level in raw if (parsed := _coerce_scope_level(level)) is not None]
 
 
-def validate_scope_levels(provider_id: str, provider: object) -> None:
+def validate_scope_levels(provider_id: str, provider: object, *, report: ExtensionReport | None = None) -> None:
     """Validate only typed declarations, including their paths through mixed directories."""
+    owner = type(provider).__name__
     try:
         raw_levels = _raw_levels(provider)
     # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: provider errors may contain client secrets
     except Exception as exc:  # noqa: BLE001 - legacy properties may depend on request-time state
-        get_logger().warning(f"Skipping scope level validation for {provider_id!r}: {type(exc).__name__}")
+        if report is not None:
+            report.unused.add(f"{owner} declarations are unreadable ({type(exc).__name__}). Check scope_levels.")
+        else:
+            get_logger().warning(f"Skipping scope level validation for {provider_id!r}: {type(exc).__name__}")
         return
 
-    _validate_declarations(provider_id, raw_levels)
+    _validate_declarations(provider_id, raw_levels, owner=owner, report=report)
 
 
-def _validate_declarations(provider_id: str, raw_levels: object) -> None:
+def _validate_declarations(
+    provider_id: str, raw_levels: object, *, owner: str, report: ExtensionReport | None = None
+) -> None:
     prefix = f"Scope directory {provider_id!r} level"
     if isinstance(raw_levels, ScopeLevel):
         raise ValueError(f"{prefix} {raw_levels.id!r}: use a list or tuple of ScopeLevel declarations")
-    if not isinstance(raw_levels, list | tuple):
+    if not isinstance(raw_levels, list | tuple) or not raw_levels:
+        if report is not None:
+            report.unused.add(
+                f"{owner}.scope_levels is missing or unreadable. Declare a nonempty list of levels with IDs."
+            )
         return
 
     typed = [level for level in raw_levels if isinstance(level, ScopeLevel)]
-    if not typed:
+    if not typed and report is None:
         return
 
     for level in typed:
@@ -183,10 +194,19 @@ def _validate_declarations(provider_id: str, raw_levels: object) -> None:
 
     parents: dict[str, str | None] = {}
     duplicates: set[str] = set()
-    for raw in raw_levels:
-        parsed = _coerce_scope_level(raw)
+    for index, raw in enumerate(raw_levels):
+        try:
+            parsed = _coerce_scope_level(raw)
+        except Exception:  # noqa: BLE001 - only legacy-only directories skipped parsing before diagnostics
+            if typed:
+                raise
+            parsed = None
         if parsed is None:
+            if report is not None:
+                report.unused.add(f"{owner}.scope_levels[{index}] is unreadable. Supply a nonempty string ID.")
             continue
+        if report is not None:
+            report.add("scope level", f"{provider_id}/{index}")
         if parsed.id in parents:
             duplicates.add(parsed.id)
         parents[parsed.id] = parsed.parent_level_id

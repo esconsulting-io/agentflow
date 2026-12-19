@@ -31,6 +31,7 @@ from typing import Any, cast
 from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
+from framework.content_sources.registry import content_report
 from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
     Category,
@@ -116,6 +117,8 @@ def discover_prompts(
                 continue
             if kind == "skipped":
                 continue
+            if source_layer == "extension" and (report := content_report(root)) is not None:
+                report.add("prompt", folder_name)
             if kind == "static":
                 result.static.append(folder_name)
             else:
@@ -138,6 +141,10 @@ def _register_folder(
         existing = prompt_block_registry.get_block(name)
         if existing is not None:
             validate_extension_collision("prompt", name, existing._content_source, source)
+        if source.layer == "extension" and (report := content_report(folder)) is not None:
+            if existing is None or existing._content_source != source:
+                report.duplicate("prompt", name)
+            return "skipped"
         logger.warning(
             f"Skipping prompt block {name!r} from {folder}; first registration wins",
             event="prompt.discovery.duplicate_skipped",

@@ -32,7 +32,7 @@ from framework.context.discovery import import_context_modules
 from framework.context.entity_resolvers import register_entity_resolver
 from framework.database.connection import close_database, get_database, probe_database, tenant_context
 from framework.extensions.contributions import extension_contribution_registry
-from framework.extensions.loader import load_configured_extensions
+from framework.extensions.loader import ExtensionLoadResult, load_configured_extensions
 from framework.llm.batch_service import BatchLLMService
 from framework.llm.litellm_service import get_llm_service
 from framework.mcp.oauth_config import explicit_mcp_oauth_configuration, validate_mcp_oauth_configuration
@@ -118,38 +118,11 @@ class Application:
 
         # ===== Phase 1: Tenant-agnostic initialization =====
 
-        extension_discovery = load_configured_extensions()
-        loaded_extensions = [
-            f"{loaded.descriptor.id}@{loaded.descriptor.version}" for loaded in extension_discovery.loaded_extensions
-        ]
-        logger.info(
-            f"Loaded {extension_discovery.loaded_count} AgentFlow extensions",
-            data={"extensions": loaded_extensions},
-        )
-
-        # ASGI endpoint imports can initialize prompt discovery before the
-        # lifespan starts. Refresh descriptor-owned roots now that every
-        # configured extension is registered; discovery is idempotent.
-        discover_extension_prompts()
-
-        # Extension descriptors must be registered before importing agent
-        # implementations. Agent imports initialize prompt and artifact
-        # discovery, which resolves descriptor-owned content roots.
-        AgentFactory.ensure_implementations_registered()
-
-        registered = AgentFactory.list_implementations()
-        logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
-
-        self._create_litellm_service()
-        self._load_code_definitions()
-
-        # Built-in clients register through import-time decorators while tool
-        # modules load. Apply explicit extension ownership only after those
-        # imports complete so module order cannot silently reclaim a client.
-        extension_contribution_registry.apply_client_overrides()
-
-        validate_composition(registered)
+        extension_discovery = self.load_composition(create_services=True)
         log_content_summary()
+        for summary, has_unused in extension_discovery.summaries():
+            log = logger.warning if has_unused else logger.info
+            log(summary, event="extension.summary")
 
         # Per-tenant data loads lazily into the registry.
         self.registry = DatabaseBackedRegistry(llm_service=self.llm_service)
@@ -359,6 +332,42 @@ class Application:
         batch_service = BatchLLMService(self.llm_service)
         ServiceRegistry.register("batch_service", batch_service)
         logger.debug("BatchLLMService registered")
+
+    def load_composition(self, *, create_services: bool) -> ExtensionLoadResult:
+        """Discover and validate the same registrations for startup and the offline check."""
+        extension_discovery = load_configured_extensions()
+        loaded_extensions = [
+            f"{loaded.descriptor.id}@{loaded.descriptor.version}" for loaded in extension_discovery.loaded_extensions
+        ]
+        logger.info(
+            f"Loaded {extension_discovery.loaded_count} AgentFlow extensions",
+            data={"extensions": loaded_extensions},
+        )
+
+        # ASGI endpoint imports can initialize prompt discovery before the
+        # lifespan starts. Refresh descriptor-owned roots now that every
+        # configured extension is registered; discovery is idempotent.
+        discover_extension_prompts()
+
+        # Extension descriptors must be registered before importing agent
+        # implementations. Agent imports initialize prompt and artifact
+        # discovery, which resolves descriptor-owned content roots.
+        AgentFactory.ensure_implementations_registered()
+
+        registered = AgentFactory.list_implementations()
+        logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
+
+        if create_services:
+            self._create_litellm_service()
+        self._load_code_definitions()
+
+        # Built-in clients register through import-time decorators while tool
+        # modules load. Apply explicit extension ownership only after those
+        # imports complete so module order cannot silently reclaim a client.
+        extension_contribution_registry.apply_client_overrides()
+
+        validate_composition(registered)
+        return extension_discovery
 
     def _load_code_definitions(self) -> None:
         """Import code-defined tool, mention and entity-resolver modules and register Core resolvers. Tenant-agnostic.

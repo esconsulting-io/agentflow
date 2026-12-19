@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import inspect
 import re
 import threading
 from types import MappingProxyType
 from typing import Any, Literal, cast
 
 from config.settings import DEFAULT_PROVIDER_ID
+from framework.content_sources.registry import ExtensionReport, registering_report
 from framework.plugins.contracts import (
     AuthProvider,
+    ConversationScopePolicy,
+    PersonalScopePolicy,
     ResourceDecisionStrategy,
     ScopeDirectoryProvider,
     ScopeResolver,
@@ -35,6 +39,26 @@ _PROVIDER_PROTOCOLS: dict[ProviderKind, type[Any]] = {
     "scope_resolver": ScopeResolver,
     "tenant_mapping": TenantMappingProvider,
 }
+
+
+def _report_provider(report: ExtensionReport, kind: str, provider_id: str, provider: object) -> None:
+    report.add("provider", f"{kind}/{provider_id}")
+    if kind != "scope_resolver":
+        return
+    owner = type(provider).__name__
+    try:
+        for policy in (ConversationScopePolicy, PersonalScopePolicy):
+            if isinstance(provider, policy):
+                continue
+            for method in policy.__abstractmethods__:
+                member = inspect.getattr_static(provider, method, None)
+                if callable(member) or isinstance(member, classmethod):
+                    report.unused.add(
+                        f"{owner}.{method} is ignored. Inherit {policy.__name__} on the resolver to apply this rule."
+                    )
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: provider exceptions may contain private settings
+    except Exception as exc:  # noqa: BLE001 - tolerate arbitrary provider properties
+        report.unused.add(f"{owner} declarations are unreadable ({type(exc).__name__}). Check provider methods.")
 
 
 def is_builtin_provider(provider_id: str) -> bool:
@@ -120,14 +144,17 @@ class PluginRegistry:
                 f"{kind} provider {provider_id!r} must implement {provider_protocol.__name__}"
             )
 
+        report = registering_report.get()
         if kind == "scope_directory":
-            validate_scope_levels(provider_id, provider)
+            validate_scope_levels(provider_id, provider, report=report)
 
         with self._lock:
             providers = self._providers[kind]
             if provider_id in providers:
                 raise DuplicatePluginProviderError(f"{kind} provider {provider_id!r} is already registered")
             providers[provider_id] = provider
+        if report is not None:
+            _report_provider(report, kind, provider_id, provider)
 
     def get_provider(self, kind: ProviderKind, provider_id: str) -> object:
         _validate_provider_id(provider_id)

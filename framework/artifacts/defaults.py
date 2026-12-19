@@ -38,7 +38,7 @@ from framework.artifacts.custom_renderer import CustomArtifactDefinition
 from framework.content_layout import is_bytecode_only_directory
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
-from framework.content_sources.registry import extension_registry
+from framework.content_sources.registry import PackagedViewError, content_report, extension_registry
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contributed_resources import contributed_resources
 from framework.security.redaction import redact_text
@@ -399,6 +399,9 @@ def is_llm_authored_artifact_type(name: str) -> bool:
     return default.llm_authored if default else True
 
 
+KNOWN_ARTIFACT_FILES = frozenset({"ARTIFACT.py", "PROMPT.md", "README.md", "VIEW.a2mdx", "EXAMPLE.json"})
+
+
 def _artifact_owner(directory: Path) -> str:
     root = directory.parent.parent.resolve()
     for loaded in extension_registry.list():
@@ -413,9 +416,9 @@ def _read_view_file(path: Path) -> str:
         return path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
         line = exc.object[: exc.start].count(b"\n") + 1
-        raise ValueError(f"{_artifact_owner(path.parent)} {path}:{line}: expected UTF-8") from None
+        raise PackagedViewError(f"{_artifact_owner(path.parent)} {path}:{line}: expected UTF-8") from None
     except OSError as exc:
-        raise ValueError(f"{_artifact_owner(path.parent)} {path}: {exc.strerror}") from None
+        raise PackagedViewError(f"{_artifact_owner(path.parent)} {path}: {exc.strerror}") from None
 
 
 def _load_packaged_view(directory: Path) -> CustomArtifactDefinition | None:
@@ -426,15 +429,17 @@ def _load_packaged_view(directory: Path) -> CustomArtifactDefinition | None:
         return None
     if not has_view or not has_example:
         missing = example if has_view else view
-        raise ValueError(f"{_artifact_owner(directory)} needs both VIEW.a2mdx and EXAMPLE.json. Missing {missing}")
+        raise PackagedViewError(
+            f"{_artifact_owner(directory)} needs both VIEW.a2mdx and EXAMPLE.json. Missing {missing}"
+        )
 
     source = _read_view_file(view)
     try:
         data = json.loads(_read_view_file(example))
     except json.JSONDecodeError as exc:
-        raise ValueError(f"{_artifact_owner(directory)} {example}:{exc.lineno}: {exc.msg}") from None
+        raise PackagedViewError(f"{_artifact_owner(directory)} {example}:{exc.lineno}: {exc.msg}") from None
     if not isinstance(data, dict):
-        raise ValueError(f"{_artifact_owner(directory)} {example}:1: expected a JSON object")
+        raise PackagedViewError(f"{_artifact_owner(directory)} {example}:1: expected a JSON object")
 
     location = A2MdxLocation()
     try:
@@ -444,7 +449,7 @@ def _load_packaged_view(directory: Path) -> CustomArtifactDefinition | None:
     except ValidationError as exc:
         message = redact_text(exc.errors(include_input=False)[0]["msg"])
         line = source.count("\n", 0, location.offset) + 1
-        raise ValueError(f"{_artifact_owner(directory)} {view}:{line} with {example.name}: {message}") from None
+        raise PackagedViewError(f"{_artifact_owner(directory)} {view}:{line} with {example.name}: {message}") from None
 
 
 def scan_artifact_root(base: Path, *, layer: ContentLayer = "framework") -> None:
@@ -465,18 +470,34 @@ def scan_artifact_root(base: Path, *, layer: ContentLayer = "framework") -> None
     """
     if not base.is_dir():
         return
+    report = content_report(base) if layer == "extension" else None
     for type_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))):
         artifact_py = type_dir / "ARTIFACT.py"
         if not artifact_py.is_file():
             if is_bytecode_only_directory(type_dir):
                 continue
             raise ValueError(f"Missing ARTIFACT.py in {type_dir}")
+        if report is not None:
+            try:
+                for path in type_dir.iterdir():
+                    if path.name.startswith(".") or path.name.endswith(".py") or path.name in KNOWN_ARTIFACT_FILES:
+                        continue
+                    if path.is_file():
+                        report.unused.add(
+                            f"Core does not use artifact file {type_dir.name!r}/{path.name!r}. "
+                            "Check whether ARTIFACT.py reads it."
+                        )
+            except OSError:
+                report.unused.add(f"Cannot inspect artifact {type_dir.name!r}. Check folder permissions.")
         if type_dir.name in _DEFAULTS:
             if _artifact_module_loaded_from(type_dir.name, artifact_py):
                 continue
             validate_extension_collision(
                 "artifact", type_dir.name, _DEFAULTS[type_dir.name]._content_source, ContentSource(layer, artifact_py)
             )
+            if report is not None:
+                report.duplicate("artifact", type_dir.name)
+                continue
             # Collision with an earlier-scanned entry. ``register_default``
             # would setdefault away the new registration anyway; log loudly so
             # the content author can rename rather than silently dropping it.
@@ -489,6 +510,8 @@ def scan_artifact_root(base: Path, *, layer: ContentLayer = "framework") -> None
             continue
         view = _load_packaged_view(type_dir)
         _import_artifact_module(type_dir.name, artifact_py)
+        if report is not None:
+            report.add("artifact", type_dir.name)
         default = _DEFAULTS[type_dir.name]
         if view is not None:
             default.mdx_source = view.mdx.source

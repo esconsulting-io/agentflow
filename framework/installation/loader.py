@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextvars import ContextVar
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 import tomllib
@@ -19,13 +18,13 @@ from framework.content_sources.registry import (
     ExtensionRegistry,
     LoadedExtension,
     extension_registry,
+    registering_report,
 )
 from framework.installation.contributions import extension_contribution_registry
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.security.redaction import redact_text
 
-_registration_in_progress: ContextVar[bool] = ContextVar("extension_registration_in_progress", default=False)
 _CORE_PROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 
 
@@ -47,13 +46,17 @@ def _core_version() -> Version | None:
         return None
 
 
-def _check_core_version(extension_id: str, requirement: str) -> None:
+def _check_core_version(extension_id: str, requirement: str) -> str | None:
     installed = _core_version()
     if installed is None:
-        get_logger(__name__).warning(f"Extension {extension_id} requires Core {requirement}, installed version unknown")
-        return
-    if not SpecifierSet(requirement).contains(installed, prereleases=True):
-        get_logger(__name__).warning(f"Extension {extension_id} requires Core {requirement}, running Core {installed}")
+        detail = "installed version unknown"
+    elif not SpecifierSet(requirement).contains(installed, prereleases=True):
+        detail = f"running Core {installed}"
+    else:
+        return None
+    warning = f"Extension {extension_id} requires Core {requirement}, {detail}"
+    get_logger(__name__).warning(warning)
+    return warning
 
 
 def register_descriptors(candidates: tuple[LoadedExtension, ...], registry: ExtensionRegistry) -> list[LoadedExtension]:
@@ -85,12 +88,14 @@ def load_extensions(
 
 def _register_extensions(candidates: tuple[LoadedExtension, ...], registry: ExtensionRegistry) -> ExtensionLoadResult:
     pending = register_descriptors(candidates, registry)
+    # Repeat loads must see the reports from the original registration callbacks.
+    candidates = tuple(registry.get(item.descriptor.id) or item for item in candidates)
     for loaded in pending:
         if loaded.descriptor.requires_core is not None:
-            _check_core_version(loaded.descriptor.id, loaded.descriptor.requires_core)
+            loaded.report.core_warning = _check_core_version(loaded.descriptor.id, loaded.descriptor.requires_core)
         if loaded.descriptor.register is None:
             continue
-        token = _registration_in_progress.set(True)
+        report_token = registering_report.set(loaded.report)
         try:
             result = loaded.descriptor.register()
             if result is not None:
@@ -102,11 +107,11 @@ def _register_extensions(candidates: tuple[LoadedExtension, ...], registry: Exte
                 f"from {loaded.module_name!r}: {safe_error}"
             ) from exc
         finally:
-            _registration_in_progress.reset(token)
+            registering_report.reset(report_token)
 
     # Import-time consumers can reenter discovery while a callback is still
     # contributing providers and policies. The outer load validates the composition.
-    if _registration_in_progress.get():
+    if registering_report.get():
         return ExtensionLoadResult(loaded_extensions=candidates)
 
     try:
@@ -159,7 +164,7 @@ def load_configured_extensions(
             )
 
     result = load_extensions(module_names, registry=registry)
-    if not _registration_in_progress.get():
+    if not registering_report.get():
         provider_registry.validate_provider_selection(provider_selection)
         extension_contribution_registry.validate_readiness()
         if configured:

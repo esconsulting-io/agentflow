@@ -10,6 +10,7 @@ from typing import Any
 
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
+from framework.content_sources.registry import content_report
 from framework.mentions import providers
 from framework.mentions.models import MentionDefinition, MentionTrigger
 from framework.observability.enhanced_logger import get_logger
@@ -174,11 +175,19 @@ def register_mention_definition(
     source: str = "",
 ) -> bool:
     """Register one system mention definition using first-wins content semantics."""
+    incoming_source = _current_definition_source.get()
+    report = (
+        content_report(incoming_source.root)
+        if incoming_source and incoming_source.layer == "extension" and incoming_source.root
+        else None
+    )
     existing = _DEFINITIONS.get(definition.key)
     if existing is not None:
-        incoming_source = _current_definition_source.get()
         if incoming_source is not None:
             validate_extension_collision("mention", definition.key, existing._content_source, incoming_source)
+        if report is not None:
+            report.duplicate("mention", definition.key)
+            return False
         previous_layer, previous_source = _DEFINITION_SOURCES[definition.key]
         logger.warning(
             f"Mention definition {definition.key!r} from {source or layer} shadows "
@@ -193,7 +202,9 @@ def register_mention_definition(
             },
         )
         return False
-    definition._content_source = _current_definition_source.get()
+    if report is not None:
+        report.add("mention", definition.key)
+    definition._content_source = incoming_source
     _DEFINITIONS[definition.key] = definition
     _DEFINITION_SOURCES[definition.key] = (layer, source)
     _refresh_caches()

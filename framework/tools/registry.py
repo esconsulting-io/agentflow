@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import threading
 from typing import TYPE_CHECKING
 
+from framework.content_sources.registry import registering_report
 from framework.database.connection import require_resolved_tenant_name
 from framework.observability.enhanced_logger import get_logger
 from framework.tool_catalog import registered_tools
@@ -146,7 +147,9 @@ class GlobalToolRegistry:
             tool.is_shared_definition = True
             self._tools_by_name[tool_name] = tool
             self._tools_by_id[tool.id] = tool
-            logger.debug(f"Registered tool '{tool_name}' (ID: {tool.id})")
+        if (report := registering_report.get()) is not None:
+            report.add("tool", tool_name)
+        logger.debug(f"Registered tool '{tool_name}' (ID: {tool.id})")
 
         self._run_tool_registration_hooks(tool)
 

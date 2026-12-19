@@ -2,13 +2,47 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 import threading
 
 from framework.content_sources.descriptors import AgentFlowExtension
+from framework.security.redaction import redact_text
+
+
+@dataclass
+class ExtensionReport:
+    # Discovery may run several times before startup finishes.
+    added: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    unused: set[str] = field(default_factory=set)
+    core_warning: str | None = None
+    replaced: set[str] = field(default_factory=set)
+
+    def add(self, kind: str, name: str) -> None:
+        self.added[kind].add(name)
+
+    def duplicate(self, kind: str, name: str) -> None:
+        self.unused.add(f"{kind} {name!r} already exists. Rename yours to use both.")
+
+    def summary(self, extension_id: str, version: str) -> str:
+        counts = [f"{len(items)} {kind}{'s' if len(items) != 1 else ''}" for kind, items in sorted(self.added.items())]
+        lines = [f"Extension {extension_id} {version}", "  Added: " + (", ".join(counts) or "no counted contributions")]
+        if self.core_warning is not None:
+            lines.append(f"  Warning: {self.core_warning}")
+        lines.extend(f"  Replaced: {item}" for item in sorted(self.replaced))
+        lines.extend(f"  Not used: {item}" for item in sorted(self.unused))
+        return "\n".join(redact_text(line) for line in lines)
+
+
+registering_report: ContextVar[ExtensionReport | None] = ContextVar("registering_report", default=None)
+
+
+class PackagedViewError(ValueError):
+    """A packaged view diagnostic with source location, safe to show to the author."""
 
 
 class ExtensionLoadError(RuntimeError):
@@ -25,6 +59,7 @@ class LoadedExtension:
 
     module_name: str
     descriptor: AgentFlowExtension
+    report: ExtensionReport = field(default_factory=ExtensionReport, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +67,11 @@ class ExtensionLoadResult:
     """Extensions loaded from explicitly configured modules."""
 
     loaded_extensions: tuple[LoadedExtension, ...]
+
+    def summaries(self) -> Iterator[tuple[str, bool]]:
+        for loaded in self.loaded_extensions:
+            descriptor = loaded.descriptor
+            yield loaded.report.summary(descriptor.id, descriptor.version), bool(loaded.report.unused)
 
     @property
     def loaded_count(self) -> int:
@@ -134,3 +174,12 @@ class ExtensionRegistry:
 
 
 extension_registry = ExtensionRegistry()
+
+
+def content_report(path: Path) -> ExtensionReport | None:
+    """Attribute file discovery independently of the callback that triggered it."""
+    for loaded in extension_registry.list():
+        root = loaded.descriptor.content_root
+        if root is not None and path.is_relative_to(root.resolve()):
+            return loaded.report
+    return None

@@ -157,9 +157,16 @@ export PYTHONPATH="$PWD/examples/hello_extension"
 export AGENTFLOW_EXTENSION_MODULES=hello_extension.extension
 # Optional: omit bundled agent discovery when the extension registers every required implementation.
 # export AGENTFLOW_AGENT_PACKAGES=
+uv run python -m framework.bootstrap.check_extensions
 make db-migrate            # migrations plus the catalog sync, which now includes HelloAgent
 uv run python -m uvicorn main:app --port 8000 --log-config config/uvicorn_logging.json
 ```
+
+The check runs the configured registration callbacks and content discovery without starting the server or
+pre-warming a tenant. Run it in extension CI with the same configuration as startup. Each extension summary
+counts discovered items and lists declarations Core ignored. Exit code 1 means at least one item was unused.
+Exit code 2 means loading failed. A skill marked **Replaced** keeps the earlier definition and does not fail
+the check. Existing conflicts between separate extension roots still fail loading.
 
 With Docker Compose, mount the package into the API container and set the same two variables in `.env`
 (`PYTHONPATH` must name the path inside the container).

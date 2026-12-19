@@ -32,6 +32,7 @@ from pydantic import JsonValue
 from framework.content_layout import is_bytecode_only_directory, split_order_prefix
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
+from framework.content_sources.registry import content_report
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contributed_resources import contributed_resources
 from framework.skills.document import ignored_skill_frontmatter_fields, parse_skill_document
@@ -103,11 +104,17 @@ def _discover_skill_layers(layers: tuple[SkillLayer, ...]) -> tuple[SkillDefault
     discovered: list[SkillDefault] = []
     source_by_name: dict[str, ContentSource] = {}
     for layer, root in layers:
+        report = content_report(root) if layer == "extension" else None
         for skill in scan_skill_root(root):
             previous = source_by_name.get(skill.name)
             shadowed = previous.layer if previous is not None else None
             if shadowed is not None:
                 validate_extension_collision("skill", skill.name, previous, ContentSource(layer, root))
+                if report is not None:
+                    report.replaced.add(
+                        f"skill {skill.name!r} by the earlier {shadowed} skill. Rename yours to keep both."
+                    )
+                    continue
                 logger.warning(
                     f"{layer.capitalize()} skill {skill.name!r} at {root} shadows an earlier {shadowed} skill; "
                     "keeping the earlier version.",
@@ -115,6 +122,8 @@ def _discover_skill_layers(layers: tuple[SkillLayer, ...]) -> tuple[SkillDefault
                     data={"name": skill.name, "root": str(root), "layer": layer, "shadowed": shadowed},
                 )
                 continue
+            if report is not None:
+                report.add("skill", skill.name)
             discovered.append(skill)
             source_by_name[skill.name] = ContentSource(layer, root)
     return tuple(discovered)

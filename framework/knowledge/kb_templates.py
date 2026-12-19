@@ -18,6 +18,7 @@ import yaml
 from framework.content_layout import validate_agent_names
 from framework.content_paths import content_sources
 from framework.content_sources import ContentSource, validate_extension_collision
+from framework.content_sources.registry import content_report
 from framework.observability.enhanced_logger import get_logger
 from framework.settings.tenant_config_store import get_brand_assets
 from framework.utils.validation import is_unpadded_str
@@ -137,9 +138,13 @@ def load_kb_templates() -> list[KnowledgeBaseTemplate]:
     for source in content_sources("knowledge_bases", framework_root=default_kb_template_root()):
         if source.root is None:
             continue
+        report = content_report(source.root) if source.layer == "extension" else None
         for template in scan_kb_template_root(source.root):
             if template.key in by_key:
                 validate_extension_collision("KB template", template.key, source_by_key[template.key], source)
+                if report is not None:
+                    report.duplicate("KB template", template.key)
+                    continue
                 logger.warning(
                     f"{source.layer.capitalize()} KB template {template.key!r} at {source.root} shadows an earlier "
                     f"{source_by_key[template.key].layer} template; keeping the earlier version.",
@@ -152,6 +157,8 @@ def load_kb_templates() -> list[KnowledgeBaseTemplate]:
                     },
                 )
                 continue
+            if report is not None:
+                report.add("KB template", template.key)
             by_key[template.key] = template
             source_by_key[template.key] = source
 
