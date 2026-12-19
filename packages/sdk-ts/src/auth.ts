@@ -4,8 +4,25 @@ import { defaultCredentialsPath, defaultFetch, envSecret, readTextFile } from ".
 import type { FetchLike, HeadersMap } from "./types.js";
 import { asRecord } from "./types.js";
 
+/**
+ * Audience of the hosted AgentFlow API.
+ *
+ * @deprecated No longer applied by default, except with the deprecated
+ * `auth0_domain` option. Pass `audience` explicitly when your identity
+ * provider requires one.
+ */
 export const DEFAULT_AUDIENCE = "https://api.useagentflow.co";
+/**
+ * Auth0 tenant of the hosted AgentFlow service.
+ *
+ * @deprecated No longer a default. Pass `token_url` or `issuer` for your
+ * identity provider, for example `issuer: "https://useagentflow.us.auth0.com/"`.
+ */
 export const DEFAULT_AUTH0_DOMAIN = "useagentflow.us.auth0.com";
+/** Header naming the AgentFlow tenant of a machine request. */
+export const TENANT_HEADER = "x-agentflow-tenant";
+/** Header naming the user a machine request acts for. */
+export const USER_ID_HEADER = "x-agentflow-user-id";
 export const DEFAULT_CLI_CLIENT_ID_ENV = "AGENTFLOW_CLI_CLIENT_ID";
 export const DEFAULT_CREDENTIALS_PATH = defaultCredentialsPath();
 
@@ -136,7 +153,7 @@ export class StaticBearerTokenProvider implements TokenProvider {
  * through agentflow-auth.
  *
  * @deprecated Prefer {@link M2MClientCredentials}, which obtains machine tokens
- * directly from Auth0. This provider remains available for compatibility.
+ * directly from your identity provider. This provider remains available for compatibility.
  */
 export class AgentFlowAuthClientCredentialsProvider implements TokenProvider {
   /** @deprecated Legacy agentflow-auth broker URL. */
@@ -237,7 +254,7 @@ export class AgentFlowAuthClientCredentialsProvider implements TokenProvider {
  * Legacy token provider for hosts that exchange an Auth0 user token through
  * agentflow-auth.
  *
- * @deprecated Pass the Auth0 access token directly with {@link UserBearer} or
+ * @deprecated Pass the identity provider's access token directly with {@link UserBearer} or
  * the `access_token` client option. This provider remains available for
  * compatibility.
  */
@@ -333,6 +350,214 @@ export class AgentFlowAuthExchangeProvider implements TokenProvider {
 }
 /* eslint-enable @typescript-eslint/no-deprecated */
 
+/**
+ * Where an OAuth2 token endpoint comes from. Pass exactly one option.
+ */
+export interface TokenEndpointOptions {
+  /** OAuth2 token endpoint, for example `https://idp.example.com/oauth/token`. */
+  token_url?: string | null;
+  /**
+   * OpenID Connect issuer. The token endpoint is read from
+   * `{issuer}/.well-known/openid-configuration` on first use.
+   */
+  issuer?: string | null;
+  /**
+   * Auth0 tenant domain; requests go to `https://{auth0_domain}/oauth/token`.
+   *
+   * @deprecated Use `token_url` or `issuer`. Removed in the next major version.
+   */
+  auth0_domain?: string | null;
+}
+
+/** Endpoints read from an OpenID Connect discovery document. */
+export interface OidcProviderMetadata {
+  issuer: string;
+  token_endpoint: string;
+  device_authorization_endpoint?: string;
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function requireEndpointUrl(value: string, name: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${name} must be an absolute URL, got '${value}'`);
+  }
+  if (
+    url.protocol !== "https:" &&
+    !(url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))
+  ) {
+    throw new Error(`${name} must use https (http is allowed only for localhost), got '${value}'`);
+  }
+  return value;
+}
+
+function optionalNonEmpty(value: string | null | undefined, name: string): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (value.trim() === "") {
+    throw new Error(`${name} must not be empty`);
+  }
+  return value;
+}
+
+function trimTrailingSlashes(value: string): string {
+  return value.replace(/\/+$/, "");
+}
+
+/**
+ * Read an OpenID Connect provider's endpoints from
+ * `{issuer}/.well-known/openid-configuration`. The document's `issuer` must
+ * match the configured issuer (ignoring a trailing slash).
+ */
+export async function discoverOidcProvider(
+  issuer: string,
+  options: { fetch?: FetchLike } = {},
+): Promise<OidcProviderMetadata> {
+  requireEndpointUrl(issuer, "issuer");
+  const fetchImpl = options.fetch ?? defaultFetch();
+  const discoveryUrl = `${trimTrailingSlashes(issuer)}/.well-known/openid-configuration`;
+  const response = await fetchImpl(discoveryUrl, { headers: { Accept: "application/json" } });
+  if (!response.ok) {
+    throw new Error(
+      `OIDC discovery failed for ${issuer} (${response.status}): ${await response.text()}`,
+    );
+  }
+  const document = asRecord(await response.json(), "OIDC discovery document");
+  const advertisedIssuer = document["issuer"];
+  if (
+    typeof advertisedIssuer !== "string" ||
+    trimTrailingSlashes(advertisedIssuer) !== trimTrailingSlashes(issuer)
+  ) {
+    throw new Error(
+      `OIDC discovery for ${issuer} returned issuer '${String(advertisedIssuer)}'; they must match`,
+    );
+  }
+  const tokenEndpoint = document["token_endpoint"];
+  if (typeof tokenEndpoint !== "string") {
+    throw new Error(`OIDC discovery for ${issuer} did not include token_endpoint`);
+  }
+  const deviceEndpoint = document["device_authorization_endpoint"];
+  if (deviceEndpoint !== undefined && typeof deviceEndpoint !== "string") {
+    throw new Error(
+      `OIDC discovery for ${issuer} returned a non-string device_authorization_endpoint`,
+    );
+  }
+  return {
+    issuer: advertisedIssuer,
+    token_endpoint: requireEndpointUrl(tokenEndpoint, "token_endpoint"),
+    ...(typeof deviceEndpoint === "string"
+      ? {
+          device_authorization_endpoint: requireEndpointUrl(
+            deviceEndpoint,
+            "device_authorization_endpoint",
+          ),
+        }
+      : {}),
+  };
+}
+
+interface ResolvedTokenEndpoint {
+  token_url: string | null;
+  issuer: string | null;
+  auth0_domain: string | null;
+}
+
+function resolveTokenEndpointOptions(options: TokenEndpointOptions): ResolvedTokenEndpoint {
+  const tokenUrl = optionalNonEmpty(options.token_url, "token_url");
+  const issuer = optionalNonEmpty(options.issuer, "issuer");
+  // eslint-disable-next-line @typescript-eslint/no-deprecated -- reads the deprecated alias
+  const auth0Domain = optionalNonEmpty(options.auth0_domain, "auth0_domain");
+  if (auth0Domain !== null && (tokenUrl !== null || issuer !== null)) {
+    throw new Error(
+      "Pass either the deprecated `auth0_domain` or `token_url`/`issuer`, not both. " +
+        `Replace \`auth0_domain\` with \`token_url: "https://${auth0Domain}/oauth/token"\`.`,
+    );
+  }
+  if (tokenUrl !== null && issuer !== null) {
+    throw new Error("Pass either `token_url` or `issuer`, not both.");
+  }
+  if (auth0Domain !== null) {
+    if (!/^[A-Za-z0-9.-]+$/.test(auth0Domain)) {
+      throw new Error(
+        `auth0_domain must be a bare host name such as tenant.us.auth0.com, got '${auth0Domain}'`,
+      );
+    }
+    console.warn(
+      "AgentFlow SDK: `auth0_domain` is deprecated and will be removed in the next major version. " +
+        `Configure \`token_url = "https://${auth0Domain}/oauth/token"\` (or \`issuer\`) instead.`,
+    );
+    return {
+      token_url: requireEndpointUrl(`https://${auth0Domain}/oauth/token`, "auth0_domain"),
+      issuer: null,
+      auth0_domain: auth0Domain,
+    };
+  }
+  return {
+    token_url: tokenUrl === null ? null : requireEndpointUrl(tokenUrl, "token_url"),
+    issuer: issuer === null ? null : requireEndpointUrl(issuer, "issuer"),
+    auth0_domain: null,
+  };
+}
+
+const MISSING_TOKEN_ENDPOINT =
+  "pass `token_url` (your identity provider's OAuth2 token endpoint) or `issuer` (an OpenID Connect issuer)";
+
+/** Resolves the token endpoint once, discovering it from the issuer when needed. */
+class TokenEndpoint {
+  private discovered: Promise<string> | null = null;
+
+  constructor(
+    private readonly configured: ResolvedTokenEndpoint,
+    private readonly fetchImpl: FetchLike,
+  ) {}
+
+  async url(purpose: string): Promise<string> {
+    if (this.configured.token_url !== null) {
+      return this.configured.token_url;
+    }
+    const issuer = this.configured.issuer;
+    if (issuer === null) {
+      throw new Error(`${purpose} needs a token endpoint: ${MISSING_TOKEN_ENDPOINT}`);
+    }
+    this.discovered ??= discoverOidcProvider(issuer, { fetch: this.fetchImpl }).then(
+      (metadata) => metadata.token_endpoint,
+      (error: unknown) => {
+        this.discovered = null;
+        throw error;
+      },
+    );
+    return this.discovered;
+  }
+}
+
+function formBody(fields: Record<string, string | null>): URLSearchParams {
+  const body = new URLSearchParams();
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== null) {
+      body.set(key, value);
+    }
+  }
+  return body;
+}
+
+async function postTokenForm(
+  fetchImpl: FetchLike,
+  url: string,
+  fields: Record<string, string | null>,
+): Promise<TokenResponse> {
+  // RFC 6749 section 4: token requests are application/x-www-form-urlencoded.
+  const response = await fetchImpl(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: formBody(fields),
+  });
+  return readTokenResponse(response);
+}
+
 export class TokenProviderAuthStrategy implements AuthStrategy {
   private readonly provider: TokenProvider;
   private readonly tenant: string | null;
@@ -355,8 +580,8 @@ export class TokenProviderAuthStrategy implements AuthStrategy {
     const token = await this.provider.getToken();
     return {
       Authorization: `${token.tokenType} ${token.accessToken}`,
-      ...(this.tenant ? { "snc-tenant": this.tenant } : {}),
-      ...(this.delegated_user_id ? { "snc-userid": this.delegated_user_id } : {}),
+      ...(this.tenant ? { [TENANT_HEADER]: this.tenant } : {}),
+      ...(this.delegated_user_id ? { [USER_ID_HEADER]: this.delegated_user_id } : {}),
       ...this.extra_headers,
     };
   }
@@ -369,22 +594,32 @@ export class TokenProviderAuthStrategy implements AuthStrategy {
 export class UserBearer implements AuthStrategy {
   token: string;
   refresh_token: string | null;
-  auth0_domain: string;
   client_id: string | null;
+  readonly token_url: string | null;
+  readonly issuer: string | null;
+  /** @deprecated Use `token_url` or `issuer`. */
+  readonly auth0_domain: string | null;
+  private readonly endpoint: TokenEndpoint;
   private readonly fetchImpl: FetchLike;
 
-  constructor(options: {
-    token: string;
-    refresh_token?: string | null;
-    auth0_domain?: string;
-    client_id?: string | null;
-    fetch?: FetchLike;
-  }) {
+  constructor(
+    options: {
+      token: string;
+      refresh_token?: string | null;
+      client_id?: string | null;
+      fetch?: FetchLike;
+    } & TokenEndpointOptions,
+  ) {
+    const endpoint = resolveTokenEndpointOptions(options);
     this.token = options.token;
     this.refresh_token = options.refresh_token ?? null;
-    this.auth0_domain = options.auth0_domain ?? DEFAULT_AUTH0_DOMAIN;
     this.client_id = options.client_id ?? null;
+    this.token_url = endpoint.token_url;
+    this.issuer = endpoint.issuer;
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- keeps the deprecated alias readable
+    this.auth0_domain = endpoint.auth0_domain;
     this.fetchImpl = options.fetch ?? defaultFetch();
+    this.endpoint = new TokenEndpoint(endpoint, this.fetchImpl);
   }
 
   async headers(): Promise<HeadersMap> {
@@ -398,16 +633,12 @@ export class UserBearer implements AuthStrategy {
     if (!this.client_id) {
       throw new Error("client_id is required to refresh a user bearer token");
     }
-    const response = await this.fetchImpl(`https://${this.auth0_domain}/oauth/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({
-        grant_type: "refresh_token",
-        refresh_token: this.refresh_token,
-        client_id: this.client_id,
-      }),
+    const url = await this.endpoint.url("Refreshing a user bearer token");
+    const data = await postTokenForm(this.fetchImpl, url, {
+      grant_type: "refresh_token",
+      refresh_token: this.refresh_token,
+      client_id: this.client_id,
     });
-    const data = await readTokenResponse(response);
     this.token = data.access_token;
     if (data.refresh_token) {
       this.refresh_token = data.refresh_token;
@@ -429,45 +660,65 @@ class CachedToken {
   }
 }
 
+/**
+ * OAuth2 client-credentials auth for machine callers. Sends the tenant and
+ * acting user as `x-agentflow-tenant` and `x-agentflow-user-id`.
+ */
 export class M2MClientCredentials implements AuthStrategy {
   readonly client_id: string;
   readonly client_secret: string;
   readonly tenant: string;
   readonly on_behalf_of: string;
   readonly scope: string | null;
-  readonly audience: string;
-  readonly auth0_domain: string;
+  readonly audience: string | null;
+  readonly token_url: string | null;
+  readonly issuer: string | null;
+  /** @deprecated Use `token_url` or `issuer`. */
+  readonly auth0_domain: string | null;
+  private readonly endpoint: TokenEndpoint;
   private readonly tokenCache = new CachedToken();
   private readonly fetchImpl: FetchLike;
   private inflightRefresh: Promise<void> | null = null;
 
-  constructor(options: {
-    client_id: string;
-    client_secret: string;
-    tenant: string;
-    on_behalf_of: string;
-    scope?: string | null;
-    audience?: string;
-    auth0_domain?: string;
-    fetch?: FetchLike;
-  }) {
+  constructor(
+    options: {
+      client_id: string;
+      client_secret: string;
+      tenant: string;
+      on_behalf_of: string;
+      scope?: string | null;
+      /** Sent only when set. Defaults to {@link DEFAULT_AUDIENCE} only with the deprecated `auth0_domain`. */
+      audience?: string | null;
+      fetch?: FetchLike;
+    } & TokenEndpointOptions,
+  ) {
     if (!options.client_id || !options.client_secret) {
       throw new Error("M2M auth requires both `client_id` and `client_secret`");
     }
     if (!options.tenant) {
-      throw new Error("M2M auth requires `tenant` (matches the snc-tenant header)");
+      throw new Error(`M2M auth requires \`tenant\` (sent as the ${TENANT_HEADER} header)`);
     }
     if (!options.on_behalf_of) {
-      throw new Error("M2M auth requires `on_behalf_of` (sets the snc-userid header)");
+      throw new Error(`M2M auth requires \`on_behalf_of\` (sent as the ${USER_ID_HEADER} header)`);
+    }
+    const endpoint = resolveTokenEndpointOptions(options);
+    if (endpoint.token_url === null && endpoint.issuer === null) {
+      throw new Error(`M2M auth requires a token endpoint: ${MISSING_TOKEN_ENDPOINT}`);
     }
     this.client_id = options.client_id;
     this.client_secret = options.client_secret;
     this.tenant = options.tenant;
     this.on_behalf_of = options.on_behalf_of;
     this.scope = options.scope ?? null;
-    this.audience = options.audience ?? DEFAULT_AUDIENCE;
-    this.auth0_domain = options.auth0_domain ?? DEFAULT_AUTH0_DOMAIN;
+    this.audience =
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- legacy alias keeps its old default
+      options.audience ?? (endpoint.auth0_domain !== null ? DEFAULT_AUDIENCE : null);
+    this.token_url = endpoint.token_url;
+    this.issuer = endpoint.issuer;
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- keeps the deprecated alias readable
+    this.auth0_domain = endpoint.auth0_domain;
     this.fetchImpl = options.fetch ?? defaultFetch();
+    this.endpoint = new TokenEndpoint(endpoint, this.fetchImpl);
   }
 
   async headers(): Promise<HeadersMap> {
@@ -476,8 +727,8 @@ export class M2MClientCredentials implements AuthStrategy {
     }
     return {
       Authorization: `Bearer ${this.tokenCache.token}`,
-      "snc-tenant": this.tenant,
-      "snc-userid": this.on_behalf_of,
+      [TENANT_HEADER]: this.tenant,
+      [USER_ID_HEADER]: this.on_behalf_of,
     };
   }
 
@@ -497,18 +748,14 @@ export class M2MClientCredentials implements AuthStrategy {
   }
 
   private async fetchToken(): Promise<void> {
-    const response = await this.fetchImpl(`https://${this.auth0_domain}/oauth/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({
-        grant_type: "client_credentials",
-        client_id: this.client_id,
-        client_secret: this.client_secret,
-        audience: this.audience,
-        ...(this.scope ? { scope: this.scope } : {}),
-      }),
+    const url = await this.endpoint.url("M2M auth");
+    const data = await postTokenForm(this.fetchImpl, url, {
+      grant_type: "client_credentials",
+      client_id: this.client_id,
+      client_secret: this.client_secret,
+      audience: this.audience,
+      scope: this.scope,
     });
-    const data = await readTokenResponse(response);
     this.tokenCache.set(data.access_token, data.expires_in ?? 3600);
   }
 }
@@ -529,6 +776,19 @@ export interface Profile {
   strategy: AuthStrategy;
 }
 
+/**
+ * Load a saved profile. Supported `strategy` values:
+ *
+ * - `user` (default): `access_token`, optional `refresh_token` and `client_id`, and
+ *   `token_url` or `issuer` for refreshes.
+ * - `m2m`: client credentials with `token_url` or `issuer`, `tenant` and `on_behalf_of`.
+ * - `bearer`: a static token from `access_token` or the variable named by
+ *   `access_token_env`, with optional `tenant` and `on_behalf_of` headers.
+ * - `dev`: no credentials, for a local server running with `DEV_AUTH_BYPASS=true`.
+ *
+ * Profiles saved with the deprecated `auth0_domain` still load and print a
+ * deprecation warning.
+ */
 export function loadProfile(name: string, options: { path?: string } = {}): Profile {
   const path = options.path ?? DEFAULT_CREDENTIALS_PATH;
   const raw = parse(readTextFile(path));
@@ -549,10 +809,9 @@ export function loadProfile(name: string, options: { path?: string } = {}): Prof
       endpoint,
       strategy: new UserBearer({
         token: accessToken,
-        refresh_token: typeof cfg["refresh_token"] === "string" ? cfg["refresh_token"] : null,
-        client_id: typeof cfg["client_id"] === "string" ? cfg["client_id"] : null,
-        auth0_domain:
-          typeof cfg["auth0_domain"] === "string" ? cfg["auth0_domain"] : DEFAULT_AUTH0_DOMAIN,
+        refresh_token: optionalProfileString(cfg, "refresh_token", name),
+        client_id: optionalProfileString(cfg, "client_id", name),
+        ...profileTokenEndpoint(cfg, name),
       }),
     };
   }
@@ -579,10 +838,31 @@ export function loadProfile(name: string, options: { path?: string } = {}): Prof
         client_secret: secret,
         tenant: requireProfileString(cfg, "tenant", name),
         on_behalf_of: requireProfileString(cfg, "on_behalf_of", name),
-        scope: typeof cfg["scope"] === "string" ? cfg["scope"] : null,
-        audience: typeof cfg["audience"] === "string" ? cfg["audience"] : DEFAULT_AUDIENCE,
-        auth0_domain:
-          typeof cfg["auth0_domain"] === "string" ? cfg["auth0_domain"] : DEFAULT_AUTH0_DOMAIN,
+        scope: optionalProfileString(cfg, "scope", name),
+        audience: optionalProfileString(cfg, "audience", name),
+        ...profileTokenEndpoint(cfg, name),
+      }),
+    };
+  }
+  if (kind === "bearer") {
+    const inline = optionalProfileString(cfg, "access_token", name);
+    const tokenEnv = optionalProfileString(cfg, "access_token_env", name);
+    if ((inline === null) === (tokenEnv === null)) {
+      throw new Error(
+        `Profile '${name}' is bearer and needs exactly one of access_token or access_token_env`,
+      );
+    }
+    const token = inline ?? envSecret(tokenEnv ?? "");
+    if (!token) {
+      throw new Error(`Profile '${name}' is bearer but ${String(tokenEnv)} is not set`);
+    }
+    return {
+      name,
+      endpoint,
+      strategy: new TokenProviderAuthStrategy({
+        provider: new StaticBearerTokenProvider(token),
+        tenant: optionalProfileString(cfg, "tenant", name),
+        delegated_user_id: optionalProfileString(cfg, "on_behalf_of", name),
       }),
     };
   }
@@ -627,6 +907,32 @@ export function loadProfile(name: string, options: { path?: string } = {}): Prof
     return { name, endpoint, strategy: new DevBypass() };
   }
   throw new Error(`Unknown strategy '${kind}' in profile '${name}'`);
+}
+
+function profileTokenEndpoint(
+  record: Record<string, unknown>,
+  profile: string,
+): TokenEndpointOptions {
+  return {
+    token_url: optionalProfileString(record, "token_url", profile),
+    issuer: optionalProfileString(record, "issuer", profile),
+    auth0_domain: optionalProfileString(record, "auth0_domain", profile),
+  };
+}
+
+function optionalProfileString(
+  record: Record<string, unknown>,
+  key: string,
+  profile: string,
+): string | null {
+  const value = record[key];
+  if (value === undefined) {
+    return null;
+  }
+  if (typeof value !== "string") {
+    throw new Error(`Profile '${profile}' field ${key} must be a string`);
+  }
+  return value;
 }
 
 function requireProfileString(

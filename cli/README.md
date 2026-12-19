@@ -4,6 +4,24 @@ Install the CLI built from Core with `npm install --global @es-agentflow/cli@cor
 
 Existing projects can keep their `@useagentflow:registry` mapping for legacy GitHub Packages while installing `@es-agentflow/cli` from public npm.
 
+## Log in
+
+`agentflow login` saves a profile to `~/.agentflow/credentials.toml`. Choose a method with `--method`:
+
+| Method | Use it for | Identity provider flags |
+|---|---|---|
+| `device` (default) | People, through the OAuth device flow | `--issuer <url>` discovers the device and token endpoints. Without discovery, pass `--device-auth-url <url>` and `--token-url <url>`. |
+| `m2m` | Services, through the client-credentials grant. Prompts for the secret, tenant and acting user. | `--issuer <url>` or `--token-url <url>` |
+| `bearer` | A token you already have, such as a locally signed JWT. `--token-env <name>` reads it from that variable at run time; otherwise the CLI prompts for it. | none |
+| `dev` | A local server running with `DEV_AUTH_BYPASS=true` | none |
+
+`--client-id` defaults to `AGENTFLOW_CLI_CLIENT_ID`. `--audience` is sent only when given. `--auth0-domain <domain>` is deprecated; use `--issuer https://<domain>/`. Profiles saved with `auth0_domain` keep working and print a deprecation notice.
+
+```sh
+agentflow login --endpoint https://agentflow.example.com --issuer https://idp.example.com/realms/acme --client-id agentflow-cli
+agentflow login --endpoint http://localhost:8000 --method dev --profile local
+```
+
 ## Change and try a command
 
 Use Node 24.22.3. From the repo root:

@@ -193,17 +193,24 @@ uv add agentflow --default-index https://<package-index>/simple/
 python -m pip install --index-url https://<package-index>/simple/ agentflow
 ```
 
-Create a user profile with the Auth0 device flow:
+Create a user profile with the OAuth device flow. `--issuer` discovers the device
+and token endpoints from the provider's OpenID Connect configuration. If your
+provider publishes none, pass `--device-auth-url` and `--token-url` instead.
+Pass `--audience` only when your provider needs one; Auth0 does.
 
 ```bash
 agentflow login \
   --endpoint https://customer-agentflow-endpoint.example.com \
   --profile prod \
   --method device \
-  --client-id <auth0-client-id> \
-  --audience <auth0-api-audience> \
-  --auth0-domain <auth0-domain>
+  --client-id <oauth-client-id> \
+  --issuer https://<identity-provider-issuer>/ \
+  --audience <api-audience>
 ```
+
+`--auth0-domain <domain>` still works but is deprecated. Use
+`--issuer https://<domain>/` instead. Profiles saved with `auth0_domain` keep
+loading and print a deprecation notice.
 
 Create a local dev profile:
 
@@ -214,17 +221,29 @@ agentflow login \
   --method dev
 ```
 
+Create a profile for a static bearer token, such as a locally signed JWT. The
+token is read from the named environment variable on every command:
+
+```bash
+agentflow login \
+  --endpoint http://localhost:8001 \
+  --profile local-token \
+  --method bearer \
+  --token-env AGENTFLOW_TOKEN
+```
+
 The M2M login flow prompts interactively for the client secret, tenant, and
-acting user:
+acting user. The CLI sends them as `x-agentflow-tenant` and
+`x-agentflow-user-id`:
 
 ```bash
 agentflow login \
   --endpoint https://customer-agentflow-endpoint.example.com \
   --profile service \
   --method m2m \
-  --client-id <auth0-client-id> \
-  --audience <auth0-api-audience> \
-  --auth0-domain <auth0-domain>
+  --client-id <oauth-client-id> \
+  --token-url https://<identity-provider>/oauth/token \
+  --audience <api-audience>
 ```
 
 For non-interactive services and CI, construct the client from environment

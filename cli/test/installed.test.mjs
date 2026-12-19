@@ -146,7 +146,15 @@ test("the next CLI process reuses refreshed credentials and profile output masks
     if (req.url === "/oauth/token") {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      grants.push(JSON.parse(Buffer.concat(chunks)));
+      assert.equal(
+        req.headers["content-type"],
+        "application/x-www-form-urlencoded"
+      );
+      grants.push(
+        Object.fromEntries(
+          new URLSearchParams(Buffer.concat(chunks).toString())
+        )
+      );
       res
         .writeHead(200, { "Content-Type": "application/json" })
         .end(
@@ -200,7 +208,12 @@ test("the next CLI process reuses refreshed credentials and profile output masks
     ].join("\n"),
     { mode: 0o600 }
   );
-  await cli("agents", "list", "--profile", "existing");
+  const legacy = await cli("agents", "list", "--profile", "existing");
+  assert.match(legacy.stderr, /`auth0_domain` is deprecated/);
+  assert.match(
+    legacy.stderr,
+    /token_url = "https:\/\/issuer\.test\/oauth\/token"/
+  );
   await cli("agents", "list", "--profile", "existing");
   assert.deepEqual(attempts, [
     "Bearer expired",
@@ -213,4 +226,222 @@ test("the next CLI process reuses refreshed credentials and profile output masks
   assert.match(await readFile(pathName, "utf8"), /rotated/);
   const { stdout } = await cli("profiles", "show", "existing");
   assert.ok(stdout.includes("***") && !/renewed|rotated/.test(stdout));
+});
+
+async function isolatedCli(t, extraEnv = {}) {
+  const { mkdir, writeFile, chmod } = await import("node:fs/promises");
+  const home = await mkdtemp(path.join(tmpdir(), "agentflow-oidc-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  // Stub the browser openers so device login never launches a real browser.
+  const bin = path.join(home, "bin");
+  await mkdir(bin);
+  for (const name of ["xdg-open", "open"]) {
+    await writeFile(path.join(bin, name), "#!/bin/sh\nexit 0\n");
+    await chmod(path.join(bin, name), 0o755);
+  }
+  const cli = (...args) =>
+    run(process.execPath, [binary, ...args], {
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        PATH: bin,
+        NO_COLOR: "1",
+        ...extraEnv,
+      },
+      timeout: 15000,
+    });
+  return {
+    home,
+    cli,
+    credentials: path.join(home, ".agentflow/credentials.toml"),
+    writeFile,
+    mkdir,
+  };
+}
+
+async function listen(t, handler) {
+  const server = createServer(handler);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function readForm(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Object.fromEntries(
+    new URLSearchParams(Buffer.concat(chunks).toString())
+  );
+}
+
+test(
+  "device login discovers the provider from --issuer and saves a provider-neutral profile",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const forms = [];
+    const apiAuth = [];
+    let issuer;
+    issuer = await listen(t, async (req, res) => {
+      const json = (body) =>
+        res
+          .writeHead(200, { "Content-Type": "application/json" })
+          .end(JSON.stringify(body));
+      if (req.url === "/.well-known/openid-configuration") {
+        json({
+          issuer: `${issuer}/`,
+          token_endpoint: `${issuer}/protocol/token`,
+          device_authorization_endpoint: `${issuer}/protocol/device`,
+        });
+      } else if (req.url === "/protocol/device") {
+        forms.push(["device", await readForm(req)]);
+        json({
+          device_code: "dev-code",
+          user_code: "ABCD-1234",
+          verification_uri: `${issuer}/activate`,
+          interval: 0,
+          expires_in: 30,
+        });
+      } else if (req.url === "/protocol/token") {
+        forms.push(["token", await readForm(req)]);
+        json({ access_token: "user-token", refresh_token: "user-refresh" });
+      } else if (req.url === "/api/v1/agents") {
+        apiAuth.push(req.headers.authorization);
+        json([]);
+      } else res.writeHead(404).end();
+    });
+    const { cli, credentials } = await isolatedCli(t);
+
+    const login = await cli(
+      "login",
+      "-e",
+      issuer,
+      "--issuer",
+      `${issuer}/`,
+      "--client-id",
+      "cli"
+    );
+
+    assert.match(login.stdout, /User code: ABCD-1234/);
+    assert.doesNotMatch(login.stdout + login.stderr, /auth0/i);
+    assert.deepEqual(forms, [
+      [
+        "device",
+        { client_id: "cli", scope: "openid profile email offline_access" },
+      ],
+      [
+        "token",
+        {
+          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+          device_code: "dev-code",
+          client_id: "cli",
+        },
+      ],
+    ]);
+    const saved = await readFile(credentials, "utf8");
+    assert.match(saved, new RegExp(`issuer = "${issuer}/"`));
+    assert.doesNotMatch(saved, /auth0|audience|token_url/);
+    const whoami = await cli("whoami");
+    assert.match(whoami.stdout, /strategy: user/);
+    assert.match(whoami.stdout, new RegExp(`token endpoint: ${issuer}/`));
+    await cli("agents", "list");
+    assert.deepEqual(apiAuth, ["Bearer user-token"]);
+  }
+);
+
+test("device login without an identity provider explains the generic options", async (t) => {
+  const { cli } = await isolatedCli(t);
+
+  await assert.rejects(
+    cli("login", "-e", "http://127.0.0.1:9", "--client-id", "cli"),
+    (error) =>
+      error.code === 1 &&
+      error.stderr.includes("pass --issuer <url> (OpenID Connect discovery)") &&
+      !/auth0/i.test(error.stderr)
+  );
+});
+
+test("m2m profiles mint form-encoded grants at token_url and send only x-agentflow headers", async (t) => {
+  const grants = [];
+  const apiHeaders = [];
+  const endpoint = await listen(t, async (req, res) => {
+    if (req.url === "/realms/acme/token") {
+      assert.equal(
+        req.headers["content-type"],
+        "application/x-www-form-urlencoded"
+      );
+      grants.push(await readForm(req));
+      res
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(
+          JSON.stringify({ access_token: "machine-token", expires_in: 3600 })
+        );
+      return;
+    }
+    apiHeaders.push(req.headers);
+    res.writeHead(200, { "Content-Type": "application/json" }).end("[]");
+  });
+  const { cli, credentials, mkdir, writeFile, home } = await isolatedCli(t);
+  await mkdir(path.join(home, ".agentflow"));
+  await writeFile(
+    credentials,
+    [
+      "[profiles.machine]",
+      `endpoint = "${endpoint}"`,
+      'strategy = "m2m"',
+      'client_id = "worker"',
+      'client_secret = "worker-secret"',
+      'tenant = "acme"',
+      'on_behalf_of = "svc-agent"',
+      `token_url = "${endpoint}/realms/acme/token"`,
+    ].join("\n"),
+    { mode: 0o600 }
+  );
+
+  const result = await cli("agents", "list", "--profile", "machine");
+
+  assert.equal(result.stderr, "");
+  assert.deepEqual(grants, [
+    {
+      grant_type: "client_credentials",
+      client_id: "worker",
+      client_secret: "worker-secret",
+    },
+  ]);
+  assert.equal(apiHeaders.length, 1);
+  assert.equal(apiHeaders[0].authorization, "Bearer machine-token");
+  assert.equal(apiHeaders[0]["x-agentflow-tenant"], "acme");
+  assert.equal(apiHeaders[0]["x-agentflow-user-id"], "svc-agent");
+  assert.deepEqual(
+    Object.keys(apiHeaders[0]).filter((name) => name.startsWith("snc-")),
+    []
+  );
+});
+
+test("bearer login reads a static token from the named environment variable", async (t) => {
+  const apiAuth = [];
+  const endpoint = await listen(t, (req, res) => {
+    apiAuth.push(req.headers.authorization);
+    res.writeHead(200, { "Content-Type": "application/json" }).end("[]");
+  });
+  const { cli, credentials } = await isolatedCli(t, {
+    AGENTFLOW_TEST_TOKEN: "local-hs256",
+  });
+
+  await cli(
+    "login",
+    "-m",
+    "bearer",
+    "-e",
+    endpoint,
+    "--token-env",
+    "AGENTFLOW_TEST_TOKEN"
+  );
+  await cli("agents", "list");
+
+  assert.match(
+    await readFile(credentials, "utf8"),
+    /access_token_env = "AGENTFLOW_TEST_TOKEN"/
+  );
+  assert.match((await cli("whoami")).stdout, /strategy: bearer/);
+  assert.deepEqual(apiAuth, ["Bearer local-hs256"]);
 });

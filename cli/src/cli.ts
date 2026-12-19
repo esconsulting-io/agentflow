@@ -26,12 +26,12 @@ import {
   streamChatWithAgentApiV1AgentsAgentIdChatPost,
   type RunStreamEvent,
   DEFAULT_AUDIENCE,
-  DEFAULT_AUTH0_DOMAIN,
   DEFAULT_CLI_CLIENT_ID_ENV,
   DEFAULT_CREDENTIALS_PATH,
   DevBypass,
   M2MClientCredentials,
   UserBearer,
+  discoverOidcProvider,
   loadProfile,
 } from "@es-agentflow/sdk";
 
@@ -60,10 +60,23 @@ export async function main(argv = process.argv): Promise<void> {
     .description("Authenticate and save a profile")
     .requiredOption("-e, --endpoint <url>", "AgentFlow API endpoint URL")
     .option("-p, --profile <profile>", "Profile to write to", "default")
-    .option("-m, --method <method>", "Auth method: device, m2m, or dev", "device")
-    .option("--client-id <clientId>", "Auth0 client_id", process.env[DEFAULT_CLI_CLIENT_ID_ENV])
-    .option("--audience <audience>", "Auth0 API audience", DEFAULT_AUDIENCE)
-    .option("--auth0-domain <domain>", "Auth0 tenant domain", DEFAULT_AUTH0_DOMAIN)
+    .option("-m, --method <method>", "Auth method: device, m2m, bearer, or dev", "device")
+    .option("--client-id <clientId>", "OAuth client ID", process.env[DEFAULT_CLI_CLIENT_ID_ENV])
+    .option(
+      "--issuer <url>",
+      "OpenID Connect issuer; the device and token endpoints are discovered from it"
+    )
+    .option("--token-url <url>", "OAuth2 token endpoint, instead of --issuer")
+    .option(
+      "--device-auth-url <url>",
+      "OAuth2 device authorization endpoint (device login with --token-url, or to override discovery)"
+    )
+    .option(
+      "--audience <audience>",
+      "API audience to request, when your identity provider needs one"
+    )
+    .option("--token-env <name>", "Bearer login: read the token from this environment variable")
+    .option("--auth0-domain <domain>", "Deprecated: use --issuer https://<domain>/")
     .action(async (options: LoginOptions) => {
       await login(options);
     });
@@ -86,7 +99,9 @@ export async function main(argv = process.argv): Promise<void> {
       process.env["AGENTFLOW_PROFILE"] ?? "default"
     )
     .action((options: GlobalOptions) => {
-      describeProfile(loadProfile(options.profile ?? "default"));
+      const name = options.profile ?? "default";
+      const saved = readCredentials(DEFAULT_CREDENTIALS_PATH).profiles[name];
+      describeProfile(loadProfile(name), String(saved?.["strategy"] ?? "user"));
     });
 
   const profiles = program.command("profiles").description("Manage credential profiles");
@@ -374,64 +389,197 @@ interface LoginOptions {
   profile: string;
   method: string;
   clientId?: string;
-  audience: string;
-  auth0Domain: string;
+  issuer?: string;
+  tokenUrl?: string;
+  deviceAuthUrl?: string;
+  audience?: string;
+  tokenEnv?: string;
+  auth0Domain?: string;
+}
+
+/** Token endpoint settings saved in a profile: exactly one of `issuer` or `token_url`. */
+type SavedTokenEndpoint = { issuer: string } | { token_url: string };
+
+interface LoginEndpoints {
+  saved: SavedTokenEndpoint;
+  audience: string | undefined;
+  legacy: { tokenUrl: string; deviceAuthUrl: string } | null;
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function requireHttpsUrl(value: string, flag: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${flag} must be an absolute URL, got '${value}'.`);
+  }
+  if (
+    url.protocol !== "https:" &&
+    !(url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))
+  ) {
+    throw new Error(`${flag} must use https (http is allowed only for localhost), got '${value}'.`);
+  }
+  return value;
+}
+
+function rejectUnusedLoginFlags(options: LoginOptions): void {
+  const unused: string[] = [];
+  if (options.method !== "device" && options.deviceAuthUrl) unused.push("--device-auth-url");
+  if (options.method !== "bearer" && options.tokenEnv) unused.push("--token-env");
+  if (options.method === "bearer" || options.method === "dev") {
+    if (options.issuer) unused.push("--issuer");
+    if (options.tokenUrl) unused.push("--token-url");
+    if (options.audience) unused.push("--audience");
+    if (options.auth0Domain !== undefined) unused.push("--auth0-domain");
+  }
+  if (unused.length > 0) {
+    throw new Error(`${unused.join(", ")} cannot be used with --method ${options.method}.`);
+  }
+}
+
+function resolveLoginEndpoints(options: LoginOptions, method: string): LoginEndpoints {
+  if (options.auth0Domain !== undefined) {
+    if (options.issuer || options.tokenUrl || options.deviceAuthUrl) {
+      throw new Error(
+        "Pass either the deprecated --auth0-domain or --issuer/--token-url/--device-auth-url, not both."
+      );
+    }
+    console.warn(
+      `Warning: --auth0-domain is deprecated and will be removed. Use --issuer https://${options.auth0Domain}/ instead.`
+    );
+    if (!/^[A-Za-z0-9.-]+$/.test(options.auth0Domain)) {
+      throw new Error(
+        `--auth0-domain must be a bare host name such as tenant.us.auth0.com, got '${options.auth0Domain}'.`
+      );
+    }
+    const base = `https://${options.auth0Domain}`;
+    return {
+      saved: { token_url: `${base}/oauth/token` },
+      // The deprecated alias keeps the audience it always defaulted to.
+      audience: options.audience ?? DEFAULT_AUDIENCE,
+      legacy: { tokenUrl: `${base}/oauth/token`, deviceAuthUrl: `${base}/oauth/device/code` },
+    };
+  }
+  if (options.issuer && options.tokenUrl) {
+    throw new Error(
+      "Pass either --issuer (the token endpoint is discovered) or --token-url, not both."
+    );
+  }
+  if (options.tokenUrl) {
+    return {
+      saved: { token_url: requireHttpsUrl(options.tokenUrl, "--token-url") },
+      audience: options.audience,
+      legacy: null,
+    };
+  }
+  if (options.issuer) {
+    return {
+      saved: { issuer: requireHttpsUrl(options.issuer, "--issuer") },
+      audience: options.audience,
+      legacy: null,
+    };
+  }
+  throw new Error(
+    method === "device"
+      ? "Device login needs your identity provider: pass --issuer <url> (OpenID Connect discovery), or --device-auth-url <url> and --token-url <url>."
+      : `${method} login needs your identity provider's token endpoint: pass --issuer <url> or --token-url <url>.`
+  );
 }
 
 async function login(options: LoginOptions): Promise<void> {
+  rejectUnusedLoginFlags(options);
   const credentials = readCredentials(DEFAULT_CREDENTIALS_PATH);
   let cfg: Record<string, unknown>;
   if (options.method === "device") {
     if (!options.clientId) {
       throw new Error(`--client-id or ${DEFAULT_CLI_CLIENT_ID_ENV} is required for device login.`);
     }
+    const endpoints = resolveLoginEndpoints(options, "device");
+    const { tokenUrl, deviceAuthUrl } =
+      endpoints.legacy ?? (await deviceEndpoints(endpoints, options));
     cfg = await deviceLogin({
       client_id: options.clientId,
-      audience: options.audience,
-      auth0_domain: options.auth0Domain,
+      audience: endpoints.audience,
+      token_url: tokenUrl,
+      device_auth_url: deviceAuthUrl,
     });
     cfg["endpoint"] = options.endpoint;
-    cfg["audience"] = options.audience;
-    cfg["auth0_domain"] = options.auth0Domain;
+    Object.assign(cfg, endpoints.saved);
+    if (endpoints.audience !== undefined) cfg["audience"] = endpoints.audience;
   } else if (options.method === "m2m") {
-    const clientId = options.clientId ?? (await prompt("Auth0 client_id"));
+    const endpoints = resolveLoginEndpoints(options, "m2m");
+    const clientId = options.clientId ?? (await prompt("Client ID"));
     cfg = {
       endpoint: options.endpoint,
       strategy: "m2m",
       client_id: clientId,
-      client_secret: await prompt("Auth0 client_secret"),
-      tenant: await prompt("Tenant id (snc-tenant)"),
-      on_behalf_of: await prompt("Acting user id (snc-userid)"),
-      audience: options.audience,
-      auth0_domain: options.auth0Domain,
+      client_secret: await prompt("Client secret"),
+      tenant: await prompt("Tenant (sent as x-agentflow-tenant)"),
+      on_behalf_of: await prompt("Acting user ID (sent as x-agentflow-user-id)"),
+      ...endpoints.saved,
+      ...(endpoints.audience !== undefined ? { audience: endpoints.audience } : {}),
     };
+  } else if (options.method === "bearer") {
+    cfg = options.tokenEnv
+      ? { endpoint: options.endpoint, strategy: "bearer", access_token_env: options.tokenEnv }
+      : {
+          endpoint: options.endpoint,
+          strategy: "bearer",
+          access_token: await prompt("Bearer token"),
+        };
   } else if (options.method === "dev") {
     cfg = { endpoint: options.endpoint, strategy: "dev" };
   } else {
-    throw new Error(`Unknown --method '${options.method}' (expected device, m2m, or dev).`);
+    throw new Error(`Unknown --method '${options.method}' (expected device, m2m, bearer, or dev).`);
   }
   credentials.profiles[options.profile] = cfg;
   writeCredentials(DEFAULT_CREDENTIALS_PATH, credentials);
   console.log(`Saved profile '${options.profile}' to ${DEFAULT_CREDENTIALS_PATH}`);
 }
 
+async function deviceEndpoints(
+  endpoints: LoginEndpoints,
+  options: LoginOptions
+): Promise<{ tokenUrl: string; deviceAuthUrl: string }> {
+  const explicitDevice = options.deviceAuthUrl
+    ? requireHttpsUrl(options.deviceAuthUrl, "--device-auth-url")
+    : undefined;
+  if ("token_url" in endpoints.saved) {
+    if (!explicitDevice) {
+      throw new Error("Device login with --token-url also needs --device-auth-url <url>.");
+    }
+    return { tokenUrl: endpoints.saved.token_url, deviceAuthUrl: explicitDevice };
+  }
+  const metadata = await discoverOidcProvider(endpoints.saved.issuer);
+  const deviceAuthUrl = explicitDevice ?? metadata.device_authorization_endpoint;
+  if (!deviceAuthUrl) {
+    throw new Error(
+      `${endpoints.saved.issuer} does not advertise a device_authorization_endpoint; pass --device-auth-url <url>.`
+    );
+  }
+  return { tokenUrl: metadata.token_endpoint, deviceAuthUrl };
+}
+
 async function deviceLogin(options: {
   client_id: string;
-  audience: string;
-  auth0_domain: string;
+  audience: string | undefined;
+  token_url: string;
+  device_auth_url: string;
 }): Promise<Record<string, unknown>> {
-  const codeResponse = await fetch(`https://${options.auth0_domain}/oauth/device/code`, {
+  const codeResponse = await fetch(options.device_auth_url, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       client_id: options.client_id,
-      audience: options.audience,
+      ...(options.audience !== undefined ? { audience: options.audience } : {}),
       scope: "openid profile email offline_access",
     }),
   });
   if (!codeResponse.ok) {
     throw new Error(
-      `Auth0 device-code request failed (${codeResponse.status}): ${await codeResponse.text()}`
+      `Device authorization request failed (${codeResponse.status}): ${await codeResponse.text()}`
     );
   }
   const device = asRecord(await codeResponse.json(), "device code response");
@@ -445,7 +593,7 @@ async function deviceLogin(options: {
     Date.now() + (typeof device["expires_in"] === "number" ? device["expires_in"] : 900) * 1000;
   while (Date.now() < deadline) {
     await delay(interval * 1000);
-    const tokenResponse = await fetch(`https://${options.auth0_domain}/oauth/token`, {
+    const tokenResponse = await fetch(options.token_url, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -458,7 +606,7 @@ async function deviceLogin(options: {
     if (tokenResponse.ok) {
       const token = payload["access_token"];
       if (typeof token !== "string") {
-        throw new Error("Auth0 token response did not include access_token");
+        throw new Error("Token response did not include access_token");
       }
       const cfg: Record<string, unknown> = {
         strategy: "user",
@@ -479,7 +627,7 @@ async function deviceLogin(options: {
       continue;
     }
     throw new Error(
-      `Auth0 login failed: ${String(payload["error_description"] ?? error ?? payload)}`
+      `Device login failed: ${String(payload["error_description"] ?? error ?? payload)}`
     );
   }
   throw new Error("Device login timed out before the user authorized.");
@@ -612,19 +760,20 @@ function writeCredentials(path: string, credentials: CredentialsFile): void {
   }
 }
 
-function describeProfile(profile: ReturnType<typeof loadProfile>): void {
+function describeProfile(profile: ReturnType<typeof loadProfile>, kind: string): void {
   const strategy = profile.strategy;
   console.log(`profile: ${profile.name}`);
   console.log(`endpoint: ${profile.endpoint}`);
+  console.log(`strategy: ${kind}`);
   if (strategy instanceof UserBearer) {
-    console.log("strategy: user");
     console.log(`refresh_token: ${strategy.refresh_token ? "present" : "missing"}`);
+    console.log(`token endpoint: ${strategy.token_url ?? strategy.issuer ?? "not configured"}`);
   } else if (strategy instanceof M2MClientCredentials) {
-    console.log("strategy: m2m");
     console.log(`tenant: ${strategy.tenant}`);
     console.log(`on_behalf_of: ${strategy.on_behalf_of}`);
+    console.log(`token endpoint: ${strategy.token_url ?? strategy.issuer ?? ""}`);
   } else if (strategy instanceof DevBypass) {
-    console.log("strategy: dev");
+    console.log("auth: none (the server must run with DEV_AUTH_BYPASS=true)");
   }
 }
 

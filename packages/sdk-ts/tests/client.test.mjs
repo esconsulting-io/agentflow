@@ -48,9 +48,10 @@ test(
       token: "expired",
       refresh_token: "first-token",
       client_id: "cli",
+      token_url: "https://issuer.test/oauth/token",
       async fetch(url, init) {
-        assert.equal(new URL(url).pathname, "/oauth/token");
-        assert.deepEqual(JSON.parse(init.body), {
+        assert.equal(url, "https://issuer.test/oauth/token");
+        assert.deepEqual(Object.fromEntries(new URLSearchParams(String(init.body))), {
           grant_type: "refresh_token",
           refresh_token: "first-token",
           client_id: "cli",

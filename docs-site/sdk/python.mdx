@@ -12,9 +12,9 @@ agentflow login \
   --endpoint https://customer-agentflow-endpoint.example.com \
   --profile prod \
   --method device \
-  --client-id <auth0-client-id> \
-  --audience <auth0-api-audience> \
-  --auth0-domain <auth0-domain>
+  --client-id <oauth-client-id> \
+  --issuer https://<identity-provider-issuer>/ \
+  --audience <api-audience>
 ```
 
 Use `--method m2m` for machine clients. If you already have a valid bearer token, construct a client directly:
