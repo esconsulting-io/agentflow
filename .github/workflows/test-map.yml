@@ -5,7 +5,7 @@ name: Test map
 on:
   workflow_dispatch:
   schedule:
-    - cron: "37 3 * * *" # 03:37 UTC
+    - cron: "37 * * * *" # hourly; the check job skips an hour without commits
 
 permissions:
   contents: read
@@ -13,13 +13,44 @@ permissions:
 env:
   PLATFORM_LLM_API_KEY_SOURCE: environment
 
+# One recording at a time. A newer run waits for the one in progress, which is worth more finished than restarted.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
+  check:
+    name: check for new commits
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      record: ${{ steps.check.outputs.record }}
+    steps:
+      - name: Look for a map of this commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Maps expire after a week, so one that is five days old no longer counts. A commit whose recording failed is
+        # tried again after a day. A dispatched run always records.
+        run: |
+          done=0
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            maps="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=test-map&per_page=100" --jq \
+              '[.artifacts[] | select(.workflow_run.head_sha == env.GITHUB_SHA and .workflow_run.head_branch == "main"
+                and (.created_at | fromdate) > now - 5 * 86400)] | length')"
+            failed="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test-map.yml/runs?branch=main&status=failure&head_sha=$GITHUB_SHA" \
+              --jq '[.workflow_runs[] | select((.created_at | fromdate) > now - 86400)] | length')"
+            echo "Maps of $GITHUB_SHA: $maps. Failed recordings since yesterday: $failed."
+            done=$((maps + failed))
+          fi
+          echo "record=$([ "$done" = 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   record:
     name: record
+    needs: check
+    if: needs.check.outputs.record == 'true'
     runs-on: ubicloud-standard-16
     timeout-minutes: 40
     env:
@@ -79,4 +110,4 @@ jobs:
           name: ${{ github.ref == 'refs/heads/main' && 'test-map' || 'test-map-preview' }}
           path: ${{ runner.temp }}/test-map.sqlite
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7 # make test-changed refuses older ones

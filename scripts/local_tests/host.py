@@ -48,6 +48,7 @@ STATE = "/var/local-tests"  # in the container, kept between runs
 # What .github/workflows/test-map.yml publishes.
 MAP_ARTIFACT = "test-map"
 MAP_CHECK_SECONDS = 15 * 60
+MAP_KEPT_SECONDS = 2 * 86400
 # run.py's exit code for a map it cannot use, when the host has not just asked for a newer one.
 MAP_REFUSED = 76
 # Interrupts the client of a run whose host process is gone. The pattern does not match the shell that runs it.
@@ -248,7 +249,7 @@ class Project:
         self.execute(*write, input=json.dumps(change).encode())
         arguments = ["--change", f"{STATE}/change.json"]
         try:
-            test_map, checked = newest_map(check_now)
+            test_map, checked = fitting_map(check_now)
         except MapUnavailable as error:
             return [*arguments, "--no-map", str(error)]
         target = f"{STATE}/{test_map.name}"
@@ -264,49 +265,67 @@ class MapUnavailable(Exception):
     """Why there is no test map on this machine."""
 
 
-def newest_map(check_now: bool = False) -> tuple[Path, bool]:
-    """The newest test map from main, and whether GitHub was asked for it now instead of some minutes ago."""
-    cached = max(CACHE.glob("test-map-*.sqlite"), key=lambda path: path.stat().st_mtime, default=None)
-    checked = CACHE / "test-map-checked"
-    recent = checked.exists() and time.time() - checked.stat().st_mtime < MAP_CHECK_SECONDS
-    if cached and recent and not check_now:
-        return cached, False
-    listing = f"repos/{{owner}}/{{repo}}/actions/artifacts?name={MAP_ARTIFACT}&per_page=20"
+def fitting_map(check_now: bool = False) -> tuple[Path, bool]:
+    """The test map for this checkout, and whether GitHub was asked for maps now instead of some minutes ago."""
+    listing = CACHE / "test-maps.json"
+    asked = check_now or not listing.exists() or time.time() - listing.stat().st_mtime > MAP_CHECK_SECONDS
     try:
-        identity = from_main(json.loads(gh("api", listing))["artifacts"])
-        if identity is None:
+        if asked:
+            found = gh("api", f"repos/{{owner}}/{{repo}}/actions/artifacts?name={MAP_ARTIFACT}&per_page=100")
+            write(listing, json.dumps(from_main(json.loads(found)["artifacts"])).encode())
+        maps = json.loads(listing.read_text())
+        if not maps:
             raise MapUnavailable("main has not published one")
-        path = CACHE / f"test-map-{identity}.sqlite"
+        path = CACHE / f"test-map-{choose_map(maps)}.sqlite"
         if not path.exists():
-            print("Downloading the newest test map.", flush=True)
-            archive = zipfile.ZipFile(
-                io.BytesIO(gh("api", f"repos/{{owner}}/{{repo}}/actions/artifacts/{identity}/zip"))
-            )
-            part = path.with_suffix(f".{os.getpid()}.part")
-            part.write_bytes(archive.read("test-map.sqlite"))
-            part.rename(path)
-        for old in CACHE.glob("test-map-*.sqlite"):
-            if old != path:
-                old.unlink(missing_ok=True)
-        cached = path
+            print("Downloading a test map.", flush=True)
+            found = gh("api", f"repos/{{owner}}/{{repo}}/actions/artifacts/{path.stem.rpartition('-')[2]}/zip")
+            write(path, zipfile.ZipFile(io.BytesIO(found)).read("test-map.sqlite"))
     except MapUnavailable:
-        if cached is None:
+        path = max(CACHE.glob("test-map-*.sqlite"), key=lambda path: path.stat().st_mtime, default=None)
+        if path is None:
             raise
-    checked.touch()
-    return cached, True
+        if listing.exists():
+            listing.touch()
+    path.touch()
+    for old in CACHE.glob("test-map-*.sqlite"):
+        if time.time() - old.stat().st_mtime > MAP_KEPT_SECONDS:
+            old.unlink(missing_ok=True)
+    return path, asked
 
 
-def from_main(artifacts: list[dict[str, Any]]) -> int | None:
-    """The newest of ``artifacts`` that a run on this repository's own main made.
+def write(path: Path, content: bytes) -> None:
+    """Other checkouts read the same files, so they never see half of one."""
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
+    part.write_bytes(content)
+    part.rename(path)
+
+
+def from_main(artifacts: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    """The identity and commit of the ``artifacts`` that runs on this repository's own main made, newest first.
 
     The branch name is not enough: a pull request from a fork's main branch runs under the name ``main`` too.
     """
-    for artifact in artifacts:
-        run = artifact["workflow_run"]
-        own = run["head_repository_id"] == run["repository_id"]
-        if own and run["head_branch"] == "main" and not artifact["expired"]:
-            return artifact["id"]
-    return None
+    return [
+        (artifact["id"], artifact["workflow_run"]["head_sha"])
+        for artifact in artifacts
+        if artifact["workflow_run"]["head_repository_id"] == artifact["workflow_run"]["repository_id"]
+        and artifact["workflow_run"]["head_branch"] == "main"
+        and not artifact["expired"]
+    ]
+
+
+def choose_map(maps: list[tuple[int, str]]) -> int:
+    """The newest map of a commit that this checkout contains.
+
+    A map of later code misses far more: it does not know what tests entered before that code changed.
+    """
+    contained = set(output("git", "rev-list", "--max-count=5000", "HEAD").split())
+    for identity, commit in maps:
+        if commit in contained:
+            return identity
+    print("This branch is older than every test map, so some affected tests may be missed. Merge main to fix that.")
+    return maps[-1][0]
 
 
 def gh(*arguments: str) -> bytes:

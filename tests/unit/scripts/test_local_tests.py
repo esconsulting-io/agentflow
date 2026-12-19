@@ -143,32 +143,78 @@ def test_without_a_map_the_run_says_so_and_selects_by_imports(
     assert "Nothing to run: no test is known to use the changed files." in printed
 
 
-def test_only_a_map_made_on_this_repositorys_main_is_downloaded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def artifact(identity: int, branch: str, head_repository: int, *, expired: bool = False) -> dict[str, object]:
-        source = {"repository_id": 1, "head_repository_id": head_repository, "head_branch": branch}
-        return {"id": identity, "expired": expired, "workflow_run": source}
-
-    listed = [artifact(5, "main", 2), artifact(4, "feature", 1), artifact(3, "main", 1, expired=True)]
-    archive = io.BytesIO()
-    with zipfile.ZipFile(archive, "w") as content:
-        content.writestr("test-map.sqlite", "the map")
+@pytest.fixture
+def published(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """What GitHub lists as test maps, newest first. The checkout contains the commits ``old`` and ``new``."""
+    listed: list[dict[str, object]] = []
 
     def gh(_: str, path: str) -> bytes:
-        return archive.getvalue() if path.endswith(("/2/zip", "/6/zip")) else json.dumps({"artifacts": listed}).encode()
+        if not path.endswith("/zip"):
+            return json.dumps({"artifacts": listed}).encode()
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as content:
+            content.writestr("test-map.sqlite", f"map {path.split('/')[-2]}")
+        return archive.getvalue()
 
     monkeypatch.setattr(host, "CACHE", tmp_path)
     monkeypatch.setattr(host, "gh", gh)
+    monkeypatch.setattr(host, "output", lambda *_: "new\nold\n")
+    return listed
+
+
+def artifact(
+    identity: int, commit: str, *, branch: str = "main", head_repository: int = 1, expired: bool = False
+) -> dict[str, object]:
+    source = {"repository_id": 1, "head_repository_id": head_repository, "head_branch": branch, "head_sha": commit}
+    return {"id": identity, "expired": expired, "workflow_run": source}
+
+
+def test_only_a_map_made_on_this_repositorys_main_is_downloaded(
+    tmp_path: Path, published: list[dict[str, object]]
+) -> None:
+    published += [
+        artifact(5, "new", head_repository=2),
+        artifact(4, "new", branch="feature"),
+        artifact(3, "new", expired=True),
+    ]
     with pytest.raises(host.MapUnavailable, match="main has not published one"):
-        host.newest_map()
-    listed.append(artifact(2, "main", 1))
-    assert host.newest_map() == (tmp_path / "test-map-2.sqlite", True)
-    assert (tmp_path / "test-map-2.sqlite").read_text() == "the map"
-    # GitHub is not asked again for a while, unless the map turned out to be no use.
-    listed.insert(0, artifact(6, "main", 1))
-    assert host.newest_map() == (tmp_path / "test-map-2.sqlite", False)
-    assert host.newest_map(check_now=True) == (tmp_path / "test-map-6.sqlite", True)
+        host.fitting_map()
+    published.append(artifact(2, "old"))
+    assert host.fitting_map(check_now=True) == (tmp_path / "test-map-2.sqlite", True)
+    assert (tmp_path / "test-map-2.sqlite").read_text() == "map 2"
+
+
+def test_github_is_asked_again_only_after_a_while_or_when_the_map_is_no_use(
+    tmp_path: Path, published: list[dict[str, object]]
+) -> None:
+    published.append(artifact(1, "old"))
+    assert host.fitting_map() == (tmp_path / "test-map-1.sqlite", True)
+    published.insert(0, artifact(2, "new"))
+    assert host.fitting_map() == (tmp_path / "test-map-1.sqlite", False)
+    assert host.fitting_map(check_now=True) == (tmp_path / "test-map-2.sqlite", True)
+
+
+def test_the_map_is_the_newest_one_of_a_commit_the_checkout_contains(
+    tmp_path: Path, published: list[dict[str, object]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    published += [artifact(4, "later"), artifact(3, "new"), artifact(2, "old")]
+    assert host.fitting_map()[0] == tmp_path / "test-map-3.sqlite"
+    assert "older than every test map" not in capsys.readouterr().out
+    published[:] = [artifact(6, "latest"), artifact(5, "later")]
+    assert host.fitting_map(check_now=True)[0] == tmp_path / "test-map-5.sqlite"
+    assert "This branch is older than every test map" in capsys.readouterr().out
+
+
+def test_without_github_the_map_at_hand_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: list[dict[str, object]]
+) -> None:
+    def fail(*_: str) -> bytes:
+        raise host.MapUnavailable("GitHub did not answer within a minute")
+
+    published.append(artifact(1, "old"))
+    host.fitting_map()
+    monkeypatch.setattr(host, "gh", fail)
+    assert host.fitting_map(check_now=True) == (tmp_path / "test-map-1.sqlite", True)
 
 
 def test_a_map_that_is_no_use_stops_the_run_only_while_a_newer_one_may_exist(

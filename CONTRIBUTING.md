@@ -100,9 +100,9 @@ Add or change tests for any behavior you change.
   Docker: it starts PostgreSQL and Redis, starts fewer workers when the machine is busy, and stays warm between runs.
   `make test-changed ALL=1` runs every test. To run particular tests, name them:
   `make test-changed ARGS="tests/integration/test_agent_archived_at.py -k restorable"`. The first run builds an image.
-  It picks tests with a map of which tests use which code, recorded daily on `main` and downloaded with `gh`
+  It picks tests with a map of which tests use which code, recorded hourly on `main` and downloaded with `gh`
   (sign in once with `gh auth login`). Without a usable map it says so and picks by imports, which selects far more.
-  Tests added or changed on `main` after the map was recorded always run, so an older map means more tests.
+  It uses the newest map of a commit your branch contains. Tests added or changed after that commit always run.
   It is a shortcut: it misses effects that travel only through the database, and CI still runs everything.
 
 Never commit secrets. CI runs gitleaks with [`.gitleaks.toml`](.gitleaks.toml); mark a confirmed fake fixture on its
