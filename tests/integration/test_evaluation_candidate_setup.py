@@ -138,7 +138,11 @@ class _Lab:
         await drain_background_tasks(timeout=10)
         return response
 
-    async def body(self, overrides: dict[str, Any] | None, *, mode: str = "live") -> dict[str, Any]:
+    async def body(
+        self, *overrides: dict[str, Any] | None, mode: str = "live", baseline: bool = True
+    ) -> dict[str, Any]:
+        """A run request with one changed candidate per ``overrides``, after the unchanged one unless ``baseline`` is
+        false. Every candidate costs a full turn and a judge call, so leave out a baseline the test does not read."""
         question = EvaluationQuestionInput(
             turns=[QuestionTurn(question="Candidate question", expected_answer="x")],
             scenario_id="setup",
@@ -148,12 +152,16 @@ class _Lab:
             owner_user_id=self.user.user_id,
             question_set=EvaluationQuestionSetInput(name="Setup " + uuid4().hex, questions=[question]),
         )
-        changed = {"model_id": _MODEL, "reasoning": _LOW, "label": "Changed", "overrides": overrides}
+        candidate = {"model_id": _MODEL, "reasoning": _LOW}
+        changed = [
+            {**candidate, "label": f"Changed {position}", "overrides": change}
+            for position, change in enumerate(overrides, start=1)
+        ]
         return {
             "question_set_ids": [question_set_id],
             "agent_id": self.agent_id,
             "judge": {"model_id": _MODEL, "reasoning": _LOW},
-            "candidates": [{"model_id": _MODEL, "reasoning": _LOW, "label": "Baseline"}, changed],
+            "candidates": [{**candidate, "label": "Baseline"}, *changed] if baseline else changed,
         }
 
     async def create(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -277,8 +285,7 @@ async def policy_kb(lab, monkeypatch, tmp_path):
     return kb
 
 
-@pytest.mark.parametrize("mode", ["live", "isolated"])
-async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_kb, mode) -> None:
+async def test_candidate_runs_its_whole_setup_live_and_isolated_and_saves_none_of_it(lab, policy_kb) -> None:
     # Start without visual assignments so the candidate alone adds the table and its editor.
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -313,7 +320,7 @@ async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_k
         "knowledge_bases": {"add": [policy_kb.id]},
         "prompt_blocks": {"unsaved": [{"name": "house_rule", "body": "Cite the policy.", "message": "system"}]},
     }
-    body = await lab.body(overrides, mode=mode)
+    body = await lab.body(overrides)
     preflight = (await lab.client.post("/api/v1/evals/runs/preflight", json=body)).json()
     assert preflight["added_tools_with_effects"] == ["update_artifact"]
     assert "save_as_file" in preflight["added_tools_with_undeclared_effects"]
@@ -323,53 +330,64 @@ async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_k
 
     # Only a live question runs tools with effects, so only a live run must acknowledge them.
     expected = sorted({*preflight["added_tools_with_effects"], *preflight["added_tools_with_undeclared_effects"]})
-    assert preflight["tool_effects_to_acknowledge"] == (expected if mode == "live" else [])
+    assert preflight["tool_effects_to_acknowledge"] == expected
     unacknowledged = await lab.client.post("/api/v1/evals/runs", json=body, headers={"Idempotency-Key": uuid4().hex})
-    if mode == "live":
-        assert unacknowledged.status_code == 422, unacknowledged.text
-        refusal = unacknowledged.json()
-        assert refusal["message"] == (
-            "acknowledged_tool_effects must name exactly the tools preflight lists in tool_effects_to_acknowledge, "
-            f"now {expected}"
-        )
-        assert refusal["details"] == {"tool_effects_to_acknowledge": expected}
-        created = await lab.create(body)
-    else:
-        assert unacknowledged.status_code == 202, unacknowledged.text
-        created = unacknowledged.json()
-    recorded = created["candidates"][1]["overrides"]
-    assert recorded["tools"] == {"add": [calculator, save_as_file], "remove": []}
-    assert recorded["skills"]["unsaved"][0]["files"] == _SKILL["files"]
-    assert recorded["knowledge_bases"]["add"] == [policy_kb.id]
-    baseline, changed = await lab.execute(created["id"])
-    assert (baseline["status"], changed["status"]) == ("completed", "completed"), (baseline["error"], changed["error"])
-
-    first, answered = (call for call in lab.calls if "calculator" in _tool_names(call))
-    assert {"retrieval", "read_kb_document", "load_artifact_spec"} <= _tool_names(first)
-    for offered in ("Drafted supplier checks", policy_kb.name, "Cite the policy.", "table"):
-        assert offered in _prompt(first)
-    assert "Saved supplier checks" not in _prompt(first)
-    results = _outputs(answered)
-    assert "4" in results["calculator"] and "Drafted step list" in results["load_skill"]
-    assert "columns" in results["load_artifact_spec"] and "nineteen hours" in results["retrieval"]
-    assert "Nineteen hours" in changed["candidate_answer"] and policy_kb.id in changed["candidate_answer"]
-    artifacts = await _rows(
-        "SELECT artifact_type FROM artifact_instances WHERE conversation_id = :c", c=changed["conversation_id"]
+    assert unacknowledged.status_code == 422, unacknowledged.text
+    refusal = unacknowledged.json()
+    assert refusal["message"] == (
+        "acknowledged_tool_effects must name exactly the tools preflight lists in tool_effects_to_acknowledge, "
+        f"now {expected}"
     )
-    if mode == "isolated":
-        assert "TOOL_MOCK_REQUIRED" in results["save_as_file"]
-        assert [kind for (kind,) in artifacts] == ["table"]
-    else:
-        assert "art_missing" in results["save_as_file"]
+    assert refusal["details"] == {"tool_effects_to_acknowledge": expected}
+    isolated_body = await lab.body(overrides, mode="isolated", baseline=False)
+    isolated_preflight = (await lab.client.post("/api/v1/evals/runs/preflight", json=isolated_body)).json()
+    assert isolated_preflight["tool_effects_to_acknowledge"] == []
+
+    async def completed(created: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+        """Execute ``created``; its changed attempt and the results of that attempt's tools."""
+        recorded = created["candidates"][-1]["overrides"]
+        assert recorded["tools"] == {"add": [calculator, save_as_file], "remove": []}
+        assert recorded["skills"]["unsaved"][0]["files"] == _SKILL["files"]
+        assert recorded["knowledge_bases"]["add"] == [policy_kb.id]
+        lab.calls.clear()
+        attempts = await lab.execute(created["id"])
+        assert len(attempts) == len(created["candidates"])
+        assert {attempt["status"] for attempt in attempts} == {"completed"}, [a["error"] for a in attempts]
+        changed = attempts[-1]
+
+        first, answered = (call for call in lab.calls if "calculator" in _tool_names(call))
+        assert {"retrieval", "read_kb_document", "load_artifact_spec"} <= _tool_names(first)
+        for offered in ("Drafted supplier checks", policy_kb.name, "Cite the policy.", "table"):
+            assert offered in _prompt(first)
+        assert "Saved supplier checks" not in _prompt(first)
+        results = _outputs(answered)
+        assert "4" in results["calculator"] and "Drafted step list" in results["load_skill"]
+        assert "columns" in results["load_artifact_spec"] and "nineteen hours" in results["retrieval"]
+        assert "Nineteen hours" in changed["candidate_answer"] and policy_kb.id in changed["candidate_answer"]
+        artifacts = await _rows(
+            "SELECT artifact_type FROM artifact_instances WHERE conversation_id = :c", c=changed["conversation_id"]
+        )
         assert [kind for (kind,) in artifacts] == ["table"]
 
-    # Neither the baseline nor the sub-agent the candidate called sees any of it.
-    others = [call for call in lab.calls if "calculator" not in _tool_names(call)]
-    assert {lab.child_name in _tool_names(call) for call in others} == {True, False}
-    for call in others:
-        assert not {"calculator", "retrieval", "save_as_file"} & _tool_names(call)
-        assert policy_kb.name not in _prompt(call) and "Drafted supplier checks" not in _prompt(call)
-    assert await _saved_setup(lab.agent_id) == saved
+        # Neither the baseline nor the sub-agent the candidate called sees any of it.
+        others = [call for call in lab.calls if "calculator" not in _tool_names(call)]
+        for call in others:
+            assert not {"calculator", "retrieval", "save_as_file"} & _tool_names(call)
+            assert policy_kb.name not in _prompt(call) and "Drafted supplier checks" not in _prompt(call)
+            assert "Cite the policy." not in _prompt(call)
+        assert [lab.child_name in _tool_names(call) for call in others].count(False) == 1
+        assert len(others) == len(attempts)
+        assert await _saved_setup(lab.agent_id) == saved
+        return changed, results
+
+    isolated = await lab.client.post("/api/v1/evals/runs", json=isolated_body, headers={"Idempotency-Key": uuid4().hex})
+    assert isolated.status_code == 202, isolated.text
+    _, results = await completed(isolated.json())
+    assert "TOOL_MOCK_REQUIRED" in results["save_as_file"]
+
+    created = await lab.create(body)
+    changed, results = await completed(created)
+    assert "art_missing" in results["save_as_file"]
     unsaved_rows = await _rows("SELECT id::text FROM skills WHERE name = :name", name=_SKILL["name"])
     assert unsaved_rows == [(saved_skill,)]
 
@@ -388,54 +406,64 @@ async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_k
     assert await _saved_setup(lab.agent_id) == saved
 
 
-@pytest.mark.parametrize("candidate_first", [True, False])
-async def test_a_candidate_and_a_live_chat_at_the_same_time_share_nothing(lab, policy_kb, candidate_first) -> None:
+async def test_a_candidate_and_a_live_chat_at_the_same_time_share_nothing(lab, policy_kb) -> None:
     await _assigned_skill(lab)
     (calculator,) = await _tool_ids("calculator")
-    created = await lab.create(
-        await lab.body(
-            {
-                "tools": {"add": [calculator]},
-                "skills": {"unsaved": [_SKILL]},
-                "knowledge_bases": {"add": [policy_kb.id]},
-            }
+    overrides = {
+        "tools": {"add": [calculator]},
+        "skills": {"unsaved": [_SKILL]},
+        "knowledge_bases": {"add": [policy_kb.id]},
+    }
+
+    async def overlap(*, candidate_first: bool) -> None:
+        # The run's unchanged baseline builds its agent at the same moment as the candidate.
+        created = await lab.create(await lab.body(overrides))
+        candidate_waiting, live_waiting = asyncio.Event(), asyncio.Event()
+
+        async def script(call):
+            # Each chat is held at the provider until the other, built meanwhile, has reached it too.
+            mine, other = (
+                (candidate_waiting, live_waiting)
+                if "calculator" in _tool_names(call)
+                else (live_waiting, candidate_waiting)
+            )
+            if "Live question" in _prompt(call) or "calculator" in _tool_names(call):
+                mine.set()
+                await asyncio.wait_for(other.wait(), 30)
+            return _text("Plain answer.")
+
+        lab.script = script
+        evaluation = partial(lab.execute, created["id"])
+        first, second, ready = (
+            (evaluation, lab.chat, candidate_waiting) if candidate_first else (lab.chat, evaluation, live_waiting)
         )
-    )
-    candidate_waiting, live_waiting = asyncio.Event(), asyncio.Event()
+        leading = asyncio.create_task(first())
+        await asyncio.wait_for(ready.wait(), 30)
+        trailing = asyncio.create_task(second())
+        results = await asyncio.gather(leading, trailing)
+        attempts = results[0] if candidate_first else results[1]
+        assert [attempt["status"] for attempt in attempts] == ["completed", "completed"]
 
-    async def script(call):
-        # Each chat is held at the provider until the other, built meanwhile, has reached it too.
-        mine, other = (
-            (candidate_waiting, live_waiting)
-            if "calculator" in _tool_names(call)
-            else (live_waiting, candidate_waiting)
-        )
-        if "Live question" in _prompt(call) or "calculator" in _tool_names(call):
-            mine.set()
-            await asyncio.wait_for(other.wait(), 30)
-        return _text("Plain answer.")
+    def checked_calls() -> tuple[int, int]:
+        """How many calls ran the candidate's setup and how many the saved one; none may show the other's."""
+        proposed = [call for call in lab.calls if "calculator" in _tool_names(call)]
+        saved = [call for call in lab.calls if "calculator" not in _tool_names(call)]
+        for call in proposed:
+            assert "Drafted supplier checks" in _prompt(call) and policy_kb.name in _prompt(call)
+            assert "Saved supplier checks" not in _prompt(call)
+        for call in saved:
+            assert "Saved supplier checks" in _prompt(call) and "Drafted supplier checks" not in _prompt(call)
+            assert policy_kb.name not in _prompt(call) and "retrieval" not in _tool_names(call)
+        return len(proposed), len(saved)
 
-    lab.script = script
-    evaluation = partial(lab.execute, created["id"])
-    first, second, ready = (
-        (evaluation, lab.chat, candidate_waiting) if candidate_first else (lab.chat, evaluation, live_waiting)
-    )
-    leading = asyncio.create_task(first())
-    await asyncio.wait_for(ready.wait(), 30)
-    trailing = asyncio.create_task(second())
-    results = await asyncio.gather(leading, trailing)
-    attempts = results[0] if candidate_first else results[1]
-    assert [attempt["status"] for attempt in attempts] == ["completed", "completed"]
+    await overlap(candidate_first=True)
+    assert checked_calls() == (1, 2)
+    await overlap(candidate_first=False)
+    assert checked_calls() == (2, 4)
 
+    lab.script = lab._answer
     await lab.chat()
-    proposed = [call for call in lab.calls if "calculator" in _tool_names(call)]
-    saved = [call for call in lab.calls if "calculator" not in _tool_names(call)]
-    assert (len(proposed), len(saved)) == (1, 3)
-    assert "Drafted supplier checks" in _prompt(proposed[0]) and policy_kb.name in _prompt(proposed[0])
-    assert "Saved supplier checks" not in _prompt(proposed[0])
-    for call in saved:
-        assert "Saved supplier checks" in _prompt(call) and "Drafted supplier checks" not in _prompt(call)
-        assert policy_kb.name not in _prompt(call) and "retrieval" not in _tool_names(call)
+    assert checked_calls() == (2, 5)
 
 
 async def test_a_resource_changed_after_creation_fails_only_the_candidate_that_adds_it(lab, policy_kb) -> None:
@@ -447,7 +475,7 @@ async def test_a_resource_changed_after_creation_fails_only_the_candidate_that_a
         name="added-" + skill_id[:8],
     )
     ((metric_type,),) = await _rows("SELECT id::text FROM artifacts WHERE name = 'metric' AND archived_at IS NULL")
-    for resources, change, resource_id in (
+    changes = (
         ("skills", "UPDATE skills SET body = 'Edited.' WHERE id = CAST(:id AS uuid)", skill_id),
         ("artifact_types", "UPDATE artifacts SET body = body || ' Edited.' WHERE id = CAST(:id AS uuid)", metric_type),
         (
@@ -455,15 +483,22 @@ async def test_a_resource_changed_after_creation_fails_only_the_candidate_that_a
             "UPDATE knowledge_bases SET archived_at = now() WHERE id = CAST(:id AS uuid)",
             policy_kb.id,
         ),
-    ):
-        created = await lab.create(await lab.body({resources: {"add": [resource_id]}}))
+    )
+    created = await lab.create(
+        await lab.body(*({resources: {"add": [resource_id]}} for resources, _, resource_id in changes))
+    )
+    for _, change, resource_id in changes:
         await _rows(change, id=resource_id)
-        baseline, changed = await lab.execute(created["id"])
-        assert baseline["status"] == "completed", baseline["error"]
-        assert changed["status"] == "failed" and "changed after the run was created" in changed["error"], resources
+    baseline, *changed = await lab.execute(created["id"])
+    assert baseline["status"] == "completed", baseline["error"]
+    assert len(changed) == len(changes)
+    for attempt, (resources, _, _) in zip(changed, changes, strict=True):
+        assert attempt["status"] == "failed" and "changed after the run was created" in attempt["error"], resources
 
 
 async def test_a_setup_the_agent_could_not_be_saved_with_is_refused(lab) -> None:
+    """Fails when the launch accepts such a setup, or reports anything but a validation error naming the reason; the
+    last case is a private tool whose creator did not create the agent."""
     skill_id = await _assigned_skill(lab)
     calculator, loader = await _tool_ids("calculator", "load_skill")
     missing = str(uuid4())
@@ -485,10 +520,6 @@ async def test_a_setup_the_agent_could_not_be_saved_with_is_refused(lab) -> None
     refused = await lab.client.post("/api/v1/evals/runs/preflight", json=await lab.body(hidden))
     assert (refused.status_code, refused.json()["code"]) == (404, "knowledge_base_not_found"), refused.text
 
-
-async def test_a_setup_cannot_put_another_creators_private_tool_on_the_agent(lab) -> None:
-    """Fails when a candidate runs, or the launch reports anything but a validation error naming the tool, with a
-    private tool its creator did not create the agent for."""
     tool = await ToolService.create_tool(
         is_public=False,
         user_id=f"auth0|private-tool-{uuid4().hex[:8]}",
@@ -511,10 +542,12 @@ async def test_a_setup_cannot_put_another_creators_private_tool_on_the_agent(lab
         await _rows("DELETE FROM tools WHERE id = CAST(:id AS uuid)", id=tool.id)
 
 
-async def test_a_setup_takes_the_permission_saving_it_takes(lab, policy_kb) -> None:
+async def test_a_setup_takes_the_permission_saving_it_takes(lab) -> None:
     """Whoever may save a change to the agent may test it, and whoever may not gets the save route's refusal."""
     calculator, loader = await _tool_ids("calculator", "load_skill")
-    await AgentCatalogStore(await get_database()).assign_knowledge_base(lab.agent_id, policy_kb.id)
+    kb = make_knowledge_base(name="Supplier policy", description="Supplier rules", tenant=get_current_tenant())
+    await kb.save_to_database()
+    await AgentCatalogStore(await get_database()).assign_knowledge_base(lab.agent_id, kb.id)
     block = (await _unassigned_prompt_block(lab)).id
     for router in (tools_endpoint.router, knowledge_bases_catalog.router, prompts_endpoint.router):
         lab.app.include_router(router, prefix="/api/v1")
@@ -530,7 +563,7 @@ async def test_a_setup_takes_the_permission_saving_it_takes(lab, policy_kb) -> N
     for change, save in (
         ({"tools": {"add": [calculator]}}, lab.client.put(f"{agent}/tools/{calculator}")),
         ({"tools": {"remove": [loader]}}, lab.client.delete(f"{agent}/tools/{loader}")),
-        ({"knowledge_bases": {"remove": [policy_kb.id]}}, lab.client.delete(f"{agent}/knowledge-bases/{policy_kb.id}")),
+        ({"knowledge_bases": {"remove": [kb.id]}}, lab.client.delete(f"{agent}/knowledge-bases/{kb.id}")),
         (
             {"prompt_blocks": {"add": [block]}},
             lab.client.put(
@@ -577,12 +610,13 @@ async def test_saved_blocks_removals_and_earlier_lab_selections(lab) -> None:
                     "add": [added.id],
                     "unsaved": [{"name": replaced.id, "body": "Replacement text.", "message": "system"}],
                 },
-            }
+            },
+            baseline=False,
         )
     )
-    change = created["candidates"][1]["overrides"]["prompt_blocks"]
+    change = created["candidates"][0]["overrides"]["prompt_blocks"]
     assert (change["add"], change["remove"], change["unsaved"][0]["name"]) == ([added.id], [], replaced.id)
-    _, changed = await lab.execute(created["id"])
+    (changed,) = await lab.execute(created["id"])
     assert changed["status"] == "completed", changed["error"]
     (call,) = (call for call in lab.calls if "Replacement text." in _prompt(call))
     excerpt = json.dumps(added.body.strip().splitlines()[0])[1:-1]
@@ -595,7 +629,7 @@ async def test_saved_blocks_removals_and_earlier_lab_selections(lab) -> None:
         overrides=json.dumps({"selected_tools": [], "skills": [skill_id], "temperature": 1.0}),
     )
     read = (await lab.client.get(f"/api/v1/evals/runs/{created['id']}")).json()
-    (_, earlier) = sorted(read["questions"][0]["candidate_attempts"], key=lambda a: a["candidate_position"])
+    (earlier,) = read["questions"][0]["candidate_attempts"]
     assert earlier["overrides"]["selected_tools"] == [] and earlier["overrides"]["skills"] == [skill_id]
     assert earlier["overrides"]["runtime_overrides"] == {"temperature": 1.0}
 
@@ -603,13 +637,13 @@ async def test_saved_blocks_removals_and_earlier_lab_selections(lab) -> None:
 async def test_running_again_resolves_the_setup_for_the_agent_and_launcher_now(lab) -> None:
     (calculator,) = await _tool_ids("calculator")
     saved = await _saved_setup(lab.agent_id)
-    source = await lab.create(await lab.body({"tools": {"add": [calculator]}}))
+    source = await lab.create(await lab.body({"tools": {"add": [calculator]}}, baseline=False))
     again = _run_again(lab, source)
     created = await lab.create(again)
-    assert created["candidates"][1]["overrides"]["tools"] == {"add": [calculator], "remove": []}
-    baseline, changed = await lab.execute(created["id"])
-    assert (baseline["status"], changed["status"]) == ("completed", "completed"), (baseline["error"], changed["error"])
-    assert sorted("calculator" in _tool_names(call) for call in lab.calls) == [False, True]
+    assert created["candidates"][0]["overrides"]["tools"] == {"add": [calculator], "remove": []}
+    (changed,) = await lab.execute(created["id"])
+    assert changed["status"] == "completed", changed["error"]
+    assert ["calculator" in _tool_names(call) for call in lab.calls] == [True]
     assert await _saved_setup(lab.agent_id) == saved
 
     # The agent has the tool now, so adding it again is a change no save could make.
@@ -638,7 +672,8 @@ def _run_again(lab: _Lab, source: dict[str, Any]) -> dict[str, Any]:
         "source_run_id": source["id"],
         "agent_id": lab.agent_id,
         "candidates": [
-            {"model_id": _MODEL, "reasoning": _LOW, "source_candidate_position": position} for position in (0, 1)
+            {"model_id": _MODEL, "reasoning": _LOW, "source_candidate_position": position}
+            for position in range(len(source["candidates"]))
         ],
     }
 
@@ -667,30 +702,6 @@ async def test_running_again_refuses_a_saved_block_archived_or_composed_since(la
     )
     refused = await lab.client.post("/api/v1/evals/runs/preflight", json=again)
     assert refused.status_code == 422 and "already has" in refused.json()["message"], refused.text
-
-
-async def test_a_sub_agent_that_inherits_the_agents_tools_inherits_the_proposed_ones(lab) -> None:
-    (calculator,) = await _tool_ids("calculator")
-    await _rows(
-        "INSERT INTO agent_subagents (parent_id, child_id, archived_at) SELECT :parent, id, NULL FROM agents "
-        "WHERE name = 'DefaultSubAgent'",
-        parent=lab.agent_id,
-    )
-
-    async def script(call):
-        tools = _tool_names(call)
-        if {"DefaultSubAgent", "calculator"} <= tools and not _outputs(call):
-            return _function_call(0, "DefaultSubAgent", {"message": "Inherited check", "blocking": True})
-        return _text("Plain answer.")
-
-    lab.script = script
-    created = await lab.create(await lab.body({"tools": {"add": [calculator]}}))
-    baseline, changed = await lab.execute(created["id"])
-    assert (baseline["status"], changed["status"]) == ("completed", "completed"), (baseline["error"], changed["error"])
-    (inheriting,) = [
-        call for call in lab.calls if "Inherited check" in _prompt(call) and "DefaultSubAgent" not in _tool_names(call)
-    ]
-    assert "calculator" in _tool_names(inheriting)
 
 
 async def test_a_background_tool_job_runs_under_the_setup_it_was_dispatched_with(lab) -> None:
@@ -729,7 +740,10 @@ async def _rerun(lab: _Lab, path: str, acknowledged: list[str] | None) -> Any:
 
 
 async def test_a_rerun_takes_what_launching_the_candidate_takes(lab) -> None:
-    """Rerunning resolves the recorded setup for whoever reruns it, and acknowledges its live tools with effects."""
+    """Rerunning resolves the recorded setup for whoever reruns it, and acknowledges its live tools with effects.
+
+    Prompt settings of the user who reruns a candidate are not what the candidate recorded, and change nothing.
+    """
     (save_as_file,) = await _tool_ids("save_as_file")
     body = await lab.body({"tools": {"add": [save_as_file]}})
     acknowledged = (await lab.client.post("/api/v1/evals/runs/preflight", json=body)).json()[
@@ -757,21 +771,6 @@ async def test_a_rerun_takes_what_launching_the_candidate_takes(lab) -> None:
         )
         assert refusal["details"] == {"tool_effects_to_acknowledge": acknowledged}
 
-    rerun = await _rerun(lab, reruns[0], acknowledged)
-    assert rerun.status_code == 202, rerun.text
-    attempts = await lab.execute(created["id"])
-    (again,) = [a for a in attempts if a["attempt_number"] == 2]
-    assert (again["candidate_position"], again["status"]) == (1, "completed"), again["error"]
-    assert sorted("save_as_file" in _tool_names(call) for call in lab.calls) == [False, True, True]
-
-
-async def test_another_users_rerun_runs_the_setup_with_the_prompt_settings_it_recorded(lab) -> None:
-    """Prompt settings of the user who reruns a candidate are not what the candidate recorded, and change nothing."""
-    (calculator,) = await _tool_ids("calculator")
-    created = await lab.create(await lab.body({"tools": {"add": [calculator]}}, mode="isolated"))
-    _, changed = await lab.execute(created["id"])
-    assert changed["status"] == "completed", changed["error"]
-
     other = authenticated_principal_fixture(
         user_id="other-" + uuid4().hex, tenant_name=get_current_tenant(), token_scopes=("agentflow:admin",)
     )
@@ -784,14 +783,16 @@ async def test_another_users_rerun_runs_the_setup_with_the_prompt_settings_it_re
         blocks=json.dumps(composed[:-1]),
     )
     _act_as(lab, other)
-    rerun = await _rerun(lab, f"/api/v1/evals/runs/{created['id']}/candidate-attempts/{changed['id']}/rerun", [])
+    rerun = await _rerun(lab, reruns[0], acknowledged)
     assert rerun.status_code == 202, rerun.text
-    (again,) = [a for a in await lab.execute(created["id"]) if a["attempt_number"] == 2]
-    assert again["status"] == "completed", again["error"]
+    attempts = await lab.execute(created["id"])
+    (again,) = [a for a in attempts if a["attempt_number"] == 2]
+    assert (again["candidate_position"], again["status"]) == (1, "completed"), again["error"]
+    assert sorted("save_as_file" in _tool_names(call) for call in lab.calls) == [False, True, True]
 
 
-async def test_a_background_sub_agent_job_carries_the_setup(lab, monkeypatch) -> None:
-    """A sub-agent the candidate starts in the background runs with the tools the setup adds."""
+async def test_a_sub_agent_that_inherits_the_agents_tools_inherits_the_proposed_ones(lab, monkeypatch) -> None:
+    """A sub-agent runs with the tools the setup adds, inside the candidate's turn and as a background job."""
     configure_test_internal_proxy(monkeypatch)
     (calculator,) = await _tool_ids("calculator")
     await _rows(
@@ -802,12 +803,24 @@ async def test_a_background_sub_agent_job_carries_the_setup(lab, monkeypatch) ->
 
     async def script(call):
         if {"DefaultSubAgent", "calculator"} <= _tool_names(call) and not _outputs(call):
-            return _function_call(0, "DefaultSubAgent", {"message": "Background check", "blocking": False})
+            return [
+                *_function_call(0, "DefaultSubAgent", {"message": "Foreground check", "blocking": True}),
+                *_function_call(1, "DefaultSubAgent", {"message": "Background check", "blocking": False}),
+            ]
         return _text("Plain answer.")
 
     lab.script = script
-    created = await lab.create(await lab.body({"tools": {"add": [calculator]}}, mode="isolated"))
-    _, changed = await lab.execute(created["id"])
+    created = await lab.create(await lab.body({"tools": {"add": [calculator]}}, mode="isolated", baseline=False))
+
+    def inherited(message: str) -> bool:
+        (child,) = [
+            call for call in lab.calls if message in _prompt(call) and "DefaultSubAgent" not in _tool_names(call)
+        ]
+        return "calculator" in _tool_names(child)
+
+    (changed,) = await lab.execute(created["id"])
+    assert changed["status"] == "completed", changed["error"]
+    assert inherited("Foreground check")
     ((job_id,),) = await _rows(
         "SELECT id FROM batch_jobs WHERE metadata->'config'->>'tool_name' = 'DefaultSubAgent' "
         "AND metadata->'config'->>'conversation_id' = :conversation",
@@ -824,10 +837,7 @@ async def test_a_background_sub_agent_job_carries_the_setup(lab, monkeypatch) ->
         job_id, request_payload=payload, tenant_id=get_current_tenant(), user_id=lab.user.user_id
     )
     await drain_background_tasks(timeout=10)
-    (background,) = [
-        call for call in lab.calls if "Background check" in _prompt(call) and "DefaultSubAgent" not in _tool_names(call)
-    ]
-    assert "calculator" in _tool_names(background)
+    assert inherited("Background check")
 
 
 async def _prompt_state(agent_id: str, user_id: str) -> tuple[list[str], dict[tuple[str, str | None], tuple[str, int]]]:
@@ -862,18 +872,17 @@ async def _compose(agent_id: str, role: ExecutionType, name: str, user: Any) -> 
     )
 
 
-async def _apply_replacing(lab: _Lab, name: str, body: str) -> dict[str, Any]:
-    """Run a candidate whose unsaved block replaces ``name`` with ``body`` and apply it in place."""
+async def _apply_replacing(lab: _Lab, replacements: dict[str, str]) -> dict[str, Any]:
+    """Run a candidate whose unsaved blocks replace the named ones with the given bodies and apply it in place."""
     lab.calls.clear()
-    created = await lab.create(
-        await lab.body({"prompt_blocks": {"unsaved": [{"name": name, "body": body, "message": "system"}]}})
-    )
-    _, changed = await lab.execute(created["id"])
+    unsaved = [{"name": name, "body": body, "message": "system"} for name, body in replacements.items()]
+    created = await lab.create(await lab.body({"prompt_blocks": {"unsaved": unsaved}}, baseline=False))
+    (changed,) = await lab.execute(created["id"])
     assert changed["status"] == "completed", changed["error"]
-    assert any(body in _prompt(call) for call in lab.calls)
+    assert any(all(body in _prompt(call) for body in replacements.values()) for call in lab.calls)
     revision = (await AgentDefinitionStore(await get_database()).get_agent(lab.agent_id)).revision
     applied = await lab.client.post(
-        f"/api/v1/evals/runs/{created['id']}/configurations/1/apply",
+        f"/api/v1/evals/runs/{created['id']}/configurations/0/apply",
         json={"request_id": str(uuid4()), "expected_revision": revision},
     )
     assert applied.status_code == 200, applied.text
@@ -894,39 +903,15 @@ async def _turn_prompt(lab: _Lab) -> str:
     return _prompt(lab.calls[-1])
 
 
-async def test_applying_a_block_only_this_agent_has_updates_it_and_rolls_back_exactly(lab) -> None:
-    """Fails if applying a candidate whose unsaved block replaces one of the agent's own blocks is refused, saves
-    anything but the tested text, or if rolling it back does not restore the block and composition exactly."""
+async def test_applying_replaced_blocks_changes_them_for_this_agent_only_and_rolls_back_exactly(lab) -> None:
+    """Fails if applying a candidate whose unsaved blocks replace one of the agent's own blocks and one that other
+    agents also use is refused, saves anything but the tested texts, changes the shared block for another agent or in
+    the shared catalog, or if rolling it back does not restore both blocks and the composition exactly."""
     composed, catalog = await _prompt_blocks(lab)
     owned = next(
         b for b in catalog if b.id in composed and b.source_kind == "literal" and b.owner_agent_id == lab.agent_id
     )
-    before = await _prompt_state(lab.agent_id, lab.user.user_id)
-
-    receipt = await _apply_replacing(lab, owned.id, "Tested replacement of the agent's own block.")
-    block_ids, blocks = await _prompt_state(lab.agent_id, lab.user.user_id)
-    # The run rendered the replacement after the agent's configured blocks of its slot; the saved order keeps that.
-    assert sorted(block_ids) == sorted(before[0])
-    assert blocks == {
-        **before[1],
-        (owned.id, lab.agent_id): (
-            "Tested replacement of the agent's own block.",
-            before[1][(owned.id, lab.agent_id)][1] + 1,
-        ),
-    }
-    prompt = await _turn_prompt(lab)
-    assert "Tested replacement of the agent's own block." in prompt
-    assert json.dumps(owned.body.strip().splitlines()[0])[1:-1] not in prompt
-
-    await _roll_back(lab, receipt)
-    block_ids, blocks = await _prompt_state(lab.agent_id, lab.user.user_id)
-    assert block_ids == before[0]
-    assert {key: body for key, (body, _) in blocks.items()} == {key: body for key, (body, _) in before[1].items()}
-
-
-async def test_applying_a_block_other_agents_use_changes_it_for_this_agent_only_and_rolls_back_exactly(lab) -> None:
-    """Fails if applying a candidate whose unsaved block replaces a block other agents also use is refused, changes
-    that block for another agent or in the shared catalog, or if rolling it back does not restore this agent's text."""
+    owned_line = json.dumps(owned.body.strip().splitlines()[0])[1:-1]
     ((other,),) = await _rows("SELECT id FROM agents WHERE name = :name", name=lab.child_name)
     name = "house_rule_" + uuid4().hex[:8]
     await PromptStore(await get_database()).create_prompt_block(
@@ -948,17 +933,35 @@ async def test_applying_a_block_other_agents_use_changes_it_for_this_agent_only_
         await _compose(agent_id, role, name, lab.user)
     before = await _prompt_state(lab.agent_id, lab.user.user_id)
     other_blocks = (await _prompt_state(other, lab.user.user_id))[0]
-    assert "Shared house rule." in await _turn_prompt(lab)
+    prompt = await _turn_prompt(lab)
+    assert "Shared house rule." in prompt and owned_line in prompt
 
     def texts(state: tuple[list[str], dict[tuple[str, str | None], tuple[str, int]]], owner: str) -> set[str]:
         """The live texts of ``name`` the agent ``owner`` could render: its own and the shared one."""
         return {body for (block, block_owner), (body, _) in state[1].items() if block == name and block_owner == owner}
 
-    receipt = await _apply_replacing(lab, name, "Tested replacement of the shared rule.")
+    def other_rows(state: tuple[list[str], dict[tuple[str, str | None], tuple[str, int]]]) -> dict[Any, Any]:
+        """Every live block row but this agent's own text of ``name``."""
+        return {key: row for key, row in state[1].items() if key != (name, lab.agent_id)}
+
+    receipt = await _apply_replacing(
+        lab,
+        {
+            owned.id: "Tested replacement of the agent's own block.",
+            name: "Tested replacement of the shared rule.",
+        },
+    )
     applied = await _prompt_state(lab.agent_id, lab.user.user_id)
+    # The run rendered each replacement after the agent's configured blocks of its slot; the saved order keeps that.
     assert sorted(applied[0]) == sorted(before[0])
+    assert other_rows(applied) == {
+        **other_rows(before),
+        (owned.id, lab.agent_id): (
+            "Tested replacement of the agent's own block.",
+            before[1][(owned.id, lab.agent_id)][1] + 1,
+        ),
+    }
     assert texts(applied, lab.agent_id) == {"Tested replacement of the shared rule."}
-    assert applied[1][(name, None)] == before[1][(name, None)]
     other_state = await _prompt_state(other, lab.user.user_id)
     assert other_state[0] == other_blocks
     assert (
@@ -966,10 +969,14 @@ async def test_applying_a_block_other_agents_use_changes_it_for_this_agent_only_
     )
     prompt = await _turn_prompt(lab)
     assert "Tested replacement of the shared rule." in prompt and "Shared house rule." not in prompt
+    assert "Tested replacement of the agent's own block." in prompt and owned_line not in prompt
 
     await _roll_back(lab, receipt)
     restored = await _prompt_state(lab.agent_id, lab.user.user_id)
     assert restored[0] == before[0]
+    assert {key: body for key, (body, _) in other_rows(restored).items()} == {
+        key: body for key, (body, _) in other_rows(before).items()
+    }
     assert (
         texts(restored, lab.agent_id) <= {"Shared house rule."} and restored[1][(name, None)] == before[1][(name, None)]
     )

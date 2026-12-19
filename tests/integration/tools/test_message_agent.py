@@ -13,7 +13,10 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents import message_queue
+from framework.agents.sub_agent_intake import observe_sub_agent_intake_closure_for_testing
+from framework.batch.background_follow_up_jobs import background_follow_up_job_id
 from framework.conversation_management.conversation_service import ConversationService
+from framework.conversations import sub_agent_messaging_service
 from framework.database.connection import get_async_session
 from framework.database.job_control.job_identity import sub_agent_async_job_id
 from framework.exceptions import ToolError
@@ -45,14 +48,16 @@ async def _message_jobs() -> list[dict[str, Any]]:
         ]
 
 
-@pytest.mark.parametrize("blocking", [False, True], ids=["async", "sync"])
-async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(children, blocking):
-    """Protect result/task association through real workers and provider requests, including default continuation."""
+async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(children):
+    """Protect result/task association through real workers and provider requests, including default continuation.
+
+    The same two writers are revised by messages that return a receipt, then finalized by messages that wait.
+    """
     from tests.integration.tools.background_children import block_text
 
     handled_intents: set[str] = set()
     returned_replies: list[str] = []
-    unexpected_revision_wakes: list[str] = []
+    unexpected_final_wakes: list[str] = []
 
     def script(call: ProviderCall):
         text = call.last_user_text()
@@ -71,7 +76,7 @@ async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(
                 assert "Dark stanza." not in str(call.messages)
                 return ["Revised hopeful stanza."]
             return ["Dark stanza." if "Write dark" in text else "Hopeful stanza."]
-        if blocking and "message_agent" in call.last_tool_results():
+        if "FINALIZE" in handled_intents and "message_agent" in call.last_tool_results():
             names = call._tool_names_by_id()
             replies = [
                 json.loads(block_text(block["content"]))
@@ -82,8 +87,8 @@ async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(
                 assert "result" in reply, reply
                 assert "sent" not in reply, "A synchronous message must return the reply, not a receipt"
                 returned_replies.append(reply["result"])
-        if blocking and "<background_result" in text and any(word in text for word in ("Revised", "Final")):
-            unexpected_revision_wakes.append(text)
+        if "<background_result" in text and "Final " in text:
+            unexpected_final_wakes.append(text)
         intent = next(
             (
                 marker
@@ -122,7 +127,7 @@ async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(
                     {
                         "recipient": {"type": "task", "task_id": task},
                         "message": f"{action} {tone}",
-                        **({"blocking": True} if blocking else {}),
+                        **({"blocking": True} if intent == "FINALIZE" else {}),
                     },
                 )
                 for tone, task in targets.items()
@@ -168,33 +173,29 @@ async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(
         if part.part_type == "sub_agent_response" and part.call_id in {request.call_id for request in final_turns}
     ]
     assert sorted(finals) == ["Final dark stanza.", "Final hopeful stanza."]
-    if blocking:
-        assert set(returned_replies) == {
-            "Revised dark stanza.",
-            "Revised hopeful stanza.",
-            "Final dark stanza.",
-            "Final hopeful stanza.",
-        }
-        from framework.batch.background_follow_up_jobs import background_follow_up_job_id
-
-        for request in [*revisions, *final_turns]:
-            await harness.wait_for_status(
-                background_follow_up_job_id(sub_agent_async_job_id(harness.conversation_id, request.call_id)),
-                {"completed"},
-            )
-        assert unexpected_revision_wakes == [], "A consumed synchronous reply must not prompt another parent turn"
+    assert sorted(returned_replies) == ["Final dark stanza.", "Final hopeful stanza."]
+    for request in final_turns:
+        await harness.wait_for_status(
+            background_follow_up_job_id(sub_agent_async_job_id(harness.conversation_id, request.call_id)),
+            {"completed"},
+        )
+    assert unexpected_final_wakes == [], "A consumed synchronous reply must not prompt another parent turn"
     harness.assert_clean()
 
 
-@pytest.mark.parametrize("blocking", [False, True], ids=["async", "sync"])
-async def test_message_to_working_child_is_incorporated_at_boundary_without_forcing_completion(
-    children, blocking, monkeypatch
-):
+async def test_messages_to_working_child_are_incorporated_at_boundary_without_forcing_completion(children, monkeypatch):
+    """One message returns a receipt while the child is still held; the next waits for the child's own answer."""
     started, release = asyncio.Event(), asyncio.Event()
+    directions = ["Use a hopeful ending", "Keep it to one stanza"]
     child_calls = 0
+    task = ""
+    received: list[dict[str, Any]] = []
+
+    def message(text: str, **options: Any) -> list[ToolUse]:
+        return [ToolUse("message_agent", {"recipient": {"type": "task", "task_id": task}, "message": text, **options})]
 
     async def script(call: ProviderCall):
-        nonlocal child_calls
+        nonlocal child_calls, task
         if call.agent == "DefaultSubAgent":
             child_calls += 1
             if child_calls == 1:
@@ -202,7 +203,7 @@ async def test_message_to_working_child_is_incorporated_at_boundary_without_forc
                 await release.wait()
                 return ["An obsolete initial draft."]
             if child_calls == 2:
-                assert "Use a hopeful ending" in call.last_user_text()
+                assert all(direction in call.all_text() for direction in directions)
                 return [
                     ToolUse("message_agent", {"recipient": {"type": "parent"}, "message": "New direction received."})
                 ]
@@ -215,20 +216,12 @@ async def test_message_to_working_child_is_incorporated_at_boundary_without_forc
             # Core conversation requires no customer proxy or second background job.
             configure_test_internal_proxy(monkeypatch, available=False)
             task = json.loads(results["DefaultSubAgent"])["task_id"]
-            return [
-                ToolUse(
-                    "message_agent",
-                    {
-                        "recipient": {"type": "task", "task_id": task},
-                        "message": "Use a hopeful ending",
-                        **({"blocking": True} if blocking else {}),
-                    },
-                )
-            ]
+            return message(directions[0])
         if "message_agent" in results:
-            if blocking:
-                assert json.loads(results["message_agent"])["result"] == "A poem with a hopeful ending."
-            release.set()
+            received.append(json.loads(results["message_agent"]))
+            if len(received) == 1:
+                assert not release.is_set(), "A message without blocking must return while its reader is still busy"
+                return message(directions[1], blocking=True)
             return ["The writer has the update."]
         if "START" in call.last_user_text():
             return [ToolUse("DefaultSubAgent", {"message": "Write a poem and report progress.", "blocking": False})]
@@ -238,12 +231,14 @@ async def test_message_to_working_child_is_incorporated_at_boundary_without_forc
     root = asyncio.create_task(harness.root_turn("START"))
     try:
         await harness.wait_for(
-            lambda parts: any(part.part_type == "user" and part.content == "Use a hopeful ending" for part in parts),
-            "direction change admitted while the first provider call is still running",
+            lambda parts: set(directions) <= {part.content for part in parts if part.part_type == "user"},
+            "direction changes admitted while the first provider call is still running",
         )
     finally:
         release.set()
         await root
+    assert received[0]["status"] == "running" and "result" not in received[0]
+    assert received[1]["result"] == "A poem with a hopeful ending."
     [child] = await harness.child_call_ids()
     await harness.wait_for_status(sub_agent_async_job_id(harness.conversation_id, child), {"completed"})
     parts = await harness.parts()
@@ -252,41 +247,6 @@ async def test_message_to_working_child_is_incorporated_at_boundary_without_forc
         "A poem with a hopeful ending."
     ]
     assert child_calls == 3
-    harness.assert_clean()
-
-
-async def test_synchronous_feedback_returns_child_failure_instead_of_delivery_success(children):
-    """A saved message is not success when the receiving turn fails at the provider boundary."""
-
-    def script(call: ProviderCall):
-        if call.agent == "DefaultSubAgent":
-            if "Revise" in call.last_user_text():
-                return ProviderError("The writer provider rejected the revision.")
-            return ["Original stanza."]
-        if "START" in call.last_user_text():
-            return [ToolUse("DefaultSubAgent", {"message": "Write a stanza.", "blocking": False})]
-        return ["Received."]
-
-    harness: BackgroundChildren = await children(script)
-    await harness.root_turn("START")
-    [call_id] = await harness.child_call_ids()
-    task_id = sub_agent_async_job_id(harness.conversation_id, call_id)
-    await harness.wait_for_status(task_id, {"completed"})
-    async with harness.parent_turn() as runtime:
-        outcome = await harness.run_tool(
-            "message_agent",
-            {"recipient": {"type": "task", "task_id": task_id}, "message": "Revise", "blocking": True},
-            runtime,
-        )
-        error = outcome.failed("AGENT_REPLY_FAILED")
-        assert error["retryable"] is False
-        assert error["error_message"] == "The receiving agent's turn failed."
-        progress = (await harness.run_tool("get_agent_progress", {"task_id": task_id}, runtime)).ok()
-        assert (progress["task_id"], progress["status"], progress["summary_mode"]) == (
-            task_id,
-            "failed",
-            "recorded_partial",
-        )
     harness.assert_clean()
 
 
@@ -328,8 +288,6 @@ async def test_nested_manager_receives_synchronous_reply_without_an_extra_turn(c
 
 async def test_normal_child_question_resumes_from_parent_answer_in_the_same_conversation(children):
     """A clarification is an ordinary reply, not a side message plus a waiting acknowledgement."""
-    from framework.batch.background_follow_up_jobs import background_follow_up_job_id
-
     question = "Should the ending be hopeful or dark?"
     answer = "Use a hopeful ending."
     final = "Rest gives the little hinges hope."
@@ -397,28 +355,24 @@ async def test_normal_child_question_resumes_from_parent_answer_in_the_same_conv
     harness.assert_clean()
 
 
-@pytest.mark.parametrize("at_finish_boundary", [False, True])
-async def test_child_question_and_parent_answer_are_asynchronous_conversation_inputs(
-    children, request, at_finish_boundary
-):
-    """A child asks, ends its turn, and resumes from its parent's answer without a wait handshake."""
+async def test_an_answer_that_arrives_as_the_child_finishes_resumes_it(children, request):
+    """A child messages its parent a question and ends its turn; the answer lands after the child stopped taking
+    input and before its run is torn down, and still resumes it without a wait handshake."""
     from tests.integration.tools.background_children import block_text
 
     answered = False
     final_replies = 0
     input_closed = asyncio.Event()
     release_worker = asyncio.Event()
-    if at_finish_boundary:
-        from framework.agents.sub_agent_intake import observe_sub_agent_intake_closure_for_testing
 
-        async def hold_teardown(_context):
-            if not input_closed.is_set():
-                input_closed.set()
-                await asyncio.wait_for(release_worker.wait(), SETTLE_TIMEOUT_SECONDS)
+    async def hold_teardown(_context):
+        if not input_closed.is_set():
+            input_closed.set()
+            await asyncio.wait_for(release_worker.wait(), SETTLE_TIMEOUT_SECONDS)
 
-        observing = contextlib.ExitStack()
-        request.addfinalizer(observing.close)
-        observing.enter_context(observe_sub_agent_intake_closure_for_testing(hold_teardown))
+    observing = contextlib.ExitStack()
+    request.addfinalizer(observing.close)
+    observing.enter_context(observe_sub_agent_intake_closure_for_testing(hold_teardown))
 
     async def script(call: ProviderCall):
         nonlocal answered, final_replies
@@ -441,10 +395,7 @@ async def test_child_question_and_parent_answer_are_asynchronous_conversation_in
         if "Which ending should I use?" in history and not answered:
             answered = True
             task = re.search(r'<sub_agent_message[^>]*task_id="([^"]+)"', history).group(1)
-            if at_finish_boundary:
-                await asyncio.wait_for(input_closed.wait(), SETTLE_TIMEOUT_SECONDS)
-            else:
-                await harness.wait_for_status(task, {"completed"})
+            await asyncio.wait_for(input_closed.wait(), SETTLE_TIMEOUT_SECONDS)
             return [
                 ToolUse(
                     "message_agent",
@@ -460,8 +411,7 @@ async def test_child_question_and_parent_answer_are_asynchronous_conversation_in
         if call.last_tool_results():
             if answered:
                 release_worker.set()
-                if at_finish_boundary:
-                    assert json.loads(call.last_tool_results()["message_agent"])["status"] == "queued"
+                assert json.loads(call.last_tool_results()["message_agent"])["status"] == "queued"
             return ["Feedback sent." if answered else "The writer is drafting."]
         if "START" in call.last_user_text():
             return [ToolUse("DefaultSubAgent", {"message": "Draft and ask me about the ending.", "blocking": False})]
@@ -471,8 +421,6 @@ async def test_child_question_and_parent_answer_are_asynchronous_conversation_in
     await harness.root_turn("START")
     [original] = await harness.child_call_ids()
     task = sub_agent_async_job_id(harness.conversation_id, original)
-    # The parent may answer before the child ends its first turn, or resume an idle child.
-    # Both schedules must return one final answer without a special wait policy.
     await harness.wait_for(lambda _: answered, "parent sends feedback")
     await harness.wait_for(
         lambda parts: any(
@@ -507,13 +455,18 @@ async def test_child_question_and_parent_answer_are_asynchronous_conversation_in
     harness.assert_clean()
 
 
-async def test_root_update_recovers_lost_dispatch_and_deduplicates_a_replayed_send(children, monkeypatch) -> None:
-    """A normal root can update another chat, even when the fast path is lost and publication is replayed."""
+async def test_updates_to_another_chat_survive_lost_dispatch_replay_and_forwarding(children, monkeypatch) -> None:
+    """A root can update another chat even when the fast path is lost and publication is replayed.
+
+    Each activation has a fresh wake budget, so recurring updates keep working; the receiving agent cannot reset
+    the fuse by forwarding.
+    """
     from tools.conversations import message_agent as message_tool
 
     destination = ""
     configure_process_settings(monkeypatch, CONVERSATION_WAKE_BUDGET="1")
-    receipts = []
+    receipts: list[dict[str, Any]] = []
+    rejected: list[str] = []
     queue = message_queue.queue_agent_message
 
     async def replayed_send(**kwargs):
@@ -529,14 +482,17 @@ async def test_root_update_recovers_lost_dispatch_and_deduplicates_a_replayed_se
     monkeypatch.setattr(message_queue, "fire_and_forget", lambda coroutine, **_: coroutine.close())
 
     def script(call: ProviderCall):
-        assert "message_agent" in call.tool_names
-        assert {"get_agent_progress", "stop_agent"} <= call.tool_names
+        assert {"message_agent", "get_agent_progress", "stop_agent"} <= call.tool_names
         assert not {"message_parent", "message_sub_agent", "get_sub_agent_progress", "stop_sub_agent"} & call.tool_names
-        if "message_agent" in call.last_tool_results():
+        if results := call.last_tool_results():
+            if "AGENT_MESSAGE_BUDGET_EXCEEDED" in results["message_agent"]:
+                rejected.append(results["message_agent"])
+                return ["Receiver processed the update."]
             return ["Sender finished."]
         if "<agent_message" in call.last_user_text():
             assert "&lt;/agent_message&gt;" in call.last_user_text()
-            return ["Receiver processed the update."]
+        # The scripted receiver deliberately tries to forward to itself. That
+        # must consume the original activation's budget, never a fresh one.
         return [
             ToolUse(
                 "message_agent",
@@ -549,66 +505,28 @@ async def test_root_update_recovers_lost_dispatch_and_deduplicates_a_replayed_se
 
     harness: BackgroundChildren = await children(script)
     destination = await harness.new_conversation()
-    await harness.root_turn("Send the requested API update to the other chat.")
-    [receipt] = receipts
-    assert receipt["status"] == "queued" and receipt["conversation_id"] == destination
-    await harness.wait_for_status(receipt["delivery_id"], {"completed"})
-    assert len(await _message_jobs()) == 1
+    for activation in range(2):
+        await harness.root_turn(f"Independent activation {activation}: send its update.")
+        assert len(receipts) == activation + 1
+        assert receipts[-1]["status"] == "queued" and receipts[-1]["conversation_id"] == destination
+        await harness.wait_for_status(receipts[-1]["delivery_id"], {"completed"})
+    jobs = await _message_jobs()
+    assert {job["id"] for job in jobs} == {receipt["delivery_id"] for receipt in receipts} and len(jobs) == 2
+    assert len({job["metadata"]["config"]["wake_chain_id"] for job in jobs}) == 2
+    assert len(rejected) == 2
     parts = await ConversationService.get_conversation_parts(destination)
-    assert [p.content for p in parts if p.part_type == "agent_text"] == ["Receiver processed the update."]
+    assert [p.content for p in parts if p.part_type == "agent_text"] == ["Receiver processed the update."] * 2
     assert not any(p.content == "Receiver processed the update." for p in await harness.parts())
     assert (await ConversationService.get_conversation(destination)).agent_id == harness.agent_ids["MainAgent"]
     harness.assert_clean()
 
 
-async def test_independent_updates_have_fresh_budgets_but_forwarding_keeps_the_chain(children, monkeypatch) -> None:
-    """Recurring activations keep working; a receiving agent cannot reset the fuse by forwarding."""
-    configure_process_settings(monkeypatch, CONVERSATION_WAKE_BUDGET="1")
-    destination = ""
-    rejected = []
-
-    def script(call: ProviderCall):
-        if results := call.last_tool_results():
-            if "AGENT_MESSAGE_BUDGET_EXCEEDED" in results.get("message_agent", ""):
-                rejected.append(results["message_agent"])
-            return ["Update handled."]
-        # The scripted receiver deliberately tries to forward to itself. That
-        # must consume the original activation's budget, never a fresh one.
-        return [
-            ToolUse(
-                "message_agent",
-                {"recipient": {"type": "conversation", "conversation_id": destination}, "message": "An update."},
-            )
-        ]
-
-    harness: BackgroundChildren = await children(script)
-    destination = await harness.new_conversation()
-    known = set()
-    for activation in range(2):
-        await harness.root_turn(f"Independent activation {activation}: send its update.")
-        [created] = [job for job in await _message_jobs() if job["id"] not in known]
-        known.add(created["id"])
-        await harness.wait_for_status(created["id"], {"completed"})
-    jobs = await _message_jobs()
-    assert len(jobs) == 2
-    assert len({job["metadata"]["config"]["wake_chain_id"] for job in jobs}) == 2
-    assert len(rejected) == 2
-    assert [
-        part.content
-        for part in await ConversationService.get_conversation_parts(destination)
-        if part.part_type == "agent_text"
-    ] == ["Update handled.", "Update handled."]
-    harness.assert_clean()
-
-
-@pytest.mark.parametrize("stop_watcher", [False, True])
-async def test_background_child_update_waits_for_foreground_without_interrupting_it(children, stop_watcher) -> None:
+async def test_background_child_update_waits_for_foreground_without_interrupting_it(children) -> None:
     """A live child can send to its parent chat; delivery yields instead of blocking the worker on a human turn."""
     release = asyncio.Event()
     foreground_held = asyncio.Event()
     root = None
     harness = None
-    child_release = asyncio.Event()
 
     async def script(call: ProviderCall):
         if call.agent == "MainAgent":
@@ -617,11 +535,6 @@ async def test_background_child_update_waits_for_foreground_without_interrupting
             if "ResearchAgent" in call.last_tool_results():
                 foreground_held.set()
                 await asyncio.wait_for(release.wait(), SETTLE_TIMEOUT_SECONDS)
-                if stop_watcher:
-                    task_id = await harness.background_task_id("ResearchAgent", "Send one watcher update to this chat.")
-                    return [ToolUse("stop_agent", {"task_id": task_id})]
-                return ["Foreground response preserved."]
-            if "stop_agent" in call.last_tool_results():
                 return ["Foreground response preserved."]
             if "Start a background watcher." in call.last_user_text():
                 return [
@@ -629,8 +542,6 @@ async def test_background_child_update_waits_for_foreground_without_interrupting
                 ]
             return ["Child completion noted."]
         if "message_agent" in call.last_tool_results():
-            if stop_watcher:
-                await child_release.wait()
             return ["Watcher setup finished."]
         assert "message_agent" in call.tool_names
         return [
@@ -657,12 +568,6 @@ async def test_background_child_update_waits_for_foreground_without_interrupting
         assert not any("<agent_message" in c.last_user_text() for c in harness.provider.calls)
         release.set()
         await root
-        if stop_watcher:
-            await harness.wait_for_status(jobs[0]["id"], {"cancelled"})
-            assert not any("<agent_message" in c.last_user_text() for c in harness.provider.calls)
-            assert any(p.content == "Foreground response preserved." for p in await harness.parts())
-            harness.assert_clean()
-            return
         await harness.wait_for_status(jobs[0]["id"], {"completed"})
         parts = await harness.parts()
         [human] = [p for p in parts if p.content == "Foreground response preserved."]
@@ -671,7 +576,6 @@ async def test_background_child_update_waits_for_foreground_without_interrupting
         harness.assert_clean()
     finally:
         release.set()
-        child_release.set()
         if root is not None and not root.done():
             await root
 
@@ -706,6 +610,8 @@ async def test_stop_agent_cancels_a_queued_update_before_the_stopped_child_finis
         await save_results(ownership, results, **kwargs)
 
     monkeypatch.setattr(processor, "save_results", slowly_dying)
+    # The held run cannot confirm its stop, so waiting longer for that only delays the test.
+    monkeypatch.setattr(sub_agent_messaging_service, "STOP_CONFIRM_POLL_SECONDS", 0.01)
 
     async def script(call: ProviderCall):
         if call.agent == "MainAgent":
@@ -746,6 +652,7 @@ async def test_stop_agent_cancels_a_queued_update_before_the_stopped_child_finis
         assert child_dying.is_set()
         await harness.wait_for_status(jobs[0]["id"], {"cancelled"})
         assert not any("<agent_message" in c.last_user_text() for c in harness.provider.calls)
+        assert any(p.content == "Foreground response preserved." for p in await harness.parts())
         let_child_die.set()
         harness.assert_clean()
     finally:
@@ -765,8 +672,6 @@ async def test_an_update_a_stopped_child_commits_after_the_fence_is_not_delivere
     with its job row still processing. In that window the child sends an update: no fence written by the stop
     can have seen it, so only the delivery's own check of the stop can keep it from waking the parent.
     """
-    from framework.conversations import sub_agent_messaging_service
-
     gate = asyncio.Event()
     harness = None
 
@@ -774,6 +679,8 @@ async def test_an_update_a_stopped_child_commits_after_the_fence_is_not_delivere
         return True
 
     monkeypatch.setattr(sub_agent_messaging_service, "cancel_call", signal_not_yet_polled)
+    # No signal reaches the run, so waiting longer for its confirmation only delays the test.
+    monkeypatch.setattr(sub_agent_messaging_service, "STOP_CONFIRM_POLL_SECONDS", 0.01)
 
     async def script(call: ProviderCall):
         if call.agent == "MainAgent":
@@ -826,8 +733,9 @@ async def test_an_update_a_stopped_child_commits_after_the_fence_is_not_delivere
         gate.set()
 
 
-async def test_stopping_a_finished_child_leaves_its_earlier_update_delivered(children) -> None:
-    """Fails when a stop on a child that already finished records a stop or touches that child's update."""
+async def test_a_finished_child_keeps_its_update_when_stopped_and_reports_a_failed_revision(children) -> None:
+    """Fails when a stop on a child that already finished records a stop or touches that child's update, or when
+    feedback whose receiving turn fails at the provider is reported as delivered."""
     harness = None
 
     def script(call: ProviderCall):
@@ -840,6 +748,8 @@ async def test_stopping_a_finished_child_leaves_its_earlier_update_delivered(chi
                 return [ToolUse("ResearchAgent", {"message": "Watch the API.", "blocking": False})]
             # The child's completion follow-up wakes the parent too; it must not start another watcher.
             return ["Child completion noted."]
+        if "Revise" in call.last_user_text():
+            return ProviderError("The watcher provider rejected the revision.")
         if "message_agent" in call.last_tool_results():
             return ["Watcher finished."]
         return [
@@ -877,13 +787,28 @@ async def test_stopping_a_finished_child_leaves_its_earlier_update_delivered(chi
     assert [job["status"] for job in await _message_jobs()] == ["completed"]
     assert any(p.content == "Parent processed the update." for p in await harness.parts())
     assert await harness.background_task_ids("ResearchAgent") == [task_id]
+
+    async with harness.parent_turn() as runtime:
+        outcome = await harness.run_tool(
+            "message_agent",
+            {"recipient": {"type": "task", "task_id": task_id}, "message": "Revise", "blocking": True},
+            runtime,
+        )
+        error = outcome.failed("AGENT_REPLY_FAILED")
+        assert error["retryable"] is False
+        assert error["error_message"] == "The receiving agent's turn failed."
+        progress = (await harness.run_tool("get_agent_progress", {"task_id": task_id}, runtime)).ok()
+        assert (progress["task_id"], progress["status"], progress["summary_mode"]) == (
+            task_id,
+            "failed",
+            "recorded_partial",
+        )
     harness.assert_clean()
 
 
-@pytest.mark.parametrize("grant", [None, "viewer"])
-async def test_updates_require_write_access_and_publish_nothing_on_denial(children, grant) -> None:
+async def test_updates_require_write_access_and_publish_nothing_on_denial(children) -> None:
     """Knowing a chat id, or having viewer access, cannot wake its agent."""
-    destination = ""
+    destinations: list[str] = []
 
     def script(call: ProviderCall):
         if "<agent_message" in call.last_user_text():
@@ -898,27 +823,28 @@ async def test_updates_require_write_access_and_publish_nothing_on_denial(childr
                     "message": "An unauthorized update.",
                 },
             )
+            for destination in destinations
         ]
 
     harness: BackgroundChildren = await children(script)
-    target = await ConversationService.create_conversation(
-        owner_user_id="auth0|different-message-owner", title="Private", agent_id=harness.agent_ids["MainAgent"]
-    )
-    destination = target.id
-    if grant is not None:
-        await ConversationService.upsert_grant(
-            conversation_id=destination, grantee_type="user", grantee_id=harness.user_id, access_level=grant
+    for title in ("Private", "Viewable"):
+        target = await ConversationService.create_conversation(
+            owner_user_id="auth0|different-message-owner", title=title, agent_id=harness.agent_ids["MainAgent"]
         )
+        destinations.append(target.id)
+    await ConversationService.upsert_grant(
+        conversation_id=destinations[1], grantee_type="user", grantee_id=harness.user_id, access_level="viewer"
+    )
     await harness.root_turn("Try sending the update.")
     errors = [
         p
         for p in await harness.parts()
         if p.part_type == "tool_response" and p.tool_name == "message_agent" and p.status == "failed"
     ]
-    assert len(errors) == 1
-    assert errors[0].output_data["error_type"] == "CONVERSATION_NOT_FOUND"
+    assert [error.output_data["error_type"] for error in errors] == ["CONVERSATION_NOT_FOUND"] * 2
     assert await _message_jobs() == []
-    assert await ConversationService.get_conversation_parts(destination) == []
+    for destination in destinations:
+        assert await ConversationService.get_conversation_parts(destination) == []
 
 
 async def test_catalog_convergence_preserves_approval_requirements_and_explicit_user_choices(children) -> None:
