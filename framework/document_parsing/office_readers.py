@@ -13,7 +13,6 @@ from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
-import pandas as pd
 import pptx
 from pptx.chart.series import XySeries
 from pptx.enum.shapes import MSO_SHAPE_TYPE
@@ -97,6 +96,7 @@ def _read_docx_sync(file_path: str, *, package_max_bytes: int) -> tuple[str, dic
 
 
 def _read_excel_sync(file_path: str, max_rows: int | None = 1000, *, package_max_bytes: int) -> tuple[str, dict]:
+    import pandas as pd  # noqa: PLC0415  # LAYER-1[parser-worker]: only workbooks need pandas; Word and PowerPoint readers share this module
 
     validate_office_file(file_path, max_bytes=package_max_bytes)
     # Read all sheets
@@ -204,6 +204,7 @@ def _read_powerpoint_sync(file_path: str, *, package_max_bytes: int) -> tuple[st
 
 
 def _read_excel_preview_sync(file_path: str, *, package_max_bytes: int) -> dict:
+    import pandas as pd  # noqa: PLC0415  # LAYER-1[parser-worker]: only workbooks need pandas; Word and PowerPoint readers share this module
 
     validate_office_file(file_path, max_bytes=package_max_bytes)
     excel_file = pd.ExcelFile(file_path)
@@ -214,6 +215,7 @@ def _read_excel_preview_sync(file_path: str, *, package_max_bytes: int) -> dict:
 
 
 def _read_excel_snapshot_sync(file_path: str, *, package_max_bytes: int) -> tuple[str, dict]:
+    import pandas as pd  # noqa: PLC0415  # LAYER-1[parser-worker]: only workbooks need pandas; Word and PowerPoint readers share this module
 
     validate_office_file(file_path, max_bytes=package_max_bytes)
     with pd.ExcelFile(file_path) as excel_file:
@@ -224,6 +226,7 @@ def _read_excel_snapshot_sync(file_path: str, *, package_max_bytes: int) -> tupl
 
 
 def _format_excel_preview(excel_file: Any, file_path: str) -> dict:
+    import pandas as pd  # noqa: PLC0415  # LAYER-1[parser-worker]: only workbooks need pandas; Word and PowerPoint readers share this module
 
     text_parts = [f"Excel File: {Path(file_path).name}"]
 

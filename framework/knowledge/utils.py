@@ -2,6 +2,7 @@
 Knowledge framework utilities for document type detection and configuration.
 """
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Centralized file extension to document type mapping
@@ -76,3 +77,17 @@ def get_document_type_from_extension(file_path: str) -> str:
     extension = file_path.lower() if file_path.startswith(".") else Path(file_path).suffix.lower()
 
     return DOCUMENT_TYPE_MAPPING.get(extension, "text")
+
+
+def parse_chunk_timestamp(value: str) -> datetime:
+    """Parse a stored chunk date (``modified_date`` / ``created_date``) as an aware datetime.
+
+    Chunks store ISO 8601 strings. A value without a UTC offset, including a
+    date-only value, is read as UTC. Anything else raises ``ValueError``.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"Chunk timestamp must be an ISO 8601 string, got {type(value).__name__}: {value!r}")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed

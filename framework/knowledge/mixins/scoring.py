@@ -4,20 +4,7 @@ from datetime import datetime, timezone
 import math
 
 from framework.knowledge.document import Document
-
-
-def parse_chunk_timestamp(value: str) -> datetime:
-    """Parse a stored chunk date (``modified_date`` / ``created_date``) as an aware datetime.
-
-    Chunks store ISO 8601 strings. A value without a UTC offset, including a
-    date-only value, is read as UTC. Anything else raises ``ValueError``.
-    """
-    if not isinstance(value, str):
-        raise ValueError(f"Chunk timestamp must be an ISO 8601 string, got {type(value).__name__}: {value!r}")
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed
+from framework.knowledge.utils import parse_chunk_timestamp
 
 
 def apply_freshness_boost(

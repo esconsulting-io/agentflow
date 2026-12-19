@@ -8,6 +8,7 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import docx
 import pytest
 
 from framework.document_parsing import native_parser
@@ -138,3 +139,36 @@ async def test_kb_plain_text_is_decoded_in_owned_process_without_changing_newlin
         await extract_file_bytes(b"invalid UTF8: \xff", source_name="notes.txt")
     assert len(processes) == 3
     assert all(process.returncode == 0 for process in processes)
+
+
+@pytest.mark.parametrize(
+    ("reader", "options", "unused"),
+    [
+        ("document_metadata", {"content": "# Title"}, {"config.settings", "bs4", "requests"}),
+        ("docx", {}, {"config.settings", "pandas", "numpy"}),
+    ],
+)
+async def test_a_reader_process_loads_only_what_its_document_needs(tmp_path, reader, options, unused):
+    """Every parsed document starts its own process, so an import its reader does not use is paid per document."""
+    source = tmp_path / ("guide.docx" if reader == "docx" else "guide.md")
+    if reader == "docx":
+        document = docx.Document()
+        document.add_paragraph("Title")
+        document.save(str(source))
+    else:
+        source.write_text(options["content"])
+    result_path = tmp_path / "result.json"
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        *("-X", "importtime", "-m", "framework.knowledge.parser_worker", str(result_path), "60", "2048"),
+        cwd=Path(__file__).resolve().parents[3],
+        stdin=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    request = {"reader": reader, "path": str(source), "options": options, "package_max_bytes": 1_000_000}
+    _, imports = await process.communicate(json.dumps(request).encode())
+
+    assert "Title" in json.dumps(json.loads(result_path.read_text())["result"])
+    loaded = {line.rsplit("|", 1)[-1].strip() for line in imports.decode().splitlines()}
+    assert "framework.document_parsing.office_package" in loaded
+    assert not loaded & unused

@@ -5,6 +5,10 @@ Document metadata extraction.
 Extracts document-level metadata (title, author, headers, embedded creation and
 modification dates, content statistics) from a file and its full extracted
 text, once per document.
+
+The parser worker imports this module for every document, so it loads at import
+only what reading any document needs. The parser launcher, the settings behind
+it and the HTML parser load where they are used.
 """
 
 import asyncio
@@ -14,20 +18,15 @@ from enum import Enum
 import json
 from pathlib import Path
 import re
-from typing import Any
-
-from bs4 import BeautifulSoup
+from typing import TYPE_CHECKING, Any
 
 from framework.content_frontmatter import parse_frontmatter_text
-from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser
 from framework.document_parsing.office_package import OfficePackageError
-from framework.knowledge.mixins.scoring import parse_chunk_timestamp
-from framework.knowledge.utils import get_document_type_from_extension
-from framework.knowledge_errors import ChunkingError
-from framework.observability.enhanced_logger import get_logger
+from framework.knowledge.utils import get_document_type_from_extension, parse_chunk_timestamp
 from framework.utils import pdf_pages
 
-logger = get_logger()
+if TYPE_CHECKING:
+    from bs4 import BeautifulSoup
 
 
 class MetadataType(str, Enum):
@@ -251,6 +250,10 @@ class MetadataExtractor:
         if file_ext == ".md":
             return self._extract_markdown_structure(content)
         elif file_ext == ".html":
+            from bs4 import (  # noqa: PLC0415  # LAYER-1[parser-worker]: only HTML documents need the HTML parser
+                BeautifulSoup,
+            )
+
             return self._extract_html_structure(BeautifulSoup(content, "html.parser"))
         else:
             return self._extract_generic_structure(content)
@@ -306,7 +309,7 @@ class MetadataExtractor:
             "title": headers[0].replace("#", "").strip() if headers else None,
         }
 
-    def _extract_html_structure(self, soup: BeautifulSoup) -> dict[str, Any]:
+    def _extract_html_structure(self, soup: "BeautifulSoup") -> dict[str, Any]:
         """Extract structure from a parsed HTML soup."""
         title_tag = soup.find("title")
         title = title_tag.get_text().strip() if title_tag else None
@@ -421,6 +424,10 @@ class MetadataExtractor:
 
     async def _extract_html_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract HTML-specific metadata."""
+        from bs4 import (  # noqa: PLC0415  # LAYER-1[parser-worker]: only HTML documents need the HTML parser
+            BeautifulSoup,
+        )
+
         # One parse drives both structure and meta-tag extraction.
         soup = BeautifulSoup(content, "html.parser")
         structure = self._extract_html_structure(soup)
@@ -451,6 +458,10 @@ class MetadataExtractor:
         try:
             data = json.loads(content)
         except json.JSONDecodeError as exc:
+            from framework.knowledge_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: loads settings and logging, for a failure only
+                ChunkingError,
+            )
+
             raise ChunkingError(f"'{Path(file_path).name}' is not valid JSON: {exc}", document_path=file_path) from exc
 
         def count_structure(obj, depth=0):
@@ -494,6 +505,13 @@ metadata_extractor = MetadataExtractor()
 
 async def extract_document_metadata(file_path: str, content: str) -> DocumentMetadata:
     """Core ingestion's killable metadata reader; retain the standalone extractor API."""
+    from framework.document_parsing.native_parser import (  # noqa: PLC0415  # LAYER-1[parser-worker]: the worker imports this module and never launches a parser
+        NativeDocumentParseError,
+        run_native_parser,
+    )
+    from framework.knowledge_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: loads settings and logging, which the worker does not need
+        ChunkingError,
+    )
 
     try:
         result = await run_native_parser("document_metadata", file_path, content=content)
