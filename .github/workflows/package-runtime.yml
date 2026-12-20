@@ -61,6 +61,7 @@ jobs:
           LITELLM_LOCAL_MODEL_COST_MAP: "true"
         run: |
           "$RUNNER_TEMP/package-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"
+          "$RUNNER_TEMP/package-env/bin/python" -I "$GITHUB_WORKSPACE/tests/run_extension_guide.py"
       - name: Verify existing source runtime
         if: steps.receipt.outputs.covered != 'true'
         env:

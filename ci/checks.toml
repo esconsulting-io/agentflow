@@ -492,6 +492,7 @@ services = "none"
 runner = "package"
 command = '''
 "$RUNNER_TEMP/package-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"
+"$RUNNER_TEMP/package-env/bin/python" -I "$GITHUB_WORKSPACE/tests/run_extension_guide.py"
 '''
 [checks.env]
 AGENTFLOW_ALLOW_NO_DATABASE = "true"

@@ -215,11 +215,10 @@ Build your agents, tools, prompts, skills, and knowledge bases in an
 `AGENTFLOW_EXTENSION_MODULES`. Fork this repository only to contribute to the
 framework itself.
 
-[`examples/hello_extension/`](examples/hello_extension/) is a runnable
-extension with one agent, one tool, one prompt block, one skill, and one
-knowledge-base template. [`docs/extending.md`](docs/extending.md) walks through
-it, including [adding an agent](docs/extending.md#adding-an-agent), and
-documents every extension point.
+[Build your first extension](docs/extending.md) and check it without a database.
+The [extension reference](docs/extension-reference.md) covers each extension point,
+including [adding an agent](docs/extending.md#adding-an-agent) and the runnable
+[Hello extension](examples/hello_extension/).
 
 Inspect what an agent has registered:
 
