@@ -71,8 +71,8 @@ skills/                    # Prompt-based agent playbooks
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
 migrations/versions/       # Alembic migrations
-docker/                    # Docker startup scripts
-sql/                       # SQL init scripts (extensions, tenant DB creation)
+docker/                    # Docker startup script and the Compose file for `make local`
+  postgres-init/           # SQL init scripts (extensions, tenant DB creation)
 knowledge_bases/           # Top-level KB data files
 ```
 
@@ -83,7 +83,7 @@ knowledge_bases/           # Top-level KB data files
 - `framework/database/tenant_registry.py` — process-local tenant engine and session lifecycle
 - `framework/database/tenant_provisioning.py` — provisioning flow
 - `scripts/migrate_tenants.py` — canonical tenant-aware migration runner
-- `sql/02_create_tenant_databases.sh` — init-time tenant DB creation
+- `docker/postgres-init/02_create_tenant_databases.sh` — init-time tenant DB creation
 - Migrations reset to `0001_baseline_schema.py` (old migration 002 no longer exists)
 
 ### Agent Registration

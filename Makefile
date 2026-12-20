@@ -62,7 +62,7 @@ preflight-fast: ## Run all receipt-eligible jobs on the merged tree
 .PHONY: local local-stop
 local: ## Start a persistent single-tenant local API without sign-in (Docker storage, native Python)
 ifeq ($(LOCAL_STORAGE_ONLY),1)
-	@$(DOCKER_COMPOSE) -f compose.local.yml $(LOCAL_OVERRIDE) up -d --wait
+	@$(DOCKER_COMPOSE) --project-directory . -f docker/compose.local.yml $(LOCAL_OVERRIDE) up -d --wait
 else
 	@$(UV_SYNC)
 	@$(PYTHON_BIN) scripts/local_dev.py
@@ -207,7 +207,7 @@ test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
 	@$(UV_RUN) pytest tests/unit tests/component -m "not real_api and not live" --no-cov -vv
 
-test-budget-integration: ## Run the full local PostgreSQL/Redis budget integration suite
+test-budget-integration: sugarbun-source ## Run the full local PostgreSQL/Redis budget integration suite
 	@./scripts/run_budget_lab.sh integration
 
 coverage: ## Run core tests with opt-in coverage reporting

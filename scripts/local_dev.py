@@ -69,7 +69,8 @@ def local_environment() -> dict[str, str]:
 def compose_command() -> list[str]:
     """Compose invocation for this checkout's own storage project."""
     project = "agentflow-local-" + hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]
-    return ["docker", "compose", "-p", project, "-f", str(ROOT / "compose.local.yml")]
+    files = ["--project-directory", str(ROOT), "-f", str(ROOT / "docker/compose.local.yml")]
+    return ["docker", "compose", "-p", project, *files]
 
 
 def main() -> None:

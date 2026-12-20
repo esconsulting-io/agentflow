@@ -210,7 +210,7 @@ services:
       - "127.0.0.1:5432:5432"  # Loopback only: the default password is public.
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./sql:/docker-entrypoint-initdb.d:ro
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
     networks:
       - agentflow-network
     restart: unless-stopped
@@ -335,13 +335,13 @@ volumes:
     driver: local
   redis_data:
     driver: local
-  
+
   # Development volumes
   agentflow_dev_uploads:
     driver: local
   agentflow_dev_logs:
     driver: local
-  
+
   # Database volumes
   postgres_data:
     driver: local

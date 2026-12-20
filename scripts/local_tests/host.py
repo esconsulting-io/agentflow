@@ -42,7 +42,7 @@ IMAGE_INPUTS = (
     "uv.lock",
 )
 SERVER_FILES = ("scripts/local_tests/server.py", "scripts/mutation_forkserver.py", "scripts/cold_import_worker.py")
-COMPOSE_FILES = ("compose.local.yml", "ci/preflight.compose.yml", "ci/tests.compose.yml")
+COMPOSE_FILES = ("docker/compose.local.yml", "ci/preflight.compose.yml", "ci/tests.compose.yml")
 GIB = 1 << 30
 STATE = "/var/local-tests"  # in the container, kept between runs
 # What .github/workflows/test-map.yml publishes.
@@ -155,7 +155,7 @@ class Project:
         self.runner = f"{self.name}-runner-1"
         self.image = f"agentflow-tests:{digest(IMAGE_INPUTS)}"
         self.record = CACHE / f"{self.name}.json"
-        self.compose = ["docker", "compose", "-p", self.name]
+        self.compose = ["docker", "compose", "--project-directory", str(ROOT), "-p", self.name]
         for path in COMPOSE_FILES:
             self.compose += ["-f", path]
         self.environment = {

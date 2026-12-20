@@ -28,13 +28,13 @@ for tenant in $TENANT_NAMES_NORMALIZED; do
     fi
 
     echo "Creating database: $tenant"
-    
+
     # Check if database exists, create if not
     psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
         SELECT 'CREATE DATABASE "$tenant"'
         WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$tenant')\gexec
 EOSQL
-    
+
     # Enable extensions on tenant database
     echo "Enabling extensions on: $tenant"
     psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$tenant" <<-EOSQL
@@ -42,7 +42,7 @@ EOSQL
         CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
         CREATE EXTENSION IF NOT EXISTS pg_trgm;
 EOSQL
-    
+
     echo "Database $tenant ready"
 done
 

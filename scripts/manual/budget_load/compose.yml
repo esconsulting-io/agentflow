@@ -1,3 +1,4 @@
+# Used by scripts/run_budget_lab.sh, which makes the repository root the project directory for the paths below.
 services:
   postgres:
     image: pgvector/pgvector:pg16

@@ -108,3 +108,6 @@ web/.wrangler/
 web/.dev.vars*
 !web/.dev.vars*.example
 !web/.env.example
+
+# Evidence of local budget lab runs (scripts/run_budget_lab.sh)
+/.local/

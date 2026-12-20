@@ -19,7 +19,9 @@ from preflight_capacity import Allocation, ceiling
 from preflight_trace import span
 
 BASH = ["bash", "-eo", "pipefail", "-c"]
-COMPOSE = ["docker", "compose", "-f", "compose.local.yml", "-f", "ci/preflight.compose.yml"]
+# Relative paths in the Compose files start at the repository root, the working directory of every call.
+LOCAL_COMPOSE = ["docker", "compose", "--project-directory", ".", "-f", "docker/compose.local.yml"]
+COMPOSE = [*LOCAL_COMPOSE, "-f", "ci/preflight.compose.yml"]
 CI_DB = "postgresql://agentflow:agentflow@localhost:5432"
 CI_REDIS = "redis://localhost:6379"
 TEST_ENV = {
@@ -169,7 +171,7 @@ class LocalRun(ExitStack):
             slim = self.temp / "slim"
             self.sync(slim, "slim", [*BASH, self.setup["slim"]], {"UV_PROJECT_ENVIRONMENT": str(slim)})
             if name == "health":
-                compose = ["docker", "compose", "-p", self.project + "-slim", "-f", "compose.local.yml"]
+                compose = [*LOCAL_COMPOSE, "-p", self.project + "-slim"]
                 env["AGENTFLOW_LOCAL_REDIS_PORT"] = "0"
                 try:
                     with span("setup", "health"):

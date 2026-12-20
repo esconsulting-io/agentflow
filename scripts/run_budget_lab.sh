@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-COMPOSE_FILE="${ROOT_DIR}/docker-compose.budget-lab.yml"
+COMPOSE_FILE="${ROOT_DIR}/scripts/manual/budget_load/compose.yml"
 # The accounting profile owns a fresh project; never enter the legacy pre-cleanup path.
 if [[ "${1:-local}" == "accounting" ]]; then
   SCENARIO="${2:-smoke}"
@@ -15,7 +15,7 @@ if [[ "${1:-local}" == "accounting" ]]; then
   ACCOUNTING_PROJECT="agentflow-accounting-${RUN_ID}"
   EVIDENCE_DIR="${ROOT_DIR}/.local/budget-accounting/${RUN_ID}"
   mkdir -p "$EVIDENCE_DIR"
-  ACCOUNTING_COMPOSE=(docker compose -p "$ACCOUNTING_PROJECT" -f "$COMPOSE_FILE")
+  ACCOUNTING_COMPOSE=(docker compose -p "$ACCOUNTING_PROJECT" --project-directory "$ROOT_DIR" -f "$COMPOSE_FILE")
   ACCOUNTING_IMAGE_READY=false
   accounting_cleanup() {
     status=$?
@@ -86,16 +86,15 @@ if [[ "${PROFILE}" != "integration" || $# -gt 1 ]]; then
 fi
 
 cleanup() {
-  docker compose -p "${PROJECT_NAME}" -f "${COMPOSE_FILE}" down -v --remove-orphans
+  docker compose -p "${PROJECT_NAME}" --project-directory "${ROOT_DIR}" -f "${COMPOSE_FILE}" down -v --remove-orphans
 }
 
 trap cleanup EXIT INT TERM
 cleanup
 
-COMPOSE=(docker compose -p "${PROJECT_NAME}" -f "${COMPOSE_FILE}")
+COMPOSE=(docker compose -p "${PROJECT_NAME}" --project-directory "${ROOT_DIR}" -f "${COMPOSE_FILE}")
 
 "${COMPOSE[@]}" up --build --detach --wait postgres pgbouncer redis fake-provider
-"${COMPOSE[@]}" run --rm migrate
 "${COMPOSE[@]}" run --rm --no-deps test \
   /opt/venv/bin/pytest -q \
   tests/integration/test_budget_policy_store_postgres.py \

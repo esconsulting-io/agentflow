@@ -1,4 +1,5 @@
 # Infrastructure for `make local`; separate from the hosted/development Compose stack.
+# Callers pass --project-directory, so paths in overlays start at the repository root.
 services:
   postgres:
     image: pgvector/pgvector:pg16
