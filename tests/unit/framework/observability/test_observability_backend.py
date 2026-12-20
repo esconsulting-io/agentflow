@@ -124,7 +124,7 @@ def test_registered_backend_is_selected_and_switches_still_apply(monkeypatch):
 def test_unknown_backend_name_is_rejected(monkeypatch):
     monkeypatch.setenv("AGENTFLOW_OBSERVABILITY_BACKEND", "splunk")
 
-    with pytest.raises(ValueError, match="splunk"):
+    with pytest.raises(ValueError, match="AGENTFLOW_OBSERVABILITY_BACKEND is not a registered .* datadog, none"):
         observability_backend()
 
 

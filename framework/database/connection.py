@@ -27,7 +27,13 @@ import framework.database as database
 from framework.database.admission_retry import acquire_with_retry
 from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
-from framework.database_endpoint import DatabaseEndpoint, validate_tenant_name
+from framework.database_endpoint import (
+    DatabaseEndpoint,
+    make_database_url,
+    parse_host,
+    parse_port,
+    validate_tenant_name,
+)
 from framework.identity.principal import current_auth_principal
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
@@ -108,7 +114,7 @@ def _build_healthcheck_database_url() -> str:
     """Build a DSN for readiness checks when no tenant context is bound."""
     database_url = envvars.DATABASE_URL.get()
     if database_url:
-        parsed = make_url(database_url)
+        parsed = make_database_url(database_url)
         if parsed.drivername in ("postgresql", "postgres"):
             parsed = parsed.set(drivername="postgresql+asyncpg")
         return parsed.render_as_string(hide_password=False)
@@ -124,8 +130,8 @@ def _build_healthcheck_database_url() -> str:
             drivername="postgresql+asyncpg",
             username=username,
             password=password,
-            host=host,
-            port=int(port),
+            host=parse_host("AURORA_ENDPOINT", host),
+            port=parse_port("AURORA_PORT", port),
             database=database,
         )
         return url.render_as_string(hide_password=False)
@@ -138,7 +144,7 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
     parsed = make_url(database_url)
 
     if parsed.drivername not in ("postgresql", "postgres", "postgresql+asyncpg"):
-        raise ValueError(f"Unsupported database scheme: {parsed.drivername}")
+        raise ValueError("Unsupported database scheme: DATABASE_URL must use postgresql://")
 
     # Convert to asyncpg if using standard postgresql:// scheme
     if parsed.drivername in ("postgresql", "postgres"):

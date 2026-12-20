@@ -31,6 +31,7 @@ from framework.content_validation import log_content_summary
 from framework.context.discovery import import_context_modules
 from framework.context.entity_resolvers import register_entity_resolver
 from framework.database.connection import close_database, get_database, probe_database, tenant_context
+from framework.database_endpoint import validate_tenant_name
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import ExtensionLoadResult, load_configured_extensions
 from framework.llm.batch_service import BatchLLMService
@@ -171,12 +172,17 @@ class Application:
         PREWARM_TENANTS accepts comma or whitespace separators so it matches
         TENANT_NAMES and the Docker/Postgres init scripts.
         """
-        raw = envvars.PREWARM_TENANTS.get() or envvars.TENANT.get() or ""
+        setting = envvars.PREWARM_TENANTS if envvars.PREWARM_TENANTS.get() else envvars.TENANT
+        raw = setting.get("")
         names: list[str] = []
         seen: set[str] = set()
         for part in re.split(r"[\s,]+", raw):
             tenant_name = part.strip()
             if tenant_name and tenant_name not in seen:
+                try:
+                    validate_tenant_name(tenant_name)
+                except ValueError as exc:
+                    raise RuntimeError(f"{setting.name} must hold valid tenant names: {exc}") from None
                 names.append(tenant_name)
                 seen.add(tenant_name)
         return names

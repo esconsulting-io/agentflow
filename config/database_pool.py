@@ -27,8 +27,8 @@ def parse_env_int(name: str, default: int, *, minimum: int) -> int:
         return default
     try:
         value = int(raw.strip())
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer") from exc
+    except ValueError:
+        raise ValueError(f"{name} must be an integer") from None
     if value < minimum:
         raise ValueError(f"{name} must be greater than or equal to {minimum}")
     return value

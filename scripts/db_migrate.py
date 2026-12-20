@@ -90,12 +90,11 @@ def run_code_sync() -> bool:
             return True
 
         # Derive tenant from DATABASE_URL so sync targets the DB just migrated.
-        from urllib.parse import urlparse
+        from framework.database_endpoint import make_database_url
 
         tenant_name = os.getenv("TENANT")
         if not tenant_name:
-            parsed = urlparse(database_url)
-            tenant_name = (parsed.path or "").lstrip("/") or None
+            tenant_name = make_database_url(database_url).database or None
 
         seed_env = os.environ.copy()
         if tenant_name:

@@ -85,7 +85,7 @@ def check_connection_ceiling(footprint: ConnectionFootprint, ceiling: int | None
     if ceiling is not None and footprint.total > ceiling:
         raise RuntimeError(
             f"Worst-case PostgreSQL connections per process is {footprint.total}, over "
-            f"DB_MAX_CONNECTIONS_PER_PROCESS={ceiling}. Lower MAX_TENANT_DATABASE_INSTANCES, DB_POOL_SIZE, "
+            "DB_MAX_CONNECTIONS_PER_PROCESS. Lower MAX_TENANT_DATABASE_INSTANCES, DB_POOL_SIZE, "
             "DB_MAX_OVERFLOW or DB_PROCESS_ADMISSION_LIMIT, keep DB_TENANT_REGISTRY_ENABLED on, or raise the ceiling."
         )
 

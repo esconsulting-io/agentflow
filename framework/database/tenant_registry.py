@@ -65,7 +65,7 @@ def _assert_admission_limit_fits_pool_capacity(limit: int) -> None:
     capacity = pool_capacity()
     if limit > capacity:
         raise ValueError(
-            f"DB_TENANT_ADMISSION_LIMIT ({limit}) exceeds pool capacity "
+            "DB_TENANT_ADMISSION_LIMIT exceeds pool capacity "
             f"DB_POOL_SIZE + DB_MAX_OVERFLOW ({capacity}); admission past pool capacity "
             "queues on the pool for up to DB_POOL_TIMEOUT instead of failing fast"
         )

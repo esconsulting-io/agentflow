@@ -140,6 +140,10 @@ Treat a naming family as a small contract. Choose one vocabulary and grammar bef
 - `detect-private-key` hook in pre-commit catches committed private keys
 - Externally visible tool/log diagnostics should use `framework/security/redaction.py`; its key matching intentionally
   preserves LLM metric fields such as `input_tokens` while still redacting explicit secret/token keys.
+- A settings or startup error names the setting and says what is wrong; it never includes the rejected value, which may
+  be a secret. Name a list item by position (`SETTING[2]`), and raise `from None` when the cause's message has the value
+  (`int()`, `urlsplit()`). The one exception is an import error, which names the module it could not import.
+  `tests/unit/config/test_settings_error_redaction.py` covers the existing readers.
 - Auth0 middleware in `app/middleware/` handles authentication
 - File uploads validated and sandboxed in `uploads/`
 

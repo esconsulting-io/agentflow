@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlparse
 
 from config import environment as envvars
 from framework.database.connection import get_initialized_tenants, validate_tenant_name
+from framework.database_endpoint import make_database_url
 
 
 def configured_slack_tenants(
@@ -53,4 +53,4 @@ def _database_url_tenant() -> str | None:
     database_url = envvars.DATABASE_URL.get()
     if not database_url:
         return None
-    return (urlparse(database_url).path or "").lstrip("/") or None
+    return make_database_url(database_url).database or None

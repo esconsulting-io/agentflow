@@ -105,14 +105,17 @@ class DuplicatePluginProviderError(PluginRegistryError):
 
 
 class PluginProviderNotFoundError(PluginRegistryError):
-    """Raised when a configured provider id is not available."""
+    """Raised when a configured provider id is not available.
 
-    def __init__(self, *, kind: ProviderKind, provider_id: str, available: tuple[str, ...]) -> None:
+    With ``setting``, the message names that variable instead of the id: startup errors never repeat a rejected value.
+    """
+
+    def __init__(
+        self, *, kind: ProviderKind, provider_id: str, available: tuple[str, ...], setting: str | None = None
+    ) -> None:
         available_text = ", ".join(available) if available else "none"
-        super().__init__(
-            f"Configured {kind} provider {provider_id!r} is not registered. "
-            f"Available {kind} providers: {available_text}."
-        )
+        provider = f"Configured {kind} provider {provider_id!r}" if setting is None else f"The provider in {setting}"
+        super().__init__(f"{provider} is not registered. Available {kind} providers: {available_text}.")
         self.kind = kind
         self.provider_id = provider_id
         self.available = available
@@ -204,7 +207,23 @@ class PluginRegistry:
             )
 
     def validate_provider_selection(self, selection: PluginProviderSelection) -> None:
-        self.get_admin_auth_provider(selection.admin_auth_provider)
+        selected: dict[ProviderKind, str] = {
+            "admin_auth": selection.admin_auth_provider,
+            "machine_auth": selection.machine_auth_provider,
+            "runtime_auth": selection.runtime_auth_provider,
+            "scope_directory": selection.scope_directory_provider,
+            "scope_resolver": selection.scope_resolver_provider,
+            "tenant_mapping": selection.tenant_mapping_provider,
+        }
+        with self._lock:
+            for kind, provider_id in selected.items():
+                if provider_id not in self._providers[kind]:
+                    raise PluginProviderNotFoundError(
+                        kind=kind,
+                        provider_id=provider_id,
+                        available=tuple(sorted(self._providers[kind])),
+                        setting=f"AGENTFLOW_{kind.upper()}_PROVIDER",
+                    )
         machine_auth_provider = self.get_machine_auth_provider(selection.machine_auth_provider)
         if (
             not is_builtin_provider(selection.admin_auth_provider)
@@ -216,10 +235,6 @@ class PluginRegistry:
                 f"AGENTFLOW_MACHINE_AUTH_PROVIDER={selection.machine_auth_provider!r} are both extension providers, so "
                 "the machine provider must define supports() to say which tokens are its own."
             )
-        self.get_runtime_auth_provider(selection.runtime_auth_provider)
-        self.get_scope_directory_provider(selection.scope_directory_provider)
-        self.get_scope_resolver(selection.scope_resolver_provider)
-        self.get_tenant_mapping_provider(selection.tenant_mapping_provider)
 
     def get_admin_auth_provider(self, provider_id: str) -> AuthProvider:
         return cast(AuthProvider, self.get_provider("admin_auth", provider_id))

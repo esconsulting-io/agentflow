@@ -78,15 +78,22 @@ def build_redis_client(url: str, limits: RedisClientLimits) -> aioredis.Redis:
     """Build a ``decode_responses`` client over a bounded pool; closing the client closes its pool."""
     if not url:
         raise ValueError("Redis URL is required")
-    pool = aioredis.BlockingConnectionPool.from_url(
-        url,
-        max_connections=limits.max_connections,
-        timeout=limits.pool_timeout,
-        socket_timeout=limits.socket_timeout,
-        socket_connect_timeout=limits.socket_connect_timeout,
-        health_check_interval=limits.health_check_interval,
-        decode_responses=True,
-    )
+    try:
+        pool = aioredis.BlockingConnectionPool.from_url(
+            url,
+            max_connections=limits.max_connections,
+            timeout=limits.pool_timeout,
+            socket_timeout=limits.socket_timeout,
+            socket_connect_timeout=limits.socket_connect_timeout,
+            health_check_interval=limits.health_check_interval,
+            decode_responses=True,
+        )
+    except ValueError:
+        # An unescaped "/" or "#" in the password ends the host early, and the port error then prints the password.
+        raise ValueError(
+            "REDIS_URL is not a valid Redis URL: use redis://, rediss:// or unix://, and percent-encode any special "
+            "characters in its user name and password"
+        ) from None
     return aioredis.Redis.from_pool(pool)
 
 

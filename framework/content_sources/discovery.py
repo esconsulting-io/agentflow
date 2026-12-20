@@ -32,7 +32,7 @@ def _normalize_module_names(module_names: list[str] | tuple[str, ...]) -> tuple[
         if not module_name:
             raise ValueError("AGENTFLOW_EXTENSION_MODULES cannot include empty module paths")
         if not _MODULE_NAME_RE.fullmatch(module_name):
-            raise ValueError(f"Invalid AGENTFLOW_EXTENSION_MODULES entry {raw_name!r}")
+            raise ValueError("AGENTFLOW_EXTENSION_MODULES entries must be module paths such as my_package.extension")
         if module_name not in seen:
             normalized.append(module_name)
             seen.add(module_name)

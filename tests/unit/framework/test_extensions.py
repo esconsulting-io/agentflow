@@ -637,7 +637,7 @@ def test_reentrant_extension_loading_validates_only_completed_registration(provi
             assert result.loaded_count == 1
             assert providers.get_runtime_auth_provider("customer") is auth
         else:
-            with pytest.raises(PluginProviderNotFoundError, match="Configured runtime_auth provider 'customer'"):
+            with pytest.raises(PluginProviderNotFoundError, match="AGENTFLOW_RUNTIME_AUTH_PROVIDER is not registered"):
                 load()
         assert completed == ["registered"]
     finally:

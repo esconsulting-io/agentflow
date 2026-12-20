@@ -28,5 +28,5 @@ def test_symmetric_and_none_algorithms_are_rejected(field: str, algorithms: list
 
 def test_comma_separated_auth0_value_with_hs256_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTH0_ALGORITHMS", "RS256,HS256")
-    with pytest.raises(ValidationError, match="rejected: HS256"):
+    with pytest.raises(ValidationError, match="AUTH0_ALGORITHMS allows only asymmetric algorithms"):
         Settings()

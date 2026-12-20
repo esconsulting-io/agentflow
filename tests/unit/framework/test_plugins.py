@@ -67,7 +67,7 @@ def test_missing_configured_provider_error_lists_available_defaults(kind):
         registry.validate_provider_selection(PluginProviderSelection(**{f"{kind}_provider": "noop"}))
 
     assert str(exc_info.value) == (
-        f"Configured {kind} provider 'noop' is not registered. Available {kind} providers: default."
+        f"The provider in AGENTFLOW_{kind.upper()}_PROVIDER is not registered. Available {kind} providers: default."
     )
 
 

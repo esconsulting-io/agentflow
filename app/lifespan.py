@@ -115,8 +115,8 @@ def resolve_worker_mode() -> str:
     if settings.ENVIRONMENT.strip().lower() in LOCAL_DEVELOPMENT_ENVIRONMENTS:
         return "both"
     raise RuntimeError(
-        "WORKER_MODE must be explicitly set to one of: web, worker, both "
-        f"when ENVIRONMENT={settings.ENVIRONMENT!r}; omission defaults to both only in local development"
+        "WORKER_MODE must be explicitly set to one of: web, worker, both; omission defaults to both only when "
+        f"ENVIRONMENT is one of: {', '.join(sorted(LOCAL_DEVELOPMENT_ENVIRONMENTS))}"
     )
 
 

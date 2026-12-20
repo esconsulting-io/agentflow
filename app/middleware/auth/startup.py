@@ -26,7 +26,9 @@ def _validate_default_tenant() -> None:
     except ValueError as exc:
         raise RuntimeError(f"AGENTFLOW_AUTH_DEFAULT_TENANT is not a valid tenant name: {exc}") from None
     if canonical != default_tenant:
-        raise RuntimeError(f"AGENTFLOW_AUTH_DEFAULT_TENANT must be the canonical tenant name {canonical!r}")
+        raise RuntimeError(
+            "AGENTFLOW_AUTH_DEFAULT_TENANT must be the canonical tenant name: lowercase, without surrounding whitespace"
+        )
 
 
 def report_auth_configuration() -> None:

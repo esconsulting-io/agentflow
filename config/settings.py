@@ -45,8 +45,8 @@ def _int_env(name: str, default: int, *, ge: int, le: int | None = None) -> int:
     else:
         try:
             value = int(raw)
-        except ValueError as exc:
-            raise ValueError(f"{name} must be an integer") from exc
+        except ValueError:
+            raise ValueError(f"{name} must be an integer") from None
     if value < ge:
         raise ValueError(f"{name} must be a positive integer" if ge == 1 else f"{name} must be at least {ge}")
     if le is not None and value > le:
@@ -80,8 +80,8 @@ def _float_env(
     else:
         try:
             value = float(raw)
-        except ValueError as exc:
-            raise ValueError(f"{name} must be a number") from exc
+        except ValueError:
+            raise ValueError(f"{name} must be a number") from None
     if not math.isfinite(value):
         raise ValueError(f"{name} must be a finite number")
     if gt is not None and value <= gt:
@@ -132,8 +132,8 @@ def _validate_web_base_url(raw: str | None) -> str | None:
         parsed = urlsplit(raw)
         hostname = parsed.hostname
         _ = parsed.port
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a valid URL origin") from exc
+    except ValueError:
+        raise ValueError(f"{name} must be a valid URL origin") from None
     if (
         parsed.scheme not in {"http", "https"}
         or not hostname
@@ -599,9 +599,9 @@ def _env_identifier_list(name: str) -> tuple[str, ...]:
     if raw is None or not raw.strip():
         return ()
     values = tuple(item.strip() for item in raw.split(","))
-    for value in values:
+    for index, value in enumerate(values):
         if not re.fullmatch(r"[a-z][a-z0-9_]*", value):
-            raise ValueError(f"{name} must be a comma-separated list of lowercase identifiers, got {value!r}")
+            raise ValueError(f"{name}[{index}] is not a lowercase identifier: {name} is a comma-separated list of them")
     if len(set(values)) != len(values):
         raise ValueError(f"{name} lists a value twice")
     return values
@@ -716,7 +716,9 @@ DEFAULT_MAX_REQUEST_BODY_BYTES = 104 * 1024 * 1024
 class Settings(AuthSettings):
     """Environment-based settings that can override defaults."""
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # Startup prints a validation error, and the rejected input can hold a secret: a field's own value, or the whole
+    # settings dict when a model-level validator raises. A validator's own message must not repeat the value either.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     REDIS_URL: str | None = Field(
         default=REDIS_URL, description="Redis connection URL for shared coordination and event delivery."
@@ -1818,8 +1820,8 @@ class Settings(AuthSettings):
         if value is not None:
             try:
                 re.compile(value)
-            except re.error as exc:
-                raise ValueError("CORS_ALLOWED_ORIGIN_REGEX must be a valid regular expression") from exc
+            except re.error:
+                raise ValueError("CORS_ALLOWED_ORIGIN_REGEX must be a valid regular expression") from None
         return value
 
     @field_validator("HTML_CANVAS_IMAGE_HOSTS", mode="before")
@@ -1830,9 +1832,9 @@ class Settings(AuthSettings):
         if not value:
             return ()
         hosts = tuple(value.split(","))
-        for host in hosts:
+        for index, host in enumerate(hosts):
             if not _HOSTNAME_RE.fullmatch(host):
-                raise ValueError(f"HTML_CANVAS_IMAGE_HOSTS entry {host!r} is not a lowercase DNS hostname")
+                raise ValueError(f"HTML_CANVAS_IMAGE_HOSTS[{index}] is not a lowercase DNS hostname")
         if len(set(hosts)) != len(hosts):
             raise ValueError("HTML_CANVAS_IMAGE_HOSTS lists a host more than once")
         return hosts
@@ -1861,7 +1863,7 @@ settings = Settings()
 # Guard: DEV_AUTH_BYPASS must never be enabled in production
 if settings.DEV_AUTH_BYPASS and not local_development_features_enabled():
     raise RuntimeError(
-        f"DEV_AUTH_BYPASS=true is not allowed in ENVIRONMENT={settings.ENVIRONMENT!r}. "
+        "DEV_AUTH_BYPASS=true is not allowed without LOCAL_DEVELOPMENT=true. "
         "This setting bypasses authentication and must only be used in dev/test environments."
     )
 

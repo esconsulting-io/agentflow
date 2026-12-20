@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import asyncio
 import os
-from urllib.parse import urlparse
 
+from framework.database_endpoint import make_database_url
 from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -25,7 +25,7 @@ def _resolve_tenant_name(database_url: str) -> str | None:
     tenant_name = os.environ.get("TENANT")
     if tenant_name:
         return tenant_name
-    return (urlparse(database_url).path or "").lstrip("/") or None
+    return make_database_url(database_url).database or None
 
 
 def register_runtime_catalog_modules() -> None:

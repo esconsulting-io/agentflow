@@ -353,11 +353,9 @@ class AuthSettings(BaseSettings):
 
         Rejecting HS*/none closes algorithm-confusion attacks where a public key is used as an HMAC secret.
         """
-        rejected = [algorithm for algorithm in value if algorithm not in ASYMMETRIC_JWT_ALGORITHMS]
-        if rejected:
+        if not ASYMMETRIC_JWT_ALGORITHMS.issuperset(value):
             raise ValueError(
-                f"{info.field_name} allows only asymmetric algorithms "
-                f"({', '.join(sorted(ASYMMETRIC_JWT_ALGORITHMS))}); rejected: {', '.join(rejected)}"
+                f"{info.field_name} allows only asymmetric algorithms ({', '.join(sorted(ASYMMETRIC_JWT_ALGORITHMS))})"
             )
         return value
 
@@ -455,10 +453,8 @@ def _other_verifier_issuers(configuration: _AuthConfiguration) -> dict[str, str]
     return owners
 
 
-def _issuer_overlap_error(setting: str, other_setting: str, issuer: str) -> RuntimeError:
-    return RuntimeError(
-        f"{setting} and {other_setting} both name issuer {issuer!r}: each issuer may belong to one verifier"
-    )
+def _issuer_overlap_error(setting: str, other_setting: str) -> RuntimeError:
+    return RuntimeError(f"{setting} and {other_setting} name the same issuer: each issuer may belong to one verifier")
 
 
 def _static_issuer_key(configuration: _AuthConfiguration, jwks_lists: Mapping[str, frozenset[str]]) -> str | None:
@@ -468,13 +464,12 @@ def _static_issuer_key(configuration: _AuthConfiguration, jwks_lists: Mapping[st
         return None
     if configuration.AGENTFLOW_ADMIN_AUTH_PROVIDER != "default":
         raise RuntimeError(
-            f"AGENTFLOW_AUTH_STATIC_* and AGENTFLOW_ADMIN_AUTH_PROVIDER="
-            f"{configuration.AGENTFLOW_ADMIN_AUTH_PROVIDER!r} both verify user tokens: set only one of them"
+            "AGENTFLOW_AUTH_STATIC_* and AGENTFLOW_ADMIN_AUTH_PROVIDER both verify user tokens: set only one of them"
         )
     key = issuer_key(static.issuer)
     for setting, keys in jwks_lists.items():
         if key in keys:
-            raise _issuer_overlap_error(STATIC_ISSUER_SETTING, setting, key)
+            raise _issuer_overlap_error(STATIC_ISSUER_SETTING, setting)
     return key
 
 
@@ -512,8 +507,7 @@ def _reject_m2m_trust_with_a_custom_machine_provider(configuration: _AuthConfigu
     ):
         if value:
             raise RuntimeError(
-                f"{setting} and AGENTFLOW_MACHINE_AUTH_PROVIDER={configuration.AGENTFLOW_MACHINE_AUTH_PROVIDER!r} both "
-                "verify machine tokens: set only one of them"
+                f"{setting} and AGENTFLOW_MACHINE_AUTH_PROVIDER both verify machine tokens: set only one of them"
             )
 
 
@@ -565,7 +559,7 @@ def validate_auth_configuration(
     for setting, keys, strict in lists:
         for key in sorted(keys & owners.keys()):
             if strict:
-                raise _issuer_overlap_error(setting, owners[key], key)
+                raise _issuer_overlap_error(setting, owners[key])
             overlaps.append(IssuerOverlap(setting=setting, other_setting=owners[key], issuer=key))
     return tuple(overlaps)
 

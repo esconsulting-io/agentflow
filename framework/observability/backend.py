@@ -118,7 +118,7 @@ def signal_enabled(signal: Signal) -> bool:
     """The per-signal switch: on unless its variable is set to a false value."""
     raw = _SIGNAL_SWITCHES[signal].get("").strip().lower()
     if raw and raw not in _FALSE | _TRUE:
-        raise ValueError(f"{_SIGNAL_SWITCHES[signal].name} must be true or false, not {raw!r}")
+        raise ValueError(f"{_SIGNAL_SWITCHES[signal].name} must be true or false")
     return raw not in _FALSE
 
 
@@ -166,7 +166,10 @@ def _build() -> ObservabilityBackend:
         return _datadog_factory()
     factory = _FACTORIES.get(name)
     if factory is None:
-        raise ValueError(f"AGENTFLOW_OBSERVABILITY_BACKEND={name!r} is not a registered observability backend")
+        raise ValueError(
+            "AGENTFLOW_OBSERVABILITY_BACKEND is not a registered observability backend; the registered backends are "
+            f"{', '.join(sorted({'none', 'datadog', *_FACTORIES}))}"
+        )
     backend = factory()
     return ObservabilityBackend(
         name=backend.name,

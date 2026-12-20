@@ -30,7 +30,10 @@ def control_database_name(env: Mapping[str, str]) -> str | None:
     if not raw_url:
         retired_name = env.get("AGENTFLOW_CONTROL_DATABASE_NAME", "").strip()
         return normalize_tenant_name(retired_name) if retired_name else None
-    parsed = urlparse(raw_url)
+    try:
+        parsed = urlparse(raw_url)
+    except ValueError:  # its message can hold the host or the credentials
+        raise ValueError("AGENTFLOW_CONTROL_DATABASE_URL must be a valid URL") from None
     database_name = unquote(parsed.path.removeprefix("/")).strip().lower()
     if not parsed.scheme or not database_name or "/" in database_name:
         raise ValueError("AGENTFLOW_CONTROL_DATABASE_URL must identify exactly one PostgreSQL database")

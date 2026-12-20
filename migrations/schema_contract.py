@@ -198,6 +198,8 @@ def load_target_metadata() -> MetaData:
 
 def get_database_url(config: Config, *, require_environment: bool = False) -> str:
     """Resolve a synchronous PostgreSQL URL for Alembic and parity inspection."""
+    from framework.database_endpoint import make_database_url  # noqa: PLC0415  # LAYER-1: only when migrations run
+
     configured_url = config.attributes.get("database_url")
     if configured_url is not None and not isinstance(configured_url, str):
         raise RuntimeError("Alembic database_url attribute must be a string")
@@ -207,6 +209,8 @@ def get_database_url(config: Config, *, require_environment: bool = False) -> st
     url = url or config.get_main_option("sqlalchemy.url")
     if not url:
         raise RuntimeError("DATABASE_URL or alembic sqlalchemy.url must be configured")
+    if make_database_url(url).get_backend_name() != "postgresql":
+        raise RuntimeError("DATABASE_URL must use postgresql://")
     if url.startswith("postgresql+asyncpg://"):
         return url.replace("postgresql+asyncpg://", "postgresql+psycopg://", 1)
     if url.startswith("postgresql://"):

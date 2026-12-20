@@ -11,7 +11,7 @@ import base64
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import SplitResult, quote, urlencode, urlsplit
 
 import httpx
 from mcp.client.auth import PKCEParameters
@@ -264,9 +264,16 @@ def _parse_allowed_origins(raw: str) -> list[str]:
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
+def _split_url(url: str) -> SplitResult:
+    try:
+        return urlsplit(url)
+    except ValueError:  # its message can hold the host or the credentials
+        raise OAuthOriginError("redirect_uri must be a valid URL") from None
+
+
 def url_origin(url: str) -> str:
     """The lowercase ``scheme://host[:port]`` origin of ``url``."""
-    parsed = urlsplit(url)
+    parsed = _split_url(url)
     return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
 
 
@@ -314,7 +321,7 @@ def validate_url_in_origin_allowlist(url: str, *, allowed_origins_raw: str, sett
     allowed_origins = _parse_allowed_origins(allowed_origins_raw)
     if not allowed_origins:
         raise OAuthOriginError(f"OAuth origins are not configured; set {setting_name}")
-    parsed = urlsplit(url)
+    parsed = _split_url(url)
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"}:
         raise OAuthOriginError("redirect_uri must use http or https")

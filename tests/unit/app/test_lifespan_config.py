@@ -29,8 +29,10 @@ def test_worker_mode_is_required_outside_local_development(monkeypatch, environm
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", environment)
     reset_process_settings(monkeypatch, "WORKER_MODE")
 
-    with pytest.raises(RuntimeError, match="WORKER_MODE must be explicitly set"):
+    with pytest.raises(RuntimeError, match="WORKER_MODE must be explicitly set") as error:
         lifespan_module.resolve_worker_mode()
+
+    assert environment not in str(error.value)
 
 
 @pytest.mark.parametrize("configured_value", ["", "   "])

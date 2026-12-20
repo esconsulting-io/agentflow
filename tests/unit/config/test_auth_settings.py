@@ -103,9 +103,12 @@ def test_an_issuer_entry_defaults_to_rs256_and_the_issuers_well_known_key_set():
         ("not json", "must be valid JSON"),
         ("{}", "must be a non-empty JSON array"),
         ("[]", "must be a non-empty JSON array"),
-        (json.dumps([_entry(unknown=True)]), "Extra inputs are not permitted"),
+        (json.dumps([_entry(unknown=True)]), "unknown key; the allowed keys are issuer, audiences, provider"),
         (json.dumps([_entry(jwks_url=None)]), "omit optional fields instead of setting them to null: jwks_url"),
-        ('[{"issuer": "https://a.test", "issuer": "https://b.test", "audiences": ["x"], "provider": "p"}]', "dupl"),
+        (
+            '[{"issuer": "https://a.test", "issuer": "https://b.test", "audiences": ["x"], "provider": "p"}]',
+            "repeats a key",
+        ),
         (json.dumps([_entry(audiences=[])]), "audiences"),
         (json.dumps([_entry(audiences=["api", "api"])]), "audiences must not repeat"),
         (json.dumps([_entry(audiences=[" api"])]), "audiences must be non-empty strings without surrounding"),
@@ -116,8 +119,8 @@ def test_an_issuer_entry_defaults_to_rs256_and_the_issuers_well_known_key_set():
         (json.dumps([_entry(provider="agentflow-auth")]), "reserved for AgentFlow's own identities"),
         (json.dumps([_entry(provider="slack")]), "reserved for AgentFlow's own identities"),
         (json.dumps([_entry(provider="agentflow-dev")]), "reserved for AgentFlow's own identities"),
-        (json.dumps([_entry(algorithms=["HS256"])]), "rejected: HS256"),
-        (json.dumps([_entry(algorithms=["RS256", "none"])]), "rejected: none"),
+        (json.dumps([_entry(algorithms=["HS256"])]), "algorithms allows only asymmetric"),
+        (json.dumps([_entry(algorithms=["RS256", "none"])]), "algorithms allows only asymmetric"),
         (json.dumps([_entry(algorithms=["RS256", "RS256"])]), "algorithms must not repeat"),
         (json.dumps([_entry(jwks_url="https://keys.test/certs", discovery=True)]), "sets both jwks_url and discovery"),
         (json.dumps([_entry(jwks_url="ftp://keys.test/certs")]), "jwks_url must be an absolute http(s) URL"),
@@ -144,7 +147,7 @@ def test_malformed_issuer_entries_fail_naming_the_variable(raw, message):
 
 
 def test_machine_when_is_only_accepted_in_the_m2m_list():
-    with pytest.raises(RuntimeError, match="machine_when"):
+    with pytest.raises(RuntimeError, match="unknown key"):
         _user_entries([_entry(machine_when="all")])
 
 
@@ -557,7 +560,8 @@ def test_a_custom_machine_provider_and_a_built_in_m2m_list_fail_naming_both(sett
         _validate(_configuration(**{setting: value}, AGENTFLOW_MACHINE_AUTH_PROVIDER="acme-machines"))
 
     assert setting in str(error.value)
-    assert "AGENTFLOW_MACHINE_AUTH_PROVIDER='acme-machines'" in str(error.value)
+    assert "AGENTFLOW_MACHINE_AUTH_PROVIDER" in str(error.value)
+    assert "acme-machines" not in str(error.value)
 
 
 def test_a_custom_machine_provider_works_next_to_user_trust_and_an_empty_m2m_list():
@@ -852,4 +856,5 @@ def test_a_static_key_issuer_and_a_custom_admin_provider_fail_naming_both():
         _validate(_configuration(**_static(), AGENTFLOW_ADMIN_AUTH_PROVIDER="acme-sso"))
 
     assert "AGENTFLOW_AUTH_STATIC_*" in str(error.value)
-    assert "AGENTFLOW_ADMIN_AUTH_PROVIDER='acme-sso'" in str(error.value)
+    assert "AGENTFLOW_ADMIN_AUTH_PROVIDER" in str(error.value)
+    assert "acme-sso" not in str(error.value)

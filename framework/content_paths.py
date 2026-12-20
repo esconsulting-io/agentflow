@@ -102,21 +102,21 @@ def _base_content_dirs() -> tuple[Path, ...]:
     roots: list[Path] = []
     problems: list[str] = []
     seen: set[Path] = set()
-    for entry in AGENTFLOW_BASE_CONTENT_PATHS:
+    for index, entry in enumerate(AGENTFLOW_BASE_CONTENT_PATHS):
         path = Path(entry).expanduser().resolve()
         if path in seen:
             continue
         seen.add(path)
         if not path.exists():
-            problems.append(f"AGENTFLOW_BASE_CONTENT_PATHS entry does not exist: {path}")
+            problems.append(f"AGENTFLOW_BASE_CONTENT_PATHS[{index}] does not exist")
             continue
         if not path.is_dir():
-            problems.append(f"AGENTFLOW_BASE_CONTENT_PATHS entry is not a directory: {path}")
+            problems.append(f"AGENTFLOW_BASE_CONTENT_PATHS[{index}] is not a directory")
             continue
         if not any((path / subdir).is_dir() for subdir in SUPPORTED_CONTENT_SUBDIRS):
             problems.append(
-                "AGENTFLOW_BASE_CONTENT_PATHS entry contains no supported content subdirectories "
-                f"({_SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION}): {path}"
+                f"AGENTFLOW_BASE_CONTENT_PATHS[{index}] contains no supported content subdirectories "
+                f"({_SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION})"
             )
             continue
         roots.append(path)

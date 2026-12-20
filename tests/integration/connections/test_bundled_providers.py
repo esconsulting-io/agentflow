@@ -693,7 +693,7 @@ async def test_provider_api_errors_are_reported_with_the_providers_message(
 
 def test_bundled_providers_exclude_the_template() -> None:
     assert set(bundled_connection_provider_ids()) == set(PROVIDER_IDS)
-    with pytest.raises(ConnectionProviderConfigurationError, match="Unknown connection provider '_template'"):
+    with pytest.raises(ConnectionProviderConfigurationError, match="AGENTFLOW_CONNECTION_PROVIDERS names an unknown"):
         bundled_connection_provider("_template")
 
 
@@ -710,7 +710,9 @@ def test_an_enabled_provider_without_its_settings_fails_loudly(
             load_connection_providers(("google_drive",))
         assert "CONNECTIONS_GOOGLE_DRIVE_PICKER_APP_ID" in str(raised.value)
         assert "google_drive" not in CONNECTION_PROVIDERS
-        with pytest.raises(ConnectionProviderConfigurationError, match="Unknown connection provider 'dropbox'"):
+        with pytest.raises(
+            ConnectionProviderConfigurationError, match="AGENTFLOW_CONNECTION_PROVIDERS names an unknown"
+        ):
             load_connection_providers(("dropbox",))
     finally:
         _unload(("google_drive",))

@@ -36,8 +36,10 @@ def test_extension_roots_come_from_loaded_descriptor(tmp_path: Path) -> None:
 def test_base_content_path_errors_on_missing_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(content_paths, "AGENTFLOW_BASE_CONTENT_PATHS", [str(tmp_path / "missing")])
 
-    with pytest.raises(ValueError, match="AGENTFLOW_BASE_CONTENT_PATHS entry does not exist"):
+    with pytest.raises(ValueError) as error:
         content_paths.base_content_roots("prompts")
+
+    assert str(error.value) == "AGENTFLOW_BASE_CONTENT_PATHS[0] does not exist"
 
 
 def test_base_roots_keep_supported_content_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -2,7 +2,9 @@
 
 Each variable is a JSON array of issuer entries (see docs/authentication.md). Parsing is exact: unknown keys, wrong
 types, explicit nulls, empty strings and duplicate keys or issuers fail with a ``RuntimeError`` that names the
-variable. Results are cached by the raw value, so request-time reads cost a dict lookup.
+variable and the entry's position. Errors never repeat configured text, keys included: they reach the startup log, and a
+misplaced secret can be anywhere in the value. Results are cached by the raw value, so request-time reads cost a dict
+lookup.
 
 This module is a leaf of ``config/``: it imports only the standard library and pydantic.
 """
@@ -93,25 +95,29 @@ def issuer_key(issuer: str) -> str:
     return issuer.strip().rstrip("/")
 
 
-class _NoNulls(BaseModel):
+class _ExactObject(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     @model_validator(mode="before")
     @classmethod
-    def _reject_nulls(cls, value: Any) -> Any:
+    def _reject_unknown_keys_and_nulls(cls, value: Any) -> Any:
         if isinstance(value, dict):
-            nulls = sorted(key for key, item in value.items() if item is None)
+            allowed = [field.alias or name for name, field in cls.model_fields.items()]
+            # Checked here because pydantic's own extra-key error names the unknown key.
+            if not value.keys() <= set(allowed):
+                raise ValueError(f"unknown key; the allowed keys are {', '.join(allowed)}")
+            nulls = [key for key in allowed if key in value and value[key] is None]
             if nulls:
                 raise ValueError(f"omit optional fields instead of setting them to null: {', '.join(nulls)}")
         return value
 
 
-class _MachineClaimModel(_NoNulls):
+class _MachineClaimModel(_ExactObject):
     claim: StrictStr = Field(min_length=1)
     values: list[StrictStr] = Field(alias="in", min_length=1)
 
 
-class _IssuerEntryModel(_NoNulls):
+class _IssuerEntryModel(_ExactObject):
     issuer: StrictStr
     audiences: list[StrictStr] = Field(min_length=1)
     provider: StrictStr
@@ -126,11 +132,10 @@ class _M2MIssuerEntryModel(_IssuerEntryModel):
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    keys = [key for key, _ in pairs]
-    duplicates = sorted({key for key in keys if keys.count(key) > 1})
-    if duplicates:
-        raise ValueError(f"duplicate JSON keys: {', '.join(duplicates)}")
-    return dict(pairs)
+    parsed = dict(pairs)
+    if len(parsed) != len(pairs):
+        raise ValueError("an object repeats a key")
+    return parsed
 
 
 def load_json(raw: str, setting_name: str) -> Any:
@@ -174,9 +179,7 @@ def parse_configured_url(value: str, *, field: str, setting_name: str) -> SplitR
         or parsed.password is not None
         or parsed.fragment
     ):
-        # A URL with an ``@`` may hold a password, which must not reach the startup log.
-        shown = "" if "@" in value else f": {value!r}"
-        raise RuntimeError(f"{setting_name} {field} must be an absolute http(s) URL without credentials{shown}")
+        raise RuntimeError(f"{setting_name} {field} must be an absolute http(s) URL without credentials")
     return parsed
 
 
@@ -184,13 +187,13 @@ def validate_issuer(issuer: str, *, setting_name: str, local_development: bool) 
     """Require an https issuer URL without a query; http only for a loopback host in local development."""
     parsed = parse_configured_url(issuer, field="issuer", setting_name=setting_name)
     if parsed.query:
-        raise RuntimeError(f"{setting_name} issuer must not have a query string: {issuer!r}")
+        raise RuntimeError(f"{setting_name} issuer must not have a query string")
     if parsed.scheme == "https":
         return
     if local_development and _is_loopback_host(parsed.hostname or ""):
         return
     raise RuntimeError(
-        f"{setting_name} issuer must use https (http only for a loopback host with LOCAL_DEVELOPMENT=true): {issuer!r}"
+        f"{setting_name} issuer must use https (http only for a loopback host with LOCAL_DEVELOPMENT=true)"
     )
 
 
@@ -199,7 +202,7 @@ def _validate_jwks_url(jwks_url: str, *, setting_name: str, production_like: boo
     if production_like and parsed.scheme == "http" and not is_private_host(parsed.hostname or ""):
         raise RuntimeError(
             f"{setting_name} jwks_url must use https in production-like environments unless its host is private "
-            f"(a non-public IP address or a single-label host name): {jwks_url!r}"
+            "(a non-public IP address or a single-label host name)"
         )
 
 
@@ -216,19 +219,21 @@ def validate_provider(provider: str, *, setting_name: str) -> str:
     if not PROVIDER_LABEL_RE.fullmatch(provider):
         raise RuntimeError(
             f"{setting_name} provider must match {PROVIDER_LABEL_RE.pattern} (lowercase letters, digits, '.', '_' "
-            f"and '-'): {provider!r}"
+            "and '-')"
         )
     if provider in RESERVED_PROVIDER_LABELS:
-        raise RuntimeError(f"{setting_name} provider {provider!r} is reserved for AgentFlow's own identities")
+        raise RuntimeError(
+            f"{setting_name} provider is reserved for AgentFlow's own identities; the reserved labels are "
+            f"{', '.join(sorted(RESERVED_PROVIDER_LABELS))}"
+        )
     return provider
 
 
 def _validate_algorithms(algorithms: list[str], *, setting_name: str) -> tuple[str, ...]:
-    rejected = sorted(set(algorithms) - ASYMMETRIC_JWT_ALGORITHMS)
-    if rejected:
+    if not ASYMMETRIC_JWT_ALGORITHMS.issuperset(algorithms):
         raise RuntimeError(
             f"{setting_name} algorithms allows only asymmetric algorithms "
-            f"({', '.join(sorted(ASYMMETRIC_JWT_ALGORITHMS))}); rejected: {', '.join(rejected)}"
+            f"({', '.join(sorted(ASYMMETRIC_JWT_ALGORITHMS))})"
         )
     return unique_strings(algorithms, field="algorithms", setting_name=setting_name)
 
@@ -246,14 +251,14 @@ def _machine_when(model: _M2MIssuerEntryModel, *, setting_name: str, shared: boo
     if machine_when is None:
         if shared:
             raise RuntimeError(
-                f"{setting_name} entry for {model.issuer!r} must set machine_when: the issuer is also a trusted user "
-                "issuer, so AgentFlow needs a rule that tells its machine tokens from its user tokens"
+                f"{setting_name} must set machine_when: the issuer is also a trusted user issuer, so AgentFlow needs a "
+                "rule that tells its machine tokens from its user tokens"
             )
         return "all"
     if machine_when == "all" and shared:
         raise RuntimeError(
-            f'{setting_name} entry for {model.issuer!r} cannot use machine_when "all": the issuer is also a '
-            'trusted user issuer, and "all" would treat its user tokens as machine tokens'
+            f'{setting_name} cannot use machine_when "all": the issuer is also a trusted user issuer, and "all" would '
+            "treat its user tokens as machine tokens"
         )
     if isinstance(machine_when, _MachineClaimModel):
         values = unique_strings(machine_when.values, field="machine_when.in", setting_name=setting_name)
@@ -272,7 +277,7 @@ def _entry(
     validate_issuer(model.issuer, setting_name=setting_name, local_development=local_development)
     if model.jwks_url is not None:
         if model.discovery:
-            raise RuntimeError(f"{setting_name} entry for {model.issuer!r} sets both jwks_url and discovery: pick one")
+            raise RuntimeError(f"{setting_name} sets both jwks_url and discovery: pick one")
         _validate_jwks_url(model.jwks_url, setting_name=setting_name, production_like=production_like)
     machine_when = None
     if isinstance(model, _M2MIssuerEntryModel):
@@ -316,23 +321,24 @@ def parse_issuer_entries(
     model_type = _M2MIssuerEntryModel if machine else _IssuerEntryModel
     entries: list[IssuerEntry] = []
     for index, item in enumerate(payload):
+        entry_name = f"{setting_name}[{index}]"
         try:
             model = model_type.model_validate(item)
         except ValidationError as exc:
-            raise RuntimeError(f"{setting_name}[{index}] is invalid: {_validation_summary(exc)}") from None
+            raise RuntimeError(f"{entry_name} is invalid: {_validation_summary(exc)}") from None
         entries.append(
             _entry(
                 model,
-                setting_name=setting_name,
+                setting_name=entry_name,
                 shared_issuers=shared_issuers,
                 local_development=local_development,
                 production_like=production_like,
             )
         )
     keys = [issuer_key(entry.issuer) for entry in entries]
-    duplicates = sorted({key for key in keys if keys.count(key) > 1})
-    if duplicates:
-        raise RuntimeError(f"{setting_name} lists an issuer more than once: {', '.join(duplicates)}")
+    for index, key in enumerate(keys):
+        if keys.index(key) != index:
+            raise RuntimeError(f"{setting_name} lists an issuer more than once: entries {keys.index(key)} and {index}")
     return tuple(entries)
 
 

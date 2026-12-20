@@ -43,7 +43,7 @@ def bundled_connection_provider(provider_id: str) -> IntegrationManifest:
     if provider_id not in bundled_connection_provider_ids():
         bundled = ", ".join(bundled_connection_provider_ids()) or "none"
         raise ConnectionProviderConfigurationError(
-            f"Unknown connection provider {provider_id!r}; bundled providers: {bundled}"
+            f"AGENTFLOW_CONNECTION_PROVIDERS names an unknown connection provider; bundled providers: {bundled}"
         )
     module = importlib.import_module(f"{BUNDLED_CONNECTION_PROVIDERS_PACKAGE}.{provider_id}.provider")
     manifest = getattr(module, "PROVIDER", None)

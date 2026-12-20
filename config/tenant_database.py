@@ -20,14 +20,21 @@ def _float_env(name: str, default: float) -> float:
     raw = os.getenv(name)
     try:
         return default if raw is None else float(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a number") from exc
+    except ValueError:
+        raise ValueError(f"{name} must be a number") from None
 
 
 class TenantDatabaseRegistrySettings(BaseModel):
     """Frozen, finite operational bounds; explicit construction does not read the environment."""
 
-    model_config = ConfigDict(frozen=True, strict=True, extra="forbid", allow_inf_nan=False, populate_by_name=True)
+    model_config = ConfigDict(
+        frozen=True,
+        strict=True,
+        extra="forbid",
+        allow_inf_nan=False,
+        populate_by_name=True,
+        hide_input_in_errors=True,
+    )
 
     enabled: bool = Field(default=True, alias="DB_TENANT_REGISTRY_ENABLED")
     max_instances: int = Field(default=200, ge=1, alias="MAX_TENANT_DATABASE_INSTANCES")

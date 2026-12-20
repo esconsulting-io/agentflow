@@ -114,8 +114,29 @@ def test_a_configured_endpoint_must_be_https_unless_its_host_is_private(
     else:
         with pytest.raises(RuntimeError, match=setting) as error:
             load_oauth_server_config()
-        # A password in a refused URL must not reach the startup log.
+        # A refused URL may hold a password, which must not reach the startup log.
+        assert url not in str(error.value)
         assert "hunter2" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "http://app.example.test/callback",
+        "https://app.example.test/callback#fragment",
+        "https://user:hunter2@app.example.test/callback",
+        "https://[app.example.test]/callback",
+    ],
+)
+def test_a_refused_redirect_uri_is_identified_by_its_position(monkeypatch: pytest.MonkeyPatch, uri: str) -> None:
+    monkeypatch.setattr(settings, "AGENT_MCP_ALLOWED_REDIRECT_URIS", f"https://ok.example.test/callback, {uri}")
+
+    with pytest.raises(RuntimeError) as error:
+        load_oauth_server_config()
+
+    assert str(error.value) == (
+        "AGENT_MCP_ALLOWED_REDIRECT_URIS[1] must be an https URL without credentials or a fragment"
+    )
 
 
 @pytest.mark.protected_behavior("agent-mcp-requires-an-encryption-key")

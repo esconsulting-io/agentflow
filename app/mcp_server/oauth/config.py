@@ -104,7 +104,7 @@ def _configured_endpoint(name: str) -> str | None:
     ):
         raise RuntimeError(
             f"{name} must use https unless its host is private (a non-public IP address or a single-label host name) "
-            f"or LOCAL_DEVELOPMENT=true: {url!r}"
+            "or LOCAL_DEVELOPMENT=true"
         )
     return url
 
@@ -197,6 +197,14 @@ def _reject_scoped_installation() -> None:
         )
 
 
+def _is_redirect_uri(uri: str) -> bool:
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return False
+    return parts.scheme == "https" and bool(parts.hostname) and not (parts.fragment or parts.username or parts.password)
+
+
 def load_oauth_server_config() -> OAuthServerConfig:
     """Read and validate every setting the authorization server needs; raises ``RuntimeError`` when incomplete."""
     _reject_scoped_installation()
@@ -209,10 +217,11 @@ def load_oauth_server_config() -> OAuthServerConfig:
     agent_mcp_token_secret()
     upstream = _deprecated_auth0_login() if _deprecated_login_settings_in_use() else _oidc_login()
     redirect_uris = [uri.strip() for uri in settings.AGENT_MCP_ALLOWED_REDIRECT_URIS.split(",") if uri.strip()]
-    for uri in redirect_uris:
-        parts = urlsplit(uri)
-        if parts.scheme != "https" or not parts.hostname or parts.fragment or parts.username or parts.password:
-            raise RuntimeError(f"AGENT_MCP_ALLOWED_REDIRECT_URIS entries must be https URLs without fragments: {uri}")
+    for index, uri in enumerate(redirect_uris):
+        if not _is_redirect_uri(uri):
+            raise RuntimeError(
+                f"AGENT_MCP_ALLOWED_REDIRECT_URIS[{index}] must be an https URL without credentials or a fragment"
+            )
     access_ttl = int(settings.AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS)
     refresh_ttl = int(settings.AGENT_MCP_REFRESH_TOKEN_TTL_SECONDS)
     if access_ttl <= 0 or refresh_ttl <= 0:
