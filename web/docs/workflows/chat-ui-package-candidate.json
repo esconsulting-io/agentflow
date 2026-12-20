@@ -1,49 +1,49 @@
 {
   "kind": "published-registry-package",
-  "acornRevision": "f7e34d38f795aa518f029e7ff73a4075d7cb26a6",
-  "runtimeRevision": "f7e34d38f795aa518f029e7ff73a4075d7cb26a6",
-  "sourcePullRequest": "https://github.com/esconsulting-io/agentflow-ui-neutral/pull/902",
+  "acornRevision": "21c95b9917abed7565f1073c0ab77d4dc77d2f57",
+  "runtimeRevision": "21c95b9917abed7565f1073c0ab77d4dc77d2f57",
+  "sourcePullRequest": "https://github.com/esconsulting-io/agentflow-ui-neutral/pull/915",
   "registry": "https://npm.pkg.github.com",
-  "releaseChannel": "stable",
-  "releaseWorkflow": "https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/50530353697",
-  "versionPolicy": "All consumed Acorn packages use one exact coordinated stable registry release, installed without consumer patches. No source archive is required.",
+  "releaseChannel": "canary",
+  "releaseWorkflow": "https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/50647887188",
+  "versionPolicy": "All consumed Acorn packages use one exact coordinated canary registry release, installed without consumer patches. No source archive is required.",
   "sdkPin": "3.0.0-rc.3789",
   "packages": [
     {
       "name": "@esconsulting-io/acorn-ui-core",
-      "version": "0.87.104",
-      "integrity": "sha512-DV6Ywd10fvIjOdtVioV6LObetliWGPaIqTZIxdK/Ct9nC2Q2KiYcL0TQuTX0baoc/7gZeX5gMUPRkw6yhVlfEw==",
+      "version": "0.87.106-canary.1",
+      "integrity": "sha512-DuP8K7nPh5mtkErS87jFBlM1VHw9YQQ6Cs4kP9yWzy2owVOfLi34H2+rOyWi6Z+0NHFI2fROnyqwdYvd8yw9Pw==",
       "payloadIntegrity": "sha512-nsF1vgAAwA2EVxkC0Y9glMQTruK7/5hEENIJE0OiJvAou9h0BJO4328L7gHZSWyYX1afR+PGupgcI/fOeqv/OQ=="
     },
     {
       "name": "@esconsulting-io/acorn-ui-tokens",
-      "version": "0.87.104",
-      "integrity": "sha512-hk2JuReg+upKev3B2MW6cxSnpbGaxRTH6YKbB1C1Rw0fiv5iySDluC2iuaUuuoHaPVYEsBhTrxrgo1osDonzvA==",
+      "version": "0.87.106-canary.1",
+      "integrity": "sha512-6BGl+adYcSBYqOZBBIkcu0NLGwmMVXvDJK1csNzbSVS99kXTNSAu5/1tRatF6x4xIGXRHiR/gIiPzmz8aPuodw==",
       "payloadIntegrity": "sha512-4qWhU+EsgKD/kFMARBu074fhH7mhJmID2uVxWB9Y9ryH5jmca/4/GpBJ/sgCpRLVEyQBJSMtO7WdVvjxIh2HLA=="
     },
     {
       "name": "@esconsulting-io/acorn-ui-elements",
-      "version": "0.87.104",
-      "integrity": "sha512-alZYPaVVNkJ3koxG0KGp+/EJxGK3YfDbEDBlYF44Kvwq0L2WRrLBf/xQlfMXtUOQuFF343PnOJ9AiFc1IwxpLA==",
-      "payloadIntegrity": "sha512-HaoDukeTHLp9yEvWnRVT3Ohw1U1i0pSFrgxLDGkfitkjbF70oWHUX9GskeYNmiynApiWYa+8t6Vn1R57KRL14A=="
+      "version": "0.87.106-canary.1",
+      "integrity": "sha512-LD6m/oPBmIG85wf0y44pQbV8BH5hDEpjYMD278WjRl7GTwyLGiiigyqf2Jh2g2mEfPh4ur96ZMB/LIUnd+qlLg==",
+      "payloadIntegrity": "sha512-1VRk/0RErDxH4hTq9T7pTOqJjV+NnCW2BUfuyGpfoZ38QfH1zMNbPyy6jSCL2tG/drIXQdrJi0uZVl37zyHdzQ=="
     },
     {
       "name": "@esconsulting-io/acorn-ui-vue",
-      "version": "0.87.104",
-      "integrity": "sha512-GGan8oDqunQdHW0pN72jWcfaa1S6ihVO3gS1piTKxXhtYFvhh/JZKU3O9587xa+SoC/35UH3QqUwgFdFB5KHVQ==",
+      "version": "0.87.106-canary.1",
+      "integrity": "sha512-R1Q7KNSkreuwW1eUmPXikqU2Tgm6nl5DKRqkXU9TZQwEhYT92s7PScEltT0zLJGqRPyKJ1hlLKPxTQWyDN8qMQ==",
       "payloadIntegrity": "sha512-fWlYnsEbNMRWiT2JCar7B9jXF+GU9prU3cNHSOicp9Jb1i7bvaP3YwBj1dTa/PfZe+Glcu9K0q63d6rf/dHfzw=="
     },
     {
       "name": "@esconsulting-io/acorn-ui-lint",
-      "version": "0.87.104",
-      "integrity": "sha512-M1KnOnSvwae1ZWBPI3t4kTC8geskidmjBrzGGQMzVJ0HT2TdXVygEbQaXZrdm8b/6uIWY4OUS818V1YQ704WLQ==",
+      "version": "0.87.106-canary.1",
+      "integrity": "sha512-oMLckXAINJAiQ2iHiAHSmYxeYHngvvykr2vf37/B0TtmHE1D5zKjiheudzXNKlbqxhOXFr/7B9HQfNuQVR42mQ==",
       "payloadIntegrity": "sha512-vD9Cxo4DkiWzp4KTF4ZTx0jLjqhFkN/yyCLYYHWq503qLTQeJBGFtEgDYi5aeVhdWImJL5bOpfAbxpfuzzP6oA=="
     },
     {
       "name": "@esconsulting-io/acorn-ui-agentflow",
-      "version": "0.87.104",
-      "integrity": "sha512-7UBs8H50eHstUevfT3jljLN7Up9ylZawp6BZzYV+cLraIRHGHQtjUzfZ4tMkp9Xka2wGHZ9RBWNMHeIhpe5tSA==",
-      "payloadIntegrity": "sha512-1XIjhvkZfRMRMED89VMFD26SNoybmz0Ao2yZPM5Bxvt2t1nCT8RHRBoiT8sB/wtUrhkc51hPT/nMah2QStlITw=="
+      "version": "0.87.106-canary.1",
+      "integrity": "sha512-49GLT/Rr2lwMhfiz1Zz7xJlfwqadTUTSrbDbgU23GUDdcLj1i42XodYztr6QMK+tWYQOQAOIAyimMhutlYSOIg==",
+      "payloadIntegrity": "sha512-Om2shJnUvuXK8dM5fwBx9P2ZL6gbTS7bJy4ljJpWW634Z4LA8eD4lUDtPGv9zMXpcFOINiNcW+oR7bzN2W2OvA=="
     }
   ]
 }

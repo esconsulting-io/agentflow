@@ -264,3 +264,42 @@ test('datasets distinguish loading, failed generation, and invalid saved data', 
     }
   } finally { await close(); }
 });
+
+test('grouped artifacts keep their inline views and browsing controls after reload', async ({ context, page }) => {
+  const items = artifacts.slice(0, 8);
+  const wire = fixture(items);
+  for (const item of items) wire.artifactTypes.set(item.type, 'inline');
+  const message = wire.messages.get(savedChatId)![1]!;
+  const markers = String(message.content).split('\n');
+  message.content = [
+    '<split>', ...markers.slice(0, 2), '</split>',
+    '<carousel>', ...markers.slice(2, 5), '</carousel>',
+    '<gallery>', ...markers.slice(5), '</gallery>',
+  ].join('\n');
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    for (const reload of [false, true]) {
+      if (reload) {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.reload();
+      }
+      const split = page.locator('acorn-content-group[presentation=split]');
+      await expect(split.getByRole('figure')).toHaveCount(2);
+      const figures = split.getByRole('figure');
+      await expect.poll(() => figures.evaluateAll(nodes =>
+        nodes[0]!.getBoundingClientRect().left === nodes[1]!.getBoundingClientRect().left,
+      )).toBe(reload);
+      await expect(split.getByRole('button', { name: 'Next item' })).toBeHidden();
+      for (const mode of ['carousel', 'gallery']) {
+        const group = page.locator('acorn-content-group[presentation=' + mode + ']');
+        await expect(group.locator('[data-acorn-chat-inline-media]')).toHaveCount(3);
+        if (reload) await group.locator('[data-acorn-content-group-viewport]').press('ArrowRight');
+        else await group.getByRole('button', { name: 'Next item' }).click();
+        await expect(group.getByRole('button', { name: 'Previous item' })).toBeEnabled();
+      }
+      await expect(page.getByText(/<\/?(carousel|gallery|split)>/)).toHaveCount(0);
+    }
+  } finally {
+    await close();
+  }
+});
