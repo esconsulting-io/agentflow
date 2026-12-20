@@ -18,12 +18,16 @@ run-name: >-
 # Success means every test passed in every pass: no retries, no reruns.
 #
 # `web smoke` also builds web/Dockerfile and opens that container in a browser against bare Core and Northwind
-# (web/tests/stack-smoke). Core ships without web/, so for a caller (a release) its failure shows as a failed job, an
-# error and a summary, and leaves this workflow's result and outputs unchanged. Run by hand, its failure fails the run.
+# (web/tests/stack-smoke). Core ships without web/, so for a release its failure shows as a failed job, an
+# error and a summary, and leaves this workflow's result and outputs unchanged. On PRs and manual runs, its failure fails the run.
 
 on:
   workflow_call:
     inputs:
+      profile:
+        description: Release cuts run the full suite. Web CI requests only Northwind.
+        type: string
+        default: full
       commit:
         description: Exact 40-hex commit; the tests and harness are checked out at it (and the app too, without wheel_artifact)
         type: string
@@ -205,8 +209,8 @@ jobs:
     name: web smoke plan
     runs-on: ubicloud-standard-2
     timeout-minutes: 10
-    # Inside a called workflow github.workflow_ref names the caller, so this is true for every caller and false by hand.
-    continue-on-error: ${{ !contains(github.workflow_ref, '/stack-e2e-full.yml@') }}
+    # Only release cuts treat the web smoke as advisory.
+    continue-on-error: ${{ contains(github.workflow_ref, '/release-cut.yml@') }}
     outputs:
       present: ${{ steps.find.outputs.present }}
     steps:
@@ -217,9 +221,14 @@ jobs:
           persist-credentials: false
           sparse-checkout: web/tests/stack-smoke
       - id: find
+        env:
+          PROFILE: ${{ inputs.profile }}
         run: |
           if [ -f web/tests/stack-smoke/run.sh ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [ "$PROFILE" = northwind ]; then
+            echo "::error::Northwind smoke runner missing from the selected commit"
+            exit 1
           else
             echo "## Web smoke" >> "$GITHUB_STEP_SUMMARY"
             echo "Skipped: this commit has no \`web/\`, or is older than its smoke test." >> "$GITHUB_STEP_SUMMARY"
@@ -232,7 +241,7 @@ jobs:
     runs-on: ubicloud-standard-4
     # Every long step has its own shorter limit: a step that times out fails the job, which continue-on-error covers.
     timeout-minutes: 40
-    continue-on-error: ${{ !contains(github.workflow_ref, '/stack-e2e-full.yml@') }}
+    continue-on-error: ${{ contains(github.workflow_ref, '/release-cut.yml@') }}
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -318,7 +327,7 @@ jobs:
         if: always()
         env:
           OUTCOME: ${{ steps.smoke.outcome }}
-          ADVISORY: ${{ !contains(github.workflow_ref, '/stack-e2e-full.yml@') }}
+          ADVISORY: ${{ contains(github.workflow_ref, '/release-cut.yml@') }}
         run: |
           result=$(cat "$E2E_STATE_DIR/result" 2>/dev/null || echo "The browser test did not finish")
           {

@@ -13,6 +13,14 @@ failure names its suite at a glance. All three can be required checks:
 | `web unit tests` | `ubicloud-standard-4` | `pnpm test`, the full unit suite. |
 | `web browser tests` | 6 × `ubicloud-standard-16`, then `ubicloud-standard-2` | The full functional Playwright suite, split over six `web browser shard` jobs in the pinned Playwright image (below). Runs before every deployment; on PRs only while main is red (below). `@responsive-only` cases run nightly. |
 
+## Northwind on pull requests
+
+The same change detection job independently selects [Northwind](../../tests/stack-smoke/README.md)
+for changes under `web/`, Core scope and sign-in paths, or the smoke harness and example.
+It runs alongside the other suites regardless of main’s browser status. It calls the existing stack workflow
+with the PR merge commit and the `northwind` profile. A selected failure fails Web CI.
+The release cut still runs both smoke cases and reports failures without blocking the release.
+
 ## Browser tests run after merge
 
 The browser suite runs on every main push that changes the web app, before deployment. On a PR, the

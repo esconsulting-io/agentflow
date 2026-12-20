@@ -56,6 +56,16 @@
       "credentials": [{ "type": "password", "value": "ana" }]
     },
     {
+      "id": "02053b9a-d0e4-47e2-9cf4-09276409a4ac",
+      "username": "sam",
+      "enabled": true,
+      "email": "sam@example.com",
+      "emailVerified": true,
+      "firstName": "Sam",
+      "lastName": "Member",
+      "credentials": [{ "type": "password", "value": "sam" }]
+    },
+    {
       "username": "member",
       "enabled": true,
       "email": "member@example.com",

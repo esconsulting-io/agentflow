@@ -47,3 +47,27 @@ test("Ana opens Lyon through Europe and cannot enter Austin", async ({ page, req
   expect(denied.status()).toBe(401);
   expect((await denied.json()).code).toBe("runtime_authority_invalid");
 });
+
+test("Sam can browse through the Americas to Austin but cannot enter the region", async ({ page, request }) => {
+  await signInWithKeycloak(page, "sam");
+  await page.getByRole("combobox", { name: "Region" }).click();
+  await page.getByRole("option", { name: "Americas · Browse only", exact: true }).click();
+  const open = page.getByRole("button", { name: "Open scoped agents" });
+  await expect(open).toBeDisabled();
+  await page.getByRole("combobox", { name: "Plant" }).click();
+  await page.getByRole("option", { name: "Americas / Austin", exact: true }).click();
+
+  const exchange = page.waitForResponse("**/api/v1/auth/runtime/exchange");
+  await open.click();
+  const entered = await exchange;
+  expect(entered.status()).toBe(200);
+  await expect(page.getByRole("region", { name: "Agents in Austin" }).getByText("AI Agent", { exact: true })).toBeVisible();
+
+  const authorization = (await entered.request().allHeaders()).authorization!;
+  const denied = await request.post(entered.url(), {
+    headers: { authorization },
+    data: { scope: { provider: "northwind", scopeType: "region", scopeId: "americas" } },
+  });
+  expect(denied.status()).toBe(400);
+  expect((await denied.json()).code).toBe("runtime_session_path_invalid");
+});

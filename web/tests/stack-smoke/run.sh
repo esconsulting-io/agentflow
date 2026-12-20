@@ -20,15 +20,16 @@ finish() {
   "$root/scripts/stack_e2e.sh" down || true
 }
 
-run_pass() { # <number> <case>: a fresh container, the browser test, then SIGTERM
+run_pass() ( # <number> <case>: a fresh container, the browser test, then SIGTERM
   local failed=0 code api=$E2E_CORE_URL switching=false spec=smoke started=$SECONDS
   if [[ "$2" == northwind ]]; then
     api=$E2E_NORTHWIND_URL switching=true spec=northwind
   fi
+  trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
   docker run -d --name "$container" --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
     -e HOST=127.0.0.1 -e PORT="$WEB_PORT" -e APP_ORIGIN="$WEB_ORIGIN" -e APP_PREVIEW_MODE=false \
     -e AUTH_PROVIDER=oidc -e OIDC_ISSUER="$OIDC_ISSUER" -e OIDC_CLIENT_ID=agentflow-web -e OIDC_PROVIDER=keycloak \
-    -e AGENTFLOW_API_URL="$api" -e AGENTFLOW_TENANT_SWITCHING="$switching" -e AGENTFLOW_ALLOW_INSECURE_UPSTREAM=true "$image" >/dev/null || return 1
+    -e AGENTFLOW_API_URL="$api" -e AGENTFLOW_TENANT_SWITCHING="$switching" -e AGENTFLOW_ALLOW_INSECURE_UPSTREAM=true "$image" >/dev/null || return $?
   if curl -fs --retry 30 --retry-delay 1 --retry-connrefused "$WEB_ORIGIN/healthz" >/dev/null; then
     docker run --rm --init --network host --ipc host --user "$(id -u):$(id -g)" -e HOME=/tmp \
       -e WEB_ORIGIN -e OIDC_ISSUER -e E2E_CORE_URL -e E2E_PROVIDER_URL \
@@ -46,10 +47,9 @@ run_pass() { # <number> <case>: a fresh container, the browser test, then SIGTER
     failed=1
   fi
   docker logs "$container" >"$E2E_STATE_DIR/web-$2-$1.log" 2>&1
-  docker rm "$container" >/dev/null
   echo "$2 pass $1 took $((SECONDS - started))s"
   return "$failed"
-}
+)
 
 if [[ -e "$E2E_STATE_DIR/env" ]]; then
   echo "A stack is already recorded in $E2E_STATE_DIR; stop it first" >&2

@@ -74,8 +74,9 @@ test('static checks include secrets, dependencies and a Worker deploy dry run', 
 test('CI reports static, unit and browser suites as separate checks', () => {
   const ci = workflow('web-ci');
   assert.deepEqual(Object.keys(ci.on).sort(), ['pull_request', 'workflow_call', 'workflow_dispatch']);
-  assert.deepEqual(Object.keys(ci.jobs), ['changes', 'static', 'unit', 'main-status', 'browser-shards', 'browser']);
-  for (const job of Object.values(ci.jobs) as { 'runs-on': string }[]) {
+  assert.deepEqual(Object.keys(ci.jobs), ['changes', 'northwind', 'static', 'unit', 'main-status', 'browser-shards', 'browser']);
+  for (const job of Object.values(ci.jobs) as { 'runs-on': string; uses?: string }[]) {
+    if (job.uses) continue;
     assert.match(job['runs-on'], /^ubicloud-standard-\d+$/, 'every job runs on an x64 Ubicloud runner');
   }
   assert.ok(ci.jobs.static.steps.some((step: { run?: string }) => step.run === 'node scripts/ci/checks.mjs'));
@@ -137,7 +138,8 @@ test('PRs skip the browser suite only while main is green, and run it if the sta
 });
 
 test('a PR that cannot affect the web app skips every suite, and an unknown answer runs them', () => {
-  const { changes, ...suites } = workflow('web-ci').jobs;
+  const { changes, northwind, ...suites } = workflow('web-ci').jobs;
+  assert.equal(northwind.needs, 'changes');
   assert.equal(changes.if, "github.event_name == 'pull_request'");
   for (const job of Object.values(suites) as { needs: string | string[]; if: string }[]) {
     assert.ok([job.needs].flat().includes('changes'));
@@ -149,4 +151,37 @@ test('a PR that cannot affect the web app skips every suite, and an unknown answ
     'webhooks.py']) assert.ok(skipped(path), path);
   for (const path of ['web/src/App.vue', 'web/package.json', 'web/.npmrc', '.github/workflows/web-ci.yml', '.github/workflows/web-deploy-dev.yml',
     '.github/actions/install-web-dependencies/action.yml', '.github/actions/browser-image/action.yml', '.github/actions/code-changed/action.yml']) assert.ok(!skipped(path), path);
+});
+
+test('Northwind runs on web and scope or sign-in PRs independently of the browser shards', () => {
+  const { changes, northwind } = workflow('web-ci').jobs;
+  assert.equal(northwind.needs, 'changes');
+  assert.equal(northwind.uses, './.github/workflows/stack-e2e-full.yml');
+  assert.equal(northwind.with.profile, 'northwind');
+  assert.equal(northwind.with.commit, '${{ github.sha }}');
+  assert.equal(northwind.if, "${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.northwind != 'false' }}");
+  const step = changes.steps.find((step: { id?: string }) => step.id === 'northwind');
+  assert.equal(step.uses, './.github/actions/code-changed');
+  assert.equal(changes.outputs.northwind, '${{ steps.northwind.outputs.code }}');
+  const skipped = (path: string) => spawnSync('bash', ['-c', '[[ "$1" == $2 ]]', '_', path, step.with['non-code']]).status === 0;
+  for (const path of ['web/src/App.vue', 'web/tests/stack-smoke/run.sh', 'framework/plugins/contracts.py',
+    'framework/extensions/runtime_session_service.py', 'framework/scoping/tenant_mapping_service.py',
+    'app/endpoints/member_access.py', 'app/endpoints/runtime_auth.py', 'app/middleware/auth/principals.py',
+    'framework/identity/principal.py', 'framework/extensions/loader.py', 'config/auth_issuers.py',
+    'examples/northwind_extension/northwind_extension/extension.py', 'tests/fixtures/northwind_oidc.py',
+    '.github/workflows/stack-e2e-full.yml']) assert.ok(!skipped(path), path);
+  for (const path of ['framework/billing/scoped_usage_metrics.py', 'app/endpoints/agent_lab.py', 'docs/releasing.md',
+    'docs/web/scopes.md']) assert.ok(skipped(path), path);
+});
+
+test('release cuts keep both smoke cases advisory while selected PRs fail on smoke errors', () => {
+  const cut = workflow('release-cut').jobs.e2e;
+  const stack = workflow('stack-e2e-full');
+  assert.equal(cut.uses, './.github/workflows/stack-e2e-full.yml');
+  assert.equal(cut.with.commit, '${{ needs.plan.outputs.commit }}');
+  assert.equal(cut.with.profile ?? stack.on.workflow_call.inputs.profile.default, 'full');
+  for (const name of ['web-smoke-plan', 'web-smoke']) {
+    assert.equal(stack.jobs[name]['continue-on-error'], "${{ contains(github.workflow_ref, '/release-cut.yml@') }}");
+  }
+  assert.equal(stack.jobs['web-smoke'].env.WEB_SMOKE, "${{ inputs.profile || 'full' }}");
 });

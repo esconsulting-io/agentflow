@@ -28,6 +28,7 @@ jobs:
     outputs:
       # 'false' only when no changed path can affect the web app. Empty (a called run, or this job failed) runs everything.
       web: ${{ steps.diff.outputs.code }}
+      northwind: ${{ steps.northwind.outputs.code }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -40,6 +41,31 @@ jobs:
         with:
           # One glob for "anything except these paths": Bash's [[ == ]] reads !(a|b) as "not a or b".
           non-code: "!(web/*|.github/workflows/web-*|.github/actions/install-web-dependencies/*|.github/actions/browser-image/*|.github/actions/code-changed/*)"
+      - id: northwind
+        uses: ./.github/actions/code-changed
+        with:
+          # Join the lines into one negated Bash glob. Keep Core-only changes out of the other web jobs.
+          non-code: "!(web/*|.github/workflows/web-ci.yml|.github/workflows/stack-e2e-full.yml|.github/actions/code-changed/*|\
+            scripts/stack_e2e.sh|scripts/reserve_ports.py|tests/fixtures/northwind_oidc.py|examples/northwind_extension/*|\
+            app/endpoints/@(admin_scopes|scope_*|member_access|agents|catalog_scope|principal_guards|runtime_auth).py|\
+            app/middleware/auth/*|app/middleware/auth0_middleware.py|app/@(authorization|auth_failures|scope_headers).py|\
+            config/auth_*.py|framework/identity/*|framework/utils/principal_ref.py|framework/plugins/@(__init__|contracts|defaults|registry|scope_*|catalog_scope).py|\
+            framework/extensions/@(__init__|contracts|loader|registry|setup|runtime_session_service).py|framework/extensions/api/persistence.py|\
+            framework/bootstrap/@(composition|startup).py|framework/scoping/*|framework/catalog_scope_policy.py|\
+            framework/execution/@(runtime_scope_*|runtime_session*|runtime_partition|scoped_runtime).py)"
+
+  northwind:
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.northwind != 'false' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/stack-e2e-full.yml
+    with:
+      commit: ${{ github.sha }}
+      profile: northwind
+    secrets:
+      GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
 
   static:
     name: web static checks

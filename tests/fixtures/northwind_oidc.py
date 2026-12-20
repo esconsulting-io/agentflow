@@ -29,9 +29,10 @@ def register() -> None:
     if os.environ.get("ENVIRONMENT") != "development" or os.environ.get("LOCAL_DEVELOPMENT") != "true":
         raise RuntimeError("The browser fixture requires local development")
     northwind.TENANT = os.environ["TENANT"]
-    # The immutable subject is Ana's id in web/tests/oidc/realm.json.
+    # The immutable subjects are user ids in web/tests/oidc/realm.json.
     northwind.GRANTS = {
-        ("keycloak", os.environ["E2E_OIDC_ISSUER"], "02053b9a-d0e4-47e2-9cf4-09276409a4ab"): northwind.LYON
+        ("keycloak", os.environ["E2E_OIDC_ISSUER"], "02053b9a-d0e4-47e2-9cf4-09276409a4ab"): northwind.LYON,
+        ("keycloak", os.environ["E2E_OIDC_ISSUER"], "02053b9a-d0e4-47e2-9cf4-09276409a4ac"): northwind.AUSTIN,
     }
     northwind.register()
     register_runtime_auth_provider("northwind", KeycloakSignIn())

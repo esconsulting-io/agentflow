@@ -61,6 +61,9 @@ class Northwind(ConversationScopePolicy, PersonalScopePolicy):
         path = granted_path(principal)
         if path is None or get_current_tenant() != TENANT:
             return []
+        # Sam can browse through the Americas to Austin. Only the directory option is disabled.
+        if parent is None and path == AUSTIN:
+            return [AMERICAS.model_copy(update={"disabled": True})]
         return [item for item in path.segments if item.parent_ref == parent]
 
     async def resolve_tenant_mapping(
