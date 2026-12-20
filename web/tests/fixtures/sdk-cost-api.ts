@@ -62,6 +62,7 @@ export function sdkCostApi(base:CostFixtureBase='P'){
    }
    if(!valid)return Response.json({detail:'Selected budget headers must identify one authorized canonical scope.'},{status:403});
   }
+  if(path==='/api/v1/admin/scopes/extension-settings'&&method==='GET')return Response.json({version:0,sections:[]});
   if(path==='/api/v1/admin/scopes/providers')return Response.json(transform(path,{providers:[provider]}));
   if(path==='/api/v1/admin/scopes/path')return Response.json(transform(path,context.path));
   if(path==='/api/v1/admin/scopes/effective-config'||path==='/api/v1/admin/scopes/effective-config/resolve')return Response.json({provider_id:provider.provider_id,path:context.path?.path??[],config:{},sources:[],resource_bindings:[],resource_decisions:[],tool_decisions:[]});

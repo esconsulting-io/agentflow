@@ -1864,3 +1864,86 @@ async def test_disabled_ancestor_allows_only_inspection_and_removal(management):
         response = await management.client.post(f"{_MANAGE}/grants/{route}", json=_TARGET)
         assert response.status_code == 200, response.text
         assert response.json()["direct"] is direct
+
+
+@pytest.mark.asyncio
+async def test_extension_settings_save_requires_admin_before_reading_secrets(
+    scope_api_client, app_dependency_overrides
+):
+    app_dependency_overrides[get_current_principal] = lambda: _admin_user().model_copy(
+        update={"token_scopes": ("agentflow:invoke",)}
+    )
+    response = await scope_api_client.client.patch(
+        "/api/v1/admin/scopes/extension-settings",
+        json={"section": "demo", "version": 0, "changes": {"key": "write-only-example"}},
+    )
+    assert response.status_code == 403
+    assert response.json()["code"] == "permission_denied"
+    assert "write-only-example" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "PATCH"])
+async def test_settings_runtime_session_is_confined_before_resolution_or_body(
+    method, scope_api_client, app_dependency_overrides, monkeypatch
+):
+    resolve = _accepting_resolver()
+    root = {"provider": "teams", "scopeType": "team", "scopeId": "engineering"}
+    leaf = {"provider": "teams", "scopeType": "user", "scopeId": "avery"}
+    monkeypatch.setattr(admin_scopes, "describe_settings", AsyncMock(return_value={"version": 0, "sections": []}))
+    monkeypatch.setattr(admin_scopes, "sections", lambda: {"demo": object()})
+    monkeypatch.setattr(admin_scopes, "save_settings", AsyncMock(return_value=1))
+
+    def session(*segments):
+        principal = _admin_user().model_copy(update={"token_use": "runtime_session", "runtime_scope_path": segments})
+        app_dependency_overrides[get_current_principal] = lambda: principal
+
+    url = "/api/v1/admin/scopes/extension-settings"
+    path = ["team:engineering", "user:avery"]
+    session(root, leaf)
+    for target in ([], path[:1], [path[0], "user:other"]):
+        params = {"provider_id": "teams", "path": target} if target else {}
+        response = await scope_api_client.client.request(method, url, params=params, content=b"invalid")
+        assert (response.status_code, response.json().get("code")) == (403, "scope_session_hierarchy_forbidden")
+    resolve.assert_not_awaited()
+    for prefix in ((root,), (root, leaf)):
+        session(*prefix)
+        response = await scope_api_client.client.request(
+            method,
+            url,
+            params={"provider_id": "teams", "path": path},
+            json={"section": "demo", "version": 0, "changes": {}},
+        )
+        assert response.status_code == 200, response.text
+    assert resolve.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_runtime_session_cannot_clear_settings_through_sibling_override(
+    scope_api_client, app_dependency_overrides, monkeypatch
+):
+    resolve = _accepting_resolver()
+    root = {"provider": "teams", "scopeType": "team", "scopeId": "engineering"}
+    leaf = {"provider": "teams", "scopeType": "user", "scopeId": "avery"}
+    principal = _admin_user().model_copy(update={"token_use": "runtime_session", "runtime_scope_path": (root, leaf)})
+    app_dependency_overrides[get_current_principal] = lambda: principal
+    monkeypatch.setattr(
+        admin_scopes, "sections", lambda: {"demo": SimpleNamespace(definition=SimpleNamespace(allow_scopes=True))}
+    )
+    url = "/api/v1/admin/scopes/overrides"
+
+    async def clear(user):
+        return await scope_api_client.client.delete(
+            url,
+            params={
+                "provider_id": "teams",
+                "scope_type": "user",
+                "scope_id": user,
+                "path": ["team:engineering", f"user:{user}"],
+            },
+        )
+
+    response = await clear("other")
+    assert (response.status_code, response.json().get("code")) == (403, "scope_session_hierarchy_forbidden")
+    resolve.assert_not_awaited()
+    assert (await clear("avery")).status_code == 200

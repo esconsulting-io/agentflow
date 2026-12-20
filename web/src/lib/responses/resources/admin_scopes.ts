@@ -18,6 +18,9 @@ export type ResourceDecisionStrategy = "enablement" | "catalog" | "configuration
 export type EffectiveResourceSourceType = "inherited" | "local";
 
 export interface ScopeLevel {
+  can_enter?: boolean | null;
+  can_create?: boolean | null;
+  can_grant?: boolean | null;
   id: string;
   label: string;
   description: string | null;
@@ -385,7 +388,7 @@ function parseScopeLevel(value: unknown): ScopeLevel {
       "required",
       "placeholder",
       "search_placeholder",
-      "empty_label",
+      "empty_label", "can_enter", "can_create", "can_grant",
       "metadata",
     ],
     "scope level",
@@ -399,6 +402,8 @@ function parseScopeLevel(value: unknown): ScopeLevel {
     required: booleanField(raw, "required"),
     placeholder: nullableStringField(raw, "placeholder"),
     search_placeholder: nullableStringField(raw, "search_placeholder"),
+    ...Object.fromEntries(["can_enter", "can_create", "can_grant"].filter(key => key in fields)
+      .map(key => [key, nullableBooleanField(fields, key)])),
     empty_label: nullableStringField(raw, "empty_label"),
     metadata: jsonObjectField(raw, "metadata"),
   };

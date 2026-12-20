@@ -49,6 +49,7 @@ export const agentConfigurationShell = {
     { id: "agent", label: "Chat Configuration", icon: "page.agent", path: routedViews.chatConfiguration.path },
     { id: "agents", label: "Agents", icon: "page.agents", path: routedViews.agents.path },
     ...([['tools','Tools'],['skills','Skills'],['artifacts','Artifacts'],['guardrails','Guardrails'],['mentions','Mentions'],['topics','Topics'],['cost','Cost'],['usage','Usage']] as const).map(([id,label]) => ({ id, label, icon: `page.${id}` as AppIconName, path: routedViews[id].path })),
+    { id: "extensions", label: "Extension settings", icon: "page.tools", path: routedViews.extensionSettings.path },
     { id: "model-access", label: "Model Access", icon: "page.model-access", path: routedViews.modelAccess.path },
   ],
 } as const satisfies WorkspaceSectionShell;

@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     )
     from framework.execution.delegation_event_contract import DelegatedExecutionTarget, DelegationEventConflict
     from framework.execution.runtime_session_tokens import RuntimeSessionError
+    from framework.extension_settings import SettingsField, SettingsSection, register_settings_section
     from framework.extensions.contracts import (
         EXTENSION_API_VERSION,
         AgentFlowExtension,
@@ -192,6 +193,7 @@ if TYPE_CHECKING:
         IntegrationProbeBinding,
         IntegrationToolBinding,
     )
+    from framework.scoping.extension_settings import read_settings
     from framework.security.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
     from framework.utils.principal_ref import PrincipalRef
 
@@ -208,6 +210,10 @@ __all__ = [
     "register_agent_relationship_defaults",
     "register_agent_tool_defaults",
     "register_catalog_exposure_policy",
+    "SettingsField",
+    "SettingsSection",
+    "register_settings_section",
+    "read_settings",
     "register_resource_policy",
     "register_tool_runtime_policy",
     # HTTP routers, clients, scheduled jobs, and process lifecycle
@@ -389,6 +395,8 @@ _EXPORT_MODULES: dict[str, str] = {
         "framework.plugins.scope_management",
     ),
     "ScopeLevel": "framework.plugins.scope_levels",
+    **dict.fromkeys(["SettingsField", "SettingsSection", "register_settings_section"], "framework.extension_settings"),
+    "read_settings": "framework.scoping.extension_settings",
     **dict.fromkeys(["RuntimeSessionError"], "framework.execution.runtime_session_tokens"),
     **dict.fromkeys(
         [

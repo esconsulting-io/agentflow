@@ -23,6 +23,8 @@ from framework.extensions import (
     InvalidExtensionError,
     RequestUserProfile,
     ScopeLevel,
+    SettingsField,
+    SettingsSection,
     SharedIntegrationActionRequest,
     SharedIntegrationActionResult,
     SharedIntegrationGrantRequest,
@@ -32,6 +34,7 @@ from framework.extensions import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
+    read_settings,
     register_api_router,
     register_catalog_exposure_policy,
     register_client,
@@ -39,6 +42,7 @@ from framework.extensions import (
     register_resource_policy,
     register_scheduled_job,
     register_scope_directory_provider,
+    register_settings_section,
     register_shared_integration_provider,
     register_streaming_tags,
     register_workflow_event_provider,
@@ -1585,6 +1589,34 @@ def test_invalid_scope_levels_stop_extension_loading(monkeypatch, levels, error)
         load_extensions([module.__name__], registry=ExtensionRegistry())
     assert "Failed to register AgentFlow extension 'places'" in str(exc.value)
     assert f"level 'a': {error}" in str(exc.value)
+
+
+@pytest.mark.parametrize("name", ["budget", "duplicate"])
+def test_settings_conflict_identifies_the_registering_extension(name, monkeypatch):
+    def register():
+        section = SettingsSection(name, "Title", (SettingsField("value", "Value", "text"),))
+        register_settings_section(section)
+        if name == "duplicate":
+            register_settings_section(section)
+
+    module = ModuleType("settings_demo")
+    module.extension = AgentFlowExtension(id="settings-demo", version="1.0.0", register=register)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    with pytest.raises(ExtensionLoadError, match=f"settings-demo.*{name}.*already has an owner"):
+        load_extensions([module.__name__], registry=ExtensionRegistry())
+
+
+@pytest.mark.asyncio
+async def test_settings_require_bound_tenant_even_with_configured_default(monkeypatch):
+    from framework.database.connection import CURRENT_TENANT
+
+    monkeypatch.setenv("TENANT", "configured")
+    token = CURRENT_TENANT.set(None)
+    try:
+        with pytest.raises(RuntimeError, match="bound tenant"):
+            await read_settings(SettingsSection("demo", "Title", (SettingsField("value", "Value", "text"),)))
+    finally:
+        CURRENT_TENANT.reset(token)
 
 
 def test_extension_tenant_names_are_exact() -> None:

@@ -89,6 +89,9 @@ import { evaluationsPath } from "../../lib/evaluations/contracts";
 import type { EvaluationsRepository } from "../../lib/evaluations/contracts";
 import ModelAccessLeaveDialog from "../model-access/ModelAccessLeaveDialog.vue";
 import type { ChatConfigurationRepository } from "../../lib/chat-configuration";
+import ExtensionSettings from "../settings/ExtensionSettings.vue";
+import { settingsRequest, type Settings } from "../../lib/extension-settings";
+import type { WorkspaceSession } from "../../lib/core-session";
 import ModelAccessWorkspace from "../model-access/ModelAccessWorkspace.vue";
 import { usagePath, type UsageRepository } from '../../lib/usage';
 import type {CostRepository} from '../../lib/cost';
@@ -211,7 +214,7 @@ const UsageWorkspace = lazy(() => import('../usage/UsageWorkspace.vue'));
 
 type DemoWorkspaceRepositories = typeof import('./demo-workspace-repositories');
 
-const props = defineProps<{ repository: AgentsRepository; demoRepositories?: DemoWorkspaceRepositories; evaluationsRepository?: EvaluationsRepository; experimentsRepository?: ExperimentsRepository; analyticsRepository?: TopicAnalyticsRepository; topicsRepository?: TopicsRepository; tenantLabel?:string; canChangeTenant?:boolean; canManageScopes?:boolean; activeContext: WorkspaceContext; scopeDirectory: ScopeDirectory; knowledgeBasesRepository?: KnowledgeBasesRepository; kbRecoveryRepository?:KbRecoveryRepository;kbAvailabilityRepository?:KbAvailabilityRepository;kbReplacementRepository?:KbReplacementRepository;kbConfigurationRepository?:KbConfigurationRepository;kbIndexRepository?:KbIndexRepository; modelAccessRepository?:ModelAccessRepository; tenantId?:string;costRepository?:CostRepository;usageRepository?:UsageRepository;childScopeReportRead?:ChildScopeReportRead;artifactsRepository?:ArtifactsRepository;mentionsRepository?:SdkMentionsRepository;skillsRepository?:SdkSkillsRepository;personalRepository?:PersonalRepository;memoryCapabilityRepository?:MemoryCapabilityRepository;memoryCatalogRepository?:MemoryCatalogRepository;wikiRepository?:WikiRepository;brandAssetsRepository?:BrandAssetsRepository;brandProfileRepository?:BrandProfileRepository;filesRepository?:WorkspaceFilesRepository;guardrailsRepository?:GuardrailsRepository;chatRepository?:ChatRepository;explorerRepository?:ExplorerRepository;chatConfigurationRepository?:ChatConfigurationRepository;toolsRepository?:import('../../lib/tools-repository').ToolsRepository }>();
+const props = defineProps<{ settingsSession?: WorkspaceSession; repository: AgentsRepository; demoRepositories?: DemoWorkspaceRepositories; evaluationsRepository?: EvaluationsRepository; experimentsRepository?: ExperimentsRepository; analyticsRepository?: TopicAnalyticsRepository; topicsRepository?: TopicsRepository; tenantLabel?:string; canChangeTenant?:boolean; canManageScopes?:boolean; activeContext: WorkspaceContext; scopeDirectory: ScopeDirectory; knowledgeBasesRepository?: KnowledgeBasesRepository; kbRecoveryRepository?:KbRecoveryRepository;kbAvailabilityRepository?:KbAvailabilityRepository;kbReplacementRepository?:KbReplacementRepository;kbConfigurationRepository?:KbConfigurationRepository;kbIndexRepository?:KbIndexRepository; modelAccessRepository?:ModelAccessRepository; tenantId?:string;costRepository?:CostRepository;usageRepository?:UsageRepository;childScopeReportRead?:ChildScopeReportRead;artifactsRepository?:ArtifactsRepository;mentionsRepository?:SdkMentionsRepository;skillsRepository?:SdkSkillsRepository;personalRepository?:PersonalRepository;memoryCapabilityRepository?:MemoryCapabilityRepository;memoryCatalogRepository?:MemoryCatalogRepository;wikiRepository?:WikiRepository;brandAssetsRepository?:BrandAssetsRepository;brandProfileRepository?:BrandProfileRepository;filesRepository?:WorkspaceFilesRepository;guardrailsRepository?:GuardrailsRepository;chatRepository?:ChatRepository;explorerRepository?:ExplorerRepository;chatConfigurationRepository?:ChatConfigurationRepository;toolsRepository?:import('../../lib/tools-repository').ToolsRepository }>();
 const emit = defineEmits<{ 'change-workspace': []; 'open-scopes':[]; 'sign-out': []; 'apply-context': [context: WorkspaceContext]; 'change-tenant':[tenant:string|null] }>();
 const isDemo = computed(() => props.repository.mode === 'demo');
 const singleTenant = computed(() => props.activeContext.singleTenant === true);
@@ -1087,7 +1090,25 @@ const collapsed = ref(true), menuButton = ref<HTMLButtonElement | null>(null);
 const workspacePath = computed(() => isChat.value ? chatPath : route.value.pathname);
 const activeSectionShell = computed(() => workspaceSectionShell(workspacePath.value));
 const area = computed(() => workspaceAreas.find(area => workspacePath.value.startsWith(`/${area.id}/`)) ?? workspaceAreas[1]);
+const extensionSettings = shallowRef<Settings>();
+const settingsEpoch = ref(0);
+const settingsRetry = ref(0);
+const settingsFailed = ref(false);
+watch([() => props.settingsSession, () => props.activeContext, () => props.tenantId, settingsRetry], ([session, context], _, cleanup) => {
+  extensionSettings.value = undefined;
+  settingsFailed.value = false;
+  settingsEpoch.value++;
+  if (!session) return;
+  const controller = new AbortController();
+  cleanup(() => controller.abort());
+  void settingsRequest(session, context, controller.signal).then(data => {
+    if (!controller.signal.aborted) extensionSettings.value = data;
+  }).catch(() => {
+    if (!controller.signal.aborted) settingsFailed.value = true;
+  });
+}, {immediate:true});
 const areaPages = computed(() => area.value.pages.filter(item =>
+  (item.id !== "extensions" || Boolean(extensionSettings.value?.sections.length)) &&
   (item.path !== knowledgeBasesPath || knowledgeBasesHost.value?.enabled === true) &&
   (item.path !== topicsPath || Boolean(topicsRepository.value))));
 const page = computed(() => area.value.pages.find(page => page.path === workspacePath.value) ?? (explorerRoute.value ? area.value.pages.find(page => page.id === "explorer") : isLab.value ? area.value.pages.find(page => page.id === labRoute.value?.page) : route.value.kind !== "other" ? area.value.pages.find(page => page.id === "agents") : undefined));
@@ -1517,6 +1538,15 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
                   <AcornText v-else-if="route.pathname === chatConfigurationPath" role="alert"><p>Chat configuration is unavailable in this workspace.</p></AcornText>
                   <TopicsPage v-else-if="isTopics" :controller="topicsController" :repository="topicsRepository" :link="navigationPath" :explorer-search="topicsExplorerSearch" :demo="isDemo" @navigate="navigationLink" />
                   <TaggingModelPage v-else-if="isTaggingModel" :repository="topicsRepository" :link="navigationPath" @navigate="navigationLink" />
+                  <ExtensionSettings v-else-if="page?.id === 'extensions' && settingsSession && extensionSettings?.sections.length" :key="settingsEpoch" :session="settingsSession" :context="activeContext" :settings="extensionSettings" @loaded="extensionSettings = $event" />
+                  <AcornStack v-else-if="page?.id === 'extensions'">
+                    <template v-if="settingsFailed">
+                      <AcornText role="alert"><p>Could not load extension settings.</p></AcornText>
+                      <AcornButton variant="secondary"><button type="button" @click="settingsRetry++">Retry</button></AcornButton>
+                    </template>
+                    <AcornText v-else-if="extensionSettings || !settingsSession" role="status"><p>No extension settings are available.</p></AcornText>
+                    <LoadingStatus v-else message="Loading extension settings…" />
+                  </AcornStack>
                   <ModelAccessWorkspace v-else-if="isModelAccess && modelAccessRepository" ref="modelAccessWorkspace" :repository="modelAccessRepository" :show-tenant="!isDemo">
                     <template #leave-dialog>
                       <ModelAccessLeaveDialog

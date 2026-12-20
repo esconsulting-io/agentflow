@@ -1,5 +1,6 @@
 const adminEntries = new Set([
   "/configuration/agent",
+  "/configuration/extensions",
   "/configuration/topics",
   "/lab/analytics",
   "/lab/experiments",

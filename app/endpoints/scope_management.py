@@ -15,11 +15,11 @@ from app.endpoints.admin_scopes import (
     _get_resolver_provider,
     _get_tenant_mapping_provider,
     _plugin_principal,
+    _require_session_prefix,
 )
 from framework.database.admin_audit_store import record_audit_event
 from framework.database.connection import get_current_tenant, tenant_context
 from framework.error_codes import ErrorCode
-from framework.execution.runtime_partition import verified_scope_path
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef, TenantMapping, ValidatedScopePathResolver
@@ -74,21 +74,6 @@ async def get_scope_management(provider_id: str, principal: Admin) -> ScopeManag
 
 def _invalid_path() -> ApiError:
     return ApiError(400, ErrorCode.SCOPE_PATH_INVALID, "Supply the complete canonical scope path.")
-
-
-def _require_session_prefix(principal: AuthenticatedPrincipal, path: tuple[ScopeRef, ...]) -> None:
-    if not principal.is_runtime_session:
-        return
-    try:
-        prefix = verified_scope_path(principal)
-    except (KeyError, TypeError, ValueError):
-        prefix = ()
-    if not prefix or path[: len(prefix)] != prefix:
-        raise ApiError(
-            403,
-            ErrorCode.SCOPE_SESSION_HIERARCHY_FORBIDDEN,
-            "Scope management is limited to this session's scope and its descendants.",
-        )
 
 
 async def _verify_path(

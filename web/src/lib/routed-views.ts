@@ -5091,6 +5091,27 @@ export const routedViews = {
     },
 ],
     },
+    extensionSettings: {
+      path: '/configuration/extensions',
+      file: 'src/components/settings/ExtensionSettings.vue',
+      type: 'stacked-settings',
+      placement: 'workspace',
+      regions: {
+        'extension-settings': {
+          name: 'Extension settings', kind: 'form',
+          files: ['src/components/settings/ExtensionSettings.vue', 'src/lib/extension-settings.ts'],
+          facts: { task: 'configure-extension', saves: 'one-section', visibility: 'declared-sections-only' },
+          modes: {
+            tenant: { name: 'Edit tenant settings', facts: { target: 'tenant' } },
+            scoped: { name: 'Override inherited values', facts: { target: 'selected-scope' } },
+            secret: { name: 'Replace or clear a secret', facts: { visibility: 'presence-only' } },
+            invalid: { name: 'Correct or remove a field', facts: { feedback: 'inline', removal: 'explicit' } },
+            unavailable: { name: 'No declarations or failed discovery', facts: { failure: 'retry', empty: 'no-settings', navigation: 'hidden' } },
+            conflict: { name: 'Recover from concurrent edits', facts: { action: 'reload' } },
+          },
+        },
+      },
+    },
     modelAccess: {
       path: '/configuration/model-access',
       file: 'src/components/model-access/ModelAccessWorkspace.vue',
@@ -5249,34 +5270,11 @@ export const routedViews = {
           name: 'Unsaved model access changes',
           kind: 'dialog',
           files: ['src/components/model-access/ModelAccessLeaveDialog.vue'],
-          facts: {
-            task: 'confirm-discard',
-            placement: 'page-overlay',
-            scope: 'workspace',
-          },
-        },
-        'model-provider-leave-dialog': {
-          name: 'Unsaved provider changes',
-          kind: 'dialog',
-          parent: 'model-provider-drawer',
-          files: ['src/components/model-access/ModelAccessLeaveDialog.vue'],
-          facts: {
-            task: 'confirm-discard',
-            placement: 'nested-overlay',
-          },
+          facts: { task: 'confirm-discard' },
           modes: {
-            provider: {
-              name: 'Leave provider',
-              facts: {
-                scope: 'provider',
-              },
-            },
-            workspace: {
-              name: 'Leave Model Access',
-              facts: {
-                scope: 'workspace',
-              },
-            },
+            page: { name: 'Leave Model Access from the page', facts: { placement: 'page-overlay', scope: 'workspace' } },
+            provider: { name: 'Leave provider', facts: { placement: 'nested-overlay', scope: 'provider', host: 'model-provider-drawer' } },
+            workspace: { name: 'Leave Model Access from the drawer', facts: { placement: 'nested-overlay', scope: 'workspace', host: 'model-provider-drawer' } },
           },
         },
         'model-provider-settings': {

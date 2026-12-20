@@ -1618,6 +1618,59 @@ folder to `entity_resolvers/`.
 
 ---
 
+## Declaring administrator settings
+
+Keep the declaration in your package and pass the same object to both public functions.
+
+```python
+from framework.extensions import SettingsField, SettingsSection, read_settings, register_settings_section
+
+sync = SettingsSection(
+    "crm_sync",
+    "CRM sync",
+    (
+        SettingsField("frequency", "How often", "choice", options=("hourly", "daily"), default="daily"),
+        SettingsField("key", "API key", "secret"),
+    ),
+    allow_scopes=True,
+)
+
+
+def register() -> None:
+    register_settings_section(sync)
+
+
+async def frequency() -> str:
+    values = await read_settings(sync)
+    return values["frequency"]
+```
+
+Use unique lowercase snake-case names. Core reserves `budget`. Field kinds are `text`, `long_text`,
+`number`, `boolean`, `choice`, `multiple` and `secret`. Supply a tuple of distinct strings for choices
+and a tuple for a multiple-choice default. Secret defaults are forbidden. Missing fields without a default
+are absent. Treat the returned dictionary as sensitive. Never log it or return it from an endpoint.
+
+Reads require a tenant already bound to the request or task. For scoped settings, pass the trusted resolved
+root-to-leaf tuple of `ScopeRef` objects as `path=`. Never forward a client-supplied path. Core merges defaults,
+tenant settings and then each scope in order using the usual scoped configuration merge. Later values replace
+earlier ones, including lists. Sections without `allow_scopes=True` always read tenant values. Work already
+holding a dictionary retains that snapshot. Each fresh read sees committed settings and rejects invalid data.
+
+Tenant administrators use **Agent Configuration → Extension settings**. Select the tenant or an allowed
+scope using the workspace switcher. Reset removes that level's value. A blank password keeps the saved
+secret. Clearing it explicitly removes the local credential on save. Concurrent edits require a reload.
+Saving at a scope uses the configuration store. It revokes existing runtime sessions whose path contains
+that scope, including sessions below it. People using those sessions must re-enter. A runtime session with
+configuration permission can manage its own scope and descendants only.
+
+A changed declaration can leave invalid saved values. Correct or reset the indicated fields before saving.
+Core ignores fields the extension no longer declares on reads and keeps their stored data during other
+edits. Administrators can explicitly remove them. Clearing a scope's entire configuration also deletes
+its credential bundles for registered sections in the same transaction.
+Removing the extension hides the form and retains the override and encrypted workspace credential. Reinstall
+with the same extension ID, section and field names to use them again. Clear credentials before uninstalling
+if they should be deleted.
+
 ## Verifying changes
 
 ```bash

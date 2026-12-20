@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from contextvars import ContextVar
 import copy
 from dataclasses import dataclass, field, fields
 from datetime import datetime
@@ -56,6 +57,7 @@ ExtensionScheduledJobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[st
 ExtensionShutdownHook = Callable[[], Awaitable[None]]
 
 _DOTTED_ID_RE = re.compile(r"[a-z][a-z0-9_.-]*")
+registering_owner: ContextVar[str | None] = ContextVar("registering_owner", default=None)
 _SNAKE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 _ARTIFACT_NAME_RE = re.compile(r"[a-z_][a-z0-9_]*")
 

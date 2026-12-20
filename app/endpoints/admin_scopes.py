@@ -20,6 +20,8 @@ from config.settings import settings as config_settings
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.catalog_ownership import CatalogOwnershipError
 from framework.error_codes import ErrorCode
+from framework.execution.runtime_partition import verified_scope_path
+from framework.extension_settings import TENANT, sections
 from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.kb_lookup import load_knowledge_base_without_initialization
@@ -48,6 +50,7 @@ from framework.plugins.scope_levels import (
     titleize,
 )
 from framework.scoping._scoped_storage_common import validate_key, validate_required_string
+from framework.scoping.extension_settings import InvalidSettings, describe_settings, save_settings
 from framework.scoping.resource_binding_writes import ScopedResourceBinding
 from framework.scoping.scoped_config_effective_service import (
     EffectiveConfigSource,
@@ -1253,12 +1256,16 @@ async def delete_scoped_config_override(
 ) -> DeleteResponse:
     audit = budget_mutation_metadata(current_principal, http_request, reason=reason)
     provider_id = _ensure_known_scope_provider(provider_id)
+    refs = _scope_refs_from_query(provider_id, path)
+    # Clearing a row also deletes its registered extension credentials.
+    if current_principal.is_runtime_session and any(h.definition.allow_scopes for h in sections().values()):
+        _require_session_prefix(current_principal, tuple(refs))
     await _require_resolved_scope_leaf(
         provider_id=provider_id,
         scope_type=scope_type,
         scope_id=scope_id,
         principal=_plugin_principal(current_principal),
-        asserted_path=_scope_refs_from_query(provider_id, path),
+        asserted_path=refs,
     )
     try:
         deleted = await override_service.clear_override(
@@ -1585,3 +1592,82 @@ async def delete_tenant_mapping(
     except ValueError as exc:
         raise ApiError(400, ErrorCode.SCOPE_TENANT_MAPPING_INVALID, str(exc)) from exc
     return DeleteResponse(deleted=deleted)
+
+
+class ExtensionSettingsView(BaseModel):
+    version: int
+    sections: list[dict[str, Any]]
+
+
+class ExtensionSettingsEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    section: str
+    version: int = Field(ge=0)
+    changes: dict[str, Any] = Field(repr=False)
+
+
+def _require_session_prefix(principal: AuthenticatedPrincipal, path: tuple[ScopeRef, ...]) -> None:
+    if not principal.is_runtime_session:
+        return
+    try:
+        prefix = verified_scope_path(principal)
+    except (KeyError, TypeError, ValueError):
+        prefix = ()
+    if not prefix or path[: len(prefix)] != prefix:
+        raise ApiError(
+            403,
+            ErrorCode.SCOPE_SESSION_HIERARCHY_FORBIDDEN,
+            "Scope management is limited to this session's scope and its descendants.",
+        )
+
+
+async def _settings_target(
+    principal: AuthenticatedPrincipal = ScopeAdmin,
+    provider_id: str | None = None,
+    path: list[str] = Query(default_factory=list),
+) -> tuple[ScopeRef, ...]:
+    if provider_id is None and not path:
+        _require_session_prefix(principal, ())
+        return (TENANT,)
+    if not provider_id or provider_id == TENANT.provider or not path:
+        raise ApiError(400, ErrorCode.SCOPE_PATH_INVALID, "Select an exact scope.")
+    refs = _scope_refs_from_query(_ensure_known_scope_provider(provider_id), path)
+    _require_session_prefix(principal, tuple(refs))
+    leaf = refs[-1]
+    resolved = await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=leaf.scope_type,
+        scope_id=leaf.scope_id,
+        principal=_plugin_principal(principal),
+        asserted_path=refs,
+    )
+    return resolved
+
+
+@router.get("/extension-settings", include_in_schema=False)
+async def get_extension_settings(
+    target: Annotated[tuple[ScopeRef, ...], Depends(_settings_target)],
+) -> ExtensionSettingsView:
+    return ExtensionSettingsView.model_validate(await describe_settings(target[-1], parents=target[:-1]))
+
+
+@router.patch("/extension-settings", include_in_schema=False)
+async def patch_extension_settings(
+    request: Request,
+    target: Annotated[tuple[ScopeRef, ...], Depends(_settings_target)],
+    principal: AuthenticatedPrincipal = ScopeAdmin,
+) -> dict[str, int]:
+    # Never feed a write-only payload through validation handlers that include rejected input.
+    try:
+        edit = ExtensionSettingsEdit.model_validate(await request.json())
+        handler = sections().get(edit.section)
+        if handler is None:
+            raise ValueError("Unknown section")
+        version = await save_settings(handler, target[-1], edit.version, edit.changes, principal)
+    except ScopedConfigConflictError:
+        raise ApiError(409, ErrorCode.SCOPE_CONFIG_CONFLICT, "Reload before saving.") from None
+    except InvalidSettings as exc:
+        raise ApiError(400, ErrorCode.SCOPE_OVERRIDE_INVALID, str(exc), {"fields": {**exc.errors}}) from None
+    except ValueError:
+        raise ApiError(400, ErrorCode.SCOPE_OVERRIDE_INVALID, "Unable to save these settings.") from None
+    return {"version": version}

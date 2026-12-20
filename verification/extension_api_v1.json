@@ -754,6 +754,25 @@
     "kwargs:var_keyword?"
    ]
   },
+  "framework.extensions.SettingsField": {
+   "kind": "class",
+   "params": [
+    "name:positional_or_keyword",
+    "label:positional_or_keyword",
+    "kind:positional_or_keyword",
+    "options:positional_or_keyword?",
+    "default:positional_or_keyword?"
+   ]
+  },
+  "framework.extensions.SettingsSection": {
+   "kind": "class",
+   "params": [
+    "name:positional_or_keyword",
+    "title:positional_or_keyword",
+    "fields:positional_or_keyword",
+    "allow_scopes:positional_or_keyword?"
+   ]
+  },
   "framework.extensions.SharedIntegrationActionRequest": {
    "kind": "class",
    "params": [
@@ -957,6 +976,13 @@
     "payload:positional_or_keyword"
    ]
   },
+  "framework.extensions.read_settings": {
+   "kind": "async function",
+   "params": [
+    "section:positional_or_keyword",
+    "path:keyword_only?"
+   ]
+  },
   "framework.extensions.register_admin_auth_provider": {
    "kind": "callable",
    "params": [
@@ -1158,6 +1184,12 @@
    "params": [
     "provider_id:positional_or_keyword",
     "resolver:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.register_settings_section": {
+   "kind": "callable",
+   "params": [
+    "section:positional_or_keyword"
    ]
   },
   "framework.extensions.register_shared_integration_provider": {

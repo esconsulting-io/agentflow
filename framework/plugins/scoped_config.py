@@ -14,6 +14,7 @@ class ScopedConfigSectionHandler(ABC):
     """Own one section; prepare durable work in the caller transaction, deliver only after commit."""
 
     section: str = ""
+    allow_implicit_removal: bool = True
 
     @abstractmethod
     def validate(self, *, scope: ScopeRef, value: Any) -> None: ...

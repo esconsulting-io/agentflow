@@ -89,6 +89,8 @@ class ScopedConfigOverrideService:
         for handler in cls._changed_sections(old, new):
             if handler.section in new:
                 handler.validate(scope=scope, value=new[handler.section])
+            elif not handler.allow_implicit_removal:
+                raise ValueError(f"Cannot omit {handler.section} when replacing configuration")
 
     @classmethod
     async def _prepare_changes(

@@ -20,7 +20,7 @@ from framework.content_sources.registry import (
     extension_registry,
     registering_report,
 )
-from framework.installation.contributions import extension_contribution_registry
+from framework.installation.contributions import extension_contribution_registry, registering_owner
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.security.redaction import redact_text
@@ -95,6 +95,7 @@ def _register_extensions(candidates: tuple[LoadedExtension, ...], registry: Exte
             loaded.report.core_warning = _check_core_version(loaded.descriptor.id, loaded.descriptor.requires_core)
         if loaded.descriptor.register is None:
             continue
+        owner_token = registering_owner.set(loaded.descriptor.id)
         report_token = registering_report.set(loaded.report)
         try:
             result = loaded.descriptor.register()
@@ -107,6 +108,7 @@ def _register_extensions(candidates: tuple[LoadedExtension, ...], registry: Exte
                 f"from {loaded.module_name!r}: {safe_error}"
             ) from exc
         finally:
+            registering_owner.reset(owner_token)
             registering_report.reset(report_token)
 
     # Import-time consumers can reenter discovery while a callback is still

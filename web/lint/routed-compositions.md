@@ -74,6 +74,8 @@ Root views own their layout. A declared shell has a separate review target. Work
 | `/configuration/usage` | Tab | Usage entities (`usage-entities`) | `report` | tab | — | Report | — | Review as `/configuration/usage?tab=usage-entities`. |
 | `/configuration/usage` | Tab | People & agents (`people-agents`) | `report` | tab | — | Report | — | Review as `/configuration/usage?tab=people-agents`. |
 | `/configuration/usage` | Tab | Diagnostics (`diagnostics`) | `report` | tab | — | Report | — | Review as `/configuration/usage?tab=diagnostics`. |
+| `/configuration/extensions#agent-configuration-shell` | Shell | — | `shell-navigation` | root | [agents/AgentsWorkspace.vue](../src/components/agents/AgentsWorkspace.vue) | Workspace with section navigation | required | Agent Configuration. |
+| `/configuration/extensions` | Route | — | `stacked-settings` | workspace | [settings/ExtensionSettings.vue](../src/components/settings/ExtensionSettings.vue) | Settings sections | — | — |
 | `/configuration/model-access#agent-configuration-shell` | Shell | — | `shell-navigation` | root | [agents/AgentsWorkspace.vue](../src/components/agents/AgentsWorkspace.vue) | Workspace with section navigation | required | Agent Configuration. |
 | `/configuration/model-access` | Route | — | `stacked-settings` | workspace | [model-access/ModelAccessWorkspace.vue](../src/components/model-access/ModelAccessWorkspace.vue) | Settings sections | — | — |
 | `/configuration/model-access` | Section | — | `settings` | section | [model-access/ModelAccessSource.vue](../src/components/model-access/ModelAccessSource.vue) | Settings sections | — | Model source. Check the tenant credential source, page-level save and saved-state recovery. Review as `/configuration/model-access#settings-source`. |
