@@ -18,6 +18,14 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE` | str | `'agentflow:delegate'` |  | Extra scope a machine token must carry when it asserts signed actor claims to act for a user. |
 | `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE` | str \| None | `None` |  | Scope every accepted machine token must carry; None requires no scope. |
 | `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` | str \| None | `None` |  | JSON array of trusted machine-token issuers: the user entry fields plus machine_when (docs/authentication.md); replaces AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES. |
+| `AGENTFLOW_AUTH_STATIC_ALGORITHM` | str \| None | `None` |  | The one algorithm that signs static-key tokens: HS256, HS384 or HS512 with a secret, or an asymmetric algorithm with a public key. |
+| `AGENTFLOW_AUTH_STATIC_AUDIENCES` | str \| None | `None` |  | JSON array of accepted aud values of static-key tokens, such as ["agentflow"]. |
+| `AGENTFLOW_AUTH_STATIC_ISSUER` | str \| None | `None` |  | iss of user tokens signed with a configured static key instead of a JWKS (docs/authentication.md); needs AGENTFLOW_AUTH_STATIC_AUDIENCES, _ALGORITHM and one of _SECRET or _PUBLIC_KEY. |
+| `AGENTFLOW_AUTH_STATIC_PREVIOUS_PUBLIC_KEY` | SecretStr \| None | `None` |  | Previous AGENTFLOW_AUTH_STATIC_PUBLIC_KEY, still accepted while a rotation is in progress. |
+| `AGENTFLOW_AUTH_STATIC_PREVIOUS_SECRET` | SecretStr \| None | `None` |  | Previous AGENTFLOW_AUTH_STATIC_SECRET, still accepted while a rotation is in progress. |
+| `AGENTFLOW_AUTH_STATIC_PROVIDER` | str \| None | `None` |  | Provider label in the principal IDs of static-key users; None uses jwt. |
+| `AGENTFLOW_AUTH_STATIC_PUBLIC_KEY` | SecretStr \| None | `None` |  | Public key (PEM, or one JWK as JSON) that verifies static-key tokens. |
+| `AGENTFLOW_AUTH_STATIC_SECRET` | SecretStr \| None | `None` |  | Shared HMAC secret (at least 32 bytes) of static-key tokens. Anyone who holds it can sign a token for any user, tenant and scope; prefer AGENTFLOW_AUTH_STATIC_PUBLIC_KEY or a JWKS issuer in production. |
 | `AGENTFLOW_AUTH_TENANT_CLAIM` | str \| None | `None` |  | JSON array of literal claim keys locating the tenant in user and machine tokens, such as ["tenant"] or ["agentflow","tenant"]; None keeps the namespaced and claim-object tenant lookup. |
 | `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` | str \| None | `None` |  | JSON array of trusted user-token issuers: {issuer, audiences, provider, jwks_url?, discovery?, algorithms?, tenant_claim?} (docs/authentication.md); replaces AUTH0_USER_TRUSTED_ISSUER_AUDIENCES. |
 | `AGENTFLOW_BACKGROUND_SERVICE_TIER` | Optional[Literal['auto', 'default', 'flex', 'priority']] | `None` |  | Provider service tier for background and capability LLM calls when the tenant sets none; None leaves the provider default. |

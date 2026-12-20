@@ -538,5 +538,18 @@
   "auth-default-tenant-refuses-another-token-tenant": "test_a_token_tenant_that_differs_from_the_default_tenant_is_refused",
   "auth-legacy-auth0-principal-ids-unchanged": "test_legacy_auth0_trust_keeps_the_exact_afp_v1_principal_ids",
   "auth-deprecated-setting-and-replacement-conflict": "test_a_deprecated_setting_and_its_replacement_in_the_environment_fail_naming_both",
-  "auth-issuer-belongs-to-one-verifier": "test_a_new_trust_list_naming_another_verifiers_issuer_fails_naming_both"
+  "auth-issuer-belongs-to-one-verifier": "test_a_new_trust_list_naming_another_verifiers_issuer_fails_naming_both",
+  "static-key-algorithm-must-match-the-key-kind": "test_a_static_key_that_does_not_match_its_algorithm_is_refused",
+  "static-key-weak-secret-is-refused": "test_a_weak_or_padded_static_secret_is_refused_without_printing_it",
+  "static-key-issuer-belongs-to-no-other-verifier": "test_a_static_issuer_that_any_other_verifier_owns_fails_naming_both",
+  "static-key-conflicts-with-a-custom-admin-provider": "test_a_static_key_issuer_and_a_custom_admin_provider_fail_naming_both",
+  "static-key-rate-limit-subject-is-the-principal-id": "test_the_rate_limit_subject_of_a_static_key_token_is_the_downstream_principal_id",
+  "static-key-claims-and-signature-are-required": "test_a_static_key_token_without_a_valid_signature_and_every_required_claim_is_refused",
+  "static-public-key-refuses-hmac-over-the-public-key": "test_a_static_public_key_never_verifies_an_hmac_token_signed_with_it",
+  "static-key-refuses-runtime-session-tokens": "test_a_runtime_session_token_signed_with_the_static_key_is_refused",
+  "static-key-token-is-never-a-machine-credential": "test_a_static_key_token_shaped_like_a_machine_credential_is_neither_a_user_nor_a_machine",
+  "static-key-and-jwks-verifiers-never-fall-back-to-each-other": "test_the_issuer_alone_picks_the_static_or_the_jwks_verifier",
+  "static-secret-refuses-a-public-key": "test_startup_refuses_a_public_key_as_the_static_secret_without_printing_it",
+  "static-secret-never-signs-agentflow-tokens": "test_startup_refuses_a_static_secret_that_signs_agentflows_own_tokens",
+  "static-key-bearer-is-never-sent-to-the-issuer-name": "test_a_static_key_users_bearer_is_never_sent_to_the_issuer_name"
 }

@@ -32,7 +32,7 @@ from app.middleware.auth.trust import (
     _verified_issuer,
     credential_provider,
     m2m_trusted_issuers,
-    user_trusted_issuers,
+    user_principal_issuers,
 )
 from app.middleware.auth.verifiers import MACHINE_TOKEN_ON_USER_PATH_DETAIL, _verify_machine_token
 from config.settings import AUTH_CLAIM_KEY, settings
@@ -372,7 +372,7 @@ async def build_user_principal(
         # A provider-verified principal always carries its issuer (AuthPrincipal requires one).
         identity = _principal_ref(claims=claims, provider=verified_principal.provider, subject=subject, kind="human")
     else:
-        trusted = user_trusted_issuers()
+        trusted = user_principal_issuers()
         identity = credential_principal_ref(claims=claims, trusted=trusted, subject=subject, kind="human")
         entry = trusted.entry_for(claims.get("iss"))
         entry_tenant_claim = entry.tenant_claim if entry is not None else None

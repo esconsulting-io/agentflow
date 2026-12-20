@@ -3,6 +3,7 @@
 import socket
 
 import httpx
+from pydantic import SecretStr
 import pytest
 
 from framework.domain_errors import DomainOperationError
@@ -89,6 +90,24 @@ async def test_ineligible_principal_or_unsafe_issuer_fails_closed_without_sendin
         "conflict",
         "Your identity provider must supply a verified email to connect Teams.",
     )
+    assert requests == []
+
+
+@pytest.mark.protected_behavior("static-key-bearer-is-never-sent-to-the-issuer-name")
+async def test_a_static_key_users_bearer_is_never_sent_to_the_issuer_name(userinfo, monkeypatch):
+    requests, _ = userinfo
+    static = {
+        "AGENTFLOW_AUTH_STATIC_ISSUER": f"{ISSUER}/",
+        "AGENTFLOW_AUTH_STATIC_AUDIENCES": '["agentflow"]',
+        "AGENTFLOW_AUTH_STATIC_ALGORITHM": "HS256",
+        "AGENTFLOW_AUTH_STATIC_SECRET": SecretStr("static-key-secret-for-tests-only"),
+    }
+    for name, value in static.items():
+        monkeypatch.setattr(identity.settings, name, value)
+
+    with pytest.raises(DomainOperationError, match="must supply a verified email"):
+        await identity.current_user_email(_principal(_human(provider="jwt")), BEARER)
+
     assert requests == []
 
 

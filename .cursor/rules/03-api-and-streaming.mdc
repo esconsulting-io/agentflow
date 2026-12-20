@@ -333,5 +333,7 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
 - User and machine tokens are verified against the issuer entries in `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` and
   `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` (deprecated: `AUTH0_*_TRUSTED_ISSUER_AUDIENCES`), with optional
   `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE`. Each entry's `provider` labels its principal IDs.
+- User tokens of `AGENTFLOW_AUTH_STATIC_ISSUER` are verified only by `app/middleware/auth/static_keys.py`, with a
+  configured secret or public key. `HS*` algorithms exist only there; the JWKS verifier stays asymmetric-only.
 - `DEV_AUTH_BYPASS` is guarded in `config/settings.py` and cannot be enabled in production-like environments.
 - FastAPI `Depends()` injection for auth context (B008 and ARG001 ruff ignores configured for this)

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Protocol
 from urllib.parse import urlsplit
 
-from pydantic import Field, StringConstraints, ValidationInfo, field_validator, model_validator
+from pydantic import Field, SecretStr, StringConstraints, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode
 
 from config.auth_issuers import (
@@ -32,6 +32,7 @@ from config.auth_issuers import (
     parse_issuer_entries,
     parse_tenant_claim,
 )
+from config.auth_static import STATIC_ISSUER_SETTING, StaticKeyConfiguration, static_key_issuer
 
 DEFAULT_CLAIM_NAMESPACE = "https://useagentflow.co/"
 DEFAULT_CLAIM_KEY = "agentflow"
@@ -238,6 +239,44 @@ class AuthSettings(BaseSettings):
             "refused. None requires the claim."
         ),
     )
+    AGENTFLOW_AUTH_STATIC_ISSUER: str | None = Field(
+        default=None,
+        description=(
+            "iss of user tokens signed with a configured static key instead of a JWKS (docs/authentication.md); needs "
+            "AGENTFLOW_AUTH_STATIC_AUDIENCES, _ALGORITHM and one of _SECRET or _PUBLIC_KEY."
+        ),
+    )
+    AGENTFLOW_AUTH_STATIC_AUDIENCES: str | None = Field(
+        default=None, description='JSON array of accepted aud values of static-key tokens, such as ["agentflow"].'
+    )
+    AGENTFLOW_AUTH_STATIC_PROVIDER: str | None = Field(
+        default=None, description="Provider label in the principal IDs of static-key users; None uses jwt."
+    )
+    AGENTFLOW_AUTH_STATIC_ALGORITHM: str | None = Field(
+        default=None,
+        description=(
+            "The one algorithm that signs static-key tokens: HS256, HS384 or HS512 with a secret, or an asymmetric "
+            "algorithm with a public key."
+        ),
+    )
+    AGENTFLOW_AUTH_STATIC_SECRET: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Shared HMAC secret (at least 32 bytes) of static-key tokens. Anyone who holds it can sign a token for any "
+            "user, tenant and scope; prefer AGENTFLOW_AUTH_STATIC_PUBLIC_KEY or a JWKS issuer in production."
+        ),
+    )
+    AGENTFLOW_AUTH_STATIC_PUBLIC_KEY: SecretStr | None = Field(
+        default=None, description="Public key (PEM, or one JWK as JSON) that verifies static-key tokens."
+    )
+    AGENTFLOW_AUTH_STATIC_PREVIOUS_SECRET: SecretStr | None = Field(
+        default=None,
+        description="Previous AGENTFLOW_AUTH_STATIC_SECRET, still accepted while a rotation is in progress.",
+    )
+    AGENTFLOW_AUTH_STATIC_PREVIOUS_PUBLIC_KEY: SecretStr | None = Field(
+        default=None,
+        description="Previous AGENTFLOW_AUTH_STATIC_PUBLIC_KEY, still accepted while a rotation is in progress.",
+    )
     AUTH0_DOMAIN: str | None = Field(
         default=None,
         description=(
@@ -354,7 +393,7 @@ def check_renamed_auth_settings(present: Collection[str]) -> None:
         )
 
 
-class _AuthConfiguration(Protocol):
+class _AuthConfiguration(StaticKeyConfiguration, Protocol):
     """The ``Settings`` attributes the startup validation reads."""
 
     @property
@@ -367,6 +406,7 @@ class _AuthConfiguration(Protocol):
     AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES: str | None
     AUTH_SERVICE_ISSUER: str | None
     AGENTFLOW_RUNTIME_SESSION_ISSUER: str | None
+    AGENTFLOW_ADMIN_AUTH_PROVIDER: str
     AGENT_MCP_PUBLIC_BASE_URL: str | None
     AGENT_MCP_SERVER_ENABLED: bool
     AGENT_MCP_AUTH0_ISSUER: str | None
@@ -412,6 +452,29 @@ def _other_verifier_issuers(configuration: _AuthConfiguration) -> dict[str, str]
     return owners
 
 
+def _issuer_overlap_error(setting: str, other_setting: str, issuer: str) -> RuntimeError:
+    return RuntimeError(
+        f"{setting} and {other_setting} both name issuer {issuer!r}: each issuer may belong to one verifier"
+    )
+
+
+def _static_issuer_key(configuration: _AuthConfiguration, jwks_lists: Mapping[str, frozenset[str]]) -> str | None:
+    """The static-key issuer's comparison key, None without one; fail when another user verifier would contradict it."""
+    static = static_key_issuer(configuration)
+    if static is None:
+        return None
+    if configuration.AGENTFLOW_ADMIN_AUTH_PROVIDER != "default":
+        raise RuntimeError(
+            f"AGENTFLOW_AUTH_STATIC_* and AGENTFLOW_ADMIN_AUTH_PROVIDER="
+            f"{configuration.AGENTFLOW_ADMIN_AUTH_PROVIDER!r} both verify user tokens: set only one of them"
+        )
+    key = issuer_key(static.issuer)
+    for setting, keys in jwks_lists.items():
+        if key in keys:
+            raise _issuer_overlap_error(STATIC_ISSUER_SETTING, setting, key)
+    return key
+
+
 def validate_auth_configuration(
     configuration: _AuthConfiguration, *, local_development: bool, production_like: bool
 ) -> tuple[IssuerOverlap, ...]:
@@ -419,7 +482,7 @@ def validate_auth_configuration(
 
     Each issuer belongs to one verifier family. The same issuer may appear in the user and M2M lists (with
     machine_when). An overlap involving AGENTFLOW_AUTH_* fails; one involving only a deprecated AUTH0_* list warns,
-    because deployments that predate the rule list their broker issuer there.
+    because deployments that predate the rule list their broker issuer there. The static-key issuer overlaps nothing.
     """
     user_keys = user_issuer_keys(configuration, local_development=local_development, production_like=production_like)
     lists: list[tuple[str, frozenset[str], bool]] = [
@@ -447,18 +510,22 @@ def validate_auth_configuration(
         )
     if configuration.AGENTFLOW_AUTH_TENANT_CLAIM is not None:
         parse_tenant_claim(configuration.AGENTFLOW_AUTH_TENANT_CLAIM)
+    static_key = _static_issuer_key(configuration, {setting: keys for setting, keys, _strict in lists})
+    static_keys = frozenset() if static_key is None else frozenset({static_key})
+    if static_keys:
+        lists.append((STATIC_ISSUER_SETTING, static_keys, True))
     # The agent MCP server rebuilds its users' principals as user tokens of AGENT_MCP_AUTH0_ISSUER, which the generic
-    # user list must trust to label them (the deprecated lists label every principal auth0).
+    # user list or the static-key issuer must trust to label them (the deprecated list labels every principal auth0).
     mcp_issuer = (configuration.AGENT_MCP_AUTH0_ISSUER or "").strip()
     if (
         configuration.AGENT_MCP_SERVER_ENABLED
-        and configuration.AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS
+        and (configuration.AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS or (static_keys and not user_keys))
         and mcp_issuer
-        and issuer_key(mcp_issuer) not in user_keys
+        and issuer_key(mcp_issuer) not in user_keys | static_keys
     ):
         raise RuntimeError(
-            f"AGENT_MCP_AUTH0_ISSUER {mcp_issuer!r} must be one of the issuers in {USER_ISSUERS_SETTING} while the "
-            "agent MCP server is enabled"
+            f"AGENT_MCP_AUTH0_ISSUER {mcp_issuer!r} must be one of the issuers in {USER_ISSUERS_SETTING}, or "
+            f"{STATIC_ISSUER_SETTING}, while the agent MCP server is enabled"
         )
 
     owners = _other_verifier_issuers(configuration)
@@ -466,9 +533,7 @@ def validate_auth_configuration(
     for setting, keys, strict in lists:
         for key in sorted(keys & owners.keys()):
             if strict:
-                raise RuntimeError(
-                    f"{setting} and {owners[key]} both name issuer {key!r}: each issuer may belong to one verifier"
-                )
+                raise _issuer_overlap_error(setting, owners[key], key)
             overlaps.append(IssuerOverlap(setting=setting, other_setting=owners[key], issuer=key))
     return tuple(overlaps)
 

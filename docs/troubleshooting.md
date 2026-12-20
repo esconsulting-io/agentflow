@@ -44,7 +44,8 @@ DEV_TENANT_NAME=agentflow
 
 For production, send a valid bearer token whose issuer and audience are listed in
 `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` (user routes) or `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS`
-(machine-to-machine routes), or in their deprecated `AUTH0_*_TRUSTED_ISSUER_AUDIENCES` forms. A `503` for a
+(machine-to-machine routes), or in their deprecated `AUTH0_*_TRUSTED_ISSUER_AUDIENCES` forms, or a user token
+signed with the key in `AGENTFLOW_AUTH_STATIC_*`. A `503` for a
 trusted issuer with `"discovery": true` means its discovery document could not be fetched or did not match; see
 [authentication](authentication.md).
 

@@ -20,6 +20,7 @@ from config.auth_settings import (
     resolve_claim_names,
     validate_auth_configuration,
 )
+from config.auth_static import static_key_issuer
 from config.env_types import StrictEnvBool, env_bool as _env_bool
 from config.master_key import parse_master_key
 
@@ -1812,12 +1813,17 @@ def _validate_production_security_config() -> None:
         raise RuntimeError("LOCAL_DEVELOPMENT=true is not allowed in production-like environments")
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
-    # User auth: a custom admin provider or a trusted user issuer list. Machine auth: a trusted M2M issuer list while
-    # legacy M2M auth is on. The deprecated AUTH0_* lists still count.
+    # User auth: a custom admin provider, a trusted user issuer list or a complete static-key issuer. Machine auth: a
+    # trusted M2M issuer list while legacy M2M auth is on. The deprecated AUTH0_* lists still count.
     required: dict[str, object] = {"ENCRYPTION_KEY": settings.ENCRYPTION_KEY}
     if settings.AGENTFLOW_ADMIN_AUTH_PROVIDER == DEFAULT_PROVIDER_ID:
-        required["AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS (or the deprecated AUTH0_USER_TRUSTED_ISSUER_AUDIENCES)"] = (
-            settings.AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS or settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
+        required[
+            "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS (or the deprecated AUTH0_USER_TRUSTED_ISSUER_AUDIENCES) or "
+            "AGENTFLOW_AUTH_STATIC_*"
+        ] = (
+            settings.AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS
+            or settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
+            or static_key_issuer(settings)
         )
     if settings.AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
         required["AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS (or the deprecated AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES)"] = (

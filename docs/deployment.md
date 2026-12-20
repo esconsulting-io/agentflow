@@ -558,7 +558,8 @@ so attempted changes fail with a clear message.
 | `BATCH_WORKER_MAX_BACKGROUND_TASKS` | Optional | workers | Process-wide maximum for long-lived asynchronously dispatched batch operations across all tenant workers. Defaults to `20`. PostgreSQL claims remain authoritative; local capacity only defers admission. |
 | `BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT` | Optional | workers | Per-process limit for one tenant across all job operations. Defaults to the process limit. A quota-bound tenant leaves free slots available to other tenants. |
 | `DEV_AUTH_BYPASS` | Local only | API | Must never be true in production. |
-| `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` | Production | API | JSON array of trusted user-token issuers (`issuer`, `audiences`, `provider`, optional `jwks_url`/`discovery`, `algorithms`, `tenant_claim`); see [authentication](authentication.md). Load-bearing for `/api/v1` routes unless an admin authentication provider is selected. Replaces the deprecated `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES`. |
+| `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` | Production | API | JSON array of trusted user-token issuers (`issuer`, `audiences`, `provider`, optional `jwks_url`/`discovery`, `algorithms`, `tenant_claim`); see [authentication](authentication.md). Load-bearing for `/api/v1` routes unless a static signing key or an admin authentication provider is configured. Replaces the deprecated `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES`. |
+| `AGENTFLOW_AUTH_STATIC_ISSUER`, `AGENTFLOW_AUTH_STATIC_AUDIENCES`, `AGENTFLOW_AUTH_STATIC_ALGORITHM`, and `AGENTFLOW_AUTH_STATIC_SECRET` or `AGENTFLOW_AUTH_STATIC_PUBLIC_KEY` | Optional | API | Verify user tokens your backend signs with a fixed key; satisfies the production user-auth requirement. Prefer the public key: anyone holding the secret can mint tokens for any tenant. `AGENTFLOW_AUTH_STATIC_PROVIDER` labels principal IDs (`jwt` by default) and the `_PREVIOUS_` key variables support rotation; see [static signing keys](authentication.md#static-signing-keys). |
 | `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` | Production | API | The same entries plus `machine_when`, for machine-to-machine tokens. Load-bearing for internal service calls while `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` is true. Replaces the deprecated `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES`. |
 | `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE` | M2M | API | Required scope on machine tokens. Replaces the deprecated `AUTH0_M2M_REQUIRED_SCOPE`. |
 | `AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE` | M2M delegation | API | Additional scope required when a verified machine token carries signed namespaced `actor_user_id`, `actor_issuer`, and `actor_provider` claims. Defaults to `agentflow:delegate`. Replaces the deprecated `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE`. |
@@ -950,7 +951,8 @@ DEV_TENANT_NAME=agentflow
 ```
 
 Production user calls use bearer tokens from an issuer in
-`AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`. Internal machine-to-machine calls use
+`AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, or tokens your backend signs with the key
+in `AGENTFLOW_AUTH_STATIC_*`. Internal machine-to-machine calls use
 tokens from an issuer in `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` plus
 `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE`, and may pass the target tenant/user context
 through the existing internal headers. See [authentication](authentication.md).

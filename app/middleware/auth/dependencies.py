@@ -32,7 +32,7 @@ from app.middleware.auth.principals import (
 from app.middleware.auth.routing import TokenKind, _cached_verified_token, verify_token_for_request
 from app.middleware.auth.runtime_session import _build_runtime_session_principal
 from app.middleware.auth.tenant import _apply_tenant_context, _apply_tenant_service_tier_context
-from app.middleware.auth.trust import m2m_trusted_issuers, user_trusted_issuers
+from app.middleware.auth.trust import m2m_trusted_issuers, user_principal_issuers
 from app.middleware.auth.verifiers import MACHINE_TOKEN_ON_USER_PATH_DETAIL
 from config import environment as envvars
 from config.settings import local_development_features_enabled, settings
@@ -227,7 +227,7 @@ def _tenant_from_verified_claims(kind: TokenKind, claims: dict) -> str | None:
     if kind == "runtime":
         tenant = claims.get("tenant")
         return tenant.strip() if isinstance(tenant, str) and tenant.strip() else None
-    trusted = m2m_trusted_issuers() if kind == "machine" else user_trusted_issuers()
+    trusted = m2m_trusted_issuers() if kind == "machine" else user_principal_issuers()
     entry = trusted.entry_for(claims.get("iss"))
     lookup = _extract_machine_token_tenant(claims) if kind == "machine" else _extract_user_token_tenant(claims)
     return configured_token_tenant(
@@ -267,7 +267,7 @@ def cached_rate_limit_subject(request: Request, token: str) -> str | None:
                 fallback_issuer=settings.AUTH_SERVICE_ISSUER,
             ).user_id
         # The same provider label the downstream principal gets, so a rate-limit bucket follows the principal ID.
-        trusted = m2m_trusted_issuers() if kind == "machine" else user_trusted_issuers()
+        trusted = m2m_trusted_issuers() if kind == "machine" else user_principal_issuers()
         return credential_principal_ref(
             claims=claims, trusted=trusted, subject=subject, kind="service" if kind == "machine" else "human"
         ).user_id

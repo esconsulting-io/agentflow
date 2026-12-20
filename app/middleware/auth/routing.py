@@ -10,6 +10,7 @@ import jwt
 from app.api_errors import ApiError
 from app.auth_failures import auth_rejection
 from app.middleware.auth.headers import TENANT_HEADER, _optional_identity_header_value, _selected_scope_from_headers
+from app.middleware.auth.static_keys import verify_static_key_token
 from app.middleware.auth.tenant import (
     _configured_tenant_mapping_provider_id,
     _tenant_mapping_scope,
@@ -18,6 +19,7 @@ from app.middleware.auth.tenant import (
 from app.middleware.auth.trust import (
     _matches_configured_auth_service_issuer,
     _unverified_token_claims,
+    claimed_static_key_issuer,
     is_machine_credential,
 )
 from app.middleware.auth.verifiers import (
@@ -146,7 +148,8 @@ async def verify_token_for_request(
 ) -> tuple[TokenKind, dict]:
     """Route credentials once and cache successful verification for this request.
 
-    Native sessions and auth-service tokens always retain their own verifiers.
+    Native sessions and auth-service tokens always retain their own verifiers,
+    and the static-key issuer's tokens go only to the static-key verifier.
     One issuer can issue both user and machine credentials: the Auth0
     client-credentials shape, or the issuer's M2M ``machine_when`` rule, routes a
     token to the machine verifier. The selected verifier checks the signature,
@@ -164,6 +167,9 @@ async def verify_token_for_request(
     elif _matches_configured_auth_service_issuer(unverified_claims):
         claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
         kind = "auth_service"
+    elif static := claimed_static_key_issuer(unverified_claims):
+        claims = verify_static_key_token(token, static)
+        kind = "user"
     elif not legacy_user_only and isinstance(unverified_claims, dict) and is_machine_credential(unverified_claims):
         claims = await _verify_machine_token(token)
         kind = "machine"

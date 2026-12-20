@@ -4,6 +4,7 @@ The package verifies each credential once with the verifier for its family and b
 
 - ``routing``: picks the verifier for a token and caches the verified result on the request.
 - ``trust`` / ``verifiers``: trusted issuers, JWKS signing keys and signature checks per token family.
+- ``static_keys``: user tokens signed with a configured secret or public key, verified without a JWKS.
 - ``claims``: the configured claim namespace and key, scopes, tenant and account claims.
 - ``principals`` / ``runtime_session``: principals for user, machine, auth-service and runtime-session credentials.
 - ``tenant``: tenant binding and provider-verified tenant mapping.

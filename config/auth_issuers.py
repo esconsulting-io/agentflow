@@ -133,7 +133,7 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
-def _load_json(raw: str, setting_name: str) -> Any:
+def load_json(raw: str, setting_name: str) -> Any:
     try:
         return json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
     except ValueError as exc:
@@ -199,7 +199,7 @@ def _validate_jwks_url(jwks_url: str, *, setting_name: str, production_like: boo
         )
 
 
-def _unique_strings(values: list[str], *, field: str, setting_name: str) -> tuple[str, ...]:
+def unique_strings(values: list[str], *, field: str, setting_name: str) -> tuple[str, ...]:
     for value in values:
         if not is_unpadded(value):
             raise RuntimeError(f"{setting_name} {field} must be non-empty strings without surrounding whitespace")
@@ -208,7 +208,7 @@ def _unique_strings(values: list[str], *, field: str, setting_name: str) -> tupl
     return tuple(values)
 
 
-def _validate_provider(provider: str, *, setting_name: str) -> str:
+def validate_provider(provider: str, *, setting_name: str) -> str:
     if not PROVIDER_LABEL_RE.fullmatch(provider):
         raise RuntimeError(
             f"{setting_name} provider must match {PROVIDER_LABEL_RE.pattern} (lowercase letters, digits, '.', '_' "
@@ -226,7 +226,7 @@ def _validate_algorithms(algorithms: list[str], *, setting_name: str) -> tuple[s
             f"{setting_name} algorithms allows only asymmetric algorithms "
             f"({', '.join(sorted(ASYMMETRIC_JWT_ALGORITHMS))}); rejected: {', '.join(rejected)}"
         )
-    return _unique_strings(algorithms, field="algorithms", setting_name=setting_name)
+    return unique_strings(algorithms, field="algorithms", setting_name=setting_name)
 
 
 def _tenant_claim_path(path: list[str], *, setting_name: str) -> tuple[str, ...]:
@@ -252,7 +252,7 @@ def _machine_when(model: _M2MIssuerEntryModel, *, setting_name: str, shared: boo
             'trusted user issuer, and "all" would treat its user tokens as machine tokens'
         )
     if isinstance(machine_when, _MachineClaimModel):
-        values = _unique_strings(machine_when.values, field="machine_when.in", setting_name=setting_name)
+        values = unique_strings(machine_when.values, field="machine_when.in", setting_name=setting_name)
         return MachineClaimRule(claim=machine_when.claim, values=frozenset(values))
     return machine_when
 
@@ -277,8 +277,8 @@ def _entry(
         )
     return IssuerEntry(
         issuer=model.issuer,
-        audiences=_unique_strings(model.audiences, field="audiences", setting_name=setting_name),
-        provider=_validate_provider(model.provider, setting_name=setting_name),
+        audiences=unique_strings(model.audiences, field="audiences", setting_name=setting_name),
+        provider=validate_provider(model.provider, setting_name=setting_name),
         algorithms=_validate_algorithms(model.algorithms, setting_name=setting_name),
         jwks_url=model.jwks_url,
         discovery=model.discovery,
@@ -306,7 +306,7 @@ def parse_issuer_entries(
     production_like: bool,
 ) -> tuple[IssuerEntry, ...]:
     """Parse one ``AGENTFLOW_AUTH_*_TRUSTED_ISSUERS`` value; ``shared_issuers`` are the trusted user issuers' keys."""
-    payload = _load_json(raw, setting_name)
+    payload = load_json(raw, setting_name)
     if not isinstance(payload, list) or not payload:
         raise RuntimeError(f"{setting_name} must be a non-empty JSON array of issuer entries")
     model_type = _M2MIssuerEntryModel if machine else _IssuerEntryModel
@@ -335,7 +335,7 @@ def parse_issuer_entries(
 @functools.lru_cache(maxsize=8)
 def parse_tenant_claim(raw: str, *, setting_name: str = TENANT_CLAIM_SETTING) -> tuple[str, ...]:
     """Parse a tenant-claim path: a JSON array of 1-4 literal claim keys, such as ``["agentflow", "tenant"]``."""
-    payload = _load_json(raw, setting_name)
+    payload = load_json(raw, setting_name)
     if not isinstance(payload, list) or not all(isinstance(key, str) for key in payload):
         raise RuntimeError(f'{setting_name} must be a JSON array of claim keys, such as ["tenant"]')
     return _tenant_claim_path(payload, setting_name=setting_name)

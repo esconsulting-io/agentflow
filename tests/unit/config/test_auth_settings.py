@@ -9,6 +9,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+from pydantic import SecretStr
 import pytest
 
 from app.middleware.auth.principals import AUTH_SERVICE_PROVIDER
@@ -27,6 +28,7 @@ from config.auth_settings import (
     resolve_claim_names,
     validate_auth_configuration,
 )
+from config.auth_static import StaticKeyConfiguration, StaticKeyIssuer, static_key_issuer
 import config.settings as settings_module
 from config.settings import Settings
 from framework.evals.actor import EVAL_ACTOR_PROVIDER
@@ -34,6 +36,8 @@ from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, LOCAL_DEV_
 from framework.utils.principal_ref import SLACK_BOT_PROVIDER, TEAMS_BOT_PROVIDER
 
 ISSUER = "https://idp.example.test/realms/acme"
+STATIC_KEY_FIELDS = tuple(StaticKeyConfiguration.__annotations__)
+STATIC_SECRET = "static-key-secret-for-tests-only"  # exactly the 32-byte minimum
 
 
 def _user_entries(entries: list[dict], *, local_development: bool = False, production_like: bool = False):
@@ -382,6 +386,8 @@ def _configuration(**values) -> SimpleNamespace:
         "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS": None,
         "AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS": None,
         "AGENTFLOW_AUTH_TENANT_CLAIM": None,
+        **dict.fromkeys(STATIC_KEY_FIELDS),
+        "AGENTFLOW_ADMIN_AUTH_PROVIDER": "default",
         "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": None,
         "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES": None,
         "AUTH_SERVICE_ISSUER": None,
@@ -517,6 +523,8 @@ def _production(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings_module.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", None)
     monkeypatch.setattr(settings_module.settings, "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS", None)
     monkeypatch.setattr(settings_module.settings, "AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS", None)
+    for name in STATIC_KEY_FIELDS:
+        monkeypatch.setattr(settings_module.settings, name, None)
 
 
 @pytest.mark.usefixtures("_production")
@@ -538,3 +546,232 @@ def test_production_without_trusted_issuers_names_the_generic_settings():
     assert "AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS (or the deprecated AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES)" in str(
         error.value
     )
+
+
+@pytest.mark.usefixtures("_production")
+def test_production_accepts_a_complete_static_key_issuer_as_user_auth_but_not_a_partial_one(monkeypatch):
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", False)
+    for name, value in _static().items():
+        monkeypatch.setattr(settings_module.settings, name, value)
+
+    settings_module._validate_production_security_config()
+
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_AUTH_STATIC_AUDIENCES", None)
+    with pytest.raises(RuntimeError, match="AGENTFLOW_AUTH_STATIC_AUDIENCES"):
+        settings_module._validate_production_security_config()
+
+
+# --- static-key issuer ------------------------------------------------------------------------------------------------
+
+
+def _static(**values) -> dict:
+    """A complete HS256 configuration; ``None`` removes a variable and key values become ``SecretStr``."""
+    fields = {
+        "AGENTFLOW_AUTH_STATIC_ISSUER": "https://backend.example.test",
+        "AGENTFLOW_AUTH_STATIC_AUDIENCES": '["agentflow"]',
+        "AGENTFLOW_AUTH_STATIC_ALGORITHM": "HS256",
+        "AGENTFLOW_AUTH_STATIC_SECRET": STATIC_SECRET,
+        **{f"AGENTFLOW_AUTH_STATIC_{name}": value for name, value in values.items()},
+    }
+    return {
+        name: SecretStr(value) if value is not None and name.endswith(("_SECRET", "_KEY")) else value
+        for name, value in fields.items()
+    }
+
+
+def _static_issuer(**values) -> StaticKeyIssuer | None:
+    return static_key_issuer(_configuration(**_static(**values)))
+
+
+def test_a_complete_static_key_issuer_parses_with_provider_jwt_and_its_keys_in_rotation_order():
+    static = _static_issuer(PREVIOUS_SECRET="previous-" + STATIC_SECRET)
+
+    assert static is not None
+    assert (static.issuer, static.audiences, static.provider, static.algorithm) == (
+        "https://backend.example.test",
+        ("agentflow",),
+        "jwt",
+        "HS256",
+    )
+    assert [(key.setting, key.value.get_secret_value()) for key in static.keys] == [
+        ("AGENTFLOW_AUTH_STATIC_SECRET", STATIC_SECRET),
+        ("AGENTFLOW_AUTH_STATIC_PREVIOUS_SECRET", "previous-" + STATIC_SECRET),
+    ]
+    assert STATIC_SECRET not in repr(static)
+
+
+@pytest.mark.parametrize(
+    "values, missing",
+    [
+        ({"ISSUER": None}, "AGENTFLOW_AUTH_STATIC_ISSUER"),
+        ({"AUDIENCES": None}, "AGENTFLOW_AUTH_STATIC_AUDIENCES"),
+        ({"ALGORITHM": None}, "AGENTFLOW_AUTH_STATIC_ALGORITHM"),
+        ({"SECRET": None}, "AGENTFLOW_AUTH_STATIC_SECRET or AGENTFLOW_AUTH_STATIC_PUBLIC_KEY"),
+        (
+            {"SECRET": None, "PREVIOUS_SECRET": STATIC_SECRET},
+            "AGENTFLOW_AUTH_STATIC_SECRET or AGENTFLOW_AUTH_STATIC_PUBLIC_KEY",
+        ),
+        (
+            {"ISSUER": None, "AUDIENCES": None, "ALGORITHM": None, "SECRET": None, "PROVIDER": "jwt"},
+            "AGENTFLOW_AUTH_STATIC_ISSUER, AGENTFLOW_AUTH_STATIC_AUDIENCES, AGENTFLOW_AUTH_STATIC_ALGORITHM, "
+            "AGENTFLOW_AUTH_STATIC_SECRET or AGENTFLOW_AUTH_STATIC_PUBLIC_KEY",
+        ),
+    ],
+    ids=["issuer", "audiences", "algorithm", "key", "previous-key-only", "provider-only"],
+)
+def test_a_partial_static_key_configuration_fails_naming_what_is_missing(values, missing):
+    with pytest.raises(RuntimeError) as error:
+        _static_issuer(**values)
+
+    assert f"also set {missing}, or remove" in str(error.value)
+
+
+def test_a_partial_static_key_environment_stops_the_process_without_printing_the_secret():
+    result = _import_settings(AGENTFLOW_AUTH_STATIC_SECRET=STATIC_SECRET)
+
+    assert result.returncode != 0
+    assert "AGENTFLOW_AUTH_STATIC_* is incomplete" in result.stderr
+    assert STATIC_SECRET not in result.stderr + result.stdout
+
+
+@pytest.mark.protected_behavior("static-key-algorithm-must-match-the-key-kind")
+@pytest.mark.parametrize(
+    "values, named",
+    [
+        ({"PUBLIC_KEY": "pem"}, ("AGENTFLOW_AUTH_STATIC_SECRET", "AGENTFLOW_AUTH_STATIC_PUBLIC_KEY", "not both")),
+        ({"SECRET": None, "PUBLIC_KEY": "pem"}, ("HS256", "AGENTFLOW_AUTH_STATIC_PUBLIC_KEY")),
+        ({"ALGORITHM": "RS256"}, ("RS256", "AGENTFLOW_AUTH_STATIC_SECRET")),
+        ({"PREVIOUS_PUBLIC_KEY": "pem"}, ("HS256", "AGENTFLOW_AUTH_STATIC_PREVIOUS_PUBLIC_KEY")),
+        (
+            {"ALGORITHM": "ES256", "SECRET": None, "PUBLIC_KEY": "pem", "PREVIOUS_SECRET": STATIC_SECRET},
+            ("ES256", "AGENTFLOW_AUTH_STATIC_PREVIOUS_SECRET"),
+        ),
+        ({"ALGORITHM": "none"}, ("AGENTFLOW_AUTH_STATIC_ALGORITHM must be one of",)),
+        ({"ALGORITHM": "hs256"}, ("AGENTFLOW_AUTH_STATIC_ALGORITHM must be one of",)),
+        ({"ALGORITHM": "HS256,RS256"}, ("AGENTFLOW_AUTH_STATIC_ALGORITHM must be one of",)),
+    ],
+    ids=[
+        "both-keys",
+        "hmac-with-public-key",
+        "rsa-with-secret",
+        "hmac-with-previous-public-key",
+        "ec-with-previous-secret",
+        "none",
+        "lowercase",
+        "two-algorithms",
+    ],
+)
+def test_a_static_key_that_does_not_match_its_algorithm_is_refused(values, named):
+    with pytest.raises(RuntimeError) as error:
+        _static_issuer(**values)
+
+    assert all(name in str(error.value) for name in named)
+
+
+@pytest.mark.protected_behavior("static-key-weak-secret-is-refused")
+@pytest.mark.parametrize("setting", ["SECRET", "PREVIOUS_SECRET"])
+@pytest.mark.parametrize(
+    "secret",
+    ["", STATIC_SECRET[:-1], f"{STATIC_SECRET}\n", f"{STATIC_SECRET}\udcff"],
+    ids=["empty", "31-bytes", "padded", "not-utf-8"],
+)
+def test_a_weak_or_padded_static_secret_is_refused_without_printing_it(setting, secret):
+    with pytest.raises(RuntimeError, match=f"AGENTFLOW_AUTH_STATIC_{setting} must") as error:
+        _static_issuer(**{setting: secret})
+
+    assert STATIC_SECRET[:-1] not in str(error.value)
+
+
+@pytest.mark.parametrize("provider", ["auth0", "agentflow", "slack", "JWT", ""])
+def test_a_reserved_or_malformed_static_provider_label_is_refused(provider):
+    with pytest.raises(RuntimeError, match="AGENTFLOW_AUTH_STATIC_PROVIDER"):
+        _static_issuer(PROVIDER=provider)
+
+
+@pytest.mark.parametrize(
+    "setting, value",
+    [
+        ("AUDIENCES", "agentflow"),
+        ("AUDIENCES", "[]"),
+        ("AUDIENCES", '"agentflow"'),
+        ("AUDIENCES", '["agentflow", 1]'),
+        ("AUDIENCES", '["agentflow", "agentflow"]'),
+        ("AUDIENCES", '[""]'),
+        ("ISSUER", ""),
+        ("ISSUER", " https://backend.example.test"),
+        ("ISSUER", "/"),
+    ],
+)
+def test_a_malformed_static_issuer_or_audience_list_fails_naming_the_variable(setting, value):
+    with pytest.raises(RuntimeError, match=f"AGENTFLOW_AUTH_STATIC_{setting}"):
+        _static_issuer(**{setting: value})
+
+
+@pytest.mark.protected_behavior("static-key-issuer-belongs-to-no-other-verifier")
+@pytest.mark.parametrize(
+    "other_setting, value",
+    [
+        (USER_ISSUERS_SETTING, json.dumps([_entry()])),
+        (M2M_ISSUERS_SETTING, json.dumps([_entry()])),
+        ("AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", f"{ISSUER}|agentflow-api"),
+        ("AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", f"{ISSUER}|agentflow-api"),
+        ("AUTH_SERVICE_ISSUER", ISSUER),
+        ("AGENTFLOW_RUNTIME_SESSION_ISSUER", ISSUER),
+        ("AGENT_MCP_PUBLIC_BASE_URL", ISSUER),
+    ],
+)
+def test_a_static_issuer_that_any_other_verifier_owns_fails_naming_both(other_setting, value):
+    configuration = _configuration(**_static(ISSUER=f"{ISSUER}/"), **{other_setting: value})
+
+    with pytest.raises(RuntimeError) as error:
+        _validate(configuration)
+
+    assert "AGENTFLOW_AUTH_STATIC_ISSUER" in str(error.value)
+    assert other_setting in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "mcp_issuer, deprecated_user_list, accepted",
+    [
+        (f"{ISSUER}/", False, True),
+        ("https://other.example.test/", False, False),
+        ("https://other.example.test/", True, True),
+    ],
+    ids=["static-issuer", "untrusted", "deprecated-user-list"],
+)
+def test_the_agent_mcp_login_issuer_may_be_the_static_issuer_but_not_an_untrusted_one(
+    mcp_issuer, deprecated_user_list, accepted
+):
+    deprecated = {"AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": "https://legacy.example.test/|api"}
+    configuration = _configuration(
+        **_static(ISSUER=ISSUER),
+        AGENT_MCP_SERVER_ENABLED=True,
+        AGENT_MCP_AUTH0_ISSUER=mcp_issuer,
+        **(deprecated if deprecated_user_list else {}),
+    )
+
+    if accepted:
+        assert _validate(configuration) == ()
+    else:
+        with pytest.raises(RuntimeError, match="AGENT_MCP_AUTH0_ISSUER.*AGENTFLOW_AUTH_STATIC_ISSUER"):
+            _validate(configuration)
+
+
+def test_the_built_in_runtime_session_issuer_cannot_be_the_static_issuer():
+    with pytest.raises(RuntimeError, match="built-in agentflow-runtime"):
+        _validate(_configuration(**_static(ISSUER="agentflow-runtime")))
+
+
+def test_a_static_issuer_works_next_to_other_issuers():
+    configuration = _configuration(**_static(), AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS=json.dumps([_entry()]))
+
+    assert _validate(configuration) == ()
+
+
+@pytest.mark.protected_behavior("static-key-conflicts-with-a-custom-admin-provider")
+def test_a_static_key_issuer_and_a_custom_admin_provider_fail_naming_both():
+    with pytest.raises(RuntimeError) as error:
+        _validate(_configuration(**_static(), AGENTFLOW_ADMIN_AUTH_PROVIDER="acme-sso"))
+
+    assert "AGENTFLOW_AUTH_STATIC_*" in str(error.value)
+    assert "AGENTFLOW_ADMIN_AUTH_PROVIDER='acme-sso'" in str(error.value)

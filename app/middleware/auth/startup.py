@@ -1,13 +1,14 @@
 """Application-startup checks and warnings for the caller-authentication configuration.
 
-``config.settings`` already failed startup on invalid or conflicting settings. This adds the check that needs the
-tenant-name rules (the default tenant) and logs what operators must migrate: one ``auth.config.deprecated`` warning
-listing every deprecated name in use, and one ``auth.config.issuer_overlap`` warning per issuer a deprecated trust list
-shares with another verifier.
+``config.settings`` already failed startup on invalid or conflicting settings. This adds the checks that need the
+tenant-name rules (the default tenant) or key parsing (the static-key issuer) and logs what operators must migrate: one
+``auth.config.deprecated`` warning listing every deprecated name in use, and one ``auth.config.issuer_overlap`` warning
+per issuer a deprecated trust list shares with another verifier.
 """
 
 from __future__ import annotations
 
+from app.middleware.auth.static_keys import validate_static_keys
 from config.auth_settings import deprecated_auth_settings_in_use
 from config.settings import AUTH_CLAIM_NAMES, AUTH_ISSUER_OVERLAP_WARNINGS, settings
 from framework.database.connection import validate_tenant_name
@@ -29,8 +30,9 @@ def _validate_default_tenant() -> None:
 
 
 def report_auth_configuration() -> None:
-    """Fail on an invalid default tenant; warn about deprecated settings and deprecated-list issuer overlaps."""
+    """Fail on an invalid default tenant or static key; warn about deprecated settings and deprecated-list overlaps."""
     _validate_default_tenant()
+    validate_static_keys(settings)
     deprecated = deprecated_auth_settings_in_use(settings, AUTH_CLAIM_NAMES)
     if deprecated:
         listed = "; ".join(f"{name} -> {replacement or 'no replacement'}" for name, replacement in deprecated)

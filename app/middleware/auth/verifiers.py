@@ -19,6 +19,7 @@ from app.middleware.auth.trust import (
     m2m_trusted_issuers,
     machine_when_matches,
     signing_key_for_entry,
+    static_key_trust,
     user_trusted_issuers,
 )
 from config.auth_issuers import IssuerEntry
@@ -237,10 +238,14 @@ async def _verify_machine_token(token: str) -> dict:
 
 
 async def _verify_user_token(token: str) -> dict:
+    trust_entries = user_trusted_issuers().entries
+    if not trust_entries and static_key_trust() is not None:
+        # The static-key issuer is the only trusted user issuer, and routing sends its tokens to its own verifier.
+        raise ApiError(401, ErrorCode.TOKEN_ISSUER_INVALID, "Invalid user token")
     try:
         claims = await _verify_token_against_trust_entries(
             token,
-            trust_entries=user_trusted_issuers().entries,
+            trust_entries=trust_entries,
             principal_label="user",
         )
     except HTTPException:

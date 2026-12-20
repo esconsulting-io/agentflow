@@ -5,6 +5,8 @@ from uuid import UUID
 
 import httpx
 
+from config.auth_static import static_key_issuer
+from config.settings import settings
 from framework.domain_errors import DomainOperationError
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.security.public_http import public_http_transport
@@ -19,7 +21,8 @@ def _userinfo_url(principal: AuthenticatedPrincipal, bearer: str | None) -> str 
     """The issuer's OIDC ``/userinfo`` URL when the bearer is this human's own token for a public HTTPS issuer.
 
     Any verified human principal qualifies, whichever auth provider admitted it. Delegated, machine and runtime-session
-    principals never qualify: their bearer is not the user's own identity-provider token.
+    principals never qualify: their bearer is not the user's own identity-provider token. Nor do static-key users: their
+    issuer is only a name, so its host may belong to someone else.
     """
     identity = principal.identity
     if (
@@ -29,6 +32,9 @@ def _userinfo_url(principal: AuthenticatedPrincipal, bearer: str | None) -> str 
         or principal.is_runtime_session
         or identity.kind != "human"
     ):
+        return None
+    static = static_key_issuer(settings)
+    if static is not None and static.issued(identity.issuer):
         return None
     try:
         issuer = parse_http_url(identity.issuer)

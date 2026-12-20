@@ -4,16 +4,17 @@ AgentFlow verifies a bearer token on every authenticated request. Each token goe
 
 | Credential | Verifier | Configured by |
 |---|---|---|
-| User and machine tokens from your identity provider | Built-in OIDC/JWKS verifier (this page) | `AGENTFLOW_AUTH_*` |
+| User and machine tokens from your identity provider | Built-in OIDC/JWKS verifier | `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` ([trusted issuers](#trusted-issuers)) |
+| User tokens your own backend signs with a fixed key | Built-in static-key verifier | `AGENTFLOW_AUTH_STATIC_*` ([static signing keys](#static-signing-keys)) |
 | User tokens checked by an extension | Admin authentication provider | `AGENTFLOW_ADMIN_AUTH_PROVIDER` ([admin authentication providers](admin-auth-providers.md)) |
 | Runtime session tokens issued by AgentFlow | Runtime session verifier | `AGENTFLOW_RUNTIME_SESSION_*` |
 | Agent MCP access tokens issued by AgentFlow | Agent MCP server | `AGENT_MCP_*` ([MCP OAuth for clients](mcp-oauth.md)) |
 | AgentFlow Auth broker tokens (deprecated) | Broker verifier | `AUTH_SERVICE_*` |
 
-The built-in verifier works with any OpenID Connect or JWKS-publishing identity provider: Auth0, Keycloak, Clerk,
+The OIDC/JWKS verifier works with any OpenID Connect or JWKS-publishing identity provider: Auth0, Keycloak, Clerk,
 Okta, Microsoft Entra ID and others. It checks the signature against the issuer's public keys, the `iss`, `aud` and
-`exp` claims, and the credential class (user or machine). There is no fallback between verifiers: a token refused by
-one is not retried by another.
+`exp` claims, and the credential class (user or machine). The token's `iss` picks the verifier. There is no fallback
+between verifiers: a token refused by one is not retried by another.
 
 Every variable below is listed in the [configuration reference](configuration-reference.md).
 
@@ -88,6 +89,97 @@ endpoint refuses them whichever issuer signed them.
 | `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE` | unset | A scope every accepted machine token must carry. |
 | `AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE` | `agentflow:delegate` | The extra scope a machine token needs when it carries signed `actor_user_id`, `actor_issuer` and `actor_provider` claims to act for a user. |
 
+## Static signing keys
+
+If your backend already signs JWTs, AgentFlow can verify them with a key you configure: no identity provider, JWKS
+endpoint or Python extension is needed. Static-key tokens are always user tokens.
+
+> **Choose the key for production.** With an `HS*` algorithm, AgentFlow and your backend share one secret, and anyone who
+> holds it can mint a valid token for any user, any tenant and any permission, including admin. Prefer
+> [OIDC/JWKS](#trusted-issuers) or a static **public** key in production: AgentFlow then holds nothing that can sign a
+> token. Use a shared secret for local development, or where it is stored in a secret manager and rotated.
+
+### Quick start: use your own JWTs
+
+1. Generate a secret with `openssl rand -hex 32`, and configure AgentFlow with it:
+
+   ```bash
+   AGENTFLOW_AUTH_STATIC_ISSUER=https://backend.example.com
+   AGENTFLOW_AUTH_STATIC_AUDIENCES='["agentflow"]'
+   AGENTFLOW_AUTH_STATIC_ALGORITHM=HS256
+   AGENTFLOW_AUTH_STATIC_SECRET=<the generated secret>
+   AGENTFLOW_AUTH_DEFAULT_TENANT=agentflow
+   AGENTFLOW_LEGACY_M2M_AUTH_ENABLED=false
+   ```
+
+2. Sign a token in your backend with the same secret. In Python, with `pyjwt`:
+
+   ```python
+   import os, time, jwt
+
+   claims = {"iss": "https://backend.example.com", "aud": "agentflow", "sub": "user-42", "exp": int(time.time()) + 900}
+   print(jwt.encode(claims, os.environ["AGENTFLOW_AUTH_STATIC_SECRET"], algorithm="HS256"))
+   ```
+
+   Or in Node.js, with `jose`:
+
+   ```js
+   import { SignJWT } from "jose";
+
+   const secret = new TextEncoder().encode(process.env.AGENTFLOW_AUTH_STATIC_SECRET);
+   const token = new SignJWT().setProtectedHeader({ alg: "HS256" }).setIssuer("https://backend.example.com");
+   console.log(await token.setAudience("agentflow").setSubject("user-42").setExpirationTime("15m").sign(secret));
+   ```
+
+3. Call AgentFlow with it:
+
+   ```bash
+   curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/v1/agents
+   ```
+
+`sub` is the user's stable ID in your system. Grant permissions with a `scope` claim (space-separated, such as
+`"agentflow:admin"`) or a `permissions` array. To serve several tenants, set `AGENTFLOW_AUTH_TENANT_CLAIM='["tenant"]'`
+instead of the default tenant and put the tenant name in each token's `tenant` claim (see [Tenants](#tenants)).
+
+### Settings
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `AGENTFLOW_AUTH_STATIC_ISSUER` | yes | The token's `iss`, compared without a trailing `/`. It only names your backend: AgentFlow never contacts it, unless you also set it as `AGENT_MCP_AUTH0_ISSUER`. No other verifier may use it. |
+| `AGENTFLOW_AUTH_STATIC_AUDIENCES` | yes | JSON array of accepted `aud` values. |
+| `AGENTFLOW_AUTH_STATIC_ALGORITHM` | yes | The one accepted algorithm: `HS256`, `HS384` or `HS512` with a secret; `RS*`, `PS*`, `ES*` or `EdDSA` with a public key. |
+| `AGENTFLOW_AUTH_STATIC_SECRET` | one of the two | The shared secret, at least 32 bytes. Its UTF-8 bytes are the HMAC key; it is not base64-decoded. For `HS384` and `HS512`, use at least 48 and 64 bytes. |
+| `AGENTFLOW_AUTH_STATIC_PUBLIC_KEY` | one of the two | The public key: PEM, or one JWK as JSON. RSA keys need at least 2048 bits. |
+| `AGENTFLOW_AUTH_STATIC_PROVIDER` | no | The provider label in [principal IDs](#principal-ids); `jwt` when unset. `auth0` and AgentFlow's own labels are refused. |
+| `AGENTFLOW_AUTH_STATIC_PREVIOUS_SECRET`, `AGENTFLOW_AUTH_STATIC_PREVIOUS_PUBLIC_KEY` | no | The previous key, of the same kind and for the same algorithm, accepted during a [rotation](#rotate-the-key). |
+
+Every token must carry `iss`, `aud`, `sub` and `exp`. Runtime-session tokens (`token_use` `runtime_session`) and tokens
+with the Auth0 client-credentials shape (see [Machine tokens](#machine-tokens)) are refused. To connect a Teams account,
+the token must also carry `email` and `"email_verified": true`.
+
+### Use a public key
+
+Keep the private key in your backend and give AgentFlow only the public one:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out signing-key.pem   # stays in your backend
+openssl pkey -in signing-key.pem -pubout                                              # AGENTFLOW_AUTH_STATIC_PUBLIC_KEY
+```
+
+Set `AGENTFLOW_AUTH_STATIC_ALGORITHM=ES256` and sign with the private key and `algorithm="ES256"`. A PEM value needs its
+real line breaks, so quote it in `.env`. Where a variable cannot hold line breaks, use the JWK form, which fits on one
+line.
+
+### Rotate the key
+
+A token is checked against the current key, then the previous one. To rotate without signing anyone out:
+
+1. Set the `_PREVIOUS_` variable to the current key and the main variable to the new key, then restart every API process.
+2. Start signing with the new key in your backend.
+3. Once every token signed with the old key has expired, remove the `_PREVIOUS_` variable and restart.
+
+If a key leaks, replace it without a `_PREVIOUS_` value: every token it signed stops working at the restart.
+
 ## Tenants
 
 Every user and machine principal belongs to a tenant.
@@ -131,10 +223,17 @@ The API refuses to start when:
 - an issuer in an `AGENTFLOW_AUTH_*` list also belongs to another verifier: `AUTH_SERVICE_ISSUER`,
   `AGENTFLOW_RUNTIME_SESSION_ISSUER` (or the built-in `agentflow-runtime`), or `AGENT_MCP_PUBLIC_BASE_URL`. The same
   issuer may appear in both the user and M2M lists, with `machine_when`;
-- `AGENT_MCP_SERVER_ENABLED` is `true`, `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` is set and `AGENT_MCP_AUTH0_ISSUER` is not
-  one of its issuers;
-- a production-like environment has no trusted user issuers (unless an admin authentication provider is selected), or
-  no trusted M2M issuers while `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` is `true`.
+- `AGENTFLOW_AUTH_STATIC_*` is incomplete, sets both a secret and a public key, or holds a key that does not fit its
+  algorithm: a secret under 32 bytes, a public key or certificate as the secret, a private key as the public key, or
+  another key type;
+- a static secret equals `AGENTFLOW_RUNTIME_SESSION_SECRET` or `AGENT_MCP_TOKEN_SECRET`;
+- `AGENTFLOW_AUTH_STATIC_ISSUER` also belongs to any other verifier, including the deprecated `AUTH0_*` lists;
+- `AGENTFLOW_AUTH_STATIC_*` is set together with an admin authentication provider (`AGENTFLOW_ADMIN_AUTH_PROVIDER`);
+- `AGENT_MCP_SERVER_ENABLED` is `true`, user tokens are trusted through `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` or
+  `AGENTFLOW_AUTH_STATIC_*`, and `AGENT_MCP_AUTH0_ISSUER` is none of those issuers. This is not checked while the
+  deprecated `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` is set;
+- a production-like environment has no trusted user issuers (unless it has a static-key issuer or an admin
+  authentication provider), or no trusted M2M issuers while `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` is `true`.
 
 ## Examples
 
@@ -210,8 +309,6 @@ Code that imports `app.middleware.auth0_middleware` still works and gets a `Depr
 
 ## Coming next
 
-- **Static signing keys** (ES-1133): verify tokens signed with a configured shared secret or public key, for issuers
-  without a JWKS endpoint.
 - **Agent MCP sign-in with any OIDC provider** (ES-1135): the agent MCP server signs users in through a generic OIDC
-  client instead of the `AGENT_MCP_AUTH0_*` settings. Until then, when `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` is set,
-  `AGENT_MCP_AUTH0_ISSUER` must be one of its issuers or the API does not start.
+  client instead of the `AGENT_MCP_AUTH0_*` settings. Until then, `AGENT_MCP_AUTH0_ISSUER`
+  must be a trusted user issuer (see [Startup checks](#startup-checks)).

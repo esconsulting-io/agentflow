@@ -3,11 +3,14 @@
 Built-in user and machine trust comes from ``AGENTFLOW_AUTH_{USER,M2M}_TRUSTED_ISSUERS`` or, until ES-1136, the
 deprecated ``AUTH0_{USER,M2M}_TRUSTED_ISSUER_AUDIENCES`` lists, whose entries are labelled provider ``auth0`` and use
 ``AUTH0_ALGORITHMS`` and the Auth0 client-credentials rule. Both sources yield ``IssuerEntry`` values.
+
+The static-key issuer (``AGENTFLOW_AUTH_STATIC_*``) is trusted separately: ``static_keys`` verifies its tokens, and
+``user_principal_issuers`` adds it to the issuers that label user principals.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 import jwt
@@ -23,6 +26,7 @@ from config.auth_issuers import (
     parse_issuer_entries,
 )
 from config.auth_settings import user_issuer_keys
+from config.auth_static import StaticKeyIssuer, static_key_issuer
 from config.settings import local_development_features_enabled, production_like_environment, settings
 from framework.error_codes import ErrorCode
 from framework.llm.http_client import fetch_jwks, fetch_openid_configuration
@@ -208,6 +212,36 @@ def user_trusted_issuers() -> TrustedIssuers:
 
 def m2m_trusted_issuers() -> TrustedIssuers:
     return _trusted_issuers("machine")
+
+
+def static_key_trust() -> StaticKeyIssuer | None:
+    """The static-key issuer, or None when ``AGENTFLOW_AUTH_STATIC_*`` is unset."""
+    try:
+        return static_key_issuer(settings)
+    except RuntimeError as exc:
+        raise ApiError(503, ErrorCode.ISSUER_CONFIG_INVALID, "AGENTFLOW_AUTH_STATIC_* is invalid.") from exc
+
+
+def claimed_static_key_issuer(claims: dict | None) -> StaticKeyIssuer | None:
+    """The static-key issuer when unverified ``claims`` name it: only the static-key verifier accepts its tokens."""
+    static = static_key_trust()
+    if static is None or not isinstance(claims, dict) or not static.issued(claims.get("iss")):
+        return None
+    return static
+
+
+def user_principal_issuers() -> TrustedIssuers:
+    """Every issuer whose verified tokens are users: the user trust list plus the static-key issuer.
+
+    For the provider label and tenant claim of already verified claims. The static-key entry lists no algorithms, so a
+    JWKS verifier given it would accept nothing.
+    """
+    trusted = user_trusted_issuers()
+    static = static_key_trust()
+    if static is None:
+        return trusted
+    entry = IssuerEntry(issuer=static.issuer, audiences=static.audiences, provider=static.provider, algorithms=())
+    return replace(trusted, entries=(*trusted.entries, entry))
 
 
 def credential_provider(trusted: TrustedIssuers, claims: dict) -> str:
