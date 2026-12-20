@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
+import inspect
 from pathlib import Path
 import tomllib
 
@@ -93,13 +95,21 @@ def _register_extensions(candidates: tuple[LoadedExtension, ...], registry: Exte
     for loaded in pending:
         if loaded.descriptor.requires_core is not None:
             loaded.report.core_warning = _check_core_version(loaded.descriptor.id, loaded.descriptor.requires_core)
-        if loaded.descriptor.register is None:
+        setup = loaded.descriptor.setup
+        register = loaded.descriptor.register
+        if setup is None and register is None:
             continue
         owner_token = registering_owner.set(loaded.descriptor.id)
         report_token = registering_report.set(loaded.report)
         try:
-            result = loaded.descriptor.register()
-            if result is not None:
+            if setup is not None:
+                # Only setup loads the host facade. Discovery and migration imports stay lightweight.
+                result = setup(import_module("framework.extensions").AgentFlowAPI())
+                if inspect.iscoroutine(result):
+                    result.close()
+                if result is not None:
+                    raise TypeError("extension setup callbacks must be synchronous and return None")
+            elif register is not None and register() is not None:
                 raise TypeError("extension register callbacks must return None")
         except Exception as exc:  # noqa: BLE001 - customer registration can raise arbitrary errors
             safe_error = redact_text(f"{type(exc).__name__}: {exc}")

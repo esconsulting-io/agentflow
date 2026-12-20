@@ -95,6 +95,7 @@ if TYPE_CHECKING:
         RuntimeSessionResult,
         issue_machine_runtime_session,
     )
+    from framework.extensions.setup import AgentFlowAPI
     from framework.extensions.workflow_events import (
         DuplicateWorkflowEventProviderError,
         DurableWorkflowEventProvider,
@@ -200,6 +201,7 @@ if TYPE_CHECKING:
 __all__ = [
     # Extension descriptor
     "EXTENSION_API_VERSION",
+    "AgentFlowAPI",
     "AgentFlowExtension",
     "EvaluationQuestionSetContribution",
     "ExtensionMigrationSet",
@@ -379,6 +381,7 @@ __all__ = [
 ]
 
 _EXPORT_MODULES: dict[str, str] = {
+    "AgentFlowAPI": "framework.extensions.setup",
     **dict.fromkeys(
         [
             "ScopeCreate",

@@ -116,6 +116,13 @@ def current_surface() -> dict[str, dict[str, Any]]:
             raise SystemExit(f"{name} is a public extension root without __all__; declare its exports")
         for symbol in sorted(exported):
             surface[f"{name}.{symbol}"] = describe(getattr(module, symbol))
+    api = importlib.import_module("framework.extensions").AgentFlowAPI()
+    for group_name, group in inspect.getmembers(api):
+        if group_name.startswith("_"):
+            continue
+        for method, target in inspect.getmembers(group, callable):
+            if not method.startswith("_"):
+                surface[f"framework.extensions.AgentFlowAPI.{group_name}.{method}"] = describe(target)
     return surface
 
 

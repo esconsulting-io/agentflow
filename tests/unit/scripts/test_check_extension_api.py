@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import importlib
+import inspect
 from pathlib import Path
 
 from pydantic import BaseModel
 
+from framework.extensions import AgentFlowAPI
+from framework.extensions.api.agents import AgentFactory
 from scripts import check_extension_api as api
 
 
@@ -97,3 +101,66 @@ def test_model_with_a_forward_reference_reports_its_real_constructor() -> None:
 
 def test_repository_surface_matches_snapshot() -> None:
     assert api.main([]) == 0
+
+
+def test_setup_exposes_every_public_registration_function_with_its_signature():
+    functions = {
+        name: getattr(module, name)
+        for path in api.public_modules()
+        for module in [importlib.import_module(path)]
+        for name in module.__all__
+        if name.startswith("register_")
+    }
+    af = AgentFlowAPI()
+    targets = {
+        "register_agent_tool_defaults": af.agents.tool_defaults,
+        "register_agent_artifact_defaults": af.agents.artifact_defaults,
+        "register_agent_relationship_defaults": af.agents.relationship_defaults,
+        "register_client": af.tools.client,
+        "register_cached_tool": af.tools.cached,
+        "register_tool_runtime_policy": af.tools.runtime_policy,
+        "register_api_router": af.routes.add,
+        "register_admin_auth_provider": af.auth.admin_provider,
+        "register_runtime_auth_provider": af.auth.runtime_provider,
+        "register_request_user_profile_provider": af.auth.request_user_profile,
+        "register_scope_directory_provider": af.scopes.directory,
+        "register_scope_resolver": af.scopes.resolver,
+        "register_tenant_mapping_provider": af.scopes.tenant_mapping,
+        "register_settings_section": af.settings.section,
+        "register_mention_definitions": af.mentions.definitions,
+        "register_mention_provider": af.mentions.provider,
+        "register_placeholder_mention_provider": af.mentions.placeholder_provider,
+        "register_integration_manifest": af.integrations.manifest,
+        "register_integration_manifest_bindings": af.integrations.manifest_bindings,
+        "register_integration_probe": af.integrations.probe,
+        "register_native_integration_provisioner": af.integrations.native_provisioner,
+        "register_shared_integration_provider": af.integrations.shared_provider,
+        "register_shared_integration_requirement": af.integrations.shared_requirement,
+        "register_integration_availability_resolver": af.integrations.availability_resolver,
+        "register_catalog_exposure_policy": af.policies.catalog_exposure,
+        "register_resource_policy": af.policies.resource,
+        "register_platform_model_policy": af.policies.platform_model,
+        "register_public_fetch_policy": af.policies.public_fetch,
+        "register_budget_guardrail_identity_contributor": af.budgets.guardrail_identity_contributor,
+        "register_budget_policy_template_default": af.budgets.policy_template_default,
+        "register_budget_primary_context_provider": af.budgets.primary_context_provider,
+        "register_budget_reporting_entitlement_provider": af.budgets.reporting_entitlement_provider,
+        "register_budget_reporting_subject_label_provider": af.budgets.reporting_subject_label_provider,
+        "register_scoped_budget_definition_validator": af.budgets.scoped_definition_validator,
+        "register_scoped_budget_funding_resolver": af.budgets.scoped_funding_resolver,
+        "register_readiness_check": af.lifecycle.readiness_check,
+        "register_scheduled_job": af.lifecycle.scheduled_job,
+        "register_shutdown_hook": af.lifecycle.shutdown_hook,
+        "register_workflow_event_provider": af.events.workflow_provider,
+        "register_streaming_tags": af.events.streaming_tags,
+        "register_eval_environment": af.evals.environment,
+        "register_slack_action": af.slack.action,
+    }
+    assert targets == functions
+    add = inspect.signature(af.agents.add)
+    implementation = inspect.signature(AgentFactory.register_implementation)
+    assert list(add.parameters) == [*implementation.parameters, "tools"]
+    assert add.parameters["tools"].kind == inspect.Parameter.KEYWORD_ONLY
+    for name, parameter in implementation.parameters.items():
+        assert add.parameters[name].kind == parameter.kind
+        assert add.parameters[name].default == parameter.default

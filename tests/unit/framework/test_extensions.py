@@ -18,6 +18,7 @@ from framework.budget.scoped_config import BudgetScopedConfigSection, budget_sco
 from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.content_sources.registry import ExtensionRegistry
 from framework.extensions import (
+    AgentFlowAPI,
     AgentFlowExtension,
     ExtensionApiRouterMount,
     InvalidExtensionError,
@@ -446,7 +447,12 @@ def test_extension_scheduled_jobs_require_async_handlers() -> None:
         ({"id": "demo", "version": "1.0.0", "register": lambda: None, "requires_core": ""}, "non-empty exact string"),
         ({"id": "Contoso", "version": "1.0.0", "register": lambda: None}, "lowercase kebab-case"),
         ({"id": "contoso", "version": "latest", "register": lambda: None}, "semantic version"),
-        ({"id": "contoso", "version": "1.0.0"}, "register, content_root, migrations"),
+        ({"id": "contoso", "version": "1.0.0"}, "setup, register, content_root, migrations"),
+        ({"id": "demo", "version": "1.0.0", "setup": False}, "extension setup must be callable"),
+        (
+            {"id": "demo", "version": "1.0.0", "register": lambda: None, "setup": lambda _af: None},
+            "extension 'demo' cannot define both register and setup",
+        ),
         (
             {"id": "test", "version": "1.0.0", "register": lambda: None, "tenant_chat_settings": "false"},
             "must be a boolean",
@@ -456,6 +462,58 @@ def test_extension_scheduled_jobs_require_async_handlers() -> None:
 def test_extension_descriptor_rejects_ambiguous_identity(kwargs, message):
     with pytest.raises(InvalidExtensionError, match=message):
         AgentFlowExtension(**kwargs)
+
+
+@pytest.mark.parametrize("use_setup", [True, False])
+@pytest.mark.parametrize("tools", [("pick_greeting",), ()])
+def test_agent_setup_matches_registration_even_if_defaults_fail(monkeypatch, use_setup, tools):
+    from framework.extensions.api.agents import Agent
+
+    class GreetingAgent(Agent):
+        pass
+
+    def register():
+        AgentFactory.register_implementation("GreetingAgent", GreetingAgent)
+        register_agent_tool_defaults("GreetingAgent", tools)
+
+    def setup(af: AgentFlowAPI):
+        af.agents.add("GreetingAgent", GreetingAgent, tools=tools)
+
+    module = ModuleType("greeting_extension")
+    module.extension = AgentFlowExtension(
+        "greetings", "1.0.0", None if use_setup else register, setup=setup if use_setup else None
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    registry = ExtensionRegistry()
+    previous = AgentFactory.list_implementations()
+    try:
+        if tools:
+            result = load_extensions([module.__name__], registry=registry)
+            assert next(result.summaries()) == ("Extension greetings 1.0.0\n  Added: 1 agent", False)
+            assert extension_contribution_registry.agent_tool_defaults()["GreetingAgent"] == set(tools)
+        else:
+            with pytest.raises(ExtensionLoadError, match="must not both be empty"):
+                load_extensions([module.__name__], registry=registry)
+            assert "GreetingAgent" not in extension_contribution_registry.agent_tool_defaults()
+        assert AgentFactory.list_implementations()["GreetingAgent"] is GreetingAgent
+    finally:
+        AgentFactory.clear_registrations_for_testing()
+        for name, implementation in previous.items():
+            AgentFactory.register_implementation(name, implementation)
+
+
+@pytest.mark.parametrize("asynchronous", [True, False])
+def test_setup_must_complete_synchronously_without_a_result(monkeypatch, asynchronous):
+    async def async_setup(_af):
+        pass
+
+    module = ModuleType("invalid_setup")
+    module.extension = AgentFlowExtension(
+        "invalid-setup", "1.0.0", setup=async_setup if asynchronous else lambda _af: 1
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    with pytest.raises(ExtensionLoadError, match="setup callbacks must be synchronous and return None"):
+        load_extensions([module.__name__], registry=ExtensionRegistry())
 
 
 def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):

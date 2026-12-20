@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
+from typing import Any
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
@@ -68,7 +69,7 @@ class EvaluationQuestionSetContribution:
 class AgentFlowExtension:
     """One explicitly configured unit of customer code and content.
 
-    ``register`` composes code-backed capabilities through AgentFlow's existing
+    Either ``setup(af)`` or ``register()`` composes code-backed capabilities through AgentFlow's existing
     decorators and registries. ``content_root`` contributes prompts, artifacts,
     skills, knowledge bases, mentions, and entity resolvers through the existing
     content discovery pipeline. ``migrations`` contributes only packaged revision
@@ -91,6 +92,8 @@ class AgentFlowExtension:
     evaluation_question_sets: tuple[EvaluationQuestionSetContribution, ...] = ()
     internal_proxy_available: Callable[[], bool] | None = None
     requires_core: str | None = None
+    # Descriptor discovery is independent of the host's registration API.
+    setup: Callable[[Any], None] | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if self.requires_core is not None:
@@ -111,6 +114,13 @@ class AgentFlowExtension:
             raise InvalidExtensionError("extension api_version must be an integer")
         if self.internal_proxy_available is not None and not callable(self.internal_proxy_available):
             raise InvalidExtensionError("internal_proxy_available must be callable")
+        if self.register is not None and self.setup is not None:
+            raise InvalidExtensionError(
+                f"extension {self.id!r} cannot define both register and setup."
+                " Supply either register=register or setup=setup."
+            )
+        if self.setup is not None and not callable(self.setup):
+            raise InvalidExtensionError("extension setup must be callable")
         if self.register is not None and not callable(self.register):
             raise InvalidExtensionError("extension register must be callable")
         if self.content_root is not None and not isinstance(self.content_root, Path):
@@ -129,10 +139,11 @@ class AgentFlowExtension:
             raise InvalidExtensionError("extension evaluation question sets require a content_root")
         if (
             self.register is None
+            and self.setup is None
             and self.content_root is None
             and self.migrations is None
             and self.internal_proxy_available is None
         ):
             raise InvalidExtensionError(
-                "extension must define register, content_root, migrations, or internal_proxy_available"
+                "extension must define setup, register, content_root, migrations, or internal_proxy_available"
             )

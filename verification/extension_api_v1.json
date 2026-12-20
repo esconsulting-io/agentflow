@@ -9,6 +9,10 @@
     "kwargs:var_keyword?"
    ]
   },
+  "framework.extensions.AgentFlowAPI": {
+   "kind": "class",
+   "params": []
+  },
   "framework.extensions.AgentFlowExtension": {
    "kind": "class",
    "params": [
@@ -21,7 +25,8 @@
     "tenant_chat_settings:positional_or_keyword?",
     "evaluation_question_sets:positional_or_keyword?",
     "internal_proxy_available:positional_or_keyword?",
-    "requires_core:positional_or_keyword?"
+    "requires_core:positional_or_keyword?",
+    "setup:keyword_only?"
    ]
   },
   "framework.extensions.AuthPrincipal": {
@@ -2984,6 +2989,323 @@
     "value:positional_or_keyword",
     "field_name:keyword_only",
     "tool_name:keyword_only"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.agents.add": {
+   "kind": "callable",
+   "params": [
+    "agent_name:positional_or_keyword",
+    "implementation_class:positional_or_keyword",
+    "tools:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.agents.artifact_defaults": {
+   "kind": "callable",
+   "params": [
+    "agent_name:positional_or_keyword",
+    "artifact_names:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.agents.relationship_defaults": {
+   "kind": "callable",
+   "params": [
+    "parent_agent_name:positional_or_keyword",
+    "child_agent_names:positional_or_keyword",
+    "excluded_child_agent_names:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.agents.tool_defaults": {
+   "kind": "callable",
+   "params": [
+    "agent_name:positional_or_keyword",
+    "tool_names:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.auth.admin_provider": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.auth.request_user_profile": {
+   "kind": "callable",
+   "params": [
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.auth.runtime_provider": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.budgets.guardrail_identity_contributor": {
+   "kind": "callable",
+   "params": [
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.budgets.policy_template_default": {
+   "kind": "callable",
+   "params": [
+    "template_id:positional_or_keyword",
+    "document:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.budgets.primary_context_provider": {
+   "kind": "callable",
+   "params": [
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.budgets.reporting_entitlement_provider": {
+   "kind": "callable",
+   "params": [
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.budgets.reporting_subject_label_provider": {
+   "kind": "callable",
+   "params": [
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.budgets.scoped_definition_validator": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "validator:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.budgets.scoped_funding_resolver": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "resolver:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.evals.environment": {
+   "kind": "callable",
+   "params": [
+    "contribution:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.events.streaming_tags": {
+   "kind": "callable",
+   "params": [
+    "owner_id:positional_or_keyword",
+    "buffered_tags:keyword_only?",
+    "unbuffered_tags:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.events.workflow_provider": {
+   "kind": "callable",
+   "params": [
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.integrations.availability_resolver": {
+   "kind": "callable",
+   "params": [
+    "integration_id:positional_or_keyword",
+    "resolver:positional_or_keyword",
+    "dependency_resolver:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.integrations.manifest": {
+   "kind": "callable",
+   "params": [
+    "manifest:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.integrations.manifest_bindings": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "tool_bindings:keyword_only?",
+    "agent_bindings:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.integrations.native_provisioner": {
+   "kind": "callable",
+   "params": [
+    "integration_id:positional_or_keyword",
+    "provisioner:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.integrations.probe": {
+   "kind": "callable",
+   "params": [
+    "probe_id:positional_or_keyword",
+    "probe:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.integrations.shared_provider": {
+   "kind": "callable",
+   "params": [
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.integrations.shared_requirement": {
+   "kind": "callable",
+   "params": [
+    "requirement:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.lifecycle.readiness_check": {
+   "kind": "callable",
+   "params": [
+    "check_id:positional_or_keyword",
+    "check:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.lifecycle.scheduled_job": {
+   "kind": "callable",
+   "params": [
+    "job_type:positional_or_keyword",
+    "schedule:keyword_only",
+    "timezone:keyword_only",
+    "handler:keyword_only"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.lifecycle.shutdown_hook": {
+   "kind": "callable",
+   "params": [
+    "hook_id:positional_or_keyword",
+    "hook:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.mentions.definitions": {
+   "kind": "callable",
+   "params": [
+    "definitions:positional_or_keyword",
+    "layer:keyword_only?",
+    "source:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.mentions.placeholder_provider": {
+   "kind": "callable",
+   "params": [
+    "key:positional_or_keyword",
+    "label:positional_or_keyword",
+    "description:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.mentions.provider": {
+   "kind": "callable",
+   "params": [
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.policies.catalog_exposure": {
+   "kind": "callable",
+   "params": [
+    "policy_id:positional_or_keyword",
+    "hidden_tools:keyword_only?",
+    "hidden_artifacts:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.policies.platform_model": {
+   "kind": "callable",
+   "params": [
+    "policy_id:positional_or_keyword",
+    "model_specs:keyword_only",
+    "platform_model_replacements:keyword_only",
+    "production_model_pricing:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.policies.public_fetch": {
+   "kind": "callable",
+   "params": [
+    "domain:positional_or_keyword",
+    "user_agent:keyword_only",
+    "before_request:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.policies.resource": {
+   "kind": "callable",
+   "params": [
+    "resource_type:positional_or_keyword",
+    "resource_name:positional_or_keyword",
+    "default_agents:keyword_only",
+    "excluded_agents:keyword_only?",
+    "admin_only:keyword_only?",
+    "default_for_new_agent:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.routes.add": {
+   "kind": "callable",
+   "params": [
+    "router_id:positional_or_keyword",
+    "router:positional_or_keyword",
+    "mount:keyword_only",
+    "public_routes:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.scopes.directory": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.scopes.resolver": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.scopes.tenant_mapping": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.settings.section": {
+   "kind": "callable",
+   "params": [
+    "section:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.slack.action": {
+   "kind": "callable",
+   "params": [
+    "action_id:positional_or_keyword",
+    "handler:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.tools.cached": {
+   "kind": "callable",
+   "params": [
+    "tool_name:keyword_only",
+    "summarizer:keyword_only",
+    "ttl_seconds:keyword_only?",
+    "items_key:keyword_only?",
+    "minimum_items:keyword_only?",
+    "summary_completeness:keyword_only?",
+    "dataset_columns_key:keyword_only?",
+    "dataset_truncated_key:keyword_only?",
+    "dataset_periods:keyword_only?",
+    "dataset_note_key:keyword_only?",
+    "dataset_forecast_levels_key:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.tools.client": {
+   "kind": "callable",
+   "params": [
+    "client_name:positional_or_keyword",
+    "singleton:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.tools.runtime_policy": {
+   "kind": "callable",
+   "params": [
+    "policy_id:positional_or_keyword",
+    "disabled_tools:keyword_only"
    ]
   }
  }
