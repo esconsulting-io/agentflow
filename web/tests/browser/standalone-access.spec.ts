@@ -127,7 +127,9 @@ for (const depth of [1, 2, 3, 4]) test(`fixed sign-in with ${depth} levels keeps
     await expect(enter).toBeDisabled();
     const choice = page.getByRole("combobox",{name:level.label,exact:true});
     await choice.press("Enter");
-    await expect(page.getByRole("option",{name:/Closed/})).toBeDisabled();
+    const closed = page.getByRole("option", { name: /Closed/ });
+    if (index === depth - 1) await expect(closed).toBeDisabled();
+    else await expect(closed).toBeEnabled();
     if (index===1) await expect(page.getByRole("option",{name:"Europe / Springfield"})).toBeVisible();
     await page.keyboard.press("End");
     await page.keyboard.press("Enter");
@@ -136,4 +138,61 @@ for (const depth of [1, 2, 3, 4]) test(`fixed sign-in with ${depth} levels keeps
   await enter.press("Enter");
   await expect(page.getByText(/don’t have access to this scope/)).toBeVisible();
   expect(paths).toEqual(["/tenants",...levels.map(()=>"/scopes"),"/auth/runtime/exchange"]);
+});
+
+test("a member can browse a disabled Region and Area to open only their Plant", async ({ context, page }) => {
+  const levels = ["Region", "Area", "Plant"].map((label, index, labels) => ({
+    id: label.toLowerCase(), label, parent_level_id: labels[index - 1]?.toLowerCase() ?? null, can_enter: true,
+  }));
+  const refs = levels.map(({ id }) => ({ provider: "places", scope_type: id, scope_id: id + "1" }));
+  const exchanges: unknown[] = [];
+  await page.route("**/api/runtime-config", async route => {
+    const config = await (await route.fetch()).json();
+    config.agentflow.tenantSwitching = true;
+    await route.fulfill({ json: config });
+  });
+  await page.route("**/api/agentflow/api/v1/**", async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.split("/api/v1")[1];
+    if (path === "/tenants") return route.fulfill({ json: { items: [{ tenant: "factory", role: "member" }], next_cursor: null } });
+    if (path === "/scopes") {
+      const index = refs.findIndex(ref => ref.scope_id === url.searchParams.get("parent_id")) + 1;
+      const item = {
+        ref: refs[index], parent_ref: refs[index - 1] ?? null,
+        display_name: ["Europe", "France", "Lyon"][index], disabled: index < 2,
+      };
+      const items = [item];
+      if (index === 2) items.push({ ...item, ref: { ...item.ref, scope_id: "other" }, display_name: "Paris", disabled: true });
+      return route.fulfill({ json: { levels, items, truncated: false } });
+    }
+    if (path === "/auth/runtime/exchange") {
+      exchanges.push(request.postDataJSON());
+      const scopePath = refs.map(ref => ({ provider: ref.provider, scopeType: ref.scope_type, scopeId: ref.scope_id }));
+      return route.fulfill({ json: { accessToken: "plant-session", tenant: "factory", scopedContext: { scopePath } } });
+    }
+    expect(path).toBe("/agents");
+    expect(request.headers().authorization).toBe("Bearer plant-session");
+    return route.fulfill({ json: [agentWire({ id: "plant-agent", name: "Plant Agent" })] });
+  });
+
+  await connect(context, page, "tenant=factory&provider=places&scopeType=area&scopeId=area1");
+  await expect(page.getByText(/scope link can’t be verified/)).toBeVisible();
+  const open = page.getByRole("button", { name: "Open scoped agents" });
+  for (const [label, name] of [["Region", "Europe"], ["Area", "Europe / France"]]) {
+    await page.getByRole("combobox", { name: label }).click();
+    const option = page.getByRole("option", { name });
+    await expect(option).toBeEnabled();
+    await expect(option).toHaveAccessibleName(name + " · Browse only");
+    await option.click();
+    await expect(open).toBeDisabled();
+  }
+  await page.getByRole("combobox", { name: "Plant" }).click();
+  await expect(page.getByRole("option", { name: "France / Paris" })).toBeDisabled();
+  await expect(open).toBeDisabled();
+  expect(exchanges).toEqual([]);
+  await page.getByRole("option", { name: "France / Lyon" }).click();
+  await open.click();
+  await expect(page.getByText("Plant Agent", { exact: true })).toBeVisible();
+  expect(exchanges).toEqual([{ scope: { provider: "places", scopeType: "plant", scopeId: "plant1" } }]);
 });

@@ -92,3 +92,17 @@ for (const [release, missing] of Object.entries({
     ]);
   });
 }
+
+test("a disabled destination cannot be exchanged even when its level allows entry", async () => {
+  const access = createStandaloneAccess(endpoint, async () => "signed-in", async () => [], async () => {
+    assert.fail("unexpected runtime exchange");
+  });
+  const levels = [{ id: "area", label: "Area", can_enter: true, parent_level_id: null }];
+  const items = [{
+    ref: { provider: "places", scope_type: "area", scope_id: "area1" },
+    display_name: "France", disabled: true, parent_ref: null,
+  }];
+  await assert.rejects(access.openMemberScope("factory", items, signal, {
+    levels, items, legacy: false, truncated: false,
+  }), /Choose an available scope/);
+});

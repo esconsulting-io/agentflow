@@ -1281,6 +1281,7 @@ parent. Scope IDs are local to that tenant. Core cannot detect a mislabelled rec
 Omit both `parent_type` and `parent_id` for roots or provide both for direct children. Core checks the
 configured provider, level, parent and unique references across the entire result. A bad row fails the batch.
 Each member option exposes only `ref`, `parent_ref`, `display_name`, `description` and `disabled`.
+For `GET /api/v1/scopes`, `disabled: true` means the member cannot enter that scope but can still list its children.
 Keep administrative data in `metadata`, which Core omits from this response.
 Only `POST /api/v1/auth/runtime/exchange` and the resolver authorize entry.
 

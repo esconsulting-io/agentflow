@@ -162,7 +162,7 @@ export function createStandaloneAccess(
       if (tenant !== undefined && !isTenantKey(tenant)) throw new Error("Invalid tenant.");
       if (!leaf || leaf.disabled || branch.levels[choices.length - 1]?.can_enter !== true ||
           choices.some((item, index) => item.ref.scope_type !== branch.levels[index]?.id ||
-            item.ref.provider !== leaf.ref.provider || !branch.legacy && item.disabled)) {
+            item.ref.provider !== leaf.ref.provider)) {
         throw new Error("Choose an available scope.");
       }
       const client = createClient({ baseUrl: endpoint, fetch: fetcher, cache: "no-store", redirect: "error" });

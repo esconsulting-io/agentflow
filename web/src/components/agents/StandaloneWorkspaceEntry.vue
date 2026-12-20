@@ -229,6 +229,10 @@ function openTenant() {
   });
 }
 
+function canSelect(branch: ScopeBranch, index: number, item: ScopeOption) {
+  return !item.disabled || branch.legacy || index + 1 < branch.levels.length;
+}
+
 function chooseScope(index: number, event: CustomEvent<SelectChangeRequestDetail>) {
   const tenant = activeTenant.value;
   if ((!tenant && !fixed.value) || waiting.value) return;
@@ -238,7 +242,7 @@ function chooseScope(index: number, event: CustomEvent<SelectChangeRequestDetail
     window.history.replaceState(window.history.state, "", url);
   }
   const branch = branches.value[index];
-  const option = branch?.items.find(item => item.ref.scope_id === event.detail.value && (branch.legacy || !item.disabled));
+  const option = branch?.items.find(item => item.ref.scope_id === event.detail.value && canSelect(branch, index, item));
   (event.currentTarget as SelectElement).value = option?.ref.scope_id ?? null;
   selected.value = [...selected.value.slice(0, index), ...(option ? [option] : [])];
   branches.value = branches.value.slice(0, index + 1);
@@ -332,8 +336,8 @@ holdStartupWhile(() => loading.value);
             <AcornSelect size="sm" :value="selected[index]?.ref.scope_id ?? null" controlled @select-change-request="chooseScope(index, $event)">
               <select :id="`${id}-scope-${index}`" :disabled="waiting" data-acorn-select-control>
                 <option value="">Choose {{ branch.levels[index].label.toLowerCase() }}</option>
-                <option v-for="item in branch.items" :key="item.ref.scope_id" :value="item.ref.scope_id" :disabled="!branch.legacy && item.disabled">
-                  {{ !branch.legacy && index ? selected[index - 1].display_name + ' / ' : '' }}{{ item.display_name }}{{ branch.legacy && item.disabled ? ' · Browse only' : '' }}
+                <option v-for="item in branch.items" :key="item.ref.scope_id" :value="item.ref.scope_id" :disabled="!canSelect(branch, index, item)">
+                  {{ !branch.legacy && index ? selected[index - 1].display_name + ' / ' : '' }}{{ item.display_name }}{{ item.disabled && canSelect(branch, index, item) ? ' · Browse only' : '' }}
                 </option>
               </select>
             </AcornSelect>
