@@ -117,6 +117,10 @@ Prompt Builder and chat preparation.
 ```
 examples/hello_extension/hello_extension/
   extension.py                                   # the descriptor AgentFlow loads
+  api.py                                         # authenticated extension route
+  content/artifacts/greeting_card/ARTIFACT.py    # artifact definition
+  content/artifacts/greeting_card/VIEW.a2mdx     # packaged view
+  content/artifacts/greeting_card/EXAMPLE.json   # preview data
   agent.py                                       # HelloAgent, a sub-agent of MainAgent
   tools.py                                       # the pick_greeting tool
   content/prompts/static/hello_role/PROMPT.md    # HelloAgent's role prompt block
@@ -133,13 +137,15 @@ from framework.extensions import AgentFlowExtension
 
 
 def register() -> None:
+    """Register the extension's code: the agent implementation, its default tool and one authenticated route."""
+    from framework.extensions import ExtensionApiRouterMount, register_agent_tool_defaults, register_api_router
     from framework.extensions.api.agents import AgentFactory
-    from framework.extensions import register_agent_tool_defaults
-    from hello_extension import tools as _tools  # imports the @tool definitions
+    from hello_extension import api, tools as _tools  # noqa: F401  # imports the @tool definitions
     from hello_extension.agent import HelloAgent
 
     AgentFactory.register_implementation("HelloAgent", HelloAgent)
     register_agent_tool_defaults("HelloAgent", {"pick_greeting"})
+    register_api_router("hello.api", api.router, mount=ExtensionApiRouterMount.API_V1)
 
 
 extension = AgentFlowExtension(
@@ -219,6 +225,7 @@ class HelloAgent(SubAgent):
 def register() -> None:
     from framework.extensions.api.agents import AgentFactory
     from framework.extensions import register_agent_tool_defaults
+    from hello_extension import tools as _tools  # imports the @tool definitions
     from hello_extension.agent import HelloAgent
 
     AgentFactory.register_implementation("HelloAgent", HelloAgent)
@@ -854,7 +861,7 @@ and HQ for admins and only the signed account for other callers. Partitioning re
 
 ### Code module
 
-Use one small composition module in the customer-owned package. This one shows every registration path at once;
+Use one small composition module in the customer-owned package. This illustrative fragment combines several registration paths. The
 functions it calls but does not define (`customer_current_user`, `customer_configuration_is_available`) and the
 `customer_agentflow.*` modules stand for your own code. [The hello extension](#walkthrough-the-hello-extension)
 is the runnable minimum.
@@ -1304,9 +1311,8 @@ archived scopes, or `PluginProviderUnavailableError` when validation is unavaila
 Never commit, roll back, close the session, or move validation into another
 connection. Locks must survive until the caller commits or rolls back.
 
-Caller-owned transactions that save multiple references can call
-`framework.plugins.scope_lifecycle.validate_scope_writes_in_session` with the
-complete batch before their first write. It dispatches one batch per provider in
+Core writers that save multiple references can submit the complete batch before
+their first write. Core’s internal dispatcher calls the provider method above once per provider in
 provider-name order. The provider must order its locks deterministically and
 reuse locks for subsequent writes in that transaction; callers must batch first
 when multiple scopes could require conflicting lock orders.
@@ -1537,7 +1543,7 @@ operations; otherwise the runtime raises the corresponding explicit
 provider-unavailable error.
 
 An extension whose tools use a different connection from a core transport must register its availability owner
-through `framework.integrations.availability.register_integration_availability_resolver`. Its optional
+through `framework.extensions.api.integrations.register_integration_availability_resolver`. Its optional
 `dependency_resolver(tenant_id, dependency, authenticated_principal)` returns the existing exact
 `ToolIntegrationDependencyAvailability` contract and takes precedence over native availability, including when it
 reports unavailable. An installed bot, for example, cannot satisfy a requester-owned connection. Preserve the

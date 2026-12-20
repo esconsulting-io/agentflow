@@ -28,12 +28,9 @@ at the installed package only, replacing any example source path.
 dest=$(mktemp -d)
 uv build --wheel examples/hello_extension --out-dir "$dest/dist"
 uv pip install --target "$dest/site" "$dest"/dist/*.whl
-PYTHONPATH="$dest/site" .venv/bin/python - <<'PY'
-from hello_extension.extension import extension
-from framework.artifacts.defaults import load_artifact_defaults
-
-print(extension.content_root)
-card = next(d for d in load_artifact_defaults(extension.content_root / "artifacts") if d.name == "greeting_card")
-assert card.mdx_source and card.example_data["language"] == "French"
-PY
+PYTHONPATH="$dest/site" AGENTFLOW_EXTENSION_MODULES=hello_extension.extension \
+  .venv/bin/python -m framework.bootstrap.check_extensions
 ```
+
+Look for `1 artifact` in the summary. Core validates the packaged view and its example together
+when it discovers the artifact. Check the French preview in the web app as described above.
