@@ -223,18 +223,19 @@ def stored(monkeypatch: pytest.MonkeyPatch, identity_provider: IdentityProvider)
     state: dict[str, Any] = {"encrypted": get_encryption_service().encrypt("rt-1"), "swaps": []}
     identity_provider.response = httpx.Response(200, json={"access_token": "host-at", "refresh_token": "rt-2"})
 
-    async def get_upstream_refresh_token(grant_id: str, *, session: Any) -> str | None:
+    async def get_upstream_refresh_token(grant_id: str, *, login_issuer: str, session: Any) -> str | None:
         return state["encrypted"]
 
     async def replace_upstream_refresh_token(*, grant_id: str, replacement: str | None, session: Any) -> None:
         state["swaps"].append(get_encryption_service().decrypt(replacement) if replacement else None)
         state["encrypted"] = replacement
 
-    async def resolve(_config: Any, tokens: Any) -> UpstreamUser:
+    async def resolve(config: Any, tokens: Any) -> UpstreamUser:
         assert tokens.access_token == "host-at"
         return UpstreamUser(
             principal=SimpleNamespace(user_id="p"),
             subject=state.get("subject", USER_ID),
+            login_issuer=config.upstream.recorded_issuer,
             tenant=TENANT,
             email=None,
             name=None,

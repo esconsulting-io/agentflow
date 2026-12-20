@@ -21,7 +21,7 @@ import pytest
 
 from app.mcp_server.oauth import clients, routes
 from app.mcp_server.oauth.upstream import UpstreamLoginError, UpstreamUser
-from framework.agent_mcp.grant_service import AgentMcpGrant, GrantRejected
+from framework.agent_mcp.grant_service import AgentMcpGrant, GrantAuthority, GrantRejected
 from framework.agent_mcp.tokens import new_opaque_token, pkce_s256_challenge, verify_access_token
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import (
     AUTH0_CALLBACK,
@@ -69,6 +69,7 @@ class _Store:
             agent_id=record["agent_id"],
             public_id=record["public_id"],
             user_id=record["user_id"],
+            login_issuer=record["login_issuer"],
             user_email=record["user_email"],
             user_name=record["user_name"],
             user_permissions=record["user_permissions"],
@@ -81,8 +82,8 @@ class _Store:
             last_used_at=now,
             revoked_at=None,
         )
-        permissions = await kwargs["authorize"](grant, None)
-        grant = replace(grant, user_permissions=permissions)
+        authority = await kwargs["authorize"](grant, None)
+        grant = replace(grant, user_permissions=authority.permissions)
         self.by_refresh[kwargs["refresh_token_hash"]] = grant
         return grant
 
@@ -90,8 +91,8 @@ class _Store:
         grant = self.by_refresh.pop(kwargs["refresh_token_hash"], None)
         if grant is None or grant.client_id != kwargs["client_id"]:
             raise GrantRejected("rejected")
-        permissions = await kwargs["authorize"](grant, None)
-        grant = replace(grant, user_permissions=permissions)
+        authority = await kwargs["authorize"](grant, None)
+        grant = replace(grant, user_permissions=authority.permissions)
         self.by_refresh[kwargs["new_refresh_token_hash"]] = grant
         return grant
 
@@ -107,11 +108,12 @@ class _World:
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     state = _World(store=_Store())
 
-    async def resolve_user(_config: Any, tokens: Any) -> UpstreamUser:
+    async def resolve_user(config: Any, tokens: Any) -> UpstreamUser:
         assert tokens.access_token == "upstream-access-token"
         return UpstreamUser(
             principal=SimpleNamespace(),
             subject="idp-user-1",
+            login_issuer=config.upstream.recorded_issuer,
             tenant=TENANT,
             email="user@acme.test",
             name="User One",
@@ -128,9 +130,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def agent_name(principal: Any, agent_id: str) -> str | None:
         return "Sales Agent" if state.agent_accessible and agent_id == "agent-1" else None
 
-    async def current_permissions(_grant, _session, *, config, tenant):
+    async def current_permissions(grant, _session, *, config, tenant):
         assert tenant == TENANT
-        return ("agents:read",)
+        return GrantAuthority(permissions=("agents:read",), login_issuer=grant.login_issuer)
 
     monkeypatch.setattr(routes, "current_grant_permissions", current_permissions)
     monkeypatch.setattr(routes, "resolve_upstream_user", resolve_user)

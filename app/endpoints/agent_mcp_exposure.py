@@ -15,7 +15,7 @@ from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.mcp_server.delegation import end_upstream_session
 from app.middleware.auth import get_current_user
-from config.agent_mcp_login import agent_mcp_login_issuer
+from config.agent_mcp_login import accepts_unrecorded_login_issuer, agent_mcp_login_issuer
 from config.settings import settings
 from framework.agent_mcp.contract import (
     AGENT_MCP_TOOL_NAMES,
@@ -32,7 +32,7 @@ from framework.agent_mcp.exposure_service import (
     validate_enabled_tools,
     validate_server_name,
 )
-from framework.agent_mcp.grant_service import list_user_connected_apps, revoke_user_connected_app
+from framework.agent_mcp.grant_service import GrantOwner, list_user_connected_apps, revoke_user_connected_app
 from framework.database.admin_audit_store import record_audit_event
 from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
@@ -219,13 +219,17 @@ class AgentMcpConnectedAppResponse(BaseModel):
     last_used_at: datetime
 
 
-def _connection_subject(current_user: AuthenticatedPrincipal) -> str:
+def _connection_owner(current_user: AuthenticatedPrincipal) -> GrantOwner:
     require_user_principal(current_user, detail="A signed-in user is required")
     issuer = agent_mcp_login_issuer(settings)
     if current_user.is_runtime_session or not issuer or current_user.identity.issuer != normalize_issuer(issuer):
         raise ApiError(403, ErrorCode.MCP_CONNECTION_DENIED, "This sign-in cannot manage MCP connections")
     # OAuth grants store the verified upstream subject, while REST uses canonical provider-qualified identities.
-    return current_user.identity.subject
+    return GrantOwner(
+        user_id=current_user.identity.subject,
+        login_issuer=current_user.identity.issuer,
+        include_unrecorded=accepts_unrecorded_login_issuer(settings),
+    )
 
 
 @router.get("/agent-mcp-connections", response_model=list[AgentMcpConnectedAppResponse])
@@ -241,8 +245,8 @@ async def get_my_mcp_connections(
     The list body is the historical contract; the next page's cursor is the ``X-Next-Cursor`` response header.
     """
     skip = legacy_offset(offset, cursor)
-    subject = _connection_subject(current_user)
-    context = listing_context(listing="agent_mcp_connections", tenant=current_user.tenant_name, caller=subject)
+    owner = _connection_owner(current_user)
+    context = listing_context(listing="agent_mcp_connections", tenant=current_user.tenant_name, caller=owner.user_id)
     after = None
     if cursor is not None:
         try:
@@ -250,7 +254,7 @@ async def get_my_mcp_connections(
         except ValueError as exc:
             raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, "Invalid or mismatched cursor.") from exc
         after = (created_at.replace(tzinfo=timezone.utc), grant_id)
-    apps = await list_user_connected_apps(user_id=subject, limit=limit + 1, after=after, legacy_offset=skip)
+    apps = await list_user_connected_apps(owner=owner, limit=limit + 1, after=after, legacy_offset=skip)
     page = apps[:limit]
     if len(apps) > limit:
         response.headers["X-Next-Cursor"] = encode_timestamp_cursor(
@@ -265,8 +269,8 @@ async def delete_my_mcp_connection(
     current_user: Annotated[AuthenticatedPrincipal, authorize(HUMAN_USER, detail="A signed-in user is required")],
 ) -> None:
     """Revoke a connection belonging to the signed-in user, including its upstream session."""
-    subject = _connection_subject(current_user)
-    revoked = await revoke_user_connected_app(grant_id=str(grant_id), user_id=subject)
+    owner = _connection_owner(current_user)
+    revoked = await revoke_user_connected_app(grant_id=str(grant_id), owner=owner)
     if revoked is None:
         raise ApiError(404, ErrorCode.MCP_CONNECTION_NOT_FOUND, "MCP connection not found")
-    await end_upstream_session(revoked.upstream_refresh_token_encrypted)
+    await end_upstream_session(revoked)

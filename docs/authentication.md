@@ -295,7 +295,35 @@ AGENT_MCP_OIDC_TOKEN_ENDPOINT=http://keycloak:8080/realms/acme/protocol/openid-c
 
 When a user disconnects an MCP client, AgentFlow revokes the stored refresh token at the discovery document's
 `revocation_endpoint`. With configured endpoints, or when the document has no `revocation_endpoint`, it only deletes
-its own copy: the refresh token stays valid at the provider until it expires or you revoke it there.
+its own copy: the refresh token stays valid at the provider until it expires or you revoke it there. The same happens
+when the configured provider is not known to have issued the token (see
+[Connections and their issuer](#connections-and-their-issuer)).
+
+### Connections and their issuer
+
+A connection belongs to one user of one provider. Another provider may give the same `sub` to someone else, so
+AgentFlow records the verified issuer with each new connection, without a trailing `/`. While another issuer is
+configured, such a connection:
+
+- is not listed by `GET /api/v1/agent-mcp-connections`, and removing it there returns `404`;
+- does not work: the MCP server answers `invalid_token`, and agents do not run for it;
+- is not renewed: the MCP client gets `invalid_grant`. The connection is kept, so it works again once the old issuer
+  is restored, if the client still has its refresh token and that has not expired;
+- never has its stored refresh token sent to the configured provider. When the MCP client itself ends the connection,
+  AgentFlow deletes the token without revoking it at any provider.
+
+Connections made before AgentFlow recorded the issuer stay in place without one. AgentFlow does not guess it. It records
+the issuer when the MCP client next renews, after the configured provider has accepted the connection's stored refresh
+token and returned a token for the same user. If the provider rejects that refresh token, the connection ends and the
+user signs in again. Until the issuer is recorded:
+
+| Settings | The connection works | The user sees it in their list and can remove it |
+|---|---|---|
+| `AGENT_MCP_AUTH0_*` | yes | yes |
+| `AGENT_MCP_OIDC_*` | yes | no, not until its MCP client next renews |
+
+With `AGENT_MCP_AUTH0_*`, a connection whose access tokens name another trusted issuer never records one, and stays in
+the first row.
 
 ### Migrating from `AGENT_MCP_AUTH0_*`
 
@@ -313,35 +341,51 @@ removed in a later release. While any are set, the API logs one `agent_mcp.oauth
    callback URLs at the provider. Keep the old URL until the change is deployed everywhere. Each configuration accepts
    only its own callback, so without this step every new sign-in fails.
 2. Make sure the issuer is a trusted user issuer or the static-key issuer. With `AGENT_MCP_OIDC_ISSUER` the API does not
-   start otherwise.
+   start otherwise. The `iss` of the provider's access tokens must be that issuer too: `AGENT_MCP_OIDC_*` refuses a
+   token that names another one, which blocks new sign-ins and ends such a connection when its MCP client renews.
 3. Replace all the `AGENT_MCP_AUTH0_*` variables in one change. Setting variables from both families fails startup
    naming them, and an empty variable counts as set.
 
-Existing connections keep working when the issuer and client stay the same. MCP access tokens issued by an older
+Other existing connections keep working when the issuer and client stay the same. MCP access tokens issued by an older
 AgentFlow version do not record the issuer, and `AGENT_MCP_OIDC_*` refuses those: an MCP client that holds a refresh
 token renews by itself, and for any other client the user signs in again. To avoid that, upgrade first and change the
 settings once `AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS` has passed. With another client at the same provider, users may have
 to sign in again.
 
+After the change, an idle connection that does not record its issuer still works, but it is missing from the user's
+list, and they cannot remove it there, until its MCP client next renews
+([Connections and their issuer](#connections-and-their-issuer)).
+
 ### Moving to another provider
 
-Every user signs in again after a move. MCP access tokens record the issuer the user signed in at, and AgentFlow
-refuses one from any other issuer, because the new provider may have given the same `sub` to someone else. (The
-deprecated `AGENT_MCP_AUTH0_*` settings still accept a token that records no issuer until it expires.)
+Every user signs in again after a move. MCP access tokens and connections record the issuer the user signed in at, and
+AgentFlow refuses them while another issuer is configured
+([Connections and their issuer](#connections-and-their-issuer)).
 
-Stored refresh tokens do not record their issuer. After a move AgentFlow still sends the old provider's refresh tokens,
-now to the **new** provider: to its token endpoint when an MCP client renews its access, and to its revocation endpoint,
-if AgentFlow uses one (see [Endpoints](#endpoints)), when a connection is removed. So:
+The same provider under a new issuer URL, such as a new custom domain, counts as another provider. Connections that
+recorded the old issuer need a new sign-in, or the old issuer setting restored.
 
-1. **Before the move**, have users disconnect their MCP clients, which deletes the stored tokens. Otherwise revoke the
-   old client's refresh tokens at the old provider, so that they are worthless wherever they are sent. After the move
-   AgentFlow can no longer revoke them there.
-2. Change `AGENT_MCP_TOKEN_SECRET` in the same deployment as the issuer. This ends every MCP connection, so no MCP
-   client can make AgentFlow send a stored refresh token. MCP clients that registered themselves (`/oauth/register`)
-   must then be removed and added again.
+A connection that records no issuer is not protected this way. When its MCP client renews, AgentFlow sends its stored
+refresh token to the **new** provider. With the deprecated `AGENT_MCP_AUTH0_*` settings it also counts as the new
+issuer's: the user with the same `sub` there can see it, and can remove it, which also sends its refresh token to the
+new provider. Those settings also accept an MCP access token that records no issuer until it expires. So:
 
-The second step alone is not enough. A connection left from before the move stays listed for the user with the same
-`sub` at the new provider, and removing it there can still send its refresh token to the new provider.
+1. **Finish the upgrade everywhere first**, to a version that records the issuer. An older instance neither records nor
+   checks it.
+2. **End old sessions before the move.** Have users disconnect their MCP clients, or revoke the old client's refresh
+   tokens at the old provider. After the move AgentFlow can no longer revoke them there.
+3. If connections without an issuer remain, change `AGENT_MCP_TOKEN_SECRET` in the same deployment as the issuer. This
+   ends every MCP connection, so no MCP client can make AgentFlow send a stored refresh token. MCP clients that
+   registered themselves (`/oauth/register`) must then be removed and added again. With `AGENT_MCP_AUTH0_*` this step
+   is not enough: the connections stay listed for the user with the same `sub` at the new issuer, so end them in step 2.
+
+This query counts the connections without an issuer in a tenant database. It includes expired connections and sign-ins
+that were started but never finished, so it may not reach zero:
+
+```sql
+SELECT count(*) FROM agent_mcp_grants
+WHERE login_issuer IS NULL AND revoked_at IS NULL AND upstream_refresh_token_encrypted IS NOT NULL;
+```
 
 ## Startup checks
 

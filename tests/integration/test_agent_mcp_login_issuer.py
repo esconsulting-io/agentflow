@@ -1,0 +1,487 @@
+"""An agent MCP connection belongs to a user of one identity provider, not to everyone with that user's id.
+
+Two providers sign in a user with the same subject. The OAuth flow, the connections API and PostgreSQL are real; the
+providers and the verification of their access tokens (covered by the sign-in tests) are replaced.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import html
+import re
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+from fastapi import FastAPI
+import httpx
+import jwt
+from pydantic import SecretStr
+import pytest
+from sqlalchemy import event, text
+
+from app.api_errors import ApiError, api_error_handler
+from app.endpoints import agent_mcp_exposure
+from app.mcp_server import delegation
+from app.mcp_server.oauth import routes, upstream
+from app.mcp_server.oauth.tickets import TRANSACTION_TTL_SECONDS, sign_ticket
+from app.middleware.auth import get_current_user
+from config.agent_mcp_login import DEPRECATED_LOGIN_SETTINGS, OIDC_LOGIN_SETTINGS, agent_mcp_login_issuer
+from config.settings import settings
+from framework.agent_mcp.tokens import pkce_s256_challenge
+from framework.database.connection import get_async_session, get_database, set_current_tenant, tenant_context
+from framework.database.migration_models import Agent, AgentMcpExposure
+from framework.security.oidc_discovery import OidcDiscoveryCache
+from framework.utils.encryption import get_encryption_service
+from framework.utils.principal_ref import PrincipalRef
+from tests.fixtures.principals import authenticated_principal_fixture
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+BASE_URL = "https://api.agentflow.test"
+SUBJECT = "user-1"
+# Public IP literals keep the URL-safety check off DNS.
+PROVIDER_A = "https://93.184.215.14/realms/acme"
+PROVIDER_B = "https://93.184.215.15/"
+AUTH0 = "https://login.agentflow.test/"
+VERIFIER = "v" * 64
+REDIRECT_URI = "http://localhost:4567/callback"
+
+
+@dataclass
+class Providers:
+    """Every identity provider in the test. Each one honours only the refresh tokens it issued itself."""
+
+    tenant: str
+    # The ``iss`` of the next access tokens, when it is not the provider that issues them.
+    token_issuer: str | None = None
+    refresh_tokens: dict[str, str] = field(default_factory=dict)
+    access_tokens: dict[str, str] = field(default_factory=dict)
+    # (request path, refresh token) of every request that carried a stored sign-in.
+    received: list[tuple[str, str]] = field(default_factory=list)
+
+    async def discovery(self, url: str) -> dict[str, Any]:
+        issuer = next(item for item in (PROVIDER_A, PROVIDER_B) if url.startswith(item))
+        root = issuer.rstrip("/")
+        return {
+            "issuer": issuer,
+            "jwks_uri": f"{root}/certs",
+            "authorization_endpoint": f"{root}/authorize",
+            "token_endpoint": f"{root}/token",
+            "revocation_endpoint": f"{root}/revoke",
+        }
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        issuer = next(item for item in (PROVIDER_A, PROVIDER_B, AUTH0) if url.startswith(item))
+        if request.headers["content-type"] == "application/json":
+            body = request.read().decode()
+            presented = next(token for token in self.refresh_tokens if token in body)
+        else:
+            form = {name: values[0] for name, values in parse_qs(request.content.decode()).items()}
+            presented = form.get("refresh_token") or form.get("token")
+        if presented is not None:
+            self.received.append((url, presented))
+            if self.refresh_tokens.pop(presented, None) != issuer:
+                return httpx.Response(400, json={"error": "invalid_grant"})
+            if url.endswith("/revoke"):
+                return httpx.Response(200)
+        access_token, refresh_token = f"at-{uuid4()}", f"rt-{uuid4()}"
+        self.access_tokens[access_token] = self.token_issuer or issuer
+        self.refresh_tokens[refresh_token] = issuer
+        return httpx.Response(200, json={"access_token": access_token, "refresh_token": refresh_token})
+
+    async def verify(self, _request: object, token: str, *, purpose: str) -> tuple[str, dict[str, str]]:
+        assert purpose == "user"
+        return "user", {"iss": self.access_tokens[token], "sub": SUBJECT}
+
+    async def principal(self, claims: dict[str, str], *, raw_token: str, request: object) -> Any:
+        del raw_token, request
+        set_current_tenant(self.tenant)
+        return _principal(issuer=claims["iss"], tenant=self.tenant)
+
+
+def _principal(*, issuer: str, tenant: str) -> Any:
+    return authenticated_principal_fixture(
+        identity=PrincipalRef(provider="idp", issuer=issuer, subject=SUBJECT, kind="human"), tenant_name=tenant
+    )
+
+
+@dataclass
+class World:
+    providers: Providers
+    public_id: str
+    client: httpx.AsyncClient
+    monkeypatch: pytest.MonkeyPatch
+
+    def sign_in_with(self, issuer: str) -> None:
+        """Deploy the settings of one identity provider."""
+        for name in (*OIDC_LOGIN_SETTINGS, *DEPRECATED_LOGIN_SETTINGS):
+            self.monkeypatch.setattr(settings, name, type(settings).model_fields[name].default)
+        family = "AGENT_MCP_AUTH0" if issuer == AUTH0 else "AGENT_MCP_OIDC"
+        self.monkeypatch.setattr(settings, f"{family}_ISSUER", issuer)
+        self.monkeypatch.setattr(settings, f"{family}_CLIENT_ID", "agentflow")
+        self.monkeypatch.setattr(settings, f"{family}_CLIENT_SECRET", SecretStr("client-secret"))
+        if issuer == AUTH0:
+            self.monkeypatch.setattr(settings, "AGENT_MCP_AUTH0_AUDIENCE", "https://api.example.test")
+
+    async def consent_ticket(self) -> tuple[str, str]:
+        """Sign in at the configured provider. Returns the MCP client's id and the consent page's ticket."""
+        registered = await self.client.post("/oauth/register", json={"redirect_uris": ["http://localhost/callback"]})
+        client_id = registered.json()["client_id"]
+        started = await self.client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": REDIRECT_URI,
+                "code_challenge": pkce_s256_challenge(VERIFIER),
+                "code_challenge_method": "S256",
+                "scope": "agentflow:read offline_access",
+                "resource": f"{BASE_URL}/mcp/x/{self.public_id}",
+            },
+        )
+        login = _query(started.headers["location"])
+        page = await self.client.get(login["redirect_uri"], params={"code": "login-code", "state": login["state"]})
+        match = re.search(r'name="ticket" value="([^"]+)"', page.text)
+        assert match is not None, page.text
+        return client_id, html.unescape(match.group(1))
+
+    async def approve(self, ticket: str) -> str:
+        approved = await self.client.post("/oauth/consent", data={"ticket": ticket, "decision": "approve"})
+        return _query(approved.headers["location"])["code"]
+
+    async def exchange(self, client_id: str, code: str) -> httpx.Response:
+        return await self.client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": client_id,
+                "code": code,
+                "redirect_uri": REDIRECT_URI,
+                "code_verifier": VERIFIER,
+            },
+        )
+
+    async def connect(self) -> Connection:
+        """Connect one MCP client through the configured provider."""
+        client_id, ticket = await self.consent_ticket()
+        return await self.redeem(client_id, await self.approve(ticket))
+
+    async def redeem(self, client_id: str, code: str) -> Connection:
+        tokens = await self.exchange(client_id, code)
+        assert tokens.status_code == 200, tokens.text
+        claims = jwt.decode(tokens.json()["access_token"], options={"verify_signature": False})
+        return Connection(
+            grant_id=claims["mcp_grant_id"], client_id=client_id, refresh_token=tokens.json()["refresh_token"]
+        )
+
+    async def refresh(self, connection: Connection) -> httpx.Response:
+        """Present the client's refresh token; the client keeps the replacement when there is one."""
+        response = await self.client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "client_id": connection.client_id,
+                "refresh_token": connection.refresh_token,
+            },
+        )
+        if response.status_code == 200:
+            connection.refresh_token = response.json()["refresh_token"]
+        return response
+
+    async def listed(self) -> list[str]:
+        """The connections shown to the configured provider's user."""
+        response = await self.client.get("/agent-mcp-connections")
+        assert response.status_code == 200, response.text
+        return [item["id"] for item in response.json()]
+
+    async def disconnect(self, connection: Connection) -> int:
+        return (await self.client.delete(f"/agent-mcp-connections/{connection.grant_id}")).status_code
+
+
+@dataclass
+class Connection:
+    grant_id: str
+    client_id: str
+    refresh_token: str
+
+
+def _query(location: str) -> dict[str, str]:
+    return {key: values[0] for key, values in parse_qs(urlsplit(location).query).items()}
+
+
+@pytest.fixture
+async def deployment(disposable_processing_tenant: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
+    tenant = disposable_processing_tenant
+    providers = Providers(tenant=tenant)
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    monkeypatch.setattr(settings, "AGENT_MCP_PUBLIC_BASE_URL", BASE_URL)
+    monkeypatch.setattr(settings, "AGENT_MCP_TOKEN_SECRET", SecretStr("s" * 48))
+    discovery = OidcDiscoveryCache(fetch=providers.discovery, allow_private_network=lambda: False)
+    monkeypatch.setattr(upstream, "oidc_discovery", discovery)
+    monkeypatch.setattr(upstream, "upstream_transport", httpx.MockTransport(providers.answer))
+    monkeypatch.setattr(upstream, "verify_token_for_request", providers.verify)
+    monkeypatch.setattr(upstream, "build_user_principal", providers.principal)
+
+    async def agent_name(_principal: object, _agent_id: str) -> str:
+        return "Sales Agent"
+
+    monkeypatch.setattr(routes, "agent_name_if_accessible", agent_name)
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(routes.router)
+    app.include_router(agent_mcp_exposure.router)
+    app.dependency_overrides[get_current_user] = lambda: _principal(
+        issuer=agent_mcp_login_issuer(settings) or "", tenant=tenant
+    )
+    agent_id, public_id = str(uuid4()), "agx_" + uuid4().hex[:22]
+    async with tenant_context(tenant), get_async_session() as session, session.begin():
+        session.add(Agent(id=agent_id, name=f"Issuer{uuid4().hex}", is_system_agent=False))
+        await session.flush()
+        session.add(
+            AgentMcpExposure(
+                agent_id=agent_id,
+                public_id=public_id,
+                enabled=True,
+                enabled_tools=["get_prompt"],
+                server_name="issuer",
+                created_by_user_id="admin",
+                updated_by_user_id="admin",
+            )
+        )
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with tenant_context(tenant), httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+            yield World(providers=providers, public_id=public_id, client=client, monkeypatch=monkeypatch)
+    finally:
+        # The module's tests share one database; deleting the agent deletes its connections.
+        async with tenant_context(tenant), get_async_session() as session, session.begin():
+            await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
+        get_encryption_service.cache_clear()
+
+
+async def _row(connection: Connection) -> Any:
+    async with get_async_session() as session:
+        result = await session.execute(
+            text(
+                "SELECT login_issuer, revoked_at IS NOT NULL AS revoked, "
+                "upstream_refresh_token_encrypted IS NOT NULL AS has_sign_in FROM agent_mcp_grants WHERE id = :id"
+            ),
+            {"id": connection.grant_id},
+        )
+        return result.one()
+
+
+async def _forget_issuer(connection: Connection) -> None:
+    """Make the row what a version without ``login_issuer`` stored."""
+    async with get_async_session() as session, session.begin():
+        await session.execute(
+            text("UPDATE agent_mcp_grants SET login_issuer = NULL WHERE id = :id"), {"id": connection.grant_id}
+        )
+
+
+@contextmanager
+def _grant_statements(engine: Any) -> Iterator[list[str]]:
+    statements: list[str] = []
+
+    def capture(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        if "agent_mcp_grants" in statement:
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+
+@pytest.mark.protected_behavior("agent-mcp-connections-belong-to-one-issuers-user")
+async def test_the_same_user_id_at_another_provider_cannot_list_or_revoke_a_connection(deployment: World) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    at_a = await deployment.connect()
+    deployment.sign_in_with(PROVIDER_B)
+    at_b = await deployment.connect()
+    # Stored like the issuer of a principal id: the trailing slash does not make another provider.
+    assert ((await _row(at_a)).login_issuer, (await _row(at_b)).login_issuer) == (PROVIDER_A, PROVIDER_B.rstrip("/"))
+    deployment.providers.received.clear()
+
+    engine = (await get_database()).engine.sync_engine
+    with _grant_statements(engine) as list_statements:
+        assert await deployment.listed() == [at_b.grant_id]
+    with _grant_statements(engine) as revoke_statements:
+        assert await deployment.disconnect(at_a) == 404
+    assert (len(list_statements), len(revoke_statements)) == (1, 1)
+    assert tuple(await _row(at_a)) == (PROVIDER_A, False, True)
+    assert deployment.providers.received == []
+
+    deployment.sign_in_with(PROVIDER_A)
+    assert await deployment.listed() == [at_a.grant_id]
+    assert await deployment.disconnect(at_a) == 204
+    assert [url for url, _token in deployment.providers.received] == [f"{PROVIDER_A}/revoke"]
+    assert (await _row(at_b)).revoked is False
+
+
+@pytest.mark.protected_behavior("agent-mcp-refresh-needs-the-connections-own-issuer")
+async def test_a_connection_is_not_renewed_at_another_provider_and_survives_until_its_own_is_restored(
+    deployment: World,
+) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    connection = await deployment.connect()
+    deployment.providers.received.clear()
+
+    deployment.sign_in_with(PROVIDER_B)
+    refused = await deployment.refresh(connection)
+    assert (refused.status_code, refused.json()["error"]) == (400, "invalid_grant")
+    with pytest.raises(upstream.UpstreamDelegationError) as agent_run:
+        await delegation.delegated_user(
+            grant_id=connection.grant_id, user_id=SUBJECT, tenant=deployment.providers.tenant
+        )
+    assert agent_run.value.reconnect is True
+    assert deployment.providers.received == []
+    assert tuple(await _row(connection)) == (PROVIDER_A, False, True)
+
+    deployment.sign_in_with(PROVIDER_A)
+    assert (await deployment.refresh(connection)).status_code == 200
+
+
+@pytest.mark.protected_behavior("agent-mcp-refresh-replay-revokes-at-any-issuer")
+async def test_a_replayed_refresh_token_revokes_the_connection_even_after_a_change_of_provider(
+    deployment: World,
+) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    connection = await deployment.connect()
+    stolen = Connection(connection.grant_id, connection.client_id, connection.refresh_token)
+    assert (await deployment.refresh(connection)).status_code == 200
+
+    deployment.sign_in_with(PROVIDER_B)
+    assert (await deployment.refresh(stolen)).status_code == 400
+    assert tuple(await _row(connection)) == (PROVIDER_A, True, False)
+
+
+async def test_a_code_is_not_exchanged_at_another_provider(deployment: World) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    client_id, ticket = await deployment.consent_ticket()
+    code = await deployment.approve(ticket)
+
+    deployment.sign_in_with(PROVIDER_B)
+    refused = await deployment.exchange(client_id, code)
+    assert (refused.status_code, refused.json()["error"]) == (400, "invalid_grant")
+    assert deployment.providers.received == []
+    async with get_async_session() as session:
+        rows = (await session.execute(text("SELECT login_issuer, revoked_at FROM agent_mcp_grants"))).all()
+    assert [(row.login_issuer, row.revoked_at is not None) for row in rows] == [(PROVIDER_A, True)]
+
+
+async def test_a_client_can_always_disconnect_but_only_the_issuing_provider_receives_the_sign_in(
+    deployment: World,
+) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    recorded, unrecorded = await deployment.connect(), await deployment.connect()
+    await _forget_issuer(unrecorded)
+    deployment.providers.received.clear()
+
+    deployment.sign_in_with(PROVIDER_B)
+    for connection in (recorded, unrecorded):
+        response = await deployment.client.post(
+            "/oauth/revoke", data={"token": connection.refresh_token, "client_id": connection.client_id}
+        )
+        assert response.status_code == 200
+        row = await _row(connection)
+        assert (row.revoked, row.has_sign_in) == (True, False)
+    assert deployment.providers.received == []
+
+
+@pytest.mark.protected_behavior("agent-mcp-unrecorded-issuer-is-proven-never-assumed")
+async def test_a_connection_without_an_issuer_keeps_working_and_is_listed_once_its_provider_renews_it(
+    deployment: World,
+) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    connection = await deployment.connect()
+    await _forget_issuer(connection)
+
+    assert await deployment.listed() == []
+    assert await deployment.disconnect(connection) == 404
+    assert (await deployment.refresh(connection)).status_code == 200
+    assert (await _row(connection)).login_issuer == PROVIDER_A
+    assert await deployment.listed() == [connection.grant_id]
+
+
+async def test_a_connection_without_an_issuer_is_never_recorded_as_a_provider_that_did_not_renew_it(
+    deployment: World,
+) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    connection = await deployment.connect()
+    await _forget_issuer(connection)
+
+    deployment.sign_in_with(PROVIDER_B)
+    assert await deployment.listed() == []
+    refused = await deployment.refresh(connection)
+    assert (refused.status_code, refused.json()["error"]) == (400, "invalid_grant")
+    assert tuple(await _row(connection)) == (None, True, False)
+
+
+async def test_a_connection_with_no_issuer_and_no_stored_sign_in_must_reconnect(deployment: World) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    connection = await deployment.connect()
+    await _forget_issuer(connection)
+    async with get_async_session() as session, session.begin():
+        await session.execute(
+            text("UPDATE agent_mcp_grants SET upstream_refresh_token_encrypted = NULL WHERE id = :id"),
+            {"id": connection.grant_id},
+        )
+
+    refused = await deployment.refresh(connection)
+    assert refused.json() == {"error": "invalid_grant", "error_description": delegation.RECONNECT_MESSAGE}
+    assert tuple(await _row(connection)) == (None, True, False)
+
+
+async def test_a_consent_page_opened_before_an_upgrade_still_connects_and_records_the_issuer(deployment: World) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    client_id, ticket = await deployment.consent_ticket()
+    claims = jwt.decode(ticket, options={"verify_signature": False})
+    assert claims.pop("login_issuer") == PROVIDER_A
+    older_ticket = sign_ticket("consent", claims, ttl_seconds=TRANSACTION_TTL_SECONDS)
+
+    tokens = await deployment.exchange(client_id, await deployment.approve(older_ticket))
+    assert tokens.status_code == 200
+    async with get_async_session() as session:
+        assert await session.scalar(text("SELECT login_issuer FROM agent_mcp_grants")) == PROVIDER_A
+
+
+@pytest.mark.parametrize("token_issuer", [None, "https://tenant.auth0.test/"])
+async def test_the_deprecated_auth0_login_keeps_its_connections_whatever_issuer_its_tokens_name(
+    deployment: World, token_issuer: str | None
+) -> None:
+    """Auth0 tokens may name another trusted issuer. Such a connection records none and works as it always has."""
+    deployment.sign_in_with(AUTH0)
+    deployment.providers.token_issuer = token_issuer
+    recorded = AUTH0.rstrip("/") if token_issuer is None else None
+    connection = await deployment.connect()
+    assert (await _row(connection)).login_issuer == recorded
+    for _ in range(2):
+        assert (await deployment.refresh(connection)).status_code == 200
+        assert (await _row(connection)).login_issuer == recorded
+        assert await deployment.listed() == [connection.grant_id]
+    deployment.providers.received.clear()
+
+    assert await deployment.disconnect(connection) == 204
+    assert [url for url, _token in deployment.providers.received] == [f"{AUTH0}oauth/revoke"]
+    assert await deployment.listed() == []
+
+
+@pytest.mark.protected_behavior("agent-mcp-recorded-issuer-is-never-replaced")
+async def test_a_recorded_issuer_is_never_replaced(deployment: World) -> None:
+    """Otherwise one token naming another trusted issuer would clear it, and with it the connection's protection."""
+    deployment.sign_in_with(AUTH0)
+    client_id, ticket = await deployment.consent_ticket()
+    code = await deployment.approve(ticket)
+    deployment.providers.token_issuer = "https://tenant.auth0.test/"
+
+    connection = await deployment.redeem(client_id, code)
+    assert (await _row(connection)).login_issuer == AUTH0.rstrip("/")
+    assert (await deployment.refresh(connection)).status_code == 200
+    assert (await _row(connection)).login_issuer == AUTH0.rstrip("/")

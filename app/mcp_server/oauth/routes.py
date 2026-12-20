@@ -418,6 +418,7 @@ async def _upstream_callback(request: Request, *, callback_path: str) -> Respons
             "agent_id": exposure.agent_id,
             "client_name": client.client_name,
             "sub": user.subject,
+            "login_issuer": user.login_issuer,
             "tenant": user.tenant,
             "email": user.email,
             "name": user.name,
@@ -480,6 +481,8 @@ async def consent(request: Request) -> Response:
         public_id=ticket["public_id"],
         agent_id=ticket["agent_id"],
         user_id=ticket["sub"],
+        # Absent from a ticket signed before AgentFlow recorded it; redeeming the code then records the issuer.
+        login_issuer=ticket.get("login_issuer"),
         user_email=ticket["email"],
         user_name=ticket["name"],
         user_permissions=tuple(ticket["permissions"]),
@@ -624,6 +627,7 @@ async def token(request: Request) -> Response:
                 refresh_token_hash=hash_opaque_token(presented),
                 client_id=client_id,
                 public_id=public_id,
+                login_issuer=config.upstream.recorded_issuer,
                 new_refresh_token_hash=hash_opaque_token(refresh_token),
                 refresh_ttl_seconds=config.refresh_token_ttl_seconds,
                 authorize=partial(current_grant_permissions, config=config, tenant=tenant),
@@ -669,7 +673,7 @@ async def revoke(request: Request) -> Response:
         revoked = await revoke_grant_by_refresh_token(
             refresh_token_hash=hash_opaque_token(presented), client_id=client_id
         )
-        await end_upstream_session(revoked.upstream_refresh_token_encrypted if revoked else None)
+        await end_upstream_session(revoked)
         return Response(status_code=200, headers=_NO_STORE)
     try:
         audience = jwt.decode(presented, options={"verify_signature": False}).get("aud")
@@ -677,7 +681,7 @@ async def revoke(request: Request) -> Response:
             claims = verify_access_token(presented, resource=audience)
             set_current_tenant(claims.tenant)
             revoked = await revoke_grant(grant_id=claims.grant_id, client_id=client_id)
-            await end_upstream_session(revoked.upstream_refresh_token_encrypted if revoked else None)
+            await end_upstream_session(revoked)
     except (jwt.InvalidTokenError, McpTokenError):
         pass
     return Response(status_code=200, headers=_NO_STORE)

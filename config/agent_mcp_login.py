@@ -5,13 +5,15 @@ The agent MCP server has one upstream login: ``AGENT_MCP_OIDC_*`` (any OpenID Co
 from both fails startup. docs/authentication.md is the operator reference; ``app.mcp_server.oauth.config`` validates
 the values when the server is enabled.
 
-This module is a leaf of ``config/``: it imports only the standard library.
+This module is a leaf of ``config/``: ``config.settings`` imports it, so it imports only ``config.auth_issuers``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection
 from typing import Protocol
+
+from config.auth_issuers import issuer_key
 
 OIDC_LOGIN_SETTINGS = (
     "AGENT_MCP_OIDC_ISSUER",
@@ -57,3 +59,24 @@ def agent_mcp_login_issuer(configuration: AgentMcpLoginIssuers) -> str | None:
     if configuration.AGENT_MCP_OIDC_ISSUER is not None:
         return configuration.AGENT_MCP_OIDC_ISSUER
     return configuration.AGENT_MCP_AUTH0_ISSUER
+
+
+def accepts_unrecorded_login_issuer(configuration: AgentMcpLoginIssuers) -> bool:
+    """Whether an MCP token or connection that records no login issuer counts as the configured issuer's.
+
+    AgentFlow did not record the issuer before ``AGENT_MCP_OIDC_*`` existed. Only the deprecated settings, which an
+    upgrade leaves unchanged, accept one that is missing.
+    """
+    return configuration.AGENT_MCP_OIDC_ISSUER is None
+
+
+def is_agent_mcp_login_issuer(configuration: AgentMcpLoginIssuers, recorded: str | None) -> bool:
+    """Whether the issuer an MCP token or connection records is the identity provider configured now.
+
+    A user ID means something only at its own issuer: after a change of provider, an older token or connection would
+    become whichever user of the new provider has the same one.
+    """
+    if recorded is None:
+        return accepts_unrecorded_login_issuer(configuration)
+    configured = agent_mcp_login_issuer(configuration)
+    return configured is not None and issuer_key(recorded) == issuer_key(configured)

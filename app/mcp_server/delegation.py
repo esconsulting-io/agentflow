@@ -25,9 +25,13 @@ from app.mcp_server.oauth.upstream import (
     resolve_upstream_user,
     revoke_upstream_refresh_token,
 )
+from config.agent_mcp_login import is_agent_mcp_login_issuer
+from config.settings import settings
 from framework.agent_mcp.grant_service import (
     AgentMcpGrant,
+    GrantAuthority,
     GrantAuthorizationError,
+    RevokedGrant,
     get_upstream_refresh_token,
     replace_upstream_refresh_token,
 )
@@ -104,7 +108,9 @@ async def _verified_grant_user(
 async def _refresh_locked_upstream_tokens(
     grant_id: str, config: OAuthServerConfig, *, session: AsyncSession
 ) -> UpstreamTokens | UpstreamDelegationError:
-    encrypted = await get_upstream_refresh_token(grant_id, session=session)
+    encrypted = await get_upstream_refresh_token(
+        grant_id, login_issuer=config.upstream.recorded_issuer, session=session
+    )
     if encrypted is None:
         return UpstreamDelegationError(RECONNECT_MESSAGE, reconnect=True)
     try:
@@ -141,7 +147,7 @@ async def _refresh_grant_tokens(grant_id: str, config: OAuthServerConfig) -> Ups
 
 async def current_grant_permissions(
     grant: AgentMcpGrant, session: AsyncSession, *, config: OAuthServerConfig, tenant: str
-) -> tuple[str, ...]:
+) -> GrantAuthority:
     """Revalidate user/session authority before issuing an MCP token, inside its locked grant transaction."""
     try:
         outcome = await _refresh_locked_upstream_tokens(grant.id, config, session=session)
@@ -150,16 +156,24 @@ async def current_grant_permissions(
         user = await _verified_grant_user(config, outcome, grant_id=grant.id, user_id=grant.user_id, tenant=tenant)
     except UpstreamDelegationError as exc:
         raise GrantAuthorizationError(exc.description, retryable=not exc.reconnect) from exc
-    return user.permissions
+    return GrantAuthority(permissions=user.permissions, login_issuer=user.login_issuer)
 
 
-async def end_upstream_session(encrypted: str | None) -> None:
-    """Best effort after a grant is revoked: revoke its upstream refresh token too."""
-    if encrypted is None:
+async def end_upstream_session(revoked: RevokedGrant | None) -> None:
+    """Best effort after a grant is revoked: revoke its upstream refresh token too, at the provider that issued it."""
+    if revoked is None or revoked.upstream_refresh_token_encrypted is None:
         return
 
     try:
-        refresh_token = _decrypt_upstream_token(encrypted)
+        refresh_token = _decrypt_upstream_token(revoked.upstream_refresh_token_encrypted)
     except ValueError:
+        return
+    if not is_agent_mcp_login_issuer(settings, revoked.login_issuer):
+        logger.info(
+            "Upstream refresh token deleted but not revoked: the configured identity provider is not known to have "
+            "issued it",
+            event="agent_mcp.delegation.upstream_revoke_skipped",
+            data={"grant_id": revoked.grant_id, "login_issuer": revoked.login_issuer},
+        )
         return
     await revoke_upstream_refresh_token(load_oauth_server_config(), refresh_token)

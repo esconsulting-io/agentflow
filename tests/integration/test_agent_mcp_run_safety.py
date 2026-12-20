@@ -23,6 +23,9 @@ from framework.utils.encryption import get_encryption_service
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
+_LOGIN = SimpleNamespace(upstream=SimpleNamespace(recorded_issuer="https://login.agentflow.test"))
+
+
 @dataclass(frozen=True)
 class Grant:
     id: str
@@ -145,6 +148,7 @@ async def test_concurrent_jobs_never_redeem_the_same_rotating_upstream_token(
         return UpstreamUser(
             principal=SimpleNamespace(user_id=grant.user_id),
             subject=grant.user_id,
+            login_issuer=_LOGIN.upstream.recorded_issuer,
             tenant=grant.tenant,
             email=None,
             name=None,
@@ -166,7 +170,7 @@ async def test_concurrent_jobs_never_redeem_the_same_rotating_upstream_token(
                     return
                 await session.execute(text("SELECT pg_stat_clear_snapshot()"))
 
-    monkeypatch.setattr(delegation, "load_oauth_server_config", lambda: SimpleNamespace())
+    monkeypatch.setattr(delegation, "load_oauth_server_config", lambda: _LOGIN)
     monkeypatch.setattr(delegation, "refresh_upstream_tokens", refresh)
     monkeypatch.setattr(delegation, "resolve_upstream_user", resolve)
     first = asyncio.create_task(
@@ -205,7 +209,7 @@ async def test_refresh_rejection_persists_only_permanent_credential_removal(
     async def reject(_config, _token):
         raise UpstreamDelegationError("Rejected", reconnect=reconnect)
 
-    monkeypatch.setattr(delegation, "load_oauth_server_config", lambda: SimpleNamespace())
+    monkeypatch.setattr(delegation, "load_oauth_server_config", lambda: _LOGIN)
     monkeypatch.setattr(delegation, "refresh_upstream_tokens", reject)
     with pytest.raises(UpstreamDelegationError) as error:
         await delegation.delegated_user(grant_id=grant.id, user_id=grant.user_id, tenant=grant.tenant)
@@ -487,10 +491,14 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
     from tests.fixtures.principals import authenticated_principal_fixture
 
     foreign_id = str(uuid4())
+    issuer = "https://login.agentflow.test/"
+    # Under the deprecated settings, connections that record no issuer are still the user's.
+    login_issuer = issuer.rstrip("/") if issuer_setting == "AGENT_MCP_OIDC_ISSUER" else None
     async with get_async_session() as session, session.begin():
         row = (
             await session.execute(
-                text("SELECT agent_id, public_id FROM agent_mcp_grants WHERE id = :id"), {"id": grant.id}
+                text("UPDATE agent_mcp_grants SET login_issuer = :issuer WHERE id = :id RETURNING agent_id, public_id"),
+                {"id": grant.id, "issuer": login_issuer},
             )
         ).one()
         session.add(
@@ -499,6 +507,7 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
                 agent_id=row.agent_id,
                 public_id=row.public_id,
                 user_id="auth0|foreign-owner",
+                login_issuer=login_issuer,
                 user_permissions=[],
                 client_id="foreign-client",
                 redirect_uri="http://localhost/callback",
@@ -508,11 +517,10 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
 
     revoked_upstream = []
 
-    async def revoke_upstream(encrypted):
-        revoked_upstream.append(get_encryption_service().decrypt(encrypted))
+    async def revoke_upstream(revoked):
+        revoked_upstream.append(get_encryption_service().decrypt(revoked.upstream_refresh_token_encrypted))
 
     monkeypatch.setattr(agent_mcp_exposure, "end_upstream_session", revoke_upstream)
-    issuer = "https://login.agentflow.test/"
     monkeypatch.setattr(settings, issuer_setting, issuer)
     principal = authenticated_principal_fixture(
         identity=PrincipalRef(provider="auth0", issuer=issuer, subject=grant.user_id, kind="human"),
@@ -573,6 +581,7 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
                         agent_id=row.agent_id,
                         public_id=row.public_id,
                         user_id=grant.user_id,
+                        login_issuer=login_issuer,
                         user_permissions=[],
                         client_id=f"client-{paged_id}",
                         redirect_uri="http://localhost/callback",

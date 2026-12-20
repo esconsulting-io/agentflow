@@ -81,6 +81,9 @@ class UpstreamTokens:
 class UpstreamUser:
     principal: AuthenticatedPrincipal
     subject: str
+    # The configured login issuer, as grants record it. None when the verified token came from another trusted issuer,
+    # which only the deprecated Auth0 settings accept: such a grant records no issuer rather than a wrong one.
+    login_issuer: str | None
     tenant: str
     email: str | None
     name: str | None
@@ -349,7 +352,8 @@ async def resolve_upstream_user(config: OAuthServerConfig, tokens: UpstreamToken
         raise UpstreamLoginError("Your account cannot be used to connect this agent.") from exc
     # The MCP route rebuilds the principal as a user of the configured issuer. A token another trusted issuer signed
     # would give its subject the identity of that issuer's user with the same subject.
-    if not login.deprecated_auth0 and principal.identity.issuer != issuer_key(login.issuer):
+    from_configured_login = principal.identity.issuer == login.recorded_issuer
+    if not login.deprecated_auth0 and not from_configured_login:
         logger.warning(
             f"Upstream access token was issued by {principal.identity.issuer}, not by the configured agent MCP login "
             f"issuer {login.issuer}",
@@ -365,6 +369,7 @@ async def resolve_upstream_user(config: OAuthServerConfig, tokens: UpstreamToken
     return UpstreamUser(
         principal=principal,
         subject=subject,
+        login_issuer=login.recorded_issuer if from_configured_login else None,
         tenant=principal.tenant_name,
         email=principal.email or id_email,
         name=principal.name or id_name,

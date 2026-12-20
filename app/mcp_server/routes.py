@@ -26,8 +26,7 @@ from app.middleware.auth.claims import place_tenant_claim, tenant_claim_path
 from app.middleware.auth.principals import build_user_principal
 from app.middleware.auth.tenant import _apply_tenant_context
 from app.middleware.auth.trust import user_trusted_issuers
-from config.agent_mcp_login import agent_mcp_login_issuer
-from config.auth_issuers import issuer_key
+from config.agent_mcp_login import agent_mcp_login_issuer, is_agent_mcp_login_issuer
 from config.settings import settings
 from framework.agent_mcp.contract import (
     ASK_AGENT_TOOL,
@@ -137,19 +136,6 @@ async def agent_mcp_protected_resource_metadata(public_id: str) -> Response:
     )
 
 
-def _signed_in_at_the_configured_login(claims: McpAccessClaims) -> bool:
-    """Whether the token's user signed in at the identity provider configured now.
-
-    The principal is the token's subject at the configured issuer, so after a change of provider an older token would
-    become whichever user of the new provider has the same subject. A token without a login issuer predates the claim:
-    it is accepted only under the deprecated settings, which an upgrade leaves unchanged.
-    """
-    if claims.login_issuer is None:
-        return settings.AGENT_MCP_OIDC_ISSUER is None
-    configured = agent_mcp_login_issuer(settings)
-    return configured is not None and issuer_key(claims.login_issuer) == issuer_key(configured)
-
-
 def _verify(request: Request, *, public_id: str, resource: str) -> McpAccessClaims | Response:
     """Verify the bearer token for exactly this resource. No I/O."""
     token = _bearer_token(request)
@@ -168,7 +154,7 @@ def _verify(request: Request, *, public_id: str, resource: str) -> McpAccessClai
         return _invalid_token(public_id)
     if claims.public_id != public_id:
         return _invalid_token(public_id, "The access token was issued for another MCP server")
-    if not _signed_in_at_the_configured_login(claims):
+    if not is_agent_mcp_login_issuer(settings, claims.login_issuer):
         logger.info(
             "Agent MCP access token rejected: its user did not sign in at the configured identity provider",
             event="agent_mcp.token_rejected",
@@ -240,6 +226,14 @@ async def agent_mcp_endpoint(request: Request, public_id: str) -> Response:
         return _invalid_token(public_id, "This authorization was revoked or the agent is no longer shared")
     exposure, grant = active
     if grant.user_id != claims.subject or grant.client_id != claims.client_id:
+        return _invalid_token(public_id)
+    # A grant that records no issuer is covered by the token's own, checked in ``_verify``.
+    if grant.login_issuer is not None and not is_agent_mcp_login_issuer(settings, grant.login_issuer):
+        logger.info(
+            "Agent MCP access token rejected: its grant belongs to another identity provider",
+            event="agent_mcp.token_rejected",
+            data={"public_id": public_id, "grant_id": grant.id},
+        )
         return _invalid_token(public_id)
 
     body: bytes | None = None

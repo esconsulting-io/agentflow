@@ -64,6 +64,17 @@ def _exposure(*, tools_enabled: tuple[str, ...] = ("get_prompt", "list_skills"))
     )
 
 
+def _grant(*, scope: str = "agentflow:mcp", login_issuer: str | None = None) -> SimpleNamespace:
+    """The stored connection behind ``_token()``. By default it records no issuer, like one made before an upgrade."""
+    return SimpleNamespace(
+        id=GRANT_ID,
+        user_id=USER_ID,
+        login_issuer=login_issuer,
+        client_id="https://claude.ai/oauth/mcp-client.json",
+        scope=scope,
+    )
+
+
 def _token(
     *,
     resource: str = RESOURCE,
@@ -110,9 +121,7 @@ class _State:
     def __init__(self) -> None:
         self.active: tuple[AgentMcpExposure, Any] | None = (
             _exposure(),
-            SimpleNamespace(
-                user_id=USER_ID, client_id="https://claude.ai/oauth/mcp-client.json", scope="agentflow:mcp"
-            ),
+            _grant(),
         )
         self.grant_lookups: list[tuple[str, str]] = []
         self.agent_error: HTTPException | None = None
@@ -294,9 +303,7 @@ async def test_inactive_grants_force_reauthorization_and_inaccessible_agents_are
 
         state.active = (
             _exposure(),
-            SimpleNamespace(
-                user_id=USER_ID, client_id="https://claude.ai/oauth/mcp-client.json", scope="agentflow:mcp"
-            ),
+            _grant(),
         )
         state.agent_error = HTTPException(status_code=403, detail="Tenant admin permission required for this agent.")
         assert (await client.post(PATH, json=_rpc("tools/list"), headers=_auth())).status_code == 404
@@ -406,13 +413,35 @@ async def test_a_token_that_records_no_login_issuer_is_accepted_only_under_the_d
         assert challenge is not None and challenge.startswith('Bearer error="invalid_token"')
 
 
+@pytest.mark.protected_behavior("agent-mcp-use-needs-the-connections-own-issuer")
+@pytest.mark.parametrize("issuer_setting", ["AGENT_MCP_AUTH0_ISSUER", "AGENT_MCP_OIDC_ISSUER"])
+@pytest.mark.parametrize(
+    ("grant_issuer", "expected_status"),
+    [("https://idp.example.test/acme", 200), ("https://old-idp.example.test/acme", 401)],
+)
+async def test_a_connection_is_used_only_while_its_own_issuer_is_configured(
+    mcp_client, monkeypatch, issuer_setting, grant_issuer, expected_status
+):
+    """The token names the configured issuer, so only the connection itself shows whose user it belongs to."""
+    open_client, state = mcp_client
+    configured = "https://idp.example.test/acme/"
+    _configure_login(monkeypatch, issuer_setting, configured)
+    state.active = (_exposure(), _grant(login_issuer=grant_issuer))
+
+    status_code, challenge = await _status_and_challenge(open_client, _token(login_issuer=configured))
+
+    assert (status_code, len(state.principals)) == (expected_status, 1 if expected_status == 200 else 0)
+    if expected_status == 401:
+        assert challenge is not None and challenge.startswith('Bearer error="invalid_token"')
+
+
 @pytest.mark.parametrize("protocol", ["2025-11-25", "2026-07-28"])
 async def test_initialize_lists_enabled_tools_and_dispatches_calls(mcp_client, protocol):
     open_client, state = mcp_client
     exposure, grant = state.active
     state.active = (
         replace(exposure, enabled_tools=("get_prompt", "list_skills", "ask_agent")),
-        SimpleNamespace(user_id=grant.user_id, client_id=grant.client_id, scope="agentflow:read"),
+        _grant(scope="agentflow:read"),
     )
     async with open_client() as client:
         headers = {**_auth(_token(scope="agentflow:read")), "MCP-Protocol-Version": protocol}
@@ -645,7 +674,7 @@ async def test_knowledge_base_tools_run_the_agents_retrieval_and_document_tools(
     open_client, state = mcp_client
     state.active = (
         _exposure(tools_enabled=("list_knowledgebases", "search_knowledgebase", "read_knowledgebase_document")),
-        SimpleNamespace(user_id=USER_ID, client_id="https://claude.ai/oauth/mcp-client.json", scope="agentflow:mcp"),
+        _grant(),
     )
     search_result = {"results": [{"source": "kb://kb-1/doc-1", "chunks": []}], "truncated": False}
     registry = _RecordingRegistry({"retrieval": search_result, "read_kb_document": "line 1\nline 2"})

@@ -16,7 +16,12 @@ from typing import Any
 import pytest
 
 from framework.agent_mcp import grant_service
-from framework.agent_mcp.grant_service import GrantRejected, redeem_authorization_code, rotate_refresh_token
+from framework.agent_mcp.grant_service import (
+    GrantAuthority,
+    GrantRejected,
+    redeem_authorization_code,
+    rotate_refresh_token,
+)
 from framework.agent_mcp.tokens import pkce_s256_challenge
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import OTHER_PUBLIC_ID, PUBLIC_ID
 
@@ -68,6 +73,7 @@ def _grant_row(**overrides: Any) -> SimpleNamespace:
         "g_agent_id": "agent-1",
         "g_public_id": PUBLIC_ID,
         "g_user_id": "auth0|user-1",
+        "g_login_issuer": "https://login.agentflow.test",
         "g_user_email": "user@acme.test",
         "g_user_name": "User One",
         "g_user_permissions": ["agents:read"],
@@ -109,8 +115,8 @@ def scripted_session(monkeypatch: pytest.MonkeyPatch):
     return install
 
 
-async def _current_permissions(grant, _session):
-    return grant.user_permissions
+async def _current_authority(grant, _session):
+    return GrantAuthority(permissions=grant.user_permissions, login_issuer=grant.login_issuer)
 
 
 async def _redeem(**overrides: Any):
@@ -122,7 +128,7 @@ async def _redeem(**overrides: Any):
         "code_verifier": VERIFIER,
         "refresh_token_hash": "new-refresh-hash",
         "refresh_ttl_seconds": 3600,
-        "authorize": _current_permissions,
+        "authorize": _current_authority,
     }
     arguments.update(overrides)
     return await redeem_authorization_code(**arguments)
@@ -182,7 +188,8 @@ async def _rotate(**overrides: Any):
         "public_id": PUBLIC_ID,
         "new_refresh_token_hash": "next-hash",
         "refresh_ttl_seconds": 3600,
-        "authorize": _current_permissions,
+        "login_issuer": "https://login.agentflow.test",
+        "authorize": _current_authority,
     }
     arguments.update(overrides)
     return await rotate_refresh_token(**arguments)

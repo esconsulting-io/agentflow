@@ -6000,6 +6000,8 @@ class AgentMcpGrant(Base):
     )
     public_id: Mapped[str] = mapped_column(String(32), nullable=False)
     user_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    # The verified issuer ``user_id`` belongs to, without a trailing slash. NULL: not proven yet.
+    login_issuer: Mapped[str | None] = mapped_column(Text, nullable=True)
     user_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     user_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     user_permissions: Mapped[Any] = mapped_column(JSONB, nullable=False)

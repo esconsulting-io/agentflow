@@ -7,6 +7,12 @@ session when given one (QRY-1). Code redemption and refresh rotation own their t
 commit before they raise. Upstream refresh primitives share the caller's transaction so its row lock covers the
 external token rotation.
 
+``user_id`` is unique only at ``login_issuer``, the identity provider that signed the user in. A grant of one issuer is
+never listed, revoked, exchanged, renewed or used for another issuer's user with the same id. ``login_issuer`` is
+``None`` on a grant made before it was recorded, or whose tokens name another trusted issuer (only the deprecated Auth0
+settings accept those). Nothing infers it from configuration: exchanging the code or renewing records it, once the
+configured provider has renewed the grant's own sign-in for the same user.
+
 A redeemed code keeps its hash (with ``code_challenge`` cleared) so a replay is recognised and revokes the grant
 (RFC 6749 §4.1.2). A rotated refresh token is kept as ``previous_refresh_token_hash`` so presenting it again revokes
 the grant (OAuth 2.1 refresh-token rotation).
@@ -37,6 +43,7 @@ _GRANT_COLUMNS = (
     "agent_id",
     "public_id",
     "user_id",
+    "login_issuer",
     "user_email",
     "user_name",
     "user_permissions",
@@ -58,6 +65,7 @@ class AgentMcpGrant:
     agent_id: str
     public_id: str
     user_id: str
+    login_issuer: str | None
     user_email: str | None
     user_name: str | None
     user_permissions: tuple[str, ...]
@@ -88,7 +96,16 @@ class GrantAuthorizationError(Exception):
         self.retryable = retryable
 
 
-GrantAuthorizer = Callable[[AgentMcpGrant, AsyncSession], Awaitable[tuple[str, ...]]]
+@dataclass(frozen=True, slots=True)
+class GrantAuthority:
+    """What the identity provider just confirmed about a grant's user."""
+
+    permissions: tuple[str, ...]
+    # The configured issuer, proven by a token it signed for the grant's user; None when the token named another one.
+    login_issuer: str | None
+
+
+GrantAuthorizer = Callable[[AgentMcpGrant, AsyncSession], Awaitable[GrantAuthority]]
 
 
 def _row_to_grant(row: Any) -> AgentMcpGrant:
@@ -101,6 +118,7 @@ def _row_to_grant(row: Any) -> AgentMcpGrant:
         agent_id=mapping["g_agent_id"],
         public_id=mapping["g_public_id"],
         user_id=mapping["g_user_id"],
+        login_issuer=mapping["g_login_issuer"],
         user_email=mapping["g_user_email"],
         user_name=mapping["g_user_name"],
         user_permissions=tuple(permissions),
@@ -152,6 +170,7 @@ async def create_grant_with_code(
     public_id: str,
     agent_id: str,
     user_id: str,
+    login_issuer: str | None,
     user_email: str | None,
     user_name: str | None,
     user_permissions: tuple[str, ...],
@@ -174,9 +193,10 @@ async def create_grant_with_code(
         result = await scoped.execute(
             sa_text(
                 "INSERT INTO agent_mcp_grants "
-                "(id, agent_id, public_id, user_id, user_email, user_name, user_permissions, client_id, client_name, "
-                "redirect_uri, scope, code_hash, code_challenge, code_expires_at, upstream_refresh_token_encrypted) "
-                "SELECT :id, e.agent_id, e.public_id, :user_id, :user_email, :user_name, "
+                "(id, agent_id, public_id, user_id, login_issuer, user_email, user_name, user_permissions, client_id, "
+                "client_name, redirect_uri, scope, code_hash, code_challenge, code_expires_at, "
+                "upstream_refresh_token_encrypted) "
+                "SELECT :id, e.agent_id, e.public_id, :user_id, :login_issuer, :user_email, :user_name, "
                 "CAST(:user_permissions AS jsonb), :client_id, :client_name, :redirect_uri, :scope, :code_hash, "
                 ":code_challenge, now() + make_interval(secs => CAST(:code_ttl_seconds AS integer)), "
                 ":upstream_refresh_token_encrypted "
@@ -189,6 +209,7 @@ async def create_grant_with_code(
                 "agent_id": agent_id,
                 "public_id": public_id,
                 "user_id": user_id,
+                "login_issuer": login_issuer,
                 "user_email": user_email,
                 "user_name": user_name,
                 "user_permissions": json.dumps(list(user_permissions)),
@@ -265,7 +286,7 @@ async def redeem_authorization_code(
 
         if reason is None:
             try:
-                permissions = await authorize(grant, session)
+                authority = await authorize(grant, session)
             except GrantAuthorizationError as exc:
                 authorization_error = exc
                 if not exc.retryable:
@@ -274,6 +295,7 @@ async def redeem_authorization_code(
                 updated = await session.execute(
                     sa_text(
                         "UPDATE agent_mcp_grants g SET user_permissions = CAST(:permissions AS jsonb), "  # noqa: S608  # QRY-5[module-constant]: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
+                        "login_issuer = COALESCE(g.login_issuer, :login_issuer), "
                         "code_challenge = NULL, code_expires_at = NULL, "
                         "refresh_token_hash = :refresh_token_hash, previous_refresh_token_hash = NULL, "
                         "refresh_expires_at = now() + make_interval(secs => CAST(:refresh_ttl_seconds AS integer)), "
@@ -282,7 +304,8 @@ async def redeem_authorization_code(
                     ),
                     {
                         "id": grant.id,
-                        "permissions": json.dumps(list(permissions)),
+                        "permissions": json.dumps(list(authority.permissions)),
+                        "login_issuer": authority.login_issuer,
                         "refresh_token_hash": refresh_token_hash,
                         "refresh_ttl_seconds": refresh_ttl_seconds,
                     },
@@ -314,6 +337,7 @@ async def rotate_refresh_token(
     refresh_token_hash: str,
     client_id: str,
     public_id: str | None,
+    login_issuer: str,
     new_refresh_token_hash: str,
     refresh_ttl_seconds: int,
     authorize: GrantAuthorizer,
@@ -322,9 +346,11 @@ async def rotate_refresh_token(
 
     ``public_id`` is the resource the client asked for, or ``None`` when it sent none. Presenting an already
     rotated token, a token for another client, or a token whose exposure was disabled or re-created revokes the
-    grant. Credential failures raise ``GrantRejected``. Fresh authority is required under the same row lock:
-    permanent denial revokes the grant; a retryable failure preserves the client's refresh token and any rotated
-    upstream credential. Authority failures raise ``GrantAuthorizationError`` after the transaction commits.
+    grant. Otherwise a grant of an identity provider other than the configured ``login_issuer`` is refused but kept, so
+    that restoring the provider's settings restores the connection. Credential failures raise ``GrantRejected``. Fresh
+    authority is required under the same row lock: permanent denial revokes the grant; a retryable failure preserves
+    the client's refresh token and any rotated upstream credential. Authority failures raise
+    ``GrantAuthorizationError`` after the transaction commits.
     """
     authorization_error: GrantAuthorizationError | None = None
     # Owns its transaction: a revocation must commit before this raises.
@@ -358,10 +384,13 @@ async def rotate_refresh_token(
         elif public_id is not None and public_id != grant.public_id:
             reason = "resource mismatch"
             revoke = False
+        elif grant.login_issuer is not None and grant.login_issuer != login_issuer:
+            reason = "login issuer mismatch"
+            revoke = False
 
         if reason is None:
             try:
-                permissions = await authorize(grant, session)
+                authority = await authorize(grant, session)
             except GrantAuthorizationError as exc:
                 authorization_error = exc
                 if not exc.retryable:
@@ -370,6 +399,7 @@ async def rotate_refresh_token(
                 updated = await session.execute(
                     sa_text(
                         "UPDATE agent_mcp_grants g SET user_permissions = CAST(:permissions AS jsonb), "  # noqa: S608  # QRY-5[module-constant]: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
+                        "login_issuer = COALESCE(g.login_issuer, :login_issuer), "
                         "previous_refresh_token_hash = g.refresh_token_hash, "
                         "refresh_token_hash = :new_hash, "
                         "refresh_expires_at = now() + make_interval(secs => CAST(:refresh_ttl_seconds AS integer)), "
@@ -378,7 +408,8 @@ async def rotate_refresh_token(
                     ),
                     {
                         "id": grant.id,
-                        "permissions": json.dumps(list(permissions)),
+                        "permissions": json.dumps(list(authority.permissions)),
+                        "login_issuer": authority.login_issuer,
                         "new_hash": new_refresh_token_hash,
                         "refresh_ttl_seconds": refresh_ttl_seconds,
                     },
@@ -408,15 +439,17 @@ async def rotate_refresh_token(
 @dataclass(frozen=True, slots=True)
 class RevokedGrant:
     grant_id: str
+    login_issuer: str | None
     # The stored upstream credential as it was before revocation cleared it, so the caller can end the upstream session.
     upstream_refresh_token_encrypted: str | None
 
 
 _REVOKE_RETURNING_OLD_UPSTREAM = (
-    "WITH target AS (SELECT id, upstream_refresh_token_encrypted AS upstream FROM agent_mcp_grants "
-    "WHERE {where} AND revoked_at IS NULL FOR UPDATE) "
+    "WITH target AS (SELECT g.id, g.upstream_refresh_token_encrypted AS upstream FROM agent_mcp_grants g "
+    "WHERE {where} AND g.revoked_at IS NULL FOR UPDATE) "
     "UPDATE agent_mcp_grants g SET revoked_at = now(), upstream_refresh_token_encrypted = NULL "
-    "FROM target WHERE g.id = target.id RETURNING g.id AS id, target.upstream AS upstream"
+    "FROM target WHERE g.id = target.id RETURNING g.id AS id, g.login_issuer AS login_issuer, "
+    "target.upstream AS upstream"
 )
 
 
@@ -431,13 +464,17 @@ async def _revoke_where(
         row = result.first()
     if row is None:
         return None
-    return RevokedGrant(grant_id=str(row._mapping["id"]), upstream_refresh_token_encrypted=row._mapping["upstream"])
+    return RevokedGrant(
+        grant_id=str(row._mapping["id"]),
+        login_issuer=row._mapping["login_issuer"],
+        upstream_refresh_token_encrypted=row._mapping["upstream"],
+    )
 
 
 async def revoke_grant_by_refresh_token(*, refresh_token_hash: str, client_id: str) -> RevokedGrant | None:
     """RFC 7009 revocation by refresh token (current or rotated). Only the owning client may revoke."""
     return await _revoke_where(
-        "(refresh_token_hash = :hash OR previous_refresh_token_hash = :hash) AND client_id = :client_id",
+        "(g.refresh_token_hash = :hash OR g.previous_refresh_token_hash = :hash) AND g.client_id = :client_id",
         {"hash": refresh_token_hash, "client_id": client_id},
     )
 
@@ -445,18 +482,22 @@ async def revoke_grant_by_refresh_token(*, refresh_token_hash: str, client_id: s
 async def revoke_grant(*, grant_id: str, client_id: str) -> RevokedGrant | None:
     """Revoke a grant by id (RFC 7009 revocation of an access token). Only the owning client may revoke."""
     return await _revoke_where(
-        "id = :grant_id AND client_id = :client_id", {"grant_id": grant_id, "client_id": client_id}
+        "g.id = :grant_id AND g.client_id = :client_id", {"grant_id": grant_id, "client_id": client_id}
     )
 
 
-async def get_upstream_refresh_token(grant_id: str, *, session: AsyncSession) -> str | None:
-    """Lock and read an unrevoked grant's credential inside the caller's refresh transaction."""
+async def get_upstream_refresh_token(grant_id: str, *, login_issuer: str, session: AsyncSession) -> str | None:
+    """Lock and read an unrevoked grant's credential inside the caller's refresh transaction.
+
+    ``login_issuer`` is the provider the credential would be sent to: another provider's credential is never returned.
+    """
     result = await session.execute(
         sa_text(
             "SELECT upstream_refresh_token_encrypted FROM agent_mcp_grants "
-            "WHERE id = :grant_id AND revoked_at IS NULL FOR UPDATE"
+            "WHERE id = :grant_id AND revoked_at IS NULL "
+            "AND (login_issuer IS NULL OR login_issuer = :login_issuer) FOR UPDATE"
         ),
-        {"grant_id": grant_id},
+        {"grant_id": grant_id, "login_issuer": login_issuer},
     )
     row = result.first()
     return row._mapping["upstream_refresh_token_encrypted"] if row is not None else None
@@ -468,6 +509,27 @@ async def replace_upstream_refresh_token(*, grant_id: str, replacement: str | No
         sa_text("UPDATE agent_mcp_grants SET upstream_refresh_token_encrypted = :replacement WHERE id = :grant_id"),
         {"grant_id": grant_id, "replacement": replacement},
     )
+
+
+@dataclass(frozen=True, slots=True)
+class GrantOwner:
+    """The signed-in user whose grants a request may reach."""
+
+    user_id: str
+    login_issuer: str
+    # Whether a grant that records no issuer counts as this user's. See ``accepts_unrecorded_login_issuer``.
+    include_unrecorded: bool
+
+
+_OWNED = "g.user_id = :user_id AND (g.login_issuer = :login_issuer OR (g.login_issuer IS NULL AND :include_unrecorded))"
+
+
+def _owner_params(owner: GrantOwner) -> dict[str, object]:
+    return {
+        "user_id": owner.user_id,
+        "login_issuer": owner.login_issuer,
+        "include_unrecorded": owner.include_unrecorded,
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,9 +545,9 @@ class AgentMcpConnectedApp:
 
 
 _CONNECTED_APPS_SELECT = (
-    "SELECT g.id, g.agent_id, a.name AS agent_name, g.client_id, g.client_name, g.scope, "
+    "SELECT g.id, g.agent_id, a.name AS agent_name, g.client_id, g.client_name, g.scope, "  # noqa: S608  # QRY-5[module-constant]: `_OWNED` is a fixed predicate whose values are bind parameters
     "g.created_at, g.last_used_at FROM agent_mcp_grants g JOIN agents a ON a.id = g.agent_id "
-    "WHERE g.user_id = :user_id AND g.revoked_at IS NULL "
+    f"WHERE {_OWNED} AND g.revoked_at IS NULL "
 )
 _CONNECTED_APPS_ORDER = "ORDER BY g.created_at DESC, g.id DESC LIMIT :limit"
 _CONNECTED_APPS_SQL = _CONNECTED_APPS_SELECT + _CONNECTED_APPS_ORDER
@@ -496,14 +558,14 @@ _CONNECTED_APPS_AFTER_SQL = (
 
 async def list_user_connected_apps(
     *,
-    user_id: str,
+    owner: GrantOwner,
     limit: int,
     after: tuple[datetime, str] | None = None,
     legacy_offset: int = 0,
     session: AsyncSession | None = None,
 ) -> list[AgentMcpConnectedApp]:
     """One bounded keyset query, newest first; no OAuth credentials or other users' grants leave this boundary."""
-    params: dict[str, object] = {"user_id": user_id, "limit": limit, "legacy_offset": legacy_offset}
+    params = {**_owner_params(owner), "limit": limit, "legacy_offset": legacy_offset}
     if after is not None:
         params.update({"after_created_at": after[0], "after_id": after[1]})
     async with tenant_session_scope(session) as scoped:
@@ -519,6 +581,6 @@ async def list_user_connected_apps(
     return [AgentMcpConnectedApp(**row._mapping) for row in rows]
 
 
-async def revoke_user_connected_app(*, grant_id: str, user_id: str) -> RevokedGrant | None:
+async def revoke_user_connected_app(*, grant_id: str, owner: GrantOwner) -> RevokedGrant | None:
     """Revoke only the caller's grant, atomically clearing its upstream credential."""
-    return await _revoke_where("id = :grant_id AND user_id = :user_id", {"grant_id": grant_id, "user_id": user_id})
+    return await _revoke_where(f"g.id = :grant_id AND {_OWNED}", {"grant_id": grant_id, **_owner_params(owner)})

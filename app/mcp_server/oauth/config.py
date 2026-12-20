@@ -14,6 +14,7 @@ from config.settings import local_development_features_enabled, settings, settin
 from framework.agent_mcp.tokens import agent_mcp_issuer, agent_mcp_token_secret
 from framework.observability.enhanced_logger import get_logger
 from framework.utils.encryption import get_encryption_service
+from framework.utils.principal_ref import normalize_issuer
 
 logger = get_logger()
 
@@ -43,6 +44,11 @@ class UpstreamLogin:
     endpoints: UpstreamEndpoints | None
     # Configured by the deprecated AGENT_MCP_AUTH0_* settings: Auth0's callback, paths and error codes.
     deprecated_auth0: bool
+
+    @property
+    def recorded_issuer(self) -> str:
+        """The issuer as grants and principal IDs record it, so a trailing slash does not make another provider."""
+        return normalize_issuer(self.issuer)
 
     @property
     def callback_path(self) -> str:
