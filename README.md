@@ -277,5 +277,5 @@ uv lock --check    # verify the lockfile is current (CI runs this)
   readiness.
 - [`docs/troubleshooting.md`](docs/troubleshooting.md): common startup, migration, auth, and streaming failures.
 - [`AGENTS.md`](AGENTS.md): conventions and a decorator cheat sheet for coding agents and contributors
-  (`CLAUDE.md` is the same file).
-- [`SECURITY.md`](SECURITY.md): how to report a vulnerability.
+  (`CLAUDE.md` imports it).
+- [`SECURITY.md`](.github/SECURITY.md): how to report a vulnerability.

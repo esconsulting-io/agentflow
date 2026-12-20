@@ -1,8 +1,8 @@
 # Contributing to AgentFlow
 
 Thank you for helping improve AgentFlow. This guide covers local setup, the checks a change must pass, and what a
-pull request needs. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). Report security issues
-privately as described in [SECURITY.md](SECURITY.md), not in a public issue.
+pull request needs. Everyone taking part follows the [code of conduct](.github/CODE_OF_CONDUCT.md). Report security issues
+privately as described in [SECURITY.md](.github/SECURITY.md), not in a public issue.
 
 This repository is AgentFlow Core. To build your own agents, tools, and content, write an extension instead of
 changing Core: see [`docs/extending.md`](docs/extending.md) and the runnable

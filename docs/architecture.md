@@ -2,7 +2,7 @@
 
 This document traces a single request end-to-end and names the source
 files that own each step. Decorator reference, directory structure,
-and feature-specific guidance live in `AGENTS.md` (symlinked as
+and feature-specific guidance live in `AGENTS.md` (imported by
 `CLAUDE.md`) and the rule files under `.cursor/rules/` — this doc
 complements them rather than duplicating them.
 
@@ -483,7 +483,7 @@ bootstrap, worker lifecycle, and readiness orchestration under core ownership.
 
 Background workers, durable jobs and conversation goals are described in [Background execution and goals](async-execution.md).
 
-- `AGENTS.md` (symlinked as `CLAUDE.md`) — quick start, commands,
+- `AGENTS.md` (imported by `CLAUDE.md`) — quick start, commands,
   decorator cheat sheet, key files, large-file refactor candidates.
 - `README.md` — repo overview and setup.
 - `.cursor/rules/00-project-overview.mdc` — directory structure,

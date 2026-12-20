@@ -5,122 +5,52 @@
 tests/stack_e2e/.stack/
 tests/stack_e2e/.stack-*/
 
-# Meta-loop runtime artifacts
-meta/state.json
-meta/proposals/
-
 # Python
-*__pycache__/
+__pycache__/
 *.py[cod]
 *$py.class
 *.so
-*.Python
-*env/
-*build/
-*develop-eggs/
-*dist/
-*downloads/
-*eggs/
-*.eggs/
-*lib/
-*lib64/
-*parts/
-*sdist/
-*var/
-*wheels/
 *.egg-info/
-*.installed.cfg
 *.egg
 *venv/
-*.env
+/build/
+/packages/*/build/
+dist/
 
 # Node
-*node_modules/
-*npm-debug.log*
-*yarn-debug.log*
-*yarn-error.log*
-*.pnpm-debug.log*
-*.DS_Store
-
-# IDE
-*.idea/
-*.vscode/
-*.swp
-*.swo
-
-# React
-# testing
-*coverage/
-
-# production
-*build/
-
-# misc
-*.env.local
-*.env.development.local
-*.env.test.local
-*.env.production.local
-
-# React
-# dependencies
-/node_modules
-/.pnp
-.pnp.js
-
-# testing
-/coverage
-
-# production
-/build
-
-# misc
-.DS_Store
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-.env.*
-!.env.sample
-!.env.production.sample
-
+node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+.pnpm-debug.log*
 
-# IDE
+# Editors and operating systems
 .idea/
 .vscode/
 *.swp
-*.swo 
+*.swo
+.DS_Store
 
+# Environment files can hold secrets; only the samples are tracked
+*.env
+.env.*
+*.env.local
+*.env.*.local
+!.env.sample
 
-*example_flow.md
-*mem.json
-# Python cache files
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-.Python
-agent-server/**
-/venv/
-# Knowledge Base Cache Files
-tests/knowledge_base/**/agent-server/.cache/
+# Runtime data
+/uploads/
 **/.cache/knowledge/
-
-# Uploads directory structure (keep directory, ignore contents)
-uploads/*
-!uploads/.gitkeep
 
 # Test artifacts and temporary files
 tests/results/
 tests/performance_baseline.json
 tests/test_results_*.json
 tests/baseline_results.json
-*.pytest_cache/
 .pytest_cache/
 test-reports/
 htmlcov/
+coverage/
 .coverage
 coverage.xml
 .tox/
@@ -132,12 +62,6 @@ tests/fixtures/test_*
 **/tmp_test_*
 **/temp_kb_*
 test_*.tmp
-
-# Stratas DSR documents
-knowledge_bases/stratas_dsr_*.docx
-
-# Client env files
-clients/**/.env.*
 
 # Local service-account and provider credentials
 credentials/
@@ -184,6 +108,3 @@ web/.wrangler/
 web/.dev.vars*
 !web/.dev.vars*.example
 !web/.env.example
-# The unanchored Python patterns above (`*lib/`) would hide web source
-# directories such as web/src/lib/.
-!web/**/lib/

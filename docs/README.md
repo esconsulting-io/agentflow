@@ -6,7 +6,7 @@ Start with the [README](../README.md): it gets a local stack running and sends a
 
 - [Architecture](architecture.md): a request end to end, from routing and auth to streaming, tool dispatch, and
   persistence, with the source files that own each step.
-- [Concepts](../CONCEPTS.md): definitions of the domain terms (knowledge bases, sources, scopes, budgets).
+- [Concepts](concepts.md): definitions of the domain terms (knowledge bases, sources, scopes, budgets).
 - [Understanding AgentFlow](nontechnical_documentation.md): the vocabulary and user-visible behavior in plain
   language.
 - [Context surfaces](context-surfaces.md): where model-visible context lives and how long it lasts.
@@ -57,6 +57,6 @@ Start with the [README](../README.md): it gets a local stack running and sends a
 
 ## Contributing
 
-- [Contributing guide](../CONTRIBUTING.md), [code of conduct](../CODE_OF_CONDUCT.md), and
-  [security policy](../SECURITY.md).
+- [Contributing guide](../CONTRIBUTING.md), [code of conduct](../.github/CODE_OF_CONDUCT.md), and
+  [security policy](../.github/SECURITY.md).
 - [Tests](../tests/README.md) and [migrations](../migrations/README.md).

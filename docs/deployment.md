@@ -147,6 +147,18 @@ owns the infrastructure; this repository does not. A rollout has these steps:
    [Process roles](#process-roles)).
 4. Smoke-test `/health`, `/ready`, and a versioned API route after rollout.
 
+### Recommended production settings
+
+Set these in addition to the required rows of the [environment matrix](#environment-matrix). `.env.sample` documents
+every setting.
+
+| Setting | Why |
+|---|---|
+| `ENVIRONMENT=production` | Turns on production checks and, unless `AGENTFLOW_ENABLE_PUBLIC_DOCS=true`, keeps the OpenAPI pages private. |
+| `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` | Trusted token issuers; see [Authentication](authentication.md). |
+| `LLM_RATE_LIMIT_RPM_PER_TENANT=120`, `LLM_RATE_LIMIT_RPM_PER_USER=30` | Starting limits for outbound LLM requests per minute. Both limits are off when unset. |
+| `DD_LLMOBS_CAPTURE_CONTENT=false` | The default. Keeps raw prompts and tool content out of Datadog traces. |
+
 ### Exact execution-spend cutover checks
 
 Revisions `0211_exact_provider_cost_precision` and `0212_execution_charges` are
