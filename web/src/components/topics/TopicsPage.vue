@@ -83,7 +83,7 @@ function checkPendingWrite(operation: "settings" | "topic") {
             <div data-acorn-inline-alert-message><p>{{ readError }}</p></div>
             <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="load">Retry</button></AcornButton></div>
           </AcornInlineAlert>
-          <LoadingStatus v-else message="Loading topics…" />
+          <LoadingStatus view v-else message="Loading topics…" />
         </template>
       </template>
       <AcornStack v-else-if="tab === 'configuration' && settings" gap="xl">

@@ -4,7 +4,8 @@
 // assigned table. Choosing or removing an item writes at once: there is no staged selection, and
 // nothing here belongs to the edit session's Save or Cancel.
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
-import { AcornBadge, AcornCollection, AcornDataTable, AcornButton, AcornConfirmationDialog, AcornBox, AcornFilterSet, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornResourceAssignment, AcornSkeleton, AcornStack, AcornSwitch } from "@esconsulting-io/acorn-ui-vue";
+import LoadingStatus from "../../LoadingStatus.vue";
+import { AcornBadge, AcornCollection, AcornDataTable, AcornButton, AcornConfirmationDialog, AcornBox, AcornFilterSet, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornResourceAssignment, AcornStack, AcornSwitch } from "@esconsulting-io/acorn-ui-vue";
 import type { AcornDataTableInstance, CollectionActionRequestDetail, CollectionValue, DataTableColumn, DataTableSort, DataTableValue, FilterSetChangeDetail } from "@esconsulting-io/acorn-ui-vue";
 import type { AcornResourceAssignmentRef, ConfirmationDialogActionDetail, MenuSelectDetail, ResourceAssignmentChangeRequestDetail, ResourceAssignmentInspectRequestDetail, ResourceAssignmentResource, ResourceAssignmentValue } from "@esconsulting-io/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
@@ -412,7 +413,7 @@ function readToolSort(event: CustomEvent<DataTableSort | null>) { if (!props.loa
   <!-- The assignment supplies the section's one heading; while it cannot render, the same title stands in for it. -->
   <AcornStack v-else-if="loading || error || catalogFailed">
     <AcornHeading size="xl"><h3>{{ title }}</h3></AcornHeading>
-    <div v-if="loading" role="status" :aria-label="`Loading ${noun.many}`" aria-busy="true"><AcornSkeleton :rows="5" :columns="1" /></div>
+    <LoadingStatus v-if="loading" :aria-label="`Loading ${noun.many}`" :message="`Loading ${noun.many}…`" />
     <AcornInlineAlert v-else tone="critical" announcement="assertive">
       <div data-acorn-inline-alert-message><p>Couldn’t load {{ noun.many }}.</p></div>
       <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm" :loading="reloading"><button type="button" :disabled="reloading" @click="reloadCatalog">Retry loading {{ noun.many }}</button></AcornButton></div>

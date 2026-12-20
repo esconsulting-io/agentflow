@@ -130,3 +130,14 @@ test("workspace directory providers and scope options load without optional pres
   assert.equal(options.items[0]?.disabled, false);
   assert.equal(options.items[0]?.parent_ref, null);
 });
+
+test("workspace discovery keeps each Core level permission as sent and rejects malformed flags", () => {
+  for (const key of ["can_enter", "can_grant", "can_create"] as const) {
+    const parse = (value: unknown) => parseScopeProviderList({ providers: [{
+      id: "standalone", provider_id: "standalone", label: "Standalone", display_name: "Standalone",
+      levels: [{ id: "product", label: "Product", [key]: value }],
+    }] }).providers[0]!.levels[0]![key];
+    for (const value of [null, true, false]) assert.equal(parse(value), value);
+    assert.throws(() => parse("false"), new TypeError(`${key} must be a boolean or null`));
+  }
+});

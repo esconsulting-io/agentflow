@@ -58,6 +58,18 @@ async function setup(context:BrowserContext,page:Page,prepare?:(wire:{status:num
  });
  await page.getByRole('navigation',{name:'Product areas',exact:true}).getByRole('link',{name:'Agent Context',exact:true}).click();return wire;
 }
+test('Files distinguishes formats while keeping the filename as the link name',async({context,page},testInfo)=>{
+ const formats={png:'image',csv:'spreadsheet',pdf:'document',mp3:'audio',mp4:'video',pptx:'presentation',zip:'archive',json:'code',md:'text',woff:'font',xyz:'file'};
+ await setup(context,page,w=>{
+  w.rows=Object.keys(formats).map((ext,index)=>({...row,file_id:fileId.slice(0,-2)+String(index).padStart(2,'0'),original_name:'Example.'+ext,file_type:'.'+ext}));
+ });
+ for(const [ext,family] of Object.entries(formats)){
+  const icon=page.getByRole('link',{name:'Example.'+ext,exact:true}).locator('acorn-file-type');
+  await expect(icon).toBeVisible();
+  await expect(icon.locator('svg')).toHaveAttribute('data-family',family);
+ }
+ await page.screenshot({path:testInfo.outputPath('file-icons.png')});
+});
 test('Files loads the actual authorized attachment catalog and opens the selected extracted Markdown',async({context,page},testInfo)=>{
  await setup(context,page);await page.getByRole('link',{name:'project-notes.md',exact:true}).click();const panel=page.locator('acorn-drawer[open] [data-collection-detail="File preview"]');await expect(panel.getByRole('heading',{name:'Project notes',exact:true})).toBeVisible();await expect(panel.getByRole('heading',{name:'project-notes.md',exact:true})).toBeFocused();await expect(panel.getByRole('main',{name:'File content',exact:true})).toBeVisible();await expect(panel.getByRole('heading',{name:'Details',exact:true})).toBeVisible();await page.screenshot({path:testInfo.outputPath('files-preview.png'),fullPage:true});await panel.getByRole('button',{name:'Close file preview',exact:true}).click();await expect(page.getByRole('link',{name:'project-notes.md',exact:true})).toBeFocused();
 });
@@ -201,7 +213,7 @@ test('Files uses native column filters and pages through the server results',asy
  await expect(lastFile).toBeVisible();
  await search.fill('project-notes');
  await expect(links).toHaveCount(1);
- await expect(links.first()).toHaveText('project-notes.md');
+ await expect(links.first()).toHaveAccessibleName('project-notes.md');
  await expect(pager).toBeHidden();
  await expect(page.getByText(/^\d+ of \d+ files$/)).toHaveCount(0);
  expect(new URL(page.url()).searchParams.has('filePage')).toBe(false);

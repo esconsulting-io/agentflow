@@ -13,7 +13,7 @@ async function openArtifactCatalog(page: Page) {
 test('local/artifact-type.page.open',async({page})=>{
  const api=await installArtifacts(page);await openArtifacts(page);await expect(typesTable(page)).toBeVisible({timeout:15000});
  const reads=api.calls.filter(c=>c.view==='types').length;api.host.state='target-selection';await page.reload();await expect(page.getByText('Choose a workspace before loading artifact types.',{exact:true})).toBeVisible();expect(api.calls.filter(c=>c.view==='types')).toHaveLength(reads);
- for(const state of ['provisioning','verification-error']){api.host.state=state;await page.reload();await expect(page.getByText(state==='provisioning'?'Preparing workspace…':'Couldn’t verify artifact workspace.',{exact:true})).toBeVisible();await expect(typesTable(page)).toHaveCount(0);expect(api.calls.filter(c=>c.view==='types')).toHaveLength(reads);}
+ for(const state of ['provisioning','verification-error']){api.host.state=state;await page.reload();await expect(state==='provisioning'?page.getByRole('heading',{name:'Preparing workspace…',exact:true}):page.getByText('Couldn’t verify artifact workspace.',{exact:true})).toBeVisible();await expect(typesTable(page)).toHaveCount(0);expect(api.calls.filter(c=>c.view==='types')).toHaveLength(reads);}
 });
 test('local/artifact-type.catalog.loading',async({page})=>{
  const api=await installArtifacts(page),hold=artifactDeferred();api.beforeRead=view=>view==='types'?hold.promise:Promise.resolve();await openArtifacts(page);

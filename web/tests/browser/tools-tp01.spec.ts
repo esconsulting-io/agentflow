@@ -268,7 +268,7 @@ test('TP01 context failures and unresolved states never mount a catalog and can 
   for (const [state, message] of [['target-selection', 'Choose a workspace to open Tools.'], ['checking-tenant', 'Checking Tools workspace…'], ['provisioning', 'Preparing Tools workspace…']] as const) {
     api.host.state = state;
     await page.goto('/configuration/tools');
-    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    await expect(state === 'checking-tenant' || state === 'provisioning' ? page.getByRole("heading", { name: message, exact: true }) : page.getByText(message, { exact: true })).toBeVisible();
     await expect(page.getByRole('table', { name: 'Tools', exact: true })).toHaveCount(0);
     expect(api.calls.filter(call => call.view !== 'host')).toHaveLength(0);
   }

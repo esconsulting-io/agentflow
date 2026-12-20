@@ -34,10 +34,10 @@ const artifacts = [
     votes: [{ speaker: turn.speaker, model: turn.model, vote: 'Conservative' }],
     tally: { options: [{ option: 'Conservative', votes: 1 }], winners: ['Conservative'] },
   } },
-  { type: 'magazine', title: 'Renewal magazine', content: { html } },
-  { type: 'html_canvas', title: 'Renewal canvas', content: { html } },
-  { type: 'motion_html_canvas', title: 'Motion summary', content: { html, aspect_ratio: '9:16', duration_seconds: 3 } },
-  { type: 'podcast_episode', title: 'Renewal podcast', content: {
+  { type: 'magazine', displayMode: 'inline' as const, title: 'Renewal magazine', content: { html } },
+  { type: 'html_canvas', displayMode: 'inline' as const, title: 'Renewal canvas', content: { html } },
+  { type: 'motion_html_canvas', displayMode: 'inline' as const, title: 'Motion summary', content: { html, aspect_ratio: '9:16', duration_seconds: 3 } },
+  { type: 'podcast_episode', displayMode: 'inline' as const, title: 'Renewal podcast', content: {
     script: [{ speaker_name: 'Nora', text: 'Here is the renewal outlook.' }],
     hosts: ['Nora'], audio_file_id: 'renewal-audio', audio_filename: 'renewal.wav', duration_seconds: 1,
   } },
@@ -45,7 +45,8 @@ const artifacts = [
 
 function fixture(selected = artifacts) {
   const wire = sdkChatApi();
-  const markers = selected.map(({ title, type, content }, index) => {
+  const markers = selected.map(({ title, type, content, displayMode }, index) => {
+    wire.artifactTypes.set(type, displayMode ?? 'panel');
     const id = 'saved-artifact-' + index;
     wire.artifacts.set(id, {
       id, conversation_id: savedChatId, artifact_type: type, content: { title, ...content }, state: {},

@@ -206,7 +206,8 @@ test("loads the catalog and recovers from the initial read failing", async ({ pa
   api.beforeRead(async () => { await waiting; });
   await openTopics(page, context, { api });
   try {
-    await status(page, "Loading topics…");
+    await expect(page.getByRole("status").filter({ hasText: "Loading topics…" })).toHaveCount(1);
+    await expect(page.locator("acorn-view-result acorn-loading-indicator")).toBeVisible();
   } finally {
     release();
   }

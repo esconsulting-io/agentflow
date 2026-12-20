@@ -9,10 +9,13 @@ const back = (page: Page) => page.getByRole('button', { name: 'Return to list', 
 
 test('Inbox starts with the list, opens a keyboard selection beside it and reloads the selected conversation', async ({ page, context }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const { wire, close } = await connectLiveChat(context, page, sdkChatApi(), inbox);
+  const wire = sdkChatApi();
+  Object.assign(wire.base.core.roots[0]!, { icon: 'artificial-intelligence', icon_display: 'artificial-intelligence' });
+  const { close } = await connectLiveChat(context, page, wire, inbox);
   try {
     const saved = row(page, 'Saved conversation');
     await expect(saved).toBeVisible();
+    await expect(list(page).locator('use[href$="#brain"]').first()).toBeVisible();
     await expect(page.getByRole('textbox', { name: 'Message' })).toBeHidden();
     expect(wire.calls.some(call => call.path.endsWith('/messages'))).toBe(false);
     await saved.press('Enter');

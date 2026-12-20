@@ -8,7 +8,7 @@ import CollectionLoadingAnnouncement from "../tables/CollectionLoadingAnnounceme
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,nextTick,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
-import {AcornBadge,AcornBox,AcornButton,AcornCollection,AcornConfirmationDialog,AcornDrawer,AcornInformationList,AcornInlineAlert,AcornLoadingIndicator,AcornMainContent,AcornSplitLayout,AcornStack,AcornSurfaceHeader,AcornTable} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBadge,AcornBox,AcornButton,AcornCollection,AcornConfirmationDialog,AcornDrawer,AcornFileType,AcornInformationList,AcornInlineAlert,AcornLoadingIndicator,AcornMainContent,AcornSplitLayout,AcornStack,AcornSurfaceHeader,AcornTable} from '@esconsulting-io/acorn-ui-vue';
 import type {AcornCollectionRef,CollectionActionRequestDetail,CollectionQueryRequestDetail,CollectionResult,CollectionRowActivateRequestDetail,CollectionValue,DrawerOpenChangeDetail,FilterSetChangeDetail,FilterSetValue} from '@esconsulting-io/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
@@ -225,9 +225,13 @@ holdStartupWhile(() => catalog.value === "loading" || (Boolean(selected.value) &
           <tr v-for="file in files" :key="file.id" :data-acorn-collection-row="file.id" :data-selected="selected===file.id||undefined">
            <th scope="row">
             <AcornStack direction="inline">
-             <TableRecordIdentity :name="file.name" icon="page.files" :href="url({fileId:file.id,uploadFiles:null})"
+             <TableRecordIdentity :name="file.name" :href="url({fileId:file.id,uploadFiles:null})"
               data-acorn-table-row-highlight :data-file-id="file.id" :aria-current="selected===file.id?'page':undefined"
-              @activate="navigate($event,url({fileId:file.id,uploadFiles:null}))" />
+              @activate="navigate($event,url({fileId:file.id,uploadFiles:null}))">
+              <template #icon>
+               <span data-acorn-table-icon aria-hidden="true"><AcornFileType :type="file.type" size="xs" variant="soft" /></span>
+              </template>
+             </TableRecordIdentity>
              <AcornBadge v-if="file.processing==='processing'" size="sm">Processing</AcornBadge>
              <AcornBadge v-else-if="file.processing==='unavailable'" size="sm" tone="warning">Unavailable</AcornBadge>
             </AcornStack>

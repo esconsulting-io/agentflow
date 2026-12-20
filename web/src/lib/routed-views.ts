@@ -1499,6 +1499,7 @@ export const routedViews = {
               kind: 'table',
               parent: 'evaluation-candidate-question-collection',
               files: ['src/components/lab/evaluations/EvaluationQuestionResults.vue'],
+              facts: { selection: 'url-answer' },
               modes: {
                 ...responsiveTableModes,
                 browse: {
@@ -1512,6 +1513,8 @@ export const routedViews = {
                   facts: {
                     task: 'inspect',
                     opens: 'companion-panel',
+                    selectionPersists: 'while-answer-panel-has-focus',
+                    clearsSelection: 'close-answer',
                   },
                 },
               },
@@ -1768,7 +1771,7 @@ export const routedViews = {
               kind: 'table',
               parent: 'evaluation-answer-collection',
               files: ['src/components/lab/evaluations/EvaluationQuestionResults.vue'],
-              facts: { primaryCellMaxWidth: '300px', primaryCellOverflow: 'single-line-ellipsis' },
+              facts: { primaryCellMaxWidth: '300px', primaryCellOverflow: 'single-line-ellipsis', selection: 'url-answer' },
               modes: {
                 ...responsiveTableModes,
                 attempts: {
@@ -1787,6 +1790,10 @@ export const routedViews = {
                     attemptSummary: 'candidate-verdict-reason',
                     opens: 'companion-panel',
                   },
+                },
+                selected: {
+                  name: 'Keep the open answer highlighted in the results',
+                  facts: { selectionPersists: 'while-answer-panel-has-focus', clearsSelection: 'close-answer' },
                 },
               },
             },

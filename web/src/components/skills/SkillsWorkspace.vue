@@ -341,11 +341,11 @@ holdStartupWhile(() => accessPending.value);
  </template>
  <AcornStack v-else>
   <AcornHeading size="xl"><h2>Skills</h2></AcornHeading>
-  <LoadingStatus v-if="accessPending" message="Checking Skills access…" />
+  <LoadingStatus view v-if="accessPending || access.state==='checking' || access.state==='provisioning'" :message="accessPending ? 'Checking Skills access…' : accessTitle" />
   <AcornEmptyState v-else :value="{
     heading: accessTitle,
     headingLevel: 3,
-    description: access.state==='denied'?'You don’t have permission to view Skills in this workspace.':access.state==='target-selection'?'Choose a workspace to manage Skills.':access.state==='provisioning'?'This workspace is being prepared.':access.state==='checking'?'Checking Skills access…':'Skills are unavailable in this workspace.',
+    description: access.state==='denied'?'You don’t have permission to view Skills in this workspace.':access.state==='target-selection'?'Choose a workspace to manage Skills.':'Skills are unavailable in this workspace.',
   }">
     <template v-if="access.state==='unavailable'||access.state==='denied'" #actions><AcornButton variant="secondary" size="sm"><button type="button" @click="loadAccess(false, true)">Check workspace again</button></AcornButton></template>
   </AcornEmptyState>

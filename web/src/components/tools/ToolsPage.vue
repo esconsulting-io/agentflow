@@ -182,7 +182,7 @@ holdStartupWhile(() => !host.value && !hostError.value);
           <AcornButton variant="secondary" size="sm"><button type="button" :disabled="hostRead.unavailable.value" @click="retryAccess()">Retry Tools workspace</button></AcornButton>
         </div>
         <AcornText v-else-if="host?.state === 'target-selection'" size="sm" role="status"><p>Choose a workspace to open Tools.</p></AcornText>
-        <LoadingStatus v-else :message="host?.state === 'provisioning' ? 'Preparing Tools workspace…' : 'Checking Tools workspace…'" />
+        <LoadingStatus view v-else :message="host?.state === 'provisioning' ? 'Preparing Tools workspace…' : 'Checking Tools workspace…'" />
       </AcornStack>
     </template>
   </AcornPageContent>

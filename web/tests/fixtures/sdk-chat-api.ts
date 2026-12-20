@@ -27,6 +27,7 @@ export function sdkChatApi(reasoningSettings?:{showReasoning:boolean}){
  const initial={creation_scope:{status:"unknown"},latest_run_status:null,owner_principal:null,id:savedChatId,agent_id:rootId,title:'Saved conversation',owner_user_id:base.identity.user,origin_type:'user_chat',access_level:'owner',has_active_generation:false};
  conversations.set(savedChatId,initial);messages.set(savedChatId,[{id:'saved-user',role:'user',content:'My saved question'},{id:'saved-answer',role:'assistant',content:'My saved answer'}]);
  const calls:{path:string;method:string;body:Record<string,unknown>;headers:Record<string,string>;query:string}[]=[],failures=new Map<string,number>();let hold=false,gate=false,release:()=>void=()=>{},firstFrame:()=>void=()=>{},advance:()=>void=()=>{},started!:()=>void;
+ const artifactTypes=new Map<string, "inline" | "panel">();
  const artifacts=new Map<string,Record<string,unknown>>();let answer='Hello from Core',pendingCancellations=0,terminalCancellation=false,script:Record<string,unknown>[]|undefined,recovery:Record<string,unknown>[]|undefined,finishPending:()=>void=()=>{},runReceiptVisible=true,attachments=false;
  let savedEvents:Record<string,unknown>[]|undefined,cancelledEvents:Record<string,unknown>[]|undefined,holdRecovery=false,finishRecovery=()=>{},advanceRecovery=()=>{};
  const savedStreams = new Map<string, (signal?: AbortSignal | null) => Response>();
@@ -193,7 +194,9 @@ export function sdkChatApi(reasoningSettings?:{showReasoning:boolean}){
    }}),{headers});
   }
   if(/^\/api\/v1\/conversations\/[^/]+\/artifacts$/.test(path))return reply([...artifacts.values()].filter(item=>item.conversation_id===decodeURIComponent(path.split('/')[4]!)));
-  if(method==='GET'&&path==='/api/v1/artifact-types')return reply([]);
+  if(method==='GET'&&path==='/api/v1/artifact-types')return Response.json(Array.from(artifactTypes, ([name, display_mode]) => artifactTypeWire({
+    id: name + '-type', name, display_mode, source: 'system', render_spec: undefined, example_content: undefined,
+  })));
   if(method==='GET'&&artifacts.has(decodeURIComponent(path.split('/').at(-1)!)))return reply(artifacts.get(decodeURIComponent(path.split('/').at(-1)!)));
   if(path==='/api/v1/admin/scopes/effective-config'&&method==='POST'&&Array.isArray(body.path)){
    const leaf=body.path.at(-1);
@@ -358,5 +361,5 @@ export function sdkChatApi(reasoningSettings?:{showReasoning:boolean}){
   }
   return base.fetcher(input,init);
  };
- return{base,conversations,messages,runs,artifacts,markers,followSaved,backgroundTasks,watchBackground,answer(text:string){answer=text;},events(values:Record<string,unknown>[]){script=structuredClone(values);},saveTimeline(values:Record<string,unknown>[]){savedEvents=structuredClone(values);},saveCancelledTimeline(values:Record<string,unknown>[]){cancelledEvents=structuredClone(values);},recovery(values:Record<string,unknown>[],holdAfterFirst=false){recovery=structuredClone(values);holdRecovery=holdAfterFirst;},advanceRecovery(){advanceRecovery();},finishRecovery(){finishRecovery();},hideRunReceipt(){runReceiptVisible=false;},revealRunReceipt(){runReceiptVisible=true;},calls,failures,fetcher,streamStarted,enableAttachments(){attachments=true;},hold(beforeFirstFrame=false){hold=true;gate=beforeFirstFrame;},advance(){advance();},cancelPending(count=1){pendingCancellations=count;},terminalOnCancel(){terminalCancellation=true;},releaseFirstFrame(){firstFrame();},release(){release();}};
+ return{base,conversations,messages,runs,artifacts,artifactTypes,markers,followSaved,backgroundTasks,watchBackground,answer(text:string){answer=text;},events(values:Record<string,unknown>[]){script=structuredClone(values);},saveTimeline(values:Record<string,unknown>[]){savedEvents=structuredClone(values);},saveCancelledTimeline(values:Record<string,unknown>[]){cancelledEvents=structuredClone(values);},recovery(values:Record<string,unknown>[],holdAfterFirst=false){recovery=structuredClone(values);holdRecovery=holdAfterFirst;},advanceRecovery(){advanceRecovery();},finishRecovery(){finishRecovery();},hideRunReceipt(){runReceiptVisible=false;},revealRunReceipt(){runReceiptVisible=true;},calls,failures,fetcher,streamStarted,enableAttachments(){attachments=true;},hold(beforeFirstFrame=false){hold=true;gate=beforeFirstFrame;},advance(){advance();},cancelPending(count=1){pendingCancellations=count;},terminalOnCancel(){terminalCancellation=true;},releaseFirstFrame(){firstFrame();},release(){release();}};
 }

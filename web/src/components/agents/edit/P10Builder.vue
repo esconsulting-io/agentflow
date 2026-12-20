@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from "vue";
-import { AcornBadge, AcornButton, AcornCheckbox, AcornEmptyState, AcornInlineAlert, AcornInput, AcornList, AcornListItem, AcornSearchInput, AcornSkeleton, AcornTabs } from "@esconsulting-io/acorn-ui-vue";
+import LoadingStatus from "../../LoadingStatus.vue";
+import { AcornBadge, AcornButton, AcornCheckbox, AcornEmptyState, AcornInlineAlert, AcornInput, AcornList, AcornListItem, AcornSearchInput, AcornTabs } from "@esconsulting-io/acorn-ui-vue";
 import type { TabsChangeRequestDetail } from "@esconsulting-io/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import type { BuilderBlock, LaneRun } from "../../../lib/agents/prompt-builder";
@@ -30,7 +31,7 @@ const failed = computed(() => ui.value.status === "error" && failure.value !== n
 const unavailable = computed(() => ui.value.status === "error" && failure.value?.part === "unavailable");
 const previewing = computed(() => ui.value.previewStatus === "loading");
 /** One line that says what the builder is waiting for. */
-const waiting = computed(() => ui.value.status === "loading" ? "Loading prompt blocks…" : saving.value ? "Saving prompt blocks…" : previewing.value ? "Generating the preview…" : "");
+const waiting = computed(() => saving.value ? "Saving prompt blocks…" : previewing.value ? "Generating the preview…" : "");
 interface OrderGroup { kind: "order" | "fixed"; key: string; label: string; blocks: BuilderBlock[] }
 /**
  * How a lane is listed. A run of two or more reorderable blocks is an ordered list of its own; a block
@@ -119,7 +120,7 @@ async function reload() { if (await builder.reload()) void refocus(() => props.h
         </div>
       </AcornInlineAlert>
 
-      <div v-if="ui.status === 'loading' || ui.status === 'idle'" aria-busy="true"><AcornSkeleton :rows="6" :columns="1" /></div>
+      <LoadingStatus v-if="ui.status === 'loading' || ui.status === 'idle'" message="Loading prompt blocks…" />
       <AcornEmptyState v-else-if="unavailable" :value="{
         heading: 'Prompt Builder isn’t available',
         headingLevel: 4,

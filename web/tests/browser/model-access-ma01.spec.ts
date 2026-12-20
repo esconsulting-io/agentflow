@@ -32,7 +32,8 @@ test('Model Access shows one loading state before all settings are ready', async
  await page.goto('/configuration/agents');
  try {
   await page.getByRole('navigation', { name: 'Area pages', exact: true }).getByRole('link', { name: 'Model Access', exact: true }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Loading model access…' }).locator('acorn-loading-indicator')).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Loading model access…' })).toHaveCount(1);
+  await expect(page.locator('acorn-view-result acorn-loading-indicator')).toBeVisible();
   await expect(providers(page)).toHaveCount(0);
  } finally { pending.resolve(); }
  await expect(page.getByRole('tablist', { name: 'Model Access settings' })).toHaveCount(0);

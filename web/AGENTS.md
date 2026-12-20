@@ -17,6 +17,8 @@ Follow the branch explicitly requested by the user. Acorn consumer release PRs t
 
 ## Application work
 
+For evaluation runs, continue from the [accepted evaluation run UI baseline](adrs/evaluation-run-ui-baseline.md). The routed `EvaluationsWorkspace` / `EvaluationResults` implementation is the source for subsequent work on these screens.
+
 When the user says “make a prototype,” build it directly into the relevant existing screen and wire it into the app, with a clear way to toggle it on and off. Do not put it on a separate route or in a separate prototype folder unless the user explicitly asks for that.
 
 Before pushing or handing off a user-facing UI change, run the review-ui-before-push skill in .agents/skills/ on the affected screen and report the result.

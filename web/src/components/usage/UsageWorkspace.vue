@@ -130,13 +130,13 @@ holdStartupWhile(() => host.status.value === "idle" || host.status.value === "lo
  </template>
  <template #default="{ tab: panel }"><AcornStack v-if="panel===tab" data-composition-type="report">
  <ReadFailureAlert v-if="host.data.value?.state==='session-expired'" message="Your session expired. Sign in again to view Usage." action-label="Sign in" :hide-action="!signIn" :disabled="signIn?.pending.value" @retry="signIn?.start()" />
- <LoadingStatus v-else-if="checkingHost" message="Checking Usage workspace…" />
+ <LoadingStatus view v-else-if="checkingHost" message="Checking Usage workspace…" />
  <AcornViewResult v-else-if="host.status.value==='error'||host.data.value?.state==='verification-error'" :value="hostFailure" @view-result-action-request="loadHost(true)" />
  <AcornText v-else-if="host.data.value?.canManageTenant!==true" size="sm"><p>Only administrators can view usage here.</p></AcornText>
  <AcornText v-else-if="!host.data.value?.enabled" size="sm"><p>Usage is unavailable in this workspace.</p></AcornText>
  <AcornText v-else-if="host.data.value?.metricsAvailable===false" size="sm"><p>Usage metrics are unavailable in this workspace.</p></AcornText>
  <AcornText v-else-if="host.data.value?.state==='target-selection'" size="sm"><p>Choose a workspace before loading Usage.</p></AcornText>
- <LoadingStatus v-else-if="!ready" :message="host.data.value?.state==='provisioning'?'Preparing Usage workspace…':'Checking Usage workspace…'" />
+ <LoadingStatus view v-else-if="!ready" :message="host.data.value?.state==='provisioning'?'Preparing Usage workspace…':'Checking Usage workspace…'" />
  <template v-else-if="host.data.value">
    <LoadingStatus v-if="rangeLoadingMessage" :message="rangeLoadingMessage" />
    <AcornViewResult :value="metricsResult" :aria-busy="refreshingMetrics || undefined" @view-result-action-request="retryMetrics">

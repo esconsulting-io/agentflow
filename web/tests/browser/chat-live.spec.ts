@@ -838,7 +838,9 @@ test('Chat keeps the agent name visible until the composer controls would wrap',
 
  const pickers = page.getByRole('group', { name: 'Agent and model', exact: true });
  const agent = pickers.getByRole('button', { name: /^Agent:/ });
- const icon = agent.locator('[data-chat-agent-picker-icon]');
+ const icon = agent.locator('[data-acorn-picker-icon]');
+ await expect(icon).toBeVisible();
+ const compact = () => agent.evaluate(el => el.hasAttribute('data-chat-agent-picker-compact'));
  const add = page.getByRole('button', { name: 'Add to message', exact: true });
  const model = pickers.getByRole('button', { name: /^Model:/ });
  const send = page.getByRole('button', { name: 'Send', exact: true });
@@ -853,9 +855,10 @@ test('Chat keeps the agent name visible until the composer controls would wrap',
   .then(boxes => new Set(boxes.map(box => box && Math.round(box.y + box.height / 2))).size);
 
  await expect(agent).toHaveAccessibleName(`Agent: ${longName}`);
- await expect(icon).toBeHidden();
+ await expect.poll(compact).toBe(false);
  await expect.poll(rowCount).toBe(1);
  await page.setViewportSize({ width: 450, height: 900 });
+ await expect.poll(compact).toBe(true);
  await expect(icon).toBeVisible();
  await expect(agent).toHaveAccessibleName(`Agent: ${longName}`);
  await expect(agent).toHaveAccessibleDescription('');
@@ -868,14 +871,15 @@ test('Chat keeps the agent name visible until the composer controls would wrap',
  await agent.press('Enter');
  await page.getByRole('option', { name: 'Research', exact: true }).click();
  await expect(agent).toHaveAccessibleName('Agent: Research');
- await expect(icon).toBeHidden();
+ await expect.poll(compact).toBe(false);
  await expect.poll(rowCount).toBe(1);
 
  await agent.press('Enter');
  await page.getByRole('option', { name: longName, exact: true }).click();
+ await expect.poll(compact).toBe(true);
  await expect(icon).toBeVisible();
  await page.setViewportSize({ width: 1440, height: 900 });
- await expect(icon).toBeHidden();
+ await expect.poll(compact).toBe(false);
  await expect.poll(rowCount).toBe(1);
 });
 
@@ -900,7 +904,7 @@ test('Chat keeps a long model name from wrapping the compact composer toolbar', 
  const agent = composer.getByRole('button', { name: /^Agent:/ });
  const model = composer.getByRole('button', { name: `Model: ${modelName}`, exact: true });
  const send = composer.getByRole('button', { name: 'Send', exact: true });
- await expect(agent.locator('[data-chat-agent-picker-icon]')).toBeVisible();
+ await expect(agent.locator('[data-acorn-picker-icon]')).toBeVisible();
  await expect(model).toBeVisible();
  await expect.poll(async () => {
   const boxes = await Promise.all([add, agent, model, send].map(control => control.boundingBox()));
@@ -981,11 +985,43 @@ test('focused Chat sends and reopens a conversation without fetching the chat li
  expect(wire.calls.filter(call => call.method === 'GET' && call.path === '/api/v1/conversations')).toEqual([]);
 });
 
+test('Chat shares one tenant image across the saved answer and agent picker', async ({ page, context }) => {
+ const wire = sdkChatApi();
+ const asset = 'c9765a12-040d-43f8-a62f-ca4c868ce087';
+ const root = wire.base.core.roots[0]!;
+ Object.assign(root, { icon: asset, icon_display: asset });
+ const second = { ...root, id: '90000000-0000-4000-8000-000000000009', name: 'Second', display_name: 'Second' };
+ Object.assign(second, { icon: 'crew-lead', icon_display: 'crew-lead', can_be_chat_root: true });
+ wire.base.core.roots.push(second);
+ const fetcher = wire.fetcher;
+ let reads = 0;
+ wire.fetcher = async (input, init) => {
+  if (String(input).endsWith('/icons/' + asset + '/image')) {
+   reads++;
+   return new Response(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'), { headers: { 'Content-Type': 'image/png' } });
+  }
+  return fetcher(input, init);
+ };
+ const { close } = await connectLiveChat(context, page, wire);
+ cleanup.push(close);
+ await expect(page.getByText('My saved answer', { exact: true })).toBeVisible();
+ const image = page.locator('acorn-main-agent-turn:visible [data-acorn-agent-status-header] img');
+ await expect(image).toBeVisible();
+ await expect.poll(() => image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBe(1);
+ const picker = page.getByRole('button', { name: /^Agent:/ });
+ await expect(picker.locator('img')).toHaveAttribute('src', (await image.getAttribute('src'))!);
+ await picker.click();
+ await expect(page.getByRole('option', { name: 'Second', exact: true }).locator('img')).toHaveAttribute('src', /crew-lead[.]svg$/);
+ expect(reads).toBe(1);
+});
+
 test('Chat can switch agents in the same conversation and remembers the agent after reload', async ({ page, context }) => {
  const wire = sdkChatApi();
  wire.enableAttachments();
  const root = wire.base.core.roots[0]!;
+ Object.assign(root, { icon: 'artificial-intelligence', icon_display: 'artificial-intelligence', icon_color: '#1267AB' });
  const alternate = { ...root, id: '90000000-0000-4000-8000-000000000009', name: 'ResearchAgent', display_name: 'Research agent', can_be_chat_root: true };
+ Object.assign(alternate, { icon: 'database', icon_display: 'database' });
  wire.base.core.roots.push(alternate);
  const { close } = await connectLiveChat(context, page, wire);
  cleanup.push(close);
@@ -994,6 +1030,8 @@ test('Chat can switch agents in the same conversation and remembers the agent af
  await page.getByRole('button', { name: 'New conversation', exact: true }).click();
  const picker = page.getByRole('button', { name: /^Agent:/ });
  await expect(picker).toHaveAccessibleName('Agent: SDK Coordinator');
+ await expect(picker.locator('use')).toHaveAttribute('href', /#brain$/);
+ await expect(picker.locator("[data-acorn-picker-icon] svg")).toHaveCSS("color", "rgb(18, 103, 171)");
  await message(page).fill('Read the project notes');
  await message(page).press('Enter');
  await expect(page.getByText('Hello from Core', { exact: true })).toBeVisible();
@@ -1001,7 +1039,10 @@ test('Chat can switch agents in the same conversation and remembers the agent af
 
  await message(page).fill('Check the dates against the schedule');
  await picker.press('Enter');
- await page.getByRole('option', { name: 'Research agent', exact: true }).click();
+ const option = page.getByRole('option', { name: 'Research agent', exact: true });
+ await expect(option.locator('use[href$="#database"]')).toHaveCount(1);
+ await option.click();
+ await expect(picker.locator('use')).toHaveAttribute('href', /#database$/);
  await expect(picker).toHaveAccessibleName('Agent: Research agent');
  await expect(message(page)).toHaveText('Check the dates against the schedule');
  expect(wire.calls.filter(call => call.method === 'POST' && call.path.endsWith('/chat'))).toHaveLength(1);
@@ -1023,9 +1064,15 @@ test('Chat can switch agents in the same conversation and remembers the agent af
  expect(wire.calls.find(call => call.method === 'POST' && call.path === '/api/v1/attachments')?.body)
   .toMatchObject({ filename: 'schedule.txt', conversation_id: sends[0]?.body.conversation_id });
  expect(wire.calls.filter(call => call.method === 'POST' && call.path === '/api/v1/conversations')).toHaveLength(1);
+ const turnIcons = page.locator('acorn-main-agent-turn:visible [data-acorn-agent-status-header] [data-acorn-timeline-identity] use');
+ await expect(turnIcons).toHaveCount(2);
+ await expect(turnIcons.first()).toHaveAttribute('href', /#brain$/);
+ await expect(turnIcons.last()).toHaveAttribute('href', /#database$/);
  await page.reload();
  await openSavedConversation(page, 'New conversation');
  await expect(picker).toHaveAccessibleName('Agent: Research agent');
+ await expect(turnIcons.first()).toHaveAttribute('href', /#brain$/);
+ await expect(turnIcons.last()).toHaveAttribute('href', /#database$/);
  await expect(page.getByRole('article', { name: /^SDK Coordinator.*response$/ })).toContainText('Hello from Core');
  await expect(page.getByRole('article', { name: /^Research agent.*response$/ })).toContainText('The dates match the schedule.');
 });

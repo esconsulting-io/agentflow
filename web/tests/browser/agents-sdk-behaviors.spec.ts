@@ -73,7 +73,7 @@ test("sdk/config.agents.detail.switch", async ({ page, context }) => {
     if (call.path === configPath && initialRead) { initialRead = false;await gate.promise; }
   }));
   await ready(page);await link(page).click();
-  await expect(page.getByText("Loading agent details…", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Loading agent details…", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Back to agents", exact: true }).click();
   await page.getByRole("link", { name: "SDK Coordinator", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();

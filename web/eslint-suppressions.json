@@ -24,21 +24,6 @@
       "count": 1
     }
   },
-  "src/components/agents/edit/P09Instructions.vue": {
-    "acorn/loading-feedback-stays-with-its-owner": {
-      "count": 1
-    }
-  },
-  "src/components/agents/edit/P10Builder.vue": {
-    "acorn/loading-feedback-stays-with-its-owner": {
-      "count": 1
-    }
-  },
-  "src/components/agents/edit/P12Assignments.vue": {
-    "acorn/loading-feedback-stays-with-its-owner": {
-      "count": 1
-    }
-  },
   "src/components/artifacts/ArtifactTypeDetails.vue": {
     "acorn/loading-feedback-stays-with-its-owner": {
       "count": 1
@@ -75,11 +60,6 @@
     }
   },
   "src/components/cost/CostBudget.vue": {
-    "acorn/loading-feedback-stays-with-its-owner": {
-      "count": 1
-    }
-  },
-  "src/components/cost/CostOwner.vue": {
     "acorn/loading-feedback-stays-with-its-owner": {
       "count": 1
     }

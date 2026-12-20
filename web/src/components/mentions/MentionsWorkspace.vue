@@ -134,7 +134,7 @@ holdStartupWhile(() => (!host.value && !hostError.value) || (host.value?.state =
   <section ref="region" aria-label="Mention types collection" tabindex="-1"><AcornStack>
     <template v-if="host?.state !== 'ready' || hostError">
       <AcornHeading size="xl"><h2>Mentions</h2></AcornHeading>
-      <LoadingStatus v-if="!hostError && (!host || host.state === 'checking' || host.state === 'provisioning')" :message="gate" />
+      <LoadingStatus view v-if="!hostError && (!host || host.state === 'checking' || host.state === 'provisioning')" :message="gate" />
       <AcornText v-else size="sm" :role="hostError || host?.state === 'verification-error' ? 'alert' : 'status'"><p>{{ gate }}</p></AcornText>
       <AcornButton v-if="hostError || host?.state === 'verification-error'" variant="secondary" size="sm"><button type="button" @click="retryHost">Retry workspace verification</button></AcornButton>
     </template>

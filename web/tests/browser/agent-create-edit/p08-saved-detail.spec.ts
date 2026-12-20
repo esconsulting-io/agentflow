@@ -132,7 +132,7 @@ test("sdk/config.agents.edit.saved-values", async ({ page, context }) => {
   await agentsReady(page);await page.getByRole("link", { name: "SDK Specialist", exact: true }).click();
   // The summary is shown first; the form waits for the detailed configuration.
   await expect(page.locator("#agents-page-heading")).toContainText("SDK Specialist");
-  await expect(page.getByText("Loading agent details…", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Loading agent details…", exact: true })).toBeVisible();
   await expect(editButton(page)).toBeDisabled();
   await expect(descriptionBox(page)).toHaveCount(0);
   gate.resolve();
@@ -237,7 +237,7 @@ test("sdk/config.agents.edit.baseline.loading", async ({ page, context }) => {
       await expect(page.getByRole("button", { name: "Select tools", exact: true })).toBeEnabled();
     } else {
       // Config or instructions still loading: every dependent editor is pending; nothing reads as empty.
-      await expect(page.getByText("Loading agent details…", { exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Loading agent details…", exact: true })).toBeVisible();
       await expect(editButton(page)).toBeDisabled();
       await expect(sections(page).getByRole("link", { name: /^Instructions/ }).getByLabel("Loading assignment count", { exact: true })).toBeVisible();
       await expect(page.getByText("No agent instructions have been added.", { exact: true })).toHaveCount(0);
@@ -288,7 +288,7 @@ test("sdk/config.agents.edit.agent-switch", async ({ page, context }) => {
     if (call.path === specialistConfig && initialRead) { initialRead = false;await gate.promise; }
   }));
   await agentsReady(page);await page.getByRole("link", { name: "SDK Specialist", exact: true }).click();
-  await expect(page.getByText("Loading agent details…", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Loading agent details…", exact: true })).toBeVisible();
   await backToAgents(page);await page.getByRole("link", { name: "SDK Coordinator", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
   gate.resolve();await page.waitForLoadState("networkidle");

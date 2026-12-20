@@ -1574,7 +1574,7 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
                       description: 'This agent is not available in the selected scope.',
                     }" /></div>
                     <div v-else-if="detailState === 'error'" class="agent-feedback-state"><AcornText size="sm" role="alert"><p>Couldn’t load agent details.</p></AcornText><AcornButton variant="secondary" size="sm"><button type="button" @click="loadDetail">Retry loading agent details</button></AcornButton></div>
-                    <LoadingStatus v-else-if="catalogState !== 'ready' || detailState !== 'ready'" message="Loading agent details…" />
+                    <LoadingStatus view v-else-if="catalogState !== 'ready' || detailState !== 'ready'" message="Loading agent details…" />
                     <template v-else-if="detail && draftConfig">
                       <P08SavedDetail region="detail-notices"><AcornText size="sm" v-if="!canEdit"><p class="agent-read-only">{{ readOnlyReason }}</p></AcornText>
                       <AcornInlineAlert v-if="saveErrorHere" :key="workspace.saveAttempt.value" ref="saveAlert" :tone="saveErrorTone" announcement="assertive"><div data-acorn-inline-alert-message><p>{{ saveError }}</p></div><div v-if="saveErrorTarget" data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="goToSaveTarget">Go to {{ saveErrorTarget.label }}</button></AcornButton></div></AcornInlineAlert>

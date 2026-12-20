@@ -26,7 +26,7 @@ test('local/mention.page.target-gate', async ({ page }) => {
   for (const [state, copy] of [['target-selection', 'Choose a workspace before loading mention types.'], ['checking', 'Checking workspace…'], ['provisioning', 'Preparing workspace…'], ['verification-error', 'Couldn’t verify workspace.']]) {
     api.data.host.state = state;
     await page.goto('/configuration/mentions');
-    await expect(page.getByText(copy, { exact: true })).toBeVisible();
+    await expect(state === 'checking' || state === 'provisioning' ? page.getByRole("heading", { name: copy, exact: true }) : page.getByText(copy, { exact: true })).toBeVisible();
     await expect(mentionTable(page)).toHaveCount(0);
     expect(api.calls.filter(c => c.view !== 'host')).toHaveLength(0);
   }

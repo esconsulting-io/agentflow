@@ -65,7 +65,7 @@ const details = shallowRef<{ metric: typeof metrics.value[number]; period?: stri
      <section role="region" aria-label="Spend overview" :aria-busy="status === 'loading'">
       <AcornStack>
        <AcornHeading size="sm"><h3>Selected range totals</h3></AcornHeading>
-       <LoadingStatus v-if="status === 'loading' && !summary" message="Loading cost summary…" />
+       <LoadingStatus view v-if="status === 'loading' && !summary" message="Loading cost summary…" />
        <AcornText v-else-if="status === 'unavailable'" size="sm"><p>Historical cost summaries are unavailable in this workspace.</p></AcornText>
        <template v-else-if="status === 'error'">
         <AcornText size="sm" role="alert"><p>Historical cost summary unavailable. {{ error }}</p></AcornText>

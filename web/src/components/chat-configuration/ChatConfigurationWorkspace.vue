@@ -392,7 +392,7 @@ holdStartupWhile(() => busy.value);
 
 <template>
   <AcornStack class="chat-configuration settings-field-layout settings-page-column settings-card-stack">
-    <ChatConfigurationFeedback v-bind="feedback()" @recover="recover" />
+    <ChatConfigurationFeedback :view="!snapshot" v-bind="feedback()" @recover="recover" />
     <template v-if="snapshot && draft">
       <SettingsSection
         id="settings-preferences"

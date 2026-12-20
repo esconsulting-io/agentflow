@@ -5,11 +5,11 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@esconsulting-io/acorn-ui-core': 0.87.98
-  '@esconsulting-io/acorn-ui-tokens': 0.87.98
-  '@esconsulting-io/acorn-ui-elements': 0.87.98
-  '@esconsulting-io/acorn-ui-vue': 0.87.98
-  '@esconsulting-io/acorn-ui-lint': 0.87.98
+  '@esconsulting-io/acorn-ui-core': 0.87.104
+  '@esconsulting-io/acorn-ui-tokens': 0.87.104
+  '@esconsulting-io/acorn-ui-elements': 0.87.104
+  '@esconsulting-io/acorn-ui-vue': 0.87.104
+  '@esconsulting-io/acorn-ui-lint': 0.87.104
   dompurify: 3.5.1
   cross-spawn: 7.1.2
   ws@8: 8.23.2
@@ -25,20 +25,20 @@ importers:
         specifier: 3.0.0-rc.3789
         version: 3.0.0-rc.3789
       '@esconsulting-io/acorn-ui-agentflow':
-        specifier: 0.87.98
-        version: 0.87.98(@es-agentflow/sdk@3.0.0-rc.3789)(@esconsulting-io/acorn-ui-core@0.87.98)(@esconsulting-io/acorn-ui-elements@0.87.98)(@esconsulting-io/acorn-ui-react@0.87.98(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@esconsulting-io/acorn-ui-vue@0.87.98(vue@3.5.45(typescript@6.0.3)))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vue@3.5.45(typescript@6.0.3))
+        specifier: 0.87.104
+        version: 0.87.104(@es-agentflow/sdk@3.0.0-rc.3789)(@esconsulting-io/acorn-ui-core@0.87.104)(@esconsulting-io/acorn-ui-elements@0.87.104)(@esconsulting-io/acorn-ui-react@0.87.104(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@esconsulting-io/acorn-ui-vue@0.87.104(vue@3.5.45(typescript@6.0.3)))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vue@3.5.45(typescript@6.0.3))
       '@esconsulting-io/acorn-ui-core':
-        specifier: 0.87.98
-        version: 0.87.98
+        specifier: 0.87.104
+        version: 0.87.104
       '@esconsulting-io/acorn-ui-elements':
-        specifier: 0.87.98
-        version: 0.87.98
+        specifier: 0.87.104
+        version: 0.87.104
       '@esconsulting-io/acorn-ui-tokens':
-        specifier: 0.87.98
-        version: 0.87.98
+        specifier: 0.87.104
+        version: 0.87.104
       '@esconsulting-io/acorn-ui-vue':
-        specifier: 0.87.98
-        version: 0.87.98(vue@3.5.45(typescript@6.0.3))
+        specifier: 0.87.104
+        version: 0.87.104(vue@3.5.45(typescript@6.0.3))
       fflate:
         specifier: 0.8.3
         version: 0.8.3
@@ -62,8 +62,8 @@ importers:
         specifier: 1.66.0
         version: 1.66.0(@types/node@22.20.8)(vite@8.3.7(@types/node@22.20.8)(esbuild@0.28.2))(workerd@1.20261023.1)(wrangler@4.154.0(@types/node@22.20.8))
       '@esconsulting-io/acorn-ui-lint':
-        specifier: 0.87.98
-        version: 0.87.98(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))
+        specifier: 0.87.104
+        version: 0.87.104(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))
       '@eslint/js':
         specifier: 10.0.1
         version: 10.0.1(eslint@10.14.0)
@@ -438,47 +438,47 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@esconsulting-io/acorn-ui-agentflow@0.87.98':
-    resolution: {integrity: sha512-jWCXyvp1YoR/ZmLZole0EOxHyn7OhWYBEVsVswckuiryF+ktH9imzU/W5I+wsrXf7C4rPgxfR0XnxefhwuXj6Q==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-agentflow/0.87.98/3f0e65bdc96285829e76282f2bad8285194e69b5}
+  '@esconsulting-io/acorn-ui-agentflow@0.87.104':
+    resolution: {integrity: sha512-7UBs8H50eHstUevfT3jljLN7Up9ylZawp6BZzYV+cLraIRHGHQtjUzfZ4tMkp9Xka2wGHZ9RBWNMHeIhpe5tSA==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-agentflow/0.87.104/0d7bbed2a49cd999e3ddbbf774d2019a3a3de486}
     engines: {node: '>=22 <25'}
     peerDependencies:
       '@es-agentflow/sdk': '>=3.0.0-rc.3789 <4.0.0'
-      '@esconsulting-io/acorn-ui-core': 0.87.98
-      '@esconsulting-io/acorn-ui-elements': 0.87.98
+      '@esconsulting-io/acorn-ui-core': 0.87.104
+      '@esconsulting-io/acorn-ui-elements': 0.87.104
       '@esconsulting-io/acorn-ui-react': '>=0.87.61 <0.88.0'
-      '@esconsulting-io/acorn-ui-vue': 0.87.98
+      '@esconsulting-io/acorn-ui-vue': 0.87.104
       react: ^18.2.0 || ^19.0.0
       react-dom: ^18.2.0 || ^19.0.0
       vue: ^3.5.30
 
-  '@esconsulting-io/acorn-ui-core@0.87.98':
-    resolution: {integrity: sha512-Zxz6FFrPmYuPdm7vlQga0fy5VJGYra4iyHMC1olwqkhN7B4+5bsq28X06zQ2UWdc9GnxqMh2FCt4gRzgKfuuDg==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-core/0.87.98/43e930f2d3d04cf9ae23f63421141811652e0da5}
+  '@esconsulting-io/acorn-ui-core@0.87.104':
+    resolution: {integrity: sha512-DV6Ywd10fvIjOdtVioV6LObetliWGPaIqTZIxdK/Ct9nC2Q2KiYcL0TQuTX0baoc/7gZeX5gMUPRkw6yhVlfEw==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-core/0.87.104/c1549e361817b83476ae3825a17a5c92c8497e03}
     engines: {node: '>=20 <25'}
 
-  '@esconsulting-io/acorn-ui-elements@0.87.98':
-    resolution: {integrity: sha512-YeUrbKSOUxIHwQAtaNQ3cOuBERD8Rj0ejjES8oxpHOUIE/R+5qkenwDzUTdUfO5OvQ4Z+/KcKp/LeKgk2h0lXw==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-elements/0.87.98/c29186ba2abe7dcb6aa8ff8a5902ef87fca370f5}
+  '@esconsulting-io/acorn-ui-elements@0.87.104':
+    resolution: {integrity: sha512-alZYPaVVNkJ3koxG0KGp+/EJxGK3YfDbEDBlYF44Kvwq0L2WRrLBf/xQlfMXtUOQuFF343PnOJ9AiFc1IwxpLA==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-elements/0.87.104/25d461cc55390b44a347f359bdd4ea086175ba67}
     engines: {node: '>=20 <25'}
 
-  '@esconsulting-io/acorn-ui-lint@0.87.98':
-    resolution: {integrity: sha512-RzIKMafQ7INmCzGoaR1dwgsgFt/BytpZ3yxZSfzLa0fXTQkhT6ll8Pe0edAubrX7bdTKC+RCpdxVlVLrQP/U9g==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-lint/0.87.98/c3248a71f6da510874dc74b20e7407dd21031c99}
+  '@esconsulting-io/acorn-ui-lint@0.87.104':
+    resolution: {integrity: sha512-M1KnOnSvwae1ZWBPI3t4kTC8geskidmjBrzGGQMzVJ0HT2TdXVygEbQaXZrdm8b/6uIWY4OUS818V1YQ704WLQ==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-lint/0.87.104/5ec01c45946c18e997d979311020b8cbd60b100c}
     engines: {node: '>=20 <25'}
     peerDependencies:
       eslint: '>=9.22.0'
       stylelint: '>=16.0.0'
 
-  '@esconsulting-io/acorn-ui-react@0.87.98':
-    resolution: {integrity: sha512-EMoIok4/48tDvWoJZVcBMeGMy7O6pcD8W+tBQJgqN5MkryVdxbUzxQT5vm2z+GxZqaE6txL1SykHGSHGauf+jw==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-react/0.87.98/79ba88effcb413987cf102620f941f36487f4436}
+  '@esconsulting-io/acorn-ui-react@0.87.104':
+    resolution: {integrity: sha512-Wvv5omB83/MaqdshL4ew3gupQWxnpT48623Uw2ecP5TZhMaRChLjOoZx5oHW+Ddqi3mfP9jJZtWjbiCO4xbOZw==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-react/0.87.104/2119a03c8728729ad63f70c78d2fb413584b145a}
     engines: {node: '>=20 <25'}
     peerDependencies:
       react: ^18.2.0 || ^19.0.0
       react-dom: ^18.2.0 || ^19.0.0
 
-  '@esconsulting-io/acorn-ui-tokens@0.87.98':
-    resolution: {integrity: sha512-8GYwjnSsio3msEzR2rzTNu+rzDFZgmsScoWgTQG8d4dvrRR65SDCSi77A0prfx+9iBNadywCZlnhHA1XP75PEQ==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-tokens/0.87.98/b9c18ff836430162c4bcc3776ab5fffdef6c3beb}
+  '@esconsulting-io/acorn-ui-tokens@0.87.104':
+    resolution: {integrity: sha512-hk2JuReg+upKev3B2MW6cxSnpbGaxRTH6YKbB1C1Rw0fiv5iySDluC2iuaUuuoHaPVYEsBhTrxrgo1osDonzvA==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-tokens/0.87.104/444a6a196a82aa8c27b59ed1cbea1ee87e21dd86}
     engines: {node: '>=20 <25'}
 
-  '@esconsulting-io/acorn-ui-vue@0.87.98':
-    resolution: {integrity: sha512-C5emrRcTxSUnWJYjEpqJstapeNX4Uxfsq/s2ui73FZABLFxzU/PpdXc1n4gcQ5Cpb6Cyi1Z67y2OvkmiUi8T5Q==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-vue/0.87.98/8721dc6accd6bfb14321c8daa7a394ea6c0eee01}
+  '@esconsulting-io/acorn-ui-vue@0.87.104':
+    resolution: {integrity: sha512-GGan8oDqunQdHW0pN72jWcfaa1S6ihVO3gS1piTKxXhtYFvhh/JZKU3O9587xa+SoC/35UH3QqUwgFdFB5KHVQ==, tarball: https://npm.pkg.github.com/download/@esconsulting-io/acorn-ui-vue/0.87.104/f5b44447f2afd977f413269430ae679a74b2843c}
     engines: {node: '>=20 <25'}
     peerDependencies:
       vue: ^3.3.13
@@ -2500,29 +2500,29 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@esconsulting-io/acorn-ui-agentflow@0.87.98(@es-agentflow/sdk@3.0.0-rc.3789)(@esconsulting-io/acorn-ui-core@0.87.98)(@esconsulting-io/acorn-ui-elements@0.87.98)(@esconsulting-io/acorn-ui-react@0.87.98(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@esconsulting-io/acorn-ui-vue@0.87.98(vue@3.5.45(typescript@6.0.3)))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vue@3.5.45(typescript@6.0.3))':
+  '@esconsulting-io/acorn-ui-agentflow@0.87.104(@es-agentflow/sdk@3.0.0-rc.3789)(@esconsulting-io/acorn-ui-core@0.87.104)(@esconsulting-io/acorn-ui-elements@0.87.104)(@esconsulting-io/acorn-ui-react@0.87.104(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@esconsulting-io/acorn-ui-vue@0.87.104(vue@3.5.45(typescript@6.0.3)))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vue@3.5.45(typescript@6.0.3))':
     dependencies:
       '@es-agentflow/sdk': 3.0.0-rc.3789
-      '@esconsulting-io/acorn-ui-core': 0.87.98
-      '@esconsulting-io/acorn-ui-elements': 0.87.98
-      '@esconsulting-io/acorn-ui-react': 0.87.98(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@esconsulting-io/acorn-ui-vue': 0.87.98(vue@3.5.45(typescript@6.0.3))
+      '@esconsulting-io/acorn-ui-core': 0.87.104
+      '@esconsulting-io/acorn-ui-elements': 0.87.104
+      '@esconsulting-io/acorn-ui-react': 0.87.104(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@esconsulting-io/acorn-ui-vue': 0.87.104(vue@3.5.45(typescript@6.0.3))
       papaparse: 5.5.3
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
       vue: 3.5.45(typescript@6.0.3)
 
-  '@esconsulting-io/acorn-ui-core@0.87.98': {}
+  '@esconsulting-io/acorn-ui-core@0.87.104': {}
 
-  '@esconsulting-io/acorn-ui-elements@0.87.98':
+  '@esconsulting-io/acorn-ui-elements@0.87.104':
     dependencies:
       '@dnd-kit/abstract': 0.5.3
       '@dnd-kit/collision': 0.5.3
       '@dnd-kit/dom': 0.5.3
       '@dnd-kit/geometry': 0.5.3
       '@dnd-kit/state': 0.5.3
-      '@esconsulting-io/acorn-ui-core': 0.87.98
-      '@esconsulting-io/acorn-ui-tokens': 0.87.98
+      '@esconsulting-io/acorn-ui-core': 0.87.104
+      '@esconsulting-io/acorn-ui-tokens': 0.87.104
       '@floating-ui/core': 1.8.0
       '@floating-ui/dom': 1.8.0
       '@floating-ui/utils': 0.2.12
@@ -2558,7 +2558,7 @@ snapshots:
       tslib: 2.8.1
       w3c-keyname: 2.2.8
 
-  '@esconsulting-io/acorn-ui-lint@0.87.98(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))':
+  '@esconsulting-io/acorn-ui-lint@0.87.104(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))':
     dependencies:
       eslint: 10.14.0
       postcss-html: 2.0.0(postcss@8.5.32)
@@ -2569,17 +2569,17 @@ snapshots:
       - postcss
       - supports-color
 
-  '@esconsulting-io/acorn-ui-react@0.87.98(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@esconsulting-io/acorn-ui-react@0.87.104(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@esconsulting-io/acorn-ui-elements': 0.87.98
+      '@esconsulting-io/acorn-ui-elements': 0.87.104
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@esconsulting-io/acorn-ui-tokens@0.87.98': {}
+  '@esconsulting-io/acorn-ui-tokens@0.87.104': {}
 
-  '@esconsulting-io/acorn-ui-vue@0.87.98(vue@3.5.45(typescript@6.0.3))':
+  '@esconsulting-io/acorn-ui-vue@0.87.104(vue@3.5.45(typescript@6.0.3))':
     dependencies:
-      '@esconsulting-io/acorn-ui-elements': 0.87.98
+      '@esconsulting-io/acorn-ui-elements': 0.87.104
       vue: 3.5.45(typescript@6.0.3)
 
   '@eslint-community/eslint-utils@4.10.1(eslint@10.14.0)':

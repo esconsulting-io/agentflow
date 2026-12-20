@@ -356,7 +356,7 @@ test("local/config.agents.detail.switch", async ({ page }) => {
       page.getByRole("link", { name: "Appointment Scheduler", exact: true }).click(),
     ]);
     await previousRouteStarted.promise;
-    await expect(page.getByText("Loading agent details…", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Loading agent details…", exact: true })).toBeVisible();
 
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(list + "$"));

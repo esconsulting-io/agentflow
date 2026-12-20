@@ -257,8 +257,8 @@ async function retrySettings(button: HTMLButtonElement) {
   <ReadFailureAlert v-if="!providerView&&catalogRefreshError" :message="catalogRefreshError" action-label="Retry model choices" @retry="refreshEligibilityCatalog"/>
   <AcornInlineAlert v-if="!providerView&&conflict" tone="warning" announcement="assertive"><div data-acorn-inline-alert-message><AcornText size="sm"><p>{{conflictMessage}}</p></AcornText></div></AcornInlineAlert>
   <ModelAccessOperationStatus v-if="pageRecovery" :operation="pageRecovery" :checking="requests.checking.value" @reconcile="requests.reconcile" @review="requests.review"/>
-  <LoadingStatus v-if="state==='loading'" :message="host?.state==='ready' ? 'Loading model access…' : 'Checking Model Access workspace…'" />
-  <LoadingStatus v-else-if="state==='gated'&&host?.state==='checking-tenant'" message="Checking model access workspace…" />
+  <LoadingStatus view v-if="state==='loading'" :message="host?.state==='ready' ? 'Loading model access…' : 'Checking Model Access workspace…'" />
+  <LoadingStatus view v-else-if="state==='gated'&&host?.state==='checking-tenant'" message="Checking model access workspace…" />
   <AcornText v-else-if="state==='gated'" size="sm" role="status"><p>{{host?.state==='target-selection'?'Choose a workspace before loading model settings.':'Couldn’t verify model access workspace.'}}</p></AcornText>
   </AcornStack>
   </template>

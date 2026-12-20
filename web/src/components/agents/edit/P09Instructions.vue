@@ -9,7 +9,8 @@
 // registered in lib/agents/scenes/p09.ts. P10 mounts Prompt Builder in `detail-builder`; this
 // component shows the saved blocks read-only and never edits them.
 import { computed, markRaw, nextTick, onScopeDispose, ref, useId, watch } from "vue";
-import { AcornBadge, AcornButton, AcornContentPreview, AcornDisclosure, AcornEmptyState, AcornForm, AcornFormField, AcornInlineAlert, AcornList, AcornSelect, AcornSkeleton, AcornTabs, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
+import LoadingStatus from "../../LoadingStatus.vue";
+import { AcornBadge, AcornButton, AcornContentPreview, AcornDisclosure, AcornEmptyState, AcornForm, AcornFormField, AcornInlineAlert, AcornList, AcornSelect, AcornTabs, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
 import type { AcornSelectRef, DisclosureToggleDetail, SelectChangeRequestDetail, SelectElement, TabsChangeRequestDetail } from "@esconsulting-io/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import type { EditSession } from "../../../lib/agents/edit-session";
@@ -300,8 +301,7 @@ async function reload() {
             <AcornText size="sm" tone="secondary"><p :id="`${id}-mode-help`">{{ modeHelp[ui.mode] }}</p></AcornText>
             <AcornText v-if="unsavedNote" size="sm" tone="secondary"><p>The published prompt doesn’t include unsaved changes.</p></AcornText>
             <div v-if="preview.status === 'loading' || preview.status === 'idle'" class="p09-stack" aria-busy="true">
-              <AcornText size="sm" tone="secondary" role="status"><p>Loading the published prompt…</p></AcornText>
-              <AcornSkeleton :rows="6" :columns="1" />
+              <LoadingStatus message="Loading the published prompt…" />
             </div>
             <AcornInlineAlert v-else-if="preview.status === 'error'" tone="critical" announcement="assertive">
               <div data-acorn-inline-alert-message><p>Couldn’t load the published prompt. {{ preview.reason }}</p></div>

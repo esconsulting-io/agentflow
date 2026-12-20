@@ -2741,6 +2741,9 @@
       "files": [
         "src/components/lab/evaluations/EvaluationQuestionResults.vue"
       ],
+      "facts": {
+        "selection": "url-answer"
+      },
       "modes": [
         {
           "id": "full-columns",
@@ -2771,7 +2774,9 @@
           "name": "Open the selected attempt",
           "facts": {
             "task": "inspect",
-            "opens": "companion-panel"
+            "opens": "companion-panel",
+            "selectionPersists": "while-answer-panel-has-focus",
+            "clearsSelection": "close-answer"
           }
         }
       ],
@@ -3346,7 +3351,8 @@
       ],
       "facts": {
         "primaryCellMaxWidth": "300px",
-        "primaryCellOverflow": "single-line-ellipsis"
+        "primaryCellOverflow": "single-line-ellipsis",
+        "selection": "url-answer"
       },
       "modes": [
         {
@@ -3383,6 +3389,14 @@
             "expands": "attempts",
             "attemptSummary": "candidate-verdict-reason",
             "opens": "companion-panel"
+          }
+        },
+        {
+          "id": "selected",
+          "name": "Keep the open answer highlighted in the results",
+          "facts": {
+            "selectionPersists": "while-answer-panel-has-focus",
+            "clearsSelection": "close-answer"
           }
         }
       ],

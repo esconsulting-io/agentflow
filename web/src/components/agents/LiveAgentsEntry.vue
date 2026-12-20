@@ -71,6 +71,7 @@ import {createSdkBrandAssetsRepository,retireSdkBrandSession} from '../../lib/sd
 import type {BrandAssetsRepository} from '../../lib/brand-assets';
 import {createSdkFilesRepository,retireSdkFilesSession} from '../../lib/sdk-workspace-files';
 import type {WorkspaceFilesRepository} from '../../lib/workspace-files';
+import { chatAgentIcons } from '../../lib/chat-agent-icons';
 import {createSdkChatRepository,retireSdkChatSession} from '../../lib/sdk-chat-repository';
 import type {ChatRepository} from '../../lib/live-chat';
 import { routedViews } from "../../lib/routed-views";
@@ -201,6 +202,7 @@ function commit(selection: WorkspaceContext) {
   chatConfiguration.value?.retire?.();
   chatConfiguration.value = createSdkChatConfigurationRepository({ client: client.value, session: operationSession, context, fetch: authorityCache.seedFetch(fetch) });
   chatRepository.value=createSdkChatRepository({
+    resolveAgentIcon: chatAgentIcons(next.tenantIcons),
     client:client.value,session:operationSession,context,
     localDevelopment,
     verifiedTenantRole:verifiedRole.value,canTestInAgentLab:tenantAdmin.value,authorityCache,

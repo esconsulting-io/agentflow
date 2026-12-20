@@ -282,11 +282,12 @@ holdStartupWhile(() => checkingHost.value || tab.value !== 'caching' && Object.v
    <template v-if="(ready||checkingHost) && tab!=='budget' && !cachingUnavailable" #tab-controls><CostRangeControl :value="displayedRange" :disabled="rangeDisabled" :loading="rangeLoading" :scoped-caching="scopedCachingActive" @change="changeRange"/></template>
    <template #default="{ tab: panel }">
     <div v-show="panel===tab||panel==='overview'&&ready&&host.data.value?.presentation==='scoped'" :class="panel==='overview'?'cost-overview-sections':undefined">
-     <LoadingStatus v-if="checkingHost" message="Checking cost workspace…" />
+     <LoadingStatus view v-if="checkingHost" message="Checking cost workspace…" />
      <AcornViewResult v-else-if="host.status.value==='error'||host.data.value?.state==='verification-error'" :value="hostFailure" @view-result-action-request="emit('retry-host')" />
      <AcornText v-else-if="host.data.value?.canManageTenant!==true" size="sm"><p>Only administrators can view costs here.</p></AcornText>
      <AcornText v-else-if="!host.data.value?.enabled" size="sm"><p>Cost is unavailable in this workspace.</p></AcornText>
-     <AcornText v-else-if="!ready" size="sm" role="status"><p>{{host.data.value?.state==='target-selection'?'Choose a workspace before loading cost.':host.data.value?.state==='provisioning'?'Preparing cost workspace…':'Checking cost workspace…'}}</p></AcornText>
+     <AcornText v-else-if="host.data.value?.state==='target-selection'" size="sm" role="status"><p>Choose a workspace before loading cost.</p></AcornText>
+     <LoadingStatus view v-else-if="!ready" :message="host.data.value?.state==='provisioning'?'Preparing cost workspace…':'Checking cost workspace…'" />
      <template v-else-if="host.data.value">
       <template v-if="panel==='overview'">
        <CostOverview v-if="panel===tab" :range="range" :host="host.data.value" :summary="scopedLoading?null:summary.data.value" :status="scopedLoading?'loading':summary.status.value" :error="summary.error.value" :enforcement-status="enforcement.status.value" @retry-summary="loadSummary">

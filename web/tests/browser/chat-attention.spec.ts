@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { artifactTypeWire, artifactWire } from '../fixtures/sdk3-contract';
+import { artifactWire } from '../fixtures/sdk3-contract';
 import { savedChatId, sdkChatApi } from '../fixtures/sdk-chat-api';
 import { connectLiveChat, waitForChatComposer } from './chat-live-fixture';
 
@@ -9,17 +9,8 @@ const route = '/api/v1/conversations/' + savedChatId;
 
 function reviewFixture() {
   const wire = sdkChatApi();
-  const fetch = wire.fetcher;
-  wire.fetcher = (input, init) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    if (url.pathname.endsWith('/api/v1/artifact-types')) {
-      return Promise.resolve(Response.json([artifactTypeWire({
-        id: 'draft-email-type', name: 'draft_email', source: 'system',
-        render_spec: undefined, example_content: undefined,
-      })]));
-    }
-    return fetch(input, init);
-  };
+  wire.artifactTypes.set('draft_email', 'panel');
+  wire.artifactTypes.set('html_canvas', 'inline');
   const timestamp = '2026-11-23T12:00:00Z';
   for (const artifact of [first, second]) {
     wire.markers.set('review-' + artifact.id, {

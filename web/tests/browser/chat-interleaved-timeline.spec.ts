@@ -45,6 +45,10 @@ test('Chat shows collapsible reasoning as it streams and reopens it according to
   setCreationModels(wire.base.core.state, [directModel]);
   Object.assign(wire.base.core.roots[0]!, { llm_config: { model: directModel.id } });
   const child = { ...tool('verify-call', 'Schedule Specialist'), call_type: 'sub_agent' };
+  const specialist = { ...wire.base.core.roots[0]!, id: 'c9765a12-040d-43f8-a62f-ca4c868ce087',
+    name: 'ScheduleAgent', display_name: child.call_name, can_be_chat_root: false };
+  Object.assign(specialist, { icon: 'calendar_days', icon_display: 'calendar_days' });
+  wire.base.core.roots.push(specialist);
   const hidden = { ...tool('hidden-call', 'Internal Specialist'), call_type: 'sub_agent' };
   const thought = (call: typeof root, content: string, visible = true) => ({
     ...call, type: 'delta', content, metadata: { content_type: 'reasoning', show_in_timeline: visible },
@@ -113,6 +117,7 @@ test('Chat shows collapsible reasoning as it streams and reopens it according to
     await expect(headingOnly.getByText('No reasoning content was supplied.')).toHaveCount(0);
     await turn.locator('acorn-activity-group summary').first().click();
     const agent = turn.locator('acorn-agent-call');
+    await expect(agent.locator('[slot="leading"] use').first()).toHaveAttribute('href', /#calendar$/);
     await agent.locator('acorn-tool-call summary').first().click();
     const childStep = agent.locator('acorn-reasoning-item');
     await childStep.locator('summary').filter({ hasText: 'Verify the schedule' }).click();
@@ -124,6 +129,7 @@ test('Chat shows collapsible reasoning as it streams and reopens it according to
     await page.reload();
     await waitForChatComposer(page);
     await expect(turn.getByText(final, { exact: true })).toBeVisible();
+    await expect(agent.locator('[slot="leading"] use').first()).toHaveAttribute('href', /#calendar$/);
     await expect(turn.locator('acorn-reasoning-item')).toHaveCount(0);
     await editor.fill('Verify again');
     await editor.press('Enter');
