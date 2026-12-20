@@ -1,0 +1,109 @@
+---
+title: "Personalize your workspace"
+description: "Tune chat behavior and manage the personal context your agents can use"
+---
+
+Your **workspace** is the signed-in AgentFlow environment where you chat with
+agents and manage the context they can use. This path covers the settings that
+belong to you as a regular user: chat choices, your profile context, memory,
+and Wiki pages.
+
+<Info>
+  The exact agents and models available to you come from your deployment's
+  assignments and model policy. If a control is missing or disabled, ask your
+  AgentFlow administrator rather than trying to work around it.
+</Info>
+
+## Choose how a chat runs
+
+In a new chat, the **agent picker** chooses the agent that handles the
+conversation. An **agent** is a configured AI worker with a job, instructions,
+and assigned capabilities. The model picker chooses the underlying **model**—the
+language model that generates the response—and may also expose a reasoning
+effort such as Low.
+
+![The new-chat composer shows the agent picker and the model and reasoning controls.](/images/onboarding/13-chat-controls.jpg)
+
+Choose the agent that owns the work, then choose a model or reasoning effort
+only when your deployment makes those choices available. The picker is a
+per-chat choice; it does not change an agent's durable configuration or grant
+an agent an unassigned tool, skill, or knowledge base.
+
+![The model picker groups the models enabled for the workspace and shows the selected reasoning effort.](/images/onboarding/14-model-picker.jpg)
+
+Use the chat controls when you need to:
+
+- start with a different assigned agent;
+- use a faster or more capable model that your workspace allows; or
+- increase reasoning effort for a difficult analysis when the selected model
+  supports it.
+
+For a repeatable check after changing an agent, use [Test your first chat](/getting-started/test-first-chat).
+
+## Add an About You profile
+
+**About You** is a short personal context note that an agent can use when it is
+relevant. It is a good place for your role, recurring priorities, or stable
+preferences—for example, “I lead customer success for North America and prefer
+concise action lists.”
+
+1. Open **Agent Context** -> **About You**.
+2. Enter or update your personal context.
+3. Leave the field; AgentFlow saves the change automatically and shows **Saved**.
+
+![The About You page provides a personal-context field for information agents can use when relevant.](/images/onboarding/10-about-you.jpg)
+
+About You is profile context, not a document library. Keep it short and useful,
+and never store credentials, API keys, or other secrets there.
+
+## Manage memory
+
+**Memory** stores individual durable facts or preferences that can be carried
+between conversations. Use it for a small fact that should be remembered, not
+for a long policy or a folder of source documents.
+
+1. Open **Agent Context** -> **User Memory**.
+2. Use the **Core** tab for stable, broadly useful context and **Archival** for
+   specific details that should be recalled when relevant.
+3. Choose **Add memory** to save a focused fact.
+4. Choose **Edit** to correct a fact or change its kind.
+5. Choose **Delete** to remove a fact you no longer want available.
+6. Use **Use saved memory** to control whether agents may include saved memory
+   in their context. Turning it off stops use; it does not delete existing
+   memory rows.
+
+Use About You for a compact profile you maintain as one piece of context. Use
+memory when you want separate facts that you can manage individually. Neither
+is a replacement for a [knowledge base](/concepts/knowledge-bases), which is
+the better home for shared source documents and evidence.
+
+## Keep living notes in the Wiki
+
+The **Wiki** is a user-owned tree of Markdown pages for notes, procedures,
+decisions, and research summaries that may change over time. Unlike memory, it
+has pages and folders. Unlike a knowledge base, it is synthesized working
+knowledge rather than the original evidence layer.
+
+![The Wiki page lists user-owned folders and provides New page, root navigation, and search.](/images/onboarding/12-wiki.jpg)
+
+1. Open **Agent Context** -> **Wiki**.
+2. Choose **New page**, select the folder or `root`, and write the Markdown
+   page.
+3. Use **Search all wiki pages...** to find a page by path or content.
+4. Open a page to edit it. Delete a page only when you are sure the note is no
+   longer needed; preserve useful content when updating an existing page.
+
+Use Wiki for a changing project brief or procedure. Use a knowledge base for
+source material that needs ingestion and retrieval, and use a skill file when
+the agent needs a repeatable workflow rather than another note.
+
+## What to do next
+
+<CardGroup cols={2}>
+  <Card title="Create a knowledge base" icon="book" href="/getting-started/first-knowledge-base">
+    Add a small, trustworthy source and verify that the agent can use it.
+  </Card>
+  <Card title="Customize an agent" icon="sliders" href="/getting-started/customize-agent">
+    Change durable instructions and assignments for future conversations.
+  </Card>
+</CardGroup>

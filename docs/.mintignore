@@ -1,0 +1,15 @@
+# Mintlify publishes .mdx documentation pages under docs/.
+# Exclude internal engineering markdown docs, repo metadata, and audit tooling
+# that coexist in the unified docs/ folder.
+*.md
+**/*.md
+
+/engineering/
+/integrations/
+/operations/
+/testing/
+/scripts/
+/tests/
+/.cursor/
+/evidence/
+**/__pycache__/

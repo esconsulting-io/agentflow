@@ -1,0 +1,208 @@
+---
+title: "Models and Providers"
+sidebarTitle: "Models"
+description: "Multi-provider model catalog across six providers, reasoning controls, Anthropic thinking history, service tiers, helper models, prompt caching, and Platform vs BYO keys"
+keywords:
+  - models
+  - providers
+  - reasoning
+  - thinking_history
+  - service_tier
+  - helper models
+  - prompt caching
+  - BYO keys
+---
+
+AgentFlow decouples your agents from any single AI vendor. Instead of hard-coding vendor SDKs or guessing which model names a deployment allows, your workspace exposes a typed, validated catalog of **84 catalog models across 6 providers** (`anthropic`, `bedrock`, `gemini`, `openai`, `openrouter`, and `xai`) through `GET /api/v1/models`, enforced against tenant policies, encrypted credentials, and funding budgets on every request.
+
+```mermaid
+flowchart LR
+  Agent["Agent llm_config<br/>or Per-Run Override"] --> Policy["Tenant Policy & Access<br/>(Platform vs BYO Keys + Allowlist)"]
+  Policy --> Router["Native Adapters &<br/>OpenAI Responses API"]
+  Router --> P1["Anthropic (16)"]
+  Router --> P2["OpenAI (16)"]
+  Router --> P3["OpenRouter (30)"]
+  Router --> P4["xAI (13)"]
+  Router --> P5["Gemini (8)"]
+  Router --> P6["Bedrock (1)"]
+```
+
+## Discovering the model catalog
+
+Always discover models dynamically from your deployment rather than hard-coding public vendor lists:
+
+<CodeGroup>
+```python Python
+models = await client.models.list()
+for model in models:
+    print(model.id, model.display_name, model.available)
+```
+
+```ts TypeScript
+const models = await client.models.list();
+for (const model of models) {
+  console.log(model.id, model.display_name, model.available);
+}
+```
+
+```bash cURL
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://api.example.com/api/v1/models"
+```
+</CodeGroup>
+
+| Provider prefix | Catalog count | Routing path |
+|---|---|---|
+| `anthropic/` | 16 | Native Anthropic adapter (supports signed thinking replay, prompt caching, and `thinking_history`) |
+| `openai/` | 16 | Native OpenAI adapter and OpenAI Responses API (locally assembled transcript; no fragile remote chain state) |
+| `openrouter/` | 30 | OpenRouter chat and native decision-model routes |
+| `xai/` | 13 | Native xAI adapter |
+| `gemini/` | 8 | Direct Google Gemini route with implicit prompt caching |
+| `bedrock/` | 1 | AWS Bedrock route |
+
+Catalog capability fields are typed and nullable. Treat `null` as unknown or unpublished rather than `false`.
+
+## Choosing a model per agent or per run
+
+Set a durable default on an agent with `llm_config`, or override the model for a single run:
+
+<CodeGroup>
+```python Python
+from agentflow import RunOptions
+
+# Durable default on an agent
+await client.agents.update(
+    agent_id,
+    llm_config={"model": "openai/gpt-5.4-mini"},
+)
+
+# Per-run override
+result = await client.agents.run(
+    agent_id=agent_id,
+    message="Summarize the key technical risks in this architecture.",
+    options=RunOptions(
+        model="openai/gpt-5.4-mini",
+        reasoning_effort="high",
+        reasoning_summary="concise",
+    ),
+)
+```
+
+```ts TypeScript
+// Durable default on an agent
+await client.agents.update(agentId, {
+  llm_config: { model: "openai/gpt-5.4-mini" },
+});
+
+// Per-run override
+const result = await client.agents.run({
+  agent_id: agentId,
+  message: "Summarize the key technical risks in this architecture.",
+  options: {
+    model: "openai/gpt-5.4-mini",
+    reasoning_effort: "high",
+    reasoning_summary: "concise",
+  },
+});
+```
+</CodeGroup>
+
+Requests referencing model IDs outside the tenant's enabled allowlist are rejected at the boundary.
+
+## Reasoning controls and effort token budgets
+
+AgentFlow represents reasoning intent with a strict, presence-aware `ReasoningConfig` shared across agents, API payloads, and provider transports:
+
+| `reasoning.mode` | Behavior | Required/allowed fields |
+|---|---|---|
+| `omitted` *(default)* | Leave reasoning unset so the provider's own default applies | Must not set `effort` or `reasoning_budget_tokens` |
+| `enabled` | Explicitly turn reasoning on using the model's default effort | Must not set `effort` or `reasoning_budget_tokens` |
+| `disabled` | Explicitly turn reasoning off | Must not set `effort` or `reasoning_budget_tokens` |
+| `effort` | Select a named reasoning level (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) | `effort` required; mutually exclusive with `reasoning_budget_tokens` |
+| `budget` | Specify an explicit integer thinking-token cap (`>= 1`) | `reasoning_budget_tokens` required; mutually exclusive with `effort` |
+
+When a budget-thinking model maps a named `effort` level into a token budget, AgentFlow uses these canonical token budgets:
+
+| Effort level | Mapped thinking budget (tokens) |
+|---|---|
+| `minimal` | `1,024` |
+| `low` | `1,024` |
+| `medium` | `2,048` |
+| `high` | `4,096` |
+| `xhigh` | `8,192` |
+| `max` | `16,384` |
+
+- Always send only effort levels advertised in the model's catalog capabilities.
+- If a default reasoning effort's thinking budget would equal or exceed the agent's configured `max_tokens`, AgentFlow safely omits reasoning rather than raising `max_tokens` or sending a request the provider will reject.
+- `reasoning_summary` accepts `auto`, `concise`, or `detailed` and streams separately from visible assistant text.
+
+### Anthropic thinking-history retention
+
+For first-party `anthropic/` models with a thinking mechanism, an agent can control how many recent assistant turns keep their prior thinking blocks inside Anthropic's server-side context via `llm_config.thinking_history`:
+
+```json
+{
+  "llm_config": {
+    "model": "anthropic/claude-sonnet-4-6",
+    "reasoning": { "mode": "effort", "effort": "low" },
+    "thinking_history": 2
+  }
+}
+```
+
+- Accepts a positive 32-bit integer (number of recent assistant turns to retain, including in-progress tool loops) or `"all"`.
+- Send `null` in `PATCH /api/v1/agents/{agent_id}` to clear the override, or omit it to keep the model's default.
+- Rejected on non-Anthropic routes (OpenAI, Bedrock, OpenRouter, Gemini, xAI); clear `thinking_history` in the same PATCH if switching providers.
+- AgentFlow still replays the complete signed thinking history from PostgreSQL and passes Anthropic's `clear_thinking_20251015` context-management edit server-side, so durable conversation transcripts are never mutated.
+
+## Service tiers
+
+Tenants and requests can specify a provider `service_tier` (`auto`, `default`, `flex`, or `priority`) where supported by the target model route, allowing workloads to trade latency predictability against batch or flex pricing without changing agent code.
+
+## Helper model assignments
+
+Beyond primary chat agents, AgentFlow runs five lightweight platform helper tasks. Tenant admins assign each helper's model through `PUT /api/v1/llm/config/helper-models`:
+
+| Helper key | Purpose |
+|---|---|
+| `autocomplete` | Fast inline composer suggestions (`POST /api/v1/llm/autocomplete`) |
+| `conversation_title` | Automatic titles for human-visible conversations |
+| `conversation_topics` | Topic classification for conversation analytics |
+| `follow_up_suggestions` | Next-turn prompt suggestions (`POST /api/v1/llm/follow-up-suggestions`) |
+| `welcome_intro` | Initial workspace or agent welcome copy |
+
+## Prompt caching
+
+AgentFlow orders every prompt with static agent and tenant prompt blocks first, followed by conversation history and mutable turn context at the end. That stable prefix maximizes cache hit rates across providers:
+
+- **Anthropic and OpenAI**: Prefix cache breakpoints and [Hydration Retention](/concepts/hydration-retention) keep the conversation prefix byte-identical across turns and only evict stale tool outputs in cache-aware batches.
+- **Google Gemini**: Direct `gemini/` routes rely on **Gemini implicit prompt caching** (Gemini 2.5 and newer). AgentFlow sends ordinary completion requests without creating explicit `cachedContents` resources or storage TTLs, normalizes Google's `cachedContentTokenCount`, and prices cache hits using the catalog's `cached` read rate.
+
+## Structured output and vision
+
+- **Structured output**: The Python SDK's `RunOptions(response_model=MyModel)` adds schema instructions and parses the response into a typed Pydantic object. For strict provider-side JSON Schema enforcement, pass `response_format` directly on `POST /api/v1/agents/{agent_id}/chat`.
+- **Vision**: Pass uploaded attachment IDs (`attachment_ids`) and set `image_detail` to `low`, `high`, or `auto`. See [Attachments, Vision, and Citations](/concepts/attachments-and-vision) for image normalization and slide-deck visual inspection.
+
+## Platform vs BYO encrypted keys and tenant policy
+
+Tenants can run on platform-managed credentials (`mode="platform"`) or switch to encrypted Bring-Your-Own provider keys (`mode="byo"`):
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/llm/config` | Read tenant LLM configuration metadata (credentials are write-only and never returned) |
+| `POST /api/v1/llm/config` | Save encrypted provider credentials (`DELETE /api/v1/llm/config/{config_uuid}` removes one) |
+| `POST /api/v1/llm/config/test-key` | Validate a provider API key before saving |
+| `PUT /api/v1/llm/config/mode` | Switch tenant key mode between `platform` and `byo` |
+| `PUT /api/v1/llm/config/availability` | Enable or disable specific chat models for the tenant |
+| `PUT /api/v1/llm/config/embedding-availability` | Configure allowed embedding models |
+| `PUT /api/v1/llm/config/default-model` | Set the tenant default chat model |
+| `PUT /api/v1/llm/config/helper-models` | Assign models for the five helper tasks |
+| `PUT /api/v1/llm/config/council-default` | Set workspace default models for [Model Council](/concepts/model-council-and-decisions) |
+| `PUT /api/v1/llm/config/decision-default` | Set the workspace default [Native Decision Model](/concepts/model-council-and-decisions) |
+| `PUT /api/v1/llm/config/image-generation-default` | Set the default image-generation model |
+| `GET /api/v1/llm/config/model-options` | Inspect available model options (`POST /api/v1/llm/config/model-options/discover` refreshes provider inventory) |
+| `GET /api/v1/llm/model-access` | Check effective model access for the current caller |
+
+<Warning>
+Provider API keys are encrypted at rest and write-only. Read endpoints expose only non-secret metadata (provider, status, and model availability), never raw keys.
+</Warning>

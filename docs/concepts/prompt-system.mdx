@@ -1,0 +1,223 @@
+---
+title: "Prompt Builder and Prompt System"
+sidebarTitle: "Prompt System"
+description: "How AgentFlow turns reusable prompt blocks, runtime context, reminders, and durable system events into the exact prompt an LLM sees"
+keywords:
+  - prompt builder
+  - prompt blocks
+  - system prompt
+  - turn_context
+  - system_reminders
+  - system_events
+  - prompt versioning
+---
+
+Every time an agent responds to a user, the LLM needs instructions ("who am I and what rules do I follow?"), awareness of the conversation so far, and live facts about the current turn (what files were attached, what the user `@mentioned`, or what memories matched).
+
+If you paste all of that into one monolithic string, two things break quickly: you cannot reuse shared policies across agents, and changing a single dynamic field (like today's date or an active selection) busts your LLM provider's prompt cache on every single turn.
+
+AgentFlow solves both problems with **Prompt Builder** and the **Prompt System**:
+- **Prompt Builder** stores reusable, ordered **Prompt Blocks** (both static text blocks and dynamic Python renderers) that you compose per agent.
+- The **Prompt System** separates stable, cacheable conversation instructions from volatile per-turn context, reminders, and durable history events.
+
+## The five context surfaces
+
+Everything still reaches the model in a standard chat request. The five surface names describe **who owns each piece of context, where it is placed, and whether it persists across turns**:
+
+| Surface | What it is | Placement & Lifetime | Typical examples |
+| --- | --- | --- | --- |
+| `prompt_blocks` | Reusable static or dynamic definitions composed in Prompt Builder, plus inline request blocks | System message (cached prefix) or active user envelope, according to block metadata | `role`, `tool_guidance`, `company_context`, `available_skills`, `available_knowledge_bases`, inline `selected_context` |
+| `turn_context` | Hidden model-only context attached to the active user turn | Active user message (`<turn_context>`); only the explicit replay-safe subset (page and selection context) persists | Resolved mentions, KB retrieval snippets, attachments, page/selection context, inline turn blocks |
+| `system_reminders` | Bounded current-turn notices regenerated from live state | Active user message (`<system_reminders>`); not replayed by default | Automatic archival memory recall, response-preference diffs, refreshed company facts, active goal notices |
+| `system_events` | Durable system-authored facts that happened between user turns | Conversation history (`<system_events>`); replayed on future turns | Artifact actions and summaries, conversation compaction notices |
+| `request_context` | Reserved envelope name for temporary request-only state | Kept out of the cached system prefix so provider caching stays intact | Reserved name (blocked from being declared as a custom Prompt Block) |
+
+```mermaid
+flowchart TD
+    PB["Registered Prompt Blocks<br/>(static body or dynamic renderer)"] --> System["System Message<br/>(frozen cached conversation prefix)"]
+    Events["Durable system_events<br/>(artifact actions, summaries, compaction)"] --> History["Conversation History"]
+    Inline["Inline prompt_blocks<br/>(per-request API input)"] --> User["Active User Message<br/>user text + turn_context + system_reminders"]
+    Resolver["Turn Resolvers<br/>(mentions, KBs, attachments, selection)"] --> User
+    Reminders["Live system_reminders<br/>(archival recall, refreshed facts)"] --> User
+    System --> LLM["Model Request"]
+    History --> LLM
+    User --> LLM
+```
+
+### Frozen system prompt and cache stability
+
+On the first successful turn for a given `(conversation, agent, user, request resource scope)` combination, AgentFlow renders and stores the base system message. Later turns in that scope reuse the exact same system prompt bytes so LLM provider prompt caching stays hot.
+
+When live settings change mid-conversation (such as response preferences, resource assignments, or updated company profile facts), AgentFlow delivers the delta through bounded `<system_reminders>` on the active user turn instead of rewriting history or invalidating the prefix. An explicit Prompt Builder definition edit selects a fresh attested scope automatically.
+
+## Prompt Block anatomy
+
+A Prompt Block is the atomic unit managed in Prompt Builder:
+
+```text
+name           # canonical slug (XML tag wrapper)
+description    # human-readable summary
+message        # system | user
+type           # static | dynamic
+mode           # cached | real_time
+scope          # conversation | turn
+tags           # categorization labels
+order          # sort priority within its lane
+ttl            # cache TTL in seconds (dynamic blocks)
+agents         # optional list of target agent names
+body           # editable text (static and inline blocks only)
+enabled        # whether the block is active
+```
+
+AgentFlow validates, orders, and wraps unwrapped block output in XML tags matching the block's `name`. For example, a block named `workspace_guidance` with body:
+
+```text
+Always cite the assigned knowledge base before recommending policy exceptions.
+```
+
+renders into the prompt as:
+
+```xml
+<workspace_guidance>
+Always cite the assigned knowledge base before recommending policy exceptions.
+</workspace_guidance>
+```
+
+### Placement, cadence, and freshness
+
+| Property | Values | Effect |
+| --- | --- | --- |
+| `message` | `system` / `user` | Inject into the system prompt vs. the active user-message envelope. |
+| `scope` | `conversation` / `turn` | Stable across the conversation vs. computed only for the current turn. |
+| `mode` | `cached` / `real_time` | Cache when eligible vs. regenerate on every request. |
+
+Most behavioral rules and personas use `message="system"`, `scope="conversation"`, `mode="cached"`. Current-screen or active-selection context uses `message="user"`, `scope="turn"`, `mode="real_time"`.
+
+## Default composition
+
+Every agent starts from a deterministic default composition rather than a blank prompt:
+
+1. **Platform default blocks** in their fixed order.
+2. **Untargeted global static blocks** (no `agents=[...]` target, `type="static"`, configurable, and `default_enabled=True`, such as `soul`).
+3. **Agent-targeted blocks** registered for that agent by name (`agents=["MyAgent"]`) that are configurable and `default_enabled=True`, inserted at their catalog lane and `order`.
+
+Before an agent exists, `GET /api/v1/agents/new-agent-template/prompt-blocks` returns the catalog available to compose from, and `POST /api/v1/agents/preview` previews how a proposed composition renders. Once an administrator saves a custom composition for an agent (`PUT /api/v1/agents/{agent_id}/prompt-blocks`), that saved order becomes authoritative.
+
+Code-defined agents can also opt out of specific default blocks using `exclude_prompt_block_ids=(...)` on `@agent` or `@sub_agent` (for example, a silent background specialist dropping chat formatting rules). Excluded blocks remain visible in the catalog so an admin can still add them back. Blocks marked `direct_only` render only when the agent runs at root position and are suppressed automatically during delegated sub-agent runs.
+
+## Progressive disclosure for catalogs
+
+Catalog prompt blocks keep the system prompt compact by listing only what is assigned and how to load full details on demand:
+
+| Resource catalog | Built-in dynamic prompt block |
+| --- | --- |
+| Knowledge bases | `available_knowledge_bases` |
+| Skills & playbooks | `available_skills` |
+| Artifact types | `available_artifacts` |
+
+The agent sees concise entries (name, description, and when to load), then invokes `retrieval`, `load_skill`, or `load_artifact_spec` only when the user's task actually needs that resource.
+
+## Authoring Prompt Blocks
+
+<Tabs>
+  <Tab title="Static block (REST / SDK)">
+```python
+await client.prompt_blocks.create(
+    name="workspace_guidance",
+    description="Guidance for workspace analysis.",
+    message="system",
+    type="static",
+    mode="cached",
+    scope="conversation",
+    tags=["workspace", "guidance"],
+    body="When preparing a report, cite assigned sources and explicitly call out uncertainty.",
+)
+```
+  </Tab>
+  <Tab title="Dynamic block (Extension API)">
+```python
+from framework.extensions.api.prompts import PromptBlockEmpty, PromptContext, prompt_block
+
+
+@prompt_block(
+    name="workspace_guidance",
+    scope="conversation",
+    tags=["workspace", "context"],
+    ttl=1800,
+)
+async def workspace_guidance(ctx: PromptContext) -> str:
+    """Relevant workspace context for this conversation."""
+    context = await get_workspace_context(ctx)
+    if not context:
+        raise PromptBlockEmpty()
+    return format_workspace_context(context)
+```
+  </Tab>
+  <Tab title="Inline per-turn block (SDK)">
+```python
+from agentflow import InlinePromptBlock, RunOptions
+
+result = await client.agents.run(
+    agent_id=agent_id,
+    message="What should I focus on next?",
+    options=RunOptions(
+        prompt_blocks=[
+            InlinePromptBlock(
+                name="selected_context",
+                body="Selected document: Q3 operating review; owner: Finance",
+                tags=["selection", "context"],
+            )
+        ]
+    ),
+)
+```
+  </Tab>
+</Tabs>
+
+<Note>
+In extension packages, always import `prompt_block`, `static_block`, `PromptContext`, `PromptBlockEmpty`, and `SkipPromptBlockCache` from `framework.extensions.api.prompts`.
+</Note>
+
+## Impact preview, versioning, and revert
+
+Because a shared prompt block can be included in multiple agents' compositions, Prompt Builder provides safety rails before and after edits:
+
+- **Impact check (`GET /api/v1/prompt-blocks/{prompt_block_id}/impact`):** Lists every agent affected by a prompt block before you edit or delete it.
+- **Preview (`POST /api/v1/prompt-blocks/{prompt_block_id}/preview` and `POST /api/v1/agents/{agent_id}/prompt-blocks/preview`):** Renders the composed prompt without saving.
+- **Immutable version history:** Every edit to a stored prompt block archives the previous revision in the same database transaction. Inspect revisions with `GET /api/v1/prompt-blocks/{prompt_block_id}/versions`, read a specific revision at `GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}`, compare diffs with `GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/comparison`, and restore safely using `POST /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/restore` with `expected_revision`.
+- **One-step revert & export:** Revert a tenant override with `POST /api/v1/prompt-blocks/{prompt_block_id}/revert`, or export a portable create document with `GET /api/v1/prompt-blocks/{prompt_block_id}/export`.
+
+See [Versioning and Portability](/concepts/versioning-and-portability) for full revision and restoration semantics across all resource types.
+
+## API summary
+
+### Prompt Block library
+
+```http
+GET    /api/v1/prompt-blocks
+POST   /api/v1/prompt-blocks
+GET    /api/v1/prompt-blocks/{prompt_block_id}
+PATCH  /api/v1/prompt-blocks/{prompt_block_id}
+DELETE /api/v1/prompt-blocks/{prompt_block_id}
+GET    /api/v1/prompt-blocks/{prompt_block_id}/impact
+GET    /api/v1/prompt-blocks/{prompt_block_id}/export
+POST   /api/v1/prompt-blocks/{prompt_block_id}/preview
+POST   /api/v1/prompt-blocks/{prompt_block_id}/invalidate-cache
+POST   /api/v1/prompt-blocks/{prompt_block_id}/revert
+GET    /api/v1/prompt-blocks/{prompt_block_id}/versions
+GET    /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}
+GET    /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/comparison
+POST   /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/restore
+```
+
+### Agent Prompt Builder composition and inspection
+
+```http
+GET    /api/v1/agents/new-agent-template/prompt-blocks
+POST   /api/v1/agents/preview
+GET    /api/v1/agents/{agent_id}/prompt-blocks
+PUT    /api/v1/agents/{agent_id}/prompt-blocks
+POST   /api/v1/agents/{agent_id}/prompt-blocks/preview
+GET    /api/v1/agents/{agent_id}/context
+POST   /api/v1/agents/{agent_id}/prewarm
+```

@@ -1,0 +1,36 @@
+---
+description: Project context and conventions for the AgentFlow docs site
+globs:
+alwaysApply: true
+---
+
+# AgentFlow Docs
+
+This is the unified documentation folder (`docs/`) for AgentFlow — a Python/FastAPI AI agent orchestration framework. The source framework lives at the repository root (`..`).
+
+Published Mintlify documentation lives as `.mdx` pages configured by `docs.json`. Internal engineering design docs and generated references live alongside them as `.md` files excluded from Mintlify publishing via `.mintignore`.
+
+## Stack
+
+- Mintlify for docs hosting and rendering
+- MDX (Markdown + JSX) for all published doc pages (`.mdx`)
+- `docs.json` controls navigation, theming, and site config
+
+## File Layout
+
+- `introduction.mdx`, `choose-your-path.mdx`, `quickstart.mdx`, `use-cases.mdx`, `architecture.mdx`, `ai-agents-guide.mdx` — top-level getting started, use cases, architecture, and AI-agent guide
+- `getting-started/` — workspace walkthroughs and web app tour
+- `concepts/` — core concept explainers (agents, tools, sandboxes, sub-agents, KBs, skills, artifacts, goals, memory, wiki, streaming, models, MCP, integrations, etc.)
+- `guides/` — how-to guides (Agent Lab, evaluations, extensions, decorators, scopes, auth, config, approvals, Slack, Teams, observability, multi-tenancy, deployment, troubleshooting)
+- `api-reference/` — REST endpoint docs grouped by resource
+- `sdk/` — Python SDK, TypeScript SDK, and CLI docs
+- `*.md`, `engineering/`, `integrations/`, `operations/`, `testing/` — internal engineering specs and CI-generated reference docs
+
+## Development
+
+Run from `docs/`:
+
+```bash
+npx mintlify dev              # local preview at localhost:3000
+npx mintlify broken-links     # check for dead internal links
+```

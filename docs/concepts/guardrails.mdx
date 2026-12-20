@@ -1,0 +1,119 @@
+---
+title: "Guardrails"
+sidebarTitle: "Guardrails"
+description: "Inspect user prompts and assistant responses with built-in and custom LLM guardrails, configurable modes, cadences, actions, and per-agent assignment"
+keywords:
+  - guardrails
+  - safety
+  - pii_detection
+  - adherence_detection
+  - roost_open_safety
+  - custom guardrails
+  - moderation
+---
+
+A **guardrail** is an automated LLM policy check that inspects either an incoming user **prompt** or a candidate assistant **response** at a turn boundary. Unlike a [human-in-the-loop approval gate](/concepts/approvals), which pauses a specific tool call for a person to review, a guardrail evaluates content automatically against a written safety or compliance policy and either allows, flags, corrects, or replaces the output.
+
+```mermaid
+flowchart LR
+  Prompt["User Prompt"] --> Resolve["Resolve Assigned Guardrails<br/>(Stage + Mode + Cadence)"]
+  Resolve --> PB["Prompt: Blocking"]
+  Resolve --> PA["Prompt: Background"]
+  PB -->|state = 1| BlockP["Cancel Turn & Persist<br/>Replacement Message"]
+  PB -->|state = 0 or -1| Run["Run Agent & Tools"]
+  PA --> Run
+  Run --> Candidate["Candidate Response"]
+  Candidate --> RB["Response: Blocking"]
+  Candidate --> RA["Response: Background"]
+  RB -->|state = 1 & action = correct| Retry["Retry with Guardrail Feedback<br/>(Within Retry Budget)"]
+  Retry --> Candidate
+  RB -->|state = 1 & action = replace<br/>or budget exhausted| ReplaceR["Suppress Candidate &<br/>Persist Replacement Message"]
+  RB -->|state = 0 or -1| Publish["Publish Response"]
+  RA --> Publish
+```
+
+## Execution model: stages, modes, cadences, actions, and verdicts
+
+Every guardrail in AgentFlow is evaluated through a unified LLM policy evaluator configured along five dimensions:
+
+| Dimension | Values | How it works |
+|---|---|---|
+| **Stage (`stage`)** | `prompt`, `response` | Whether the guardrail evaluates the user's incoming message or the assistant's candidate output |
+| **Execution mode (`execution_mode`)** | `blocking`, `background` | `blocking` runs inline before the next step and **fails closed** on evaluator error; `background` runs asynchronously alongside execution and **fails open** on evaluator error (recording `failed_open`) so an evaluator outage never silently blocks traffic |
+| **Cadence (`cadence`)** | `every_turn`, `first_message` | `first_message` evaluates only the first user turn of a conversation; `every_turn` evaluates every eligible turn (optional `check_every_n_messages` narrows frequency further) |
+| **Violation action (`on_violation`)** | `correct`, `replace` | On response violations, `correct` retries or remediates the response using guardrail feedback within the bounded retry budget; `replace` substitutes the configured `replacement_message` |
+| **Three-state verdict** | `0` (clear), `-1` (caution), `1` (block/flag) | `0` allows the turn unchanged; `-1` records a caution audit signal without blocking; `1` triggers enforcement (block, remediate, or replace) |
+
+### Background enforcement and remediation
+
+- A **background prompt** violation (`state = 1`) moves through `block_pending` to `block_applying`, cancels the active root call when possible, and replaces the visible assistant message with `replacement_message` if the guarded user turn is still the latest visible turn (otherwise it settles as `superseded` or `blocked_not_applied`).
+- A **blocking response** violation with `on_violation = "correct"` feeds the violation reason back into an internal continuation (sharing the bounded retry budget with reflection). If retries are exhausted, the rejected candidate is never published and the turn finishes with `replacement_message`.
+- A **background response** violation flags the published response (`flagged`) and can either remediate (`remediated`) or replace (`replaced`) it asynchronously.
+- Full evaluation records (including status `allowed`, `caution`, `flagged`, `blocked`, `remediated`, `replaced`, `failed_open`, `failed_closed`) are persisted in run metadata so authorized clients can audit why output was modified without exposing secrets or hidden prompts.
+
+## Built-in guardrails
+
+AgentFlow ships three built-in guardrails into every tenant's guardrail catalog. **None are assigned automatically**; a tenant administrator decides which agents run which guardrails.
+
+| Slug | Stage & default mode | Default cadence | Purpose |
+|---|---|---|---|
+| `pii_detection` | `prompt`, `background` | `every_turn` | Flags sensitive material supplied directly in the prompt (credentials, API keys, government IDs, payment/bank numbers, private health/financial records) or explicit unauthorized data exfiltration requests, while allowing ordinary authorized record lookups |
+| `adherence_detection` | `prompt`, `background` | `first_message` | Flags prompts clearly unrelated to the workspace or the agent's intended business task (uses conversation context) |
+| `roost_open_safety` | `prompt`, `background` | `first_message` | Applies the broad ROOST Open Safety trust-and-safety policy (defaults to `openrouter/openai/gpt-oss-safeguard-20b` when enabled) |
+
+Tenant administrators can override each built-in guardrail's `policy`, `model`, `cadence`, `on_violation`, `replacement_message`, `config`, and `available` status through `PATCH /api/v1/guardrails/{guardrail_id}`. The API also returns shipped defaults so admins can compare overrides against defaults.
+
+## Custom workspace LLM guardrails
+
+Tenant administrators can author custom guardrails tailored to domain compliance rules (for example, financial disclaimers, competitor-mention checks, or tone boundaries).
+
+1. **Discover eligible guardrail models** with `GET /api/v1/guardrails/models`.
+2. **Create the guardrail** with `POST /api/v1/guardrails` (or from a staged draft via `POST /api/v1/guardrails/from-draft`):
+
+```bash
+curl -X POST "https://api.example.com/api/v1/guardrails" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "No Unverified Legal Guarantees",
+    "description": "Ensure assistant answers never promise binding legal outcomes.",
+    "stage": "response",
+    "execution_mode": "blocking",
+    "cadence": "every_turn",
+    "on_violation": "correct",
+    "model": "openai/gpt-5.4-mini",
+    "policy": "Return state=1 if the response makes a binding legal guarantee or claims to provide formal legal counsel. Return state=-1 for borderline phrasing and state=0 otherwise.",
+    "replacement_message": "I cannot provide binding legal guarantees. Please consult qualified legal counsel."
+  }'
+```
+
+## Tenant catalog and per-agent assignment API
+
+Guardrail management and agent assignment are deliberately separated so admins can define policies once and roll them out agent by agent:
+
+| Operation | Purpose |
+|---|---|
+| `GET /api/v1/guardrails` | List all built-in and custom guardrails in the tenant catalog |
+| `POST /api/v1/guardrails` | Create a new custom workspace LLM guardrail |
+| `POST /api/v1/guardrails/from-draft` | Materialize a guardrail from a staged draft |
+| `GET /api/v1/guardrails/models` | List models eligible for guardrail evaluation |
+| `GET /api/v1/guardrails/{guardrail_id}` | Inspect one guardrail's effective settings and shipped defaults |
+| `PATCH /api/v1/guardrails/{guardrail_id}` | Update tenant policy, model, cadence, action, replacement message, or availability |
+| `DELETE /api/v1/guardrails/{guardrail_id}` | Delete a custom workspace guardrail |
+| `GET /api/v1/agents/{agent_id}/guardrails` | List guardrails assigned to an agent |
+| `PUT /api/v1/agents/{agent_id}/guardrails/{guardrail_id}` | Assign a guardrail to an agent |
+| `DELETE /api/v1/agents/{agent_id}/guardrails/{guardrail_id}` | Unassign a guardrail from an agent |
+
+```bash
+# Assign a guardrail to an agent
+curl -X PUT "https://api.example.com/api/v1/agents/$AGENT_ID/guardrails/$GUARDRAIL_ID" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+<Warning>
+Creating, editing, deleting, or assigning guardrails requires tenant-admin permission. Never embed secrets, credentials, or raw customer data in a guardrail `policy` or `replacement_message`.
+</Warning>
+
+<Note>
+Guardrail management is currently a REST-only surface; use the [Guardrails API reference](/api-reference/guardrails/list-guardrails) and [SDK: Guardrails](/sdk/guardrails) for full request and response schemas.
+</Note>

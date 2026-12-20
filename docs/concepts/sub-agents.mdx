@@ -1,0 +1,224 @@
+---
+title: "Sub-Agents"
+sidebarTitle: "Sub-Agents"
+description: "Delegate specialized or parallel tasks to isolated sub-agents with independent permissions, synchronous or background execution, and approval gates"
+keywords:
+  - sub-agents
+  - delegation
+  - background sub-agents
+  - capability isolation
+  - get_agent_progress
+  - stop_agent
+  - message_agent
+---
+
+A **sub-agent** is a focused specialist agent that a parent agent can call the same way it calls a tool. Think of the parent agent as a project lead talking to the user, and sub-agents as domain specialists you hand bounded assignments to: one specialist might run deep web research while another drafts or audits a catalog resource.
+
+Splitting work into sub-agents solves three practical problems:
+
+1. **Context hygiene:** Bulky intermediate tool outputs (full web pages, multi-step lookups, long traces) stay inside the specialist's own execution scope instead of crowding the parent agent's context window.
+2. **Capability isolation:** Each sub-agent carries its own tool assignments, knowledge bases, skills, and prompt composition. A specialist cannot escalate privileges beyond what it is explicitly granted.
+3. **Parallel and asynchronous work:** A parent agent can dispatch multiple specialists concurrently or launch long-running work in the background while continuing to respond to the user.
+
+```mermaid
+flowchart TD
+    User["User"] --> Parent["Parent Agent (e.g. MainAgent)"]
+    Parent -->|"Synchronous delegation<br/>(blocking=true)"| SyncChild["Specialist Sub-Agent<br/>(isolated context & tools)"]
+    SyncChild -->|"Structured findings"| Parent
+    Parent -->|"Background delegation<br/>(blocking=false)"| AsyncChild["Background Sub-Agent<br/>(returns task_id immediately)"]
+    Parent -.->|"get_agent_progress / message_agent / stop_agent"| AsyncChild
+    AsyncChild -.->|"Pushed completion follow-up"| Parent
+```
+
+## Capability isolation and security boundaries
+
+Sub-agents never inherit ambient permissions by accident:
+
+- **Own configuration and model:** Every sub-agent runs with its own saved model and reasoning configuration (resolved through the tenant model waterfall). Delegation arguments and approval edits cannot override the sub-agent's model or reasoning effort.
+- **Explicit tool scoping:** By default, a sub-agent can invoke only its own assigned tools. Only code-defined workers that opt into `_inherit_parent_tools = True` (such as `DefaultSubAgent`) inherit the parent's plain tools, and even then they never gain tools the parent itself lacks.
+- **No ambient user personalization leakage:** Direct-only prompt blocks such as `<current_user>` are suppressed during delegated execution. If a specialist needs a fact about the user or the current workspace, the parent must pass it explicitly in the delegated assignment.
+- **Bounded recursion depth:** Delegation depth is capped by `SUB_AGENT_MAX_DEPTH` (default `4`), shared across runtime dispatch validation and model-facing depth context.
+
+## Synchronous vs. background delegation
+
+When a parent agent delegates to a sub-agent, the runtime supports two execution modes:
+
+| Mode | When to use it | How the parent interacts |
+| --- | --- | --- |
+| **Synchronous (`blocking=true`)** | The parent needs the specialist's answer before continuing the current turn. | The parent waits for the child to finish and receives its structured result directly in the tool output. |
+| **Background (`blocking=false`)** | The task is long-running, independent, or one of several parallel investigations. | Delegation returns a `task_id` immediately (for example `sub_agent_call_abc123`). When the child finishes, AgentFlow pushes a root-agent follow-up turn automatically. |
+
+### Coordination tools for background sub-agents
+
+Parent agents with assigned sub-agents automatically receive coordination tools (declared with `concurrency="coordination"`, so they never deadlock behind busy tool slots):
+
+| Tool | Purpose |
+| --- | --- |
+| `get_agent_progress` | Read-only structured progress digest for a delegated `task_id`. Never interrupts or invokes the child. |
+| `message_agent` | Send an asynchronous follow-up message or course correction to a running or paused child without losing its work. |
+| `stop_agent` | Irreversibly cancel a queued or running background sub-agent by `task_id`. Unfinished work is discarded and no completion follow-up is sent. |
+| `wait_for_event` | Pause a turn or goal until an external or delegated event arrives. |
+
+<Tip>
+For durable multi-turn goals, scheduled waits (`delay`, `wait_until`, `wait_for_any`), and background orchestration patterns, see [Goals and Async Execution](/concepts/goals-and-async).
+</Tip>
+
+## Creating and linking a sub-agent
+
+Sub-agents live in the same `/api/v1/agents` catalog as root agents. You can create a specialist and attach it to a parent in one request using `parent_ids` on `POST /api/v1/agents`, or link an existing agent later with `PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}`.
+
+<Tabs>
+  <Tab title="REST (curl)">
+```bash
+curl -X POST "https://api.example.com/api/v1/agents" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "TierTwoSupport",
+    "description": "Handles escalated technical support investigations.",
+    "parent_ids": ["314c9222-262c-4110-822f-f81e34b7859f"],
+    "llm_config": { "model": "openai/gpt-5.4-mini" },
+    "tool_ids": [],
+    "knowledge_base_ids": [],
+    "skill_ids": [],
+    "artifact_type_ids": [],
+    "guardrail_ids": [],
+    "require_approval": false
+  }'
+```
+  </Tab>
+  <Tab title="Python SDK">
+```python
+support = await client.agents.subagents.create(
+    parent.id,
+    name="TierTwoSupport",
+    description="Handles escalated support cases.",
+    tool_assignments=[],
+    knowledge_bases=[],
+    llm_config={"model": "openai/gpt-5.4-mini"},
+)
+```
+  </Tab>
+</Tabs>
+
+### Sub-agent relationship endpoints
+
+| Operation | Purpose |
+| --- | --- |
+| `GET /api/v1/agents/{agent_id}/sub-agents` | List specialists currently linked to a parent agent |
+| `PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}` | Link an existing agent as a callable sub-agent (idempotent) |
+| `DELETE /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}` | Unlink a sub-agent from its parent without deleting the agent definition |
+| `POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run` | Run a sub-agent directly under an existing conversation |
+
+### Strict assignment semantics
+
+Agent creation and update boundaries distinguish between omitted fields, empty arrays, and explicit `null`:
+
+| Input | Create (`POST /api/v1/agents`) | Update (`PATCH /api/v1/agents/{agent_id}`) |
+| --- | --- | --- |
+| Assignment array omitted | Falls back to `GET /api/v1/agents/new-agent-template` defaults (REST); SDK create requires explicit lists | Not accepted on `PATCH`; use dedicated assignment routes |
+| Assignment array `[]` | Assign none | Clear via dedicated `DELETE` assignment routes |
+| Assignment array `null` | Rejected | Rejected |
+| `prompt_chips: null` | Use inherited or package default chips | Reset to inherited or package default chips |
+
+## Prompt composition for specialists
+
+Like any agent, a sub-agent's instructions come from ordered [Prompt Builder](/concepts/prompt-system) blocks (`prompt_block_ids`). During creation, `block_mutations` lets you create agent-owned prompt blocks atomically in the same request:
+
+```json
+{
+  "name": "ComplianceReviewer",
+  "description": "Checks drafts against internal release policies.",
+  "prompt_block_ids": ["compliance_role"],
+  "block_mutations": [
+    {
+      "action": "create",
+      "block_id": "compliance_role",
+      "block_type": "static",
+      "body": "Review the submitted draft strictly against the assigned policy knowledge bases. Cite section numbers for every finding.",
+      "description": "Compliance review policy",
+      "message": "system",
+      "mode": "cached",
+      "scope": "conversation",
+      "tags": ["compliance"],
+      "enabled": true
+    }
+  ]
+}
+```
+
+In extension code, a code-defined sub-agent can also pass `exclude_prompt_block_ids=(...)` on `@sub_agent` to drop chat-oriented platform blocks from its seeded default composition. The excluded blocks stay visible in the catalog if an administrator later chooses to add them in Prompt Builder.
+
+## Approval gates on delegation
+
+A sub-agent can be gated just like a sensitive tool: the parent proposes the delegation, execution pauses, and a reviewer approves, modifies, or denies it.
+
+- Set `require_approval` on `POST /api/v1/agents` or `PATCH /api/v1/agents/{agent_id}`.
+- On code-defined sub-agents, `@sub_agent(require_approval=...)` sets the initial default, not an immutable lock. Tenant administrators can turn the gate on or off, and their saved preference survives future deploys.
+- Because sub-agents are cataloged as agents rather than tools, `PUT /api/v1/agents/{agent_id}/tools/{tool_id}` does not configure delegation approval. `GET /api/v1/agents/{agent_id}` and `PATCH /api/v1/agents/{agent_id}` always report the effective `require_approval` value enforced at runtime.
+
+See [Human-in-the-Loop Approvals](/concepts/approvals) for the approval request, response, and expiry lifecycle.
+
+## Bundled vs. tenant-created sub-agent mutability
+
+| Capability | Bundled (code-defined) sub-agent | Tenant-created sub-agent |
+| --- | --- | --- |
+| Edit config fields (`llm_config`, `description`, `voice`, `style`, `verbosity`, `max_turns`, `memory_policy`, `available`, `require_approval`, `prompt_chips`, `icon`, `label`) | Allowed via `PATCH /api/v1/agents/{agent_id}`; overrides are tracked and preserved across deploys | Allowed via `PATCH /api/v1/agents/{agent_id}` |
+| Rename (`name`) or delete (`DELETE /api/v1/agents/{agent_id}`) | Rejected (`409 AGENT_SYSTEM_READONLY`); lifecycle owned by code | Allowed |
+| Model settings across deploys | Preserved when overridden; `tenant_configurable_llm=True` on `@sub_agent` preserves the full saved `llm_config` object rather than merging code-owned keys | Fully tenant-owned |
+| Version history and portable export | Managed in source control (code deployment) | Full [Version History and Export](/concepts/versioning-and-portability) |
+
+## Direct execution vs. delegated execution
+
+You can invoke a sub-agent directly for testing or targeted workflows using `POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run`:
+
+<CodeGroup>
+```python Python
+conversation = await client.conversations.create()
+result = await client.agents.subagents.run(
+    parent.id,
+    support.id,
+    message="Review the latest escalation notes and summarize open blockers.",
+    conversation_id=conversation.id,
+    message_id="<stable-client-message-id>",
+)
+```
+
+```ts TypeScript
+const conversation = await client.conversations.create();
+const result = await client.agents.subagents.run(parent.id, support.id, {
+  message: "Review the latest escalation notes and summarize open blockers.",
+  conversation_id: conversation.id,
+  message_id: "<stable-client-message-id>",
+});
+```
+</CodeGroup>
+
+Direct sub-agent runs execute the specialist as the root run and require an existing accessible `conversation_id` (an unknown ID returns `404`). By contrast, during delegated execution inside a normal parent chat, the parent chooses the sub-agent callable and the stream emits nested sub-agent lifecycle events. Pass `RunOptions(verbose=True)` when your client needs nested child tool and sub-agent events.
+
+## Authoring a code-defined sub-agent in an extension
+
+Import `SubAgent`, `sub_agent`, and `MAIN_AGENT_NAME` from `framework.extensions.api.agents` (and `ProgressPhrase` from `framework.extensions.api.artifacts`):
+
+```python
+from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+from framework.extensions.api.artifacts import ProgressPhrase
+
+
+@sub_agent(
+    agent_id="4b9c1f20-8e34-4a5d-9c12-7e6f5d4c3b2a",
+    name="RunbookInvestigator",
+    parents=[MAIN_AGENT_NAME],
+    description="Searches operational runbooks and summarizes recovery steps.",
+    icon="magnifying_glass",
+    label="Runbook Investigator",
+    verbosity="low",
+    require_approval=False,
+    progress_updates=(
+        ProgressPhrase(phase="search", status="Searching operational runbooks..."),
+        ProgressPhrase(phase="summarize", status="Drafting recovery summary..."),
+    ),
+)
+class RunbookInvestigator(SubAgent):
+    configuration_cloneable = True
+```

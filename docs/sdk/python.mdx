@@ -1,0 +1,263 @@
+---
+title: "Python SDK"
+sidebarTitle: "Python SDK"
+description: "Generated synchronous and asynchronous Python clients (Client, AsyncClient, RefreshingBearer) for AgentFlow Core"
+keywords: ["python", "sdk", "Client", "AsyncClient", "RefreshingBearer", "httpx2", "pydantic", "sse"]
+---
+
+The AgentFlow Core Python SDK (`packages/sdk-python`) is generated directly from the canonical OpenAPI schema using `httpx2` and Pydantic v2 models. It supports Python 3.11 through 3.14 and exports `Client`, `AsyncClient`, and `RefreshingBearer` from the top-level `agentflow` package.
+
+## Installation
+
+Install the exact Core release candidate from your configured Python package index:
+
+```bash
+pip install 'agentflow==VERSION'
+# or with uv
+uv add 'agentflow==VERSION' --default-index https://<package-index>/simple/
+```
+
+<Warning>
+The public PyPI project named `agentflow` is not the AgentFlow Core SDK unless your onboarding materials explicitly say otherwise. Install the standalone CLI separately with `npm install --global @es-agentflow/cli@core`.
+</Warning>
+
+## Authentication
+
+### Fixed bearer token
+
+Pass `http_bearer` when constructing `Client` or `AsyncClient` with a static bearer token:
+
+```python
+from agentflow import Client
+
+with Client(
+    base_url="https://customer-agentflow-endpoint.example.com",
+    http_bearer="<bearer-access-token>",
+) as client:
+    agents = client.agents.list_agents_api_v1_agents_get()
+    for agent in agents:
+        print(agent.id, agent.name)
+```
+
+### Local development (`DEV_AUTH_BYPASS=true`)
+
+Against a local AgentFlow server started with `DEV_AUTH_BYPASS=true`, omit both `http_bearer` and `auth`:
+
+```python
+from agentflow import Client
+
+with Client(base_url="http://localhost:8000") as client:
+    agents = client.agents.list_agents_api_v1_agents_get()
+```
+
+### Expiring OAuth user tokens (`RefreshingBearer`)
+
+For expiring user tokens, pass `RefreshingBearer` via the native `httpx2` `auth=` hook. Create one `RefreshingBearer` instance per client:
+
+```python
+from agentflow import Client, RefreshingBearer
+
+auth = RefreshingBearer(
+    access_token=access_token,
+    refresh_token=refresh_token,
+    client_id=client_id,
+    token_url="https://idp.example.com/oauth/token",
+)
+
+with Client(base_url="https://customer-agentflow-endpoint.example.com", auth=auth) as client:
+    agents = client.agents.list_agents_api_v1_agents_get()
+```
+
+`RefreshingBearer` is generation-fenced:
+
+- It attaches `Authorization: Bearer <access_token>` to each request.
+- If the server returns `401`, it acquires a lock (`threading.Lock` for sync, `asyncio.Lock` for async) and checks its internal generation counter so concurrent requests that fail with the same expired token trigger only one refresh POST (`grant_type=refresh_token`) to `token_url`.
+- After updating `access_token` (and rotating `refresh_token` if returned), it replays the rejected request once with the new bearer token.
+
+## Sync and async parity
+
+`Client` and `AsyncClient` expose identical resource attributes and method names. Always enter the client as a context manager (`with` / `async with`) or call `close()` / `aclose()` when finished.
+
+<CodeGroup>
+```python Sync
+from agentflow import Client
+from agentflow.generated.models import ConversationCreateRequest
+
+with Client(base_url=endpoint, http_bearer=token) as client:
+    agents = client.agents.list_agents_api_v1_agents_get()
+    agent_id = agents[0].id
+
+    created = client.conversations.create_conversation_api_v1_conversations_post(
+        body=ConversationCreateRequest(agent_id=agent_id),
+    )
+    print(created.conversation.id)
+```
+
+```python Async
+import asyncio
+from agentflow import AsyncClient
+from agentflow.generated.models import ConversationCreateRequest
+
+async def main() -> None:
+    async with AsyncClient(base_url=endpoint, http_bearer=token) as client:
+        agents = await client.agents.list_agents_api_v1_agents_get()
+        agent_id = agents[0].id
+
+        created = await client.conversations.create_conversation_api_v1_conversations_post(
+            body=ConversationCreateRequest(agent_id=agent_id),
+        )
+        print(created.conversation.id)
+
+asyncio.run(main())
+```
+</CodeGroup>
+
+Agent operations target `/api/v1/agents/{agent_id}/...` and expect the canonical agent UUID returned by `list_agents_api_v1_agents_get()`.
+
+## SSE streaming
+
+Streaming endpoints are exposed under `client.protocols` and yield typed Pydantic models for each SSE frame.
+
+<CodeGroup>
+```python Sync streaming
+import uuid
+from agentflow import Client
+from agentflow.generated.models import BaseAgentRequest
+
+with Client(base_url=endpoint, http_bearer=token) as client:
+    chat = client.protocols.agent_execution.chat_with_agent_api_v1_agents__agent_id__chat_post
+    with chat.open(
+        agent_id=agent_id,
+        body=BaseAgentRequest(
+            message="Use the calculator to multiply 19 by 47.",
+            message_id=str(uuid.uuid4()),
+            selected_tools=["calculator"],
+        ),
+    ) as stream:
+        for event in stream:
+            print(event.data.root)
+```
+
+```python Async streaming
+import uuid
+from agentflow import AsyncClient
+from agentflow.generated.models import BaseAgentRequest
+
+async with AsyncClient(base_url=endpoint, http_bearer=token) as client:
+    chat = client.protocols.agent_execution.chat_with_agent_api_v1_agents__agent_id__chat_post
+    async with await chat.open(
+        agent_id=agent_id,
+        body=BaseAgentRequest(
+            message="Use the calculator to multiply 19 by 47.",
+            message_id=str(uuid.uuid4()),
+            selected_tools=["calculator"],
+        ),
+    ) as stream:
+        async for event in stream:
+            print(event.data.root)
+```
+</CodeGroup>
+
+Other protocol helpers live under `client.protocols`:
+
+- `client.protocols.agent_execution`: agent chat, conversation turns, failed-turn retry, turn regeneration, sub-agent runs, direct tool runs, and history compression.
+- `client.protocols.conversations`: durable conversation stream (`stream_conversation_updates_*`) and run event replay (`stream_run_events_*`).
+- `client.protocols.knowledge_bases`: chunking preview streams.
+- `client.protocols.batches`, `client.protocols.runs`, and `client.protocols.llm`: batch status streams, run event streams, and raw LLM chat streams.
+
+### Disconnecting vs cancelling a run
+
+Leaving the `with chat.open(...)` or `async with await chat.open(...)` block disconnects the SSE reader but does not cancel execution on the server. To stop server-side work explicitly, call:
+
+```python
+client.runs.cancel_conversation_run_api_v1_runs__run_id__cancel_post(run_id=run_id)
+```
+
+## Retrying a failed turn and managing memory
+
+Every request and response schema is available as a strict Pydantic v2 model in `agentflow.generated.models`:
+
+```python
+from agentflow import Client
+from agentflow.generated.models import FailedTurnRetryRequest, MemoryCreateRequest
+
+with Client(base_url=endpoint, http_bearer=token) as client:
+    # Retry a failed turn over SSE while preserving accepted inputs
+    retry = client.protocols.agent_execution.retry_failed_conversation_turn_api_v1_conversations__conversation_id__turns__message_id__retry_post
+    with retry.open(
+        conversation_id=conversation_id,
+        message_id=failed_message_id,
+        body=FailedTurnRetryRequest(stream=True, verbose=False),
+    ) as stream:
+        for event in stream:
+            print(event.data.root)
+
+    # Create and list row-native memories (/api/v1/memories)
+    memory = client.memory.create_memory_endpoint_api_v1_memories_post(
+        body=MemoryCreateRequest(
+            content="The team prefers weekly Friday status summaries.",
+            kind="core",
+            scope="user",
+        ),
+    )
+    all_memories = client.memory.list_memories_api_v1_memories_get()
+```
+
+## Server selection, request options, and raw responses
+
+Import `ServerSelection`, `RequestOptions`, `RetryOptions`, and `UNSET` from `agentflow.generated.client.options`:
+
+```python
+from agentflow import Client
+from agentflow.generated.client.options import RequestOptions, ServerSelection
+
+# Select an OpenAPI-declared server by index instead of passing base_url
+with Client(server=ServerSelection(index=0), http_bearer=token) as client:
+    # Override per-call headers or timeout with RequestOptions
+    agents = client.agents.list_agents_api_v1_agents_get(
+        options=RequestOptions(
+            headers={"x-agentflow-tenant": "acme"},
+            timeout=15.0,
+        ),
+    )
+
+    # Inspect HTTP status and headers alongside the decoded body
+    with_meta = client.agents.with_response.list_agents_api_v1_agents_get()
+    print(with_meta.status_code, with_meta.headers.get("x-request-id"))
+```
+
+- Pass either `base_url=` or `server=ServerSelection(...)` on a client, `with_options(...)` view, or `RequestOptions(...)` (passing both on the same object raises `ConfigurationError`). The nearest override wins.
+- Every resource exposes `with_response`, `with_raw_response`, and `with_streaming_response` views for inspecting response metadata or streaming raw bytes.
+- Optional fields default to `UNSET` so omitted fields are excluded from serialized JSON payloads rather than sent as `null`.
+
+## Error handling
+
+All client exceptions derive from `SDKError` in `agentflow.generated.client.errors`:
+
+```python
+from agentflow import Client
+from agentflow.generated.client.errors import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    NotFoundError,
+)
+
+with Client(base_url=endpoint, http_bearer=token) as client:
+    try:
+        agent = client.agents.get_agent_api_v1_agents__agent_id__get(agent_id=agent_id)
+    except NotFoundError as err:
+        print("Agent not found:", err.body)
+    except APIStatusError as err:
+        print(err.status_code, err.headers.get("x-agentflow-error-code"), err.body)
+    except APITimeoutError:
+        print("Request timed out")
+    except APIConnectionError as err:
+        print("Connection error:", err)
+```
+
+Status-specific subclasses cover `BadRequestError` (`400`), `AuthenticationError` (`401`), `PermissionDeniedError` (`403`), `NotFoundError` (`404`), `ConflictError` (`409`), `UnprocessableEntityError` (`422`), `RateLimitError` (`429`), and `InternalServerError` (`500+`). Branch on `err.body.code` (the canonical [`ApiErrorBody`](/api-reference/overview#error-contract-apierrorbody) code) when handling errors programmatically.
+
+<Info>
+**Legacy wrapper subpages:** Several topic pages under `SDK` (such as [Tools](/sdk/tools) and [Knowledge Bases](/sdk/knowledge-bases)) show legacy `AgentFlow` / `AsyncAgentFlow` high-level helper syntax from the previous package line. In the Core generated SDK, call the corresponding operation directly on `client.<resource>.<operation>` (for example, `client.knowledge_bases.*` or `client.tools.*`).
+</Info>

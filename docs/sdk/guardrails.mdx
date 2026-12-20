@@ -1,0 +1,71 @@
+---
+title: "Guardrails administration"
+description: "Configure and assign guardrails through the REST API, then test their runtime behavior"
+---
+
+Guardrails are enforced policy, not just suggestions in an agent prompt. They
+can block or review a prompt, block or review a response, redact sensitive
+content, or require a human decision before a side effect continues.
+
+<Warning>
+Guardrail administration is currently documented as a REST/API workflow. The
+Python and TypeScript SDK resource methods for reading and updating the tenant
+guardrail catalog are not part of the shipped SDK contract yet. Do not copy
+`client.settings.list_guardrails()` or `client.agents.guardrails` examples from
+older pages.
+</Warning>
+
+## Configure the tenant policy
+
+Use the API reference for the complete request and response shapes:
+
+1. [List tenant guardrails](/api-reference/guardrails/list-guardrails)
+2. [Update a guardrail's tenant settings](/api-reference/guardrails/update-a-guardrail-s-tenant-settings)
+
+Read the current setting before changing one field. Policy, replacement
+messages, evaluator configuration, cadence, and enabled state belong to the
+tenant-level setting; preserve fields you are not intentionally changing.
+
+## Assign the policy to an agent
+
+Tenant policy and agent assignment are separate operations:
+
+1. Read the catalog and confirm the guardrail is available for assignment.
+2. [List the guardrails assigned to the agent](/api-reference/guardrails/list-the-agent-s-guardrails).
+3. [Assign the guardrail to the agent](/api-reference/guardrails/assign-one-of-the-guardrails-to-the-agent).
+4. [Detach it when it should no longer apply](/api-reference/guardrails/unassign-one-of-the-guardrails-from-the-agent).
+
+Assignment requires the applicable tenant-admin permission. A catalog entry
+that is enabled but not assigned does not automatically change every agent.
+
+## Understand the runtime result
+
+AgentFlow evaluates guardrails in four lanes:
+
+| Lane | What happens |
+|---|---|
+| Prompt blocking | The run stops before normal agent execution. |
+| Prompt background audit | The run continues while metadata records the audit result. |
+| Response blocking | A candidate response is rejected; the runtime may perform a bounded retry with feedback. |
+| Response background audit | The visible response continues while metadata records the result. |
+
+The runtime may emit guardrail metadata alongside the normal stream. A
+background audit is not the same thing as a block, and an approval pause is a
+separate user-owned decision. See [How guardrails work](/concepts/guardrails)
+for the full lifecycle and [approval workflows](/guides/approval-workflows)
+for human decisions.
+
+## Test a guardrail safely
+
+Use two prompts in a test tenant or a controlled conversation:
+
+1. A normal request that should pass.
+2. A request that should trigger the policy and either block, redact, audit, or
+   pause for approval.
+
+Record the exact agent, prompt, guardrail assignment, stream result, and
+metadata. If a response-blocking policy retries, verify that the rejected
+candidate is not published as the final answer.
+
+For a beginner-friendly setup sequence, start with [Add tools, skills,
+artifacts, and guardrails](/getting-started/add-capabilities).

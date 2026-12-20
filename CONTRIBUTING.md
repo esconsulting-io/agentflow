@@ -40,7 +40,7 @@ make db-migrate-docker     # Alembic migrations plus the system catalog sync
 make health
 ```
 
-[First chat](README.md#first-chat) in the README sends a request to the running stack. To run the API on the host
+[Send Your First Chat](README.md#send-your-first-chat) in the README sends a request to the running stack. To run the API on the host
 instead, point `DATABASE_URL` and `REDIS_URL` at reachable services, run `make db-migrate`, then start Uvicorn as
 shown in the README. `.env.sample` documents every setting; everything other than the database, Redis, the dev auth
 bypass, and one provider key is optional.

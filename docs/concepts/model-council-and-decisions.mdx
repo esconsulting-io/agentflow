@@ -1,0 +1,165 @@
+---
+title: "Model Council and Native Decision Models"
+sidebarTitle: "Model Council & Decisions"
+description: "Multi-model structured deliberation with historical personas (Model Council) and calibrated probabilistic batch scoring (Native Decision Models)"
+keywords:
+  - model council
+  - deliberation
+  - multi-model
+  - decision models
+  - evaluate_decisions
+  - noul
+  - rubric scoring
+---
+
+A single LLM call is great for ordinary answers, but two high-stakes scenarios demand stronger reasoning primitives:
+
+1. **Hard, ambiguous strategic choices** where one model can miss blind spots or anchor on its first idea. You want several distinct models to debate the problem from different viewpoints and synthesize a balanced judgment or hold a structured vote. That is **Model Council**.
+2. **High-volume routing, triage, and rubric scoring** across dozens or hundreds of records where you want calibrated probabilities (`0.0` to `1.0`), explicit distributions, and strict refusal handling instead of brittle chat-completion prompts. That is **Native Decision Models**.
+
+| Dimension | Model Council | Native Decision Models |
+|---|---|---|
+| **Best for** | Architecture reviews, strategy debates, pros/cons synthesis, policy calls | Routing, classification, compliance triage, rubric scoring at scale |
+| **Scale** | 1 rich question deliberated by 2 to 5 distinct models | 1 to 1,000 items scored across 1 to 64 named questions in one batch |
+| **Output** | Streaming `model_council` artifact (recommendation, court opinions, concordance JSON, or vote tally) | Calibrated probabilities (`noul` / `probability`), `choice` distributions, or `score` rubrics |
+| **Entry points** | `model_council` tool + `ModelCouncilAgent` | `evaluate_decisions` tool + `POST /api/v1/llm/decisions` |
+
+## 1. Model Council
+
+**Model Council** convenes **2 to 5 distinct workspace-enabled models** (each seated exactly once on its own `ModelCouncilAgent` conversation) to examine a question (up to 4,000 characters), challenge each other's assumptions, and deliver a structured verdict inside a live-streaming `model_council` artifact.
+
+```mermaid
+flowchart LR
+  Q["Question + Seating<br/>(2-5 Distinct Models)"] --> Cast["Moderator Casts<br/>Personas, POVs & Styles"]
+  Cast --> Mode{"Orchestration Mode"}
+  Mode -->|round_robin| RR["Each Member Speaks<br/>1-4 Rounds"]
+  Mode -->|directed| Dir["Hidden Director Picks<br/>Next Speaker (1-20 Turns)"]
+  Mode -->|independent| Ind["Parallel Independent<br/>Analysis (No Cross-Talk)"]
+  RR --> Judge["Final Judgment<br/>(Synthesis / Court / Rapporteur / Vote)"]
+  Dir --> Judge
+  Ind --> Judge
+  Judge --> Art["Durable model_council Artifact"]
+```
+
+### Model seating and workspace defaults
+
+- Pass an explicit list of 2 to 5 distinct enabled model IDs in `models`, or omit `models` to seat the workspace's default council models configured via `PUT /api/v1/llm/config/council-default` (optionally trimmed to `council_size`).
+- Every seated model is used exactly once. If a requested model is unavailable to the tenant, the call fails explicitly rather than silently substituting another model.
+- `ModelCouncilAgent`'s own configured model acts as the **moderator** (running casting, director selection, and synthesis). During a vote, each member casts its ballot on its own seated model (up to 4 ballots in parallel).
+
+### The 23 historical thinker personas
+
+During the casting step, the moderator picks one distinct persona per seat from a 23-thinker roster and assigns each member a tailored point of view (such as risk-first, first-principles, pragmatist, contrarian, user-empathy, data-driven, long-horizon, or cost-aware) and an individual deliberation style:
+
+<Accordion title="View all 23 Model Council personas">
+Socrates, Plato, Aristotle, Hypatia, Pythagoras, Euclid, Fermat, Ada Lovelace, Galileo, Copernicus, Al-Khwarizmi, Ibn Sina, Emilie du Chatelet, Mary Wollstonecraft, Emmy Noether, Alan Turing, Rene Descartes, David Hume, Immanuel Kant, Laozi, Confucius, Benjamin Banneker, George Boole.
+</Accordion>
+
+### Orchestration modes
+
+| `orchestration_mode` | How turns run | Bounds |
+|---|---|---|
+| `round_robin` *(default)* | Every cast member speaks once per round, reading prior speakers' turns | `rounds`: **1 to 4** (default `3`) |
+| `directed` | A hidden Director chooses `next_speaker` after each turn until it sets `convene_panel=true` or reaches `max_turns` | `max_turns`: **1 to 20** (default `12`) |
+| `independent` | Every member analyzes the question in isolation with zero cross-talk, avoiding groupthink before synthesis or voting | 1 independent pass per seated member |
+
+### Deliberation styles
+
+Pass `deliberation_style` (default `balanced`) to set the council's center of gravity. The caster assigns every individual speaker one style from the same 8-value enum:
+
+`balanced`, `adversarial`, `skeptical`, `grounded`, `contemplative`, `methodical`, `pragmatic`, `creative`.
+
+### Judgment modes
+
+`judgment_type` selects one or more final verdict sections (default `["consolidated_recommendation"]`):
+
+| `judgment_type` | Description | Combination rules |
+|---|---|---|
+| `consolidated_recommendation` | Single synthesized chair recommendation in prose | Standalone (cannot mix with court opinions, `rapporteur`, or `vote`) |
+| `majority_opinion` | Court-style majority ruling | Required anchor for court judgments; may combine with `concurring_opinion` and/or `dissenting_opinion` |
+| `concurring_opinion` | Agrees with the majority outcome for different reasons | Combine with `majority_opinion` |
+| `dissenting_opinion` | Articulates the minority counter-argument | Combine with `majority_opinion` |
+| `rapporteur` | Structured JSON concordance mapping agreements, divergences, and one fused recommendation | Must be used alone (`["rapporteur"]`) |
+| `vote` | Every seated member casts a structured ballot on fixed `options` and produces a tally | Must be used alone (`["vote"]`); requires **2 to 8** distinct non-empty `options` and `ballot_type` (`single_choice` default, or `multi_choice`) |
+
+<Note>
+If every seated model fails to produce a contribution, Model Council never fabricates a recommendation. It marks the artifact `degraded: true` with an explicit notice that the council could not convene.
+</Note>
+
+## 2. Native Decision Models
+
+**Native Decision Models** expose specialized OpenRouter decision models (such as `openrouter/typesafe/jev-1.14` and `openrouter/perplexity/pplx-decider-v1.2`) through AgentFlow's native HTTP adapter, with zero chat-completion fallback or heuristic Boolean parsing. Both the `evaluate_decisions` agent tool and `POST /api/v1/llm/decisions` share the exact same durable execution and billing service.
+
+Enable a decision model in your tenant model policy and optionally set a workspace default with `PUT /api/v1/llm/config/decision-default`. Decision models remain excluded from ordinary chat defaults, and their provider availability is probed independently from chat model inventories.
+
+### Question types and batch bounds
+
+Each submission evaluates **1 to 1,000 items** (each with a unique `id` up to 128 chars and `state` up to 262,144 chars) across **1 to 64 named questions**, executing with `max_concurrent` from **1 to 20** (default `10`):
+
+| Question `type` | Input definition | Returned answer shape |
+|---|---|---|
+| `noul` *(called `probability` in the `evaluate_decisions` tool)* | `instructions` describing a yes/no predicate | Numeric probability in `[0.0, 1.0]` (`noul` in REST, `probability` in tool) plus optional `confidence` |
+| `choice` | `instructions` + `criteria` map of **2 to 128** named option IDs to descriptions | Selected `choice` ID + full `probabilities` distribution summing to `1.0` |
+| `score` | `instructions` + `criteria` list of **2 to 10** rubric descriptions in score order (`0` to `N-1`) | Numeric `score`, echoed `legend`, and `probabilities` distribution over rubric levels |
+
+### Submitting a decision batch via REST
+
+```bash
+curl -X POST "https://api.example.com/api/v1/llm/decisions" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "request_id": "c6f2b7cc-c43e-4486-92ab-82159b0dca81",
+    "model": "openrouter/typesafe/jev-1.14",
+    "blocking": false,
+    "max_concurrent": 10,
+    "items": [
+      { "id": "ticket-101", "state": "Customer reports SSO login fails with SAML clock skew." },
+      { "id": "ticket-102", "state": "Requesting invoice copy for Q1 renewal." }
+    ],
+    "questions": {
+      "needs_engineering": {
+        "type": "noul",
+        "instructions": "Does this ticket require engineering escalation?"
+      },
+      "queue": {
+        "type": "choice",
+        "instructions": "Select the best support queue.",
+        "criteria": {
+          "auth": "Authentication, SSO, and access issues",
+          "billing": "Invoices, payments, and subscriptions",
+          "general": "All other inquiries"
+        }
+      },
+      "urgency": {
+        "type": "score",
+        "instructions": "Rate operational urgency from low to critical.",
+        "criteria": ["Low impact", "Moderate impact", "High impact", "Critical outage"]
+      }
+    },
+    "callback": {
+      "url": "https://webhooks.example.com/agentflow/decisions",
+      "secret": "replace-with-at-least-32-random-characters"
+    }
+  }'
+```
+
+### Blocking, async polling, callbacks, retries, and cancellation
+
+- **Blocking vs async**: Set `blocking: true` (default) to execute inline and receive results in the same response, or `blocking: false` to enqueue on tenant batch workers and receive a `job_id`. The `evaluate_decisions` agent tool uses AgentFlow's standard non-blocking background tool flow around this same operation.
+- **Idempotency via `request_id`**: Reuse the exact same UUID and payload if an HTTP response is lost; changing input or funding under an existing `request_id` returns `409`.
+- **Signed async webhook (`callback`)**: Supply a public HTTPS `url` and a `secret` of at least 32 characters on submission or retry. AgentFlow encrypts the secret in durable metadata and delivers an HMAC-signed terminal payload (`operation: "decision"`, `run_id`, `message_id`, `run_status`) atomically via the persistence outbox.
+- **Exact status and non-successes**: Each item settles to `succeeded`, `refused`, `failed`, `submission_unknown`, or `cancelled`, recording the served model ID, `provider_request_id`, token usage, and exact `cost_usd` decimal string. On worker crash recovery, completed items survive, pending items run, and in-flight items transition conservatively to `submission_unknown` rather than double-charging.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/v1/llm/decisions` | Submit a blocking or async decision batch |
+| `GET /api/v1/llm/decisions/{job_id}` | Poll operation `status`, per-item `progress`, and finished `results` |
+| `GET /api/v1/llm/decisions/requests/{request_id}` | Recover an operation by its original submission UUID |
+| `POST /api/v1/llm/decisions/{job_id}/retry` | Retry selected failed items explicitly marked `retryable: true` under a new `request_id` (charged, refused, or `submission_unknown` items cannot be re-sent) |
+| `POST /api/v1/llm/decisions/{job_id}/cancel` | Cancel an active decision batch |
+| `POST /api/v1/llm/decisions/requests/{request_id}/cancel` | Cancel by submission UUID (also records a Stop fence if a delayed submission has not arrived yet) |
+
+<Warning>
+A probability or rubric score is a calibrated model estimate, not observed ground truth or authorization for a side effect. Always route only on `status == "succeeded"` answers using application-owned thresholds, and gate sensitive actions behind [Human-in-the-Loop Approvals](/concepts/approvals).
+</Warning>

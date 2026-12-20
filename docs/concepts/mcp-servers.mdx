@@ -1,0 +1,352 @@
+---
+title: "MCP Servers"
+description: "Connect external Model Context Protocol servers to AgentFlow and expose your agents as OAuth-protected MCP servers for external clients"
+sidebarTitle: "MCP Servers"
+keywords: ["mcp", "model context protocol", "oauth 2.1", "pkce", "streamable http", "agent mcp server", "claude code", "mcp resources"]
+---
+
+The **Model Context Protocol (MCP)** is an open standard for connecting AI applications to external tools, prompts, and data sources. AgentFlow speaks MCP in **both directions**:
+
+1. **Consuming external MCP servers (MCP Client):** Connect remote Streamable HTTP MCP servers to your tenant so AgentFlow agents can call external tools and read external resources with scoped credentials and OAuth 2.1 + PKCE.
+2. **Exposing agents as MCP servers (Agent-as-MCP-Server):** Publish any AgentFlow agent as a stateless Streamable HTTP MCP server with a built-in OAuth 2.1 Authorization Server so clients like Claude Code, Claude Desktop, or custom MCP hosts can read that agent's prompt, skills, and knowledge bases or run full agent turns.
+
+```mermaid
+flowchart LR
+  subgraph External["External MCP Clients"]
+    CC["Claude Code / Claude Desktop"]
+  end
+
+  subgraph AF["AgentFlow Runtime"]
+    SRV["Agent-as-MCP-Server\n/mcp/x/{public_id}"]
+    AG["AgentFlow Agent"]
+    CLI["MCP Client Runtime\n(Streamable HTTP)"]
+  end
+
+  subgraph Remote["Remote MCP Servers"]
+    EXT["Linear, Notion, PostHog,\nCustom HTTPS MCP Servers"]
+  end
+
+  CC -- "OAuth 2.1 + Streamable HTTP" --> SRV
+  SRV --> AG
+  AG --> CLI
+  CLI -- "OAuth 2.1 / Static Headers" --> EXT
+```
+
+<Tip>
+Not sure whether to use an MCP server, a personal connected account, or a workspace API-key integration? See [Integrations](/concepts/integrations) for a side-by-side comparison of all connection layers.
+</Tip>
+
+---
+
+## Part 1: Consuming External MCP Servers
+
+An MCP server definition in AgentFlow records a remote **public HTTPS Streamable HTTP** endpoint, its authentication mode, and its discovered tool catalog. Local `stdio`, `npm`, `uvx`, or desktop-bridge servers are intentionally outside the remote runtime contract.
+
+### Network and schema safety guarantees
+
+Every remote MCP connection enforces strict network and contract rules:
+
+- **Public HTTPS only:** Endpoint URLs must use HTTPS with a concrete public host and must never carry credentials in query strings or resolve to private network addresses.
+- **DNS pinning at the socket boundary:** AgentFlow validates DNS resolution at connection time, connects only to vetted public IP addresses, preserves the original hostname for TLS verification, and ignores ambient HTTP/SOCKS proxy environment variables. Custom CA bundles configured with `SSL_CERT_FILE` or `SSL_CERT_DIR` remain supported.
+- **Exact JSON Schema validation:** Remote input parameter names (including leading underscores) are preserved verbatim. AgentFlow validates tool arguments and outputs against the server's JSON Schema without type coercion, hidden default injection, or fetching external `$ref` documents.
+- **Configuration fencing:** Network discovery captures a fingerprint of the server's endpoint, auth configuration, availability, and OAuth client secret before calling the remote server. If an administrator changes those settings mid-discovery, stale results are rejected rather than persisted.
+
+### Curated catalog vs. custom remote servers
+
+You can connect a remote MCP server in two ways:
+
+<Tabs>
+  <Tab title="Install from curated catalog">
+    AgentFlow ships a curated set of verified remote Streamable HTTP catalog manifests (including Linear, Notion, Amplitude, PostHog, Datadog, Atlassian, Figma, and X API). Each manifest supplies the vetted endpoint URL, authentication type, risk notes, and curated OAuth defaults.
+
+    ```bash
+    # List installable catalog entries
+    curl -sS "$AGENTFLOW_ENDPOINT/api/v1/mcp-servers/catalog" \
+      -H "Authorization: Bearer $TOKEN"
+
+    # Install a catalog entry (for example: linear, notion, posthog)
+    curl -sS -X POST \
+      "$AGENTFLOW_ENDPOINT/api/v1/mcp-servers/catalog/$CATALOG_ID/install" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{}'
+    ```
+
+    Reinstalling a catalog entry refreshes its display name, description, and icon and fills unset OAuth issuer or scope defaults while preserving your saved endpoint, availability, client credentials, and non-empty scopes.
+  </Tab>
+  <Tab title="Probe and register a custom server">
+    For any other HTTPS Streamable HTTP MCP server, start with a read-only onboarding probe to detect whether the endpoint requires OAuth, static headers, or no authentication:
+
+    ```bash
+    # 1. Probe the remote endpoint (10-second timeout)
+    curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/mcp-servers/probe" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{"endpoint_url": "https://mcp.example.com/mcp"}'
+    ```
+
+    `POST /api/v1/mcp-servers/probe` inspects the endpoint:
+    - A successful unauthenticated `initialize` + discovery returns `auth_type: "none"`.
+    - An HTTP `401` with RFC 9728 `resource_metadata` returns `auth_type: "oauth"`.
+    - An HTTP `401` without OAuth resource metadata returns `auth_type: "static_headers"`.
+
+    Next, create the server record with `POST /api/v1/mcp-servers`:
+
+    ```bash
+    # 2. Register the custom MCP server
+    curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/mcp-servers" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "name": "support_mcp",
+        "display_name": "Support MCP",
+        "endpoint_url": "https://mcp.example.com/mcp",
+        "auth_type": "oauth"
+      }'
+    ```
+
+    Optionally set a generic directory topic so agents can suggest this server via `suggest_integrations` when users ask for related work:
+
+    ```bash
+    curl -sS -X PATCH "$AGENTFLOW_ENDPOINT/api/v1/mcp-servers/$SERVER_ID/directory" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{"topic": "documents"}'
+    ```
+  </Tab>
+</Tabs>
+
+### Credential ownership by `auth_type`
+
+Credential ownership is strictly determined by the server's `auth_type`. Resolution at call time never falls back between scopes, and API responses never return plaintext secret values.
+
+| `auth_type` | Credential owner | How credentials are stored | Management endpoints |
+| --- | --- | --- | --- |
+| `oauth` | Each human user (`credential_scope="user"`) | Per-user OAuth 2.1 + PKCE grant created through the OAuth flow | `POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows`, `GET /api/v1/mcp-servers/{mcp_server_id}/credentials/self`, `GET /api/v1/mcp-connections` |
+| `static_headers` | Tenant workspace (`credential_scope="tenant"`) | One encrypted tenant credential holding HTTP headers (for example `Authorization: Bearer ...`) | `POST /api/v1/mcp-servers/{mcp_server_id}/credentials`, `GET /api/v1/mcp-servers/{mcp_server_id}/credentials`, `DELETE /api/v1/mcp-servers/{mcp_server_id}/credentials/{credential_id}` |
+| `none` | None | No credential required | None |
+
+<Note>
+Management routes (`POST /api/v1/mcp-servers`, `PATCH /api/v1/mcp-servers/{mcp_server_id}`, `DELETE /api/v1/mcp-servers/{mcp_server_id}`, `POST /api/v1/mcp-servers/{mcp_server_id}/test`, `POST /api/v1/mcp-servers/{mcp_server_id}/import-tools`, and tenant credentials) require tenant-admin permissions. Machine tokens calling these routes must also include the `tools:write` (or admin) scope.
+</Note>
+
+### MCP OAuth 2.1 + PKCE flow
+
+For `oauth` servers, AgentFlow owns OAuth metadata discovery, client registration (pre-registered client, Client ID Metadata Document at `GET /api/v1/mcp/oauth/client-metadata`, or RFC 7591 Dynamic Client Registration cached encrypted per server, issuer, and callback URI), PKCE S256 generation, state signing, token exchange, and background token refresh.
+
+```mermaid
+sequenceDiagram
+  participant Client as Web UI / Client
+  participant AF as AgentFlow API
+  participant IdP as Remote MCP Auth Server
+
+  Client->>AF: POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows {completion_url}
+  AF-->>Client: 201 {authorization_url, flow_id, expires_at}
+  Client->>IdP: Open authorization_url (user consents)
+  IdP->>AF: GET /api/v1/mcp/oauth/callback (code, state, iss)
+  AF-->>Client: postMessage or fragment handoff to completion_url
+  Client->>AF: POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete {code}
+  AF->>IdP: Token exchange (PKCE verifier) + initial user tool discovery
+  AF-->>Client: {status: "completed" | "pending"}
+  Client->>AF: GET /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}
+  AF-->>Client: {status: "completed"}
+```
+
+<Steps>
+  <Step title="Start an OAuth flow">
+    Call `POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows` as the signed-in human user with `completion_url` (an app page whose origin is allowed by `MCP_OAUTH_COMPLETION_ORIGINS` or `AGENTFLOW_WEB_BASE_URL`). Flows expire after 10 minutes. You can also pass an explicit `scopes` string to request step-up consent.
+  </Step>
+  <Step title="Authorize at the remote provider">
+    Open the returned `authorization_url` in a popup or redirect. The provider redirects back to AgentFlow's fixed callback (`GET /api/v1/mcp/oauth/callback`), which validates `iss` when advertised and hands `mcp_server_id`, `flow_id`, and `code` to your completion page via `postMessage` (origin-restricted) or URL fragment. The unauthenticated callback never stores a grant.
+  </Step>
+  <Step title="Complete as the initiating user">
+    Your signed-in app calls `POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete` with `{"code": "..."}`. AgentFlow verifies the caller is the same user who started the flow, consumes the single-use state, exchanges the authorization code, and runs initial user-specific tool discovery (with a 10-second inline budget; if discovery is still running, it returns `{"status": "pending"}` while the background worker finishes).
+  </Step>
+  <Step title="Poll until complete">
+    Poll `GET /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}` until `status` is `completed` or `failed`.
+  </Step>
+</Steps>
+
+#### Token refresh, re-authorization, and revocation
+
+- **Background refresh:** The token refresh worker (`MCP_TOKEN_REFRESH_WORKER_ENABLED`, default `true`) proactively refreshes expiring grants using a PostgreSQL advisory transaction lock and persisted grant fence (no Redis lease required).
+- **Runtime 401 and step-up 403:** On an HTTP `401`, a refreshable grant gets one serialized refresh and one replay (including write tools, because `401` rejects before execution). A second `401` or `invalid_grant` marks the credential `needs_reauth` (`McpCredential.needs_reauth = true`), surfacing HTTP `409` (`mcp_reauth_required`) on management endpoints and `MCP_REAUTH_REQUIRED` on tool calls. An `insufficient_scope` `403` returns `MCP_SCOPE_STEP_UP_REQUIRED` with `details.required_scopes`.
+- **Disconnect and revocation:** Calling `DELETE /api/v1/mcp-servers/{mcp_server_id}/credentials/{credential_id}` or deleting the server acquires the same refresh lock, removes local credentials first, and then calls the provider's RFC 7009 revocation endpoint (refresh token before access token). The response header `Mcp-Revocation-Status` reports `revoked`, `not_supported`, or `failed`.
+
+### Discovery, agent assignment, and catalog security reviews
+
+1. **Test and discover:** Call `POST /api/v1/mcp-servers/{mcp_server_id}/test` to connect, run `initialize` and paginated `tools/list` (within the configured `read_timeout_seconds` budget, default 300s), and import neutral tool definitions into the tenant catalog.
+2. **Assign explicitly to an agent:** Discovery does **not** automatically grant tools to every agent. An administrator adds an installed server to a specific agent via `POST /api/v1/agents/{agent_id}/mcp-servers/{server_id}:add` (set-based assignment that preserves existing per-tool choices) or imports a single tool explicitly with `POST /api/v1/mcp-servers/{mcp_server_id}/import-tools`.
+3. **Approval defaults and `readOnlyHint`:** Newly imported custom-server tools require human approval by default. Tools may skip approval on initial import only when the remote tool declares `readOnlyHint: true` with no destructive hint **and** either the server is an exact curated catalog match or an administrator explicitly enables `trust_read_only_hints` on the server. Rediscovery never overwrites existing tool-level or per-agent approval overrides.
+4. **Catalog security reviews (definition drift):** When rediscovery detects that an already-assigned remote tool changed its schema, description, title, or annotations, AgentFlow keeps executing the previously approved schema until an administrator reviews the diff and approves the new SHA-256 digest:
+
+```bash
+# Inspect pending schema/annotation changes for a server
+curl -sS "$AGENTFLOW_ENDPOINT/api/v1/mcp-servers/$SERVER_ID/catalog-reviews" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Approve a changed tool definition by its exact 64-hex SHA-256 digest
+curl -sS -X POST \
+  "$AGENTFLOW_ENDPOINT/api/v1/mcp-servers/$SERVER_ID/catalog-reviews/$TOOL_ID/approve" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"expected_digest": "<64-char-hex-sha256>"}'
+```
+
+<Warning>
+Deleting an MCP server (`DELETE /api/v1/mcp-servers/{mcp_server_id}`) permanently deletes its imported tool definitions, removes their agent assignments, cascades cached OAuth client registrations, and deletes stored credentials.
+</Warning>
+
+### Reading MCP resources and session pooling
+
+Agents assigned an MCP server (including resource-only servers with no imported tools) automatically receive two built-in resource tools:
+
+- **`list_mcp_resources(server, kind, cursor, query)`:** Lists static resources or URI templates (`kind="templates"`). Supports case-insensitive `query` filtering over URI, name, title, and description. Returns `resources_supported: false` without extra network calls if the server did not advertise the `resources` capability during `initialize`.
+- **`read_mcp_resource(server, uri)`:** Reads a single canonical URI exactly as listed or expanded from a template. Text and binary contents are stored cleanly; models receive MIME type, encoded size, and cached retrieval paths (plus supported images through the shared native-image vision budget) rather than raw base64 blobs. Large listings or documents page cleanly through `get_cached_result`.
+
+At runtime, each API worker pools up to **128** initialized MCP transports and reuses a transport across tool calls and resource reads sharing the same tenant, user, conversation, agent, and server for up to **60 seconds** after the last call. Endpoint or credential changes open a fresh session, and failed requests are never automatically replayed.
+
+### Outbound MCP OAuth configuration reference
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `MCP_OAUTH_PUBLIC_CALLBACK_URL` | Derived from `AGENT_MCP_PUBLIC_BASE_URL` | Public HTTPS callback URL registered with external providers (`/api/v1/mcp/oauth/callback`) |
+| `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` | Empty (disabled) | Comma-separated origins (or single-label HTTPS wildcards like `https://*.preview.example.com`) permitted as provider `redirect_uri` |
+| `MCP_OAUTH_COMPLETION_ORIGINS` | Derived from `AGENTFLOW_WEB_BASE_URL` | Comma-separated app origins allowed to receive authorization codes from the callback page |
+| `MCP_OAUTH_STATE_SIGNING_SECRET` | Derived from `ENCRYPTION_KEY` | Dedicated HMAC secret for tenant-routing OAuth state |
+| `MCP_TOKEN_REFRESH_WORKER_ENABLED` | `true` | Enables background refresh of expiring user OAuth grants |
+| `MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS` | `120` | Polling interval in seconds for the token refresh worker |
+| `MCP_TOKEN_REFRESH_LEAD_SECONDS` | `600` | How many seconds before expiry to proactively refresh a token |
+| `MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED` | `true` | Enables background completion of user-specific tool discovery projections |
+
+---
+
+## Part 2: Exposing Agents as MCP Servers
+
+AgentFlow can also act as an **MCP server host**. Any agent in your tenant can be opted in and exposed at its own opaque, random URL:
+
+```text
+{AGENT_MCP_PUBLIC_BASE_URL}/mcp/x/{public_id}
+```
+
+The `public_id` has the format `agx_<22-char-urlsafe-token>` (128 bits of entropy) and never contains tenant or agent identifiers. The server runs in **stateless Streamable HTTP** mode, so requests scale across any API replica without sticky sessions.
+
+### Built-in OAuth 2.1 Authorization Server
+
+AgentFlow itself acts as the OAuth 2.1 Authorization Server for every exposed agent URL (with issuer equal to `AGENT_MCP_PUBLIC_BASE_URL`), while your configured OIDC identity provider handles upstream human sign-in:
+
+1. **RFC 9728 Protected Resource Metadata:** Unauthenticated requests to `/mcp/x/{public_id}` receive an HTTP `401` `WWW-Authenticate: Bearer` challenge pointing to `/.well-known/oauth-protected-resource/mcp/x/{public_id}`. Neither the challenge nor the metadata endpoint queries the database, so unauthenticated probes cannot enumerate valid exposures.
+2. **Authorization Server Metadata & DCR:** Clients discover `/.well-known/oauth-authorization-server`, register dynamically (loopback redirect URIs for native clients like Claude Code are always allowed; non-loopback HTTPS redirects are restricted by `AGENT_MCP_ALLOWED_REDIRECT_URIS`), and send the user through upstream OIDC login plus an AgentFlow consent screen.
+3. **Audience-bound tokens & scopes:** AgentFlow signs its own HMAC access tokens bound strictly to that single resource URL (`aud`), tenant, user, and grant. MCP bearer tokens are never forwarded downstream.
+   - `agentflow:read`: Read-only access to the agent's prompt, skills, and knowledge bases.
+   - `agentflow:run`: Opt-in scope required to invoke `ask_agent` and `get_agent_run` (executes real agent turns as the signed-in user).
+   - `offline_access`: Issues a refresh token (default TTL 30 days; access token default TTL 900 seconds).
+
+### Tools and prompts exposed by an agent MCP server
+
+An administrator chooses which tools to expose per agent. Every handler reuses the agent's own runtime surfaces and user authorization so permissions never drift from in-app chat.
+
+| Tool name | Required scope | Purpose |
+| --- | --- | --- |
+| `get_prompt` | `agentflow:read` | Renders the agent's system prompt and individual prompt blocks as seen by the caller. Also exposes the `agent-system-prompt` MCP prompt. |
+| `list_skills` | `agentflow:read` | Lists skills enabled for this agent (with optional `tag` filter), descriptions, and support files. |
+| `get_skill` | `agentflow:read` | Reads a skill's instructions (`action="read"`), lists support files (`action="list"`), or searches files (`action="search"`). |
+| `list_knowledgebases` | `agentflow:read` | Lists knowledge bases assigned to the agent that the caller is authorized to read. |
+| `search_knowledgebase` | `agentflow:read` | Searches the agent's knowledge bases (`semantic`, `keyword`, or `hybrid`) and returns passages with `kb://` URIs and citation IDs. |
+| `read_knowledgebase_document` | `agentflow:read` | Reads a knowledge base document by its `kb://<kb_id>/<document_id>` URI with optional `start_line` and `max_lines`. |
+| `ask_agent` | `agentflow:run` | **Opt-in.** Runs a full agent turn as the signed-in user (using a delegated upstream token for the agent's tools). Accepts `message` (up to 32,000 chars), optional `conversation_id`, and optional `request_id`. |
+| `get_agent_run` | `agentflow:run` | Automatically listed whenever `ask_agent` is enabled. Polls a running `ask_agent` turn by `run_id`. |
+
+#### `ask_agent` run lifecycle and safety semantics
+
+Because full agent turns can outlive standard MCP client tool timeouts, `ask_agent` uses a durable lease-and-poll contract:
+
+- **45-second initial wait:** `ask_agent` waits up to 45 seconds for the turn to finish. If the agent is still working, it returns `status: "running"` with a `run_id` and `conversation_id`. The client then polls `get_agent_run(run_id)` instead of resending the message.
+- **90-second renewable leases:** Each API replica claims the run with a 90-second database lease renewed every 15 seconds. A per-tenant reaper sweeps expired leases every minute and marks them uncertain rather than silently replaying external side effects.
+- **Deduplication and retention:** Identical messages on the same conversation reuse an active or uncertain run (and reuse completed runs for 15 minutes) unless the caller supplies a new `request_id`. Completed and ordinary failed run rows expire after 30 days; uncertain failure markers stay until their grant is revoked (plus 30 days) so retries cannot silently repeat unknown side effects.
+- **Approvals declined:** Because MCP clients cannot answer interactive approval cards mid-turn, tool steps that require human approval in AgentFlow are automatically declined.
+
+### Enable an agent's MCP server and get client snippets
+
+Use `PUT /api/v1/agents/{agent_id}/mcp-server` as a tenant admin to enable or update an agent's MCP server, `GET /api/v1/agents/{agent_id}/mcp-server` to inspect its URL and ready-to-use client setup snippets, and `DELETE /api/v1/agents/{agent_id}/mcp-server` to remove the exposure.
+
+```bash
+# Enable MCP exposure for an agent (full replacement)
+curl -sS -X PUT "$AGENTFLOW_ENDPOINT/api/v1/agents/$AGENT_ID/mcp-server" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "enabled": true,
+    "server_name": "research-agent",
+    "instructions": "Use this server to search internal research knowledge bases and skills.",
+    "enabled_tools": [
+      "get_prompt",
+      "list_skills",
+      "get_skill",
+      "list_knowledgebases",
+      "search_knowledgebase",
+      "read_knowledgebase_document"
+    ]
+  }'
+```
+
+The response includes an `install` object with copy-ready configuration for external MCP clients:
+
+```json
+{
+  "agent_id": "314c9222-262c-4110-822f-f81e34b7859f",
+  "server_available": true,
+  "enabled": true,
+  "server_name": "research-agent",
+  "url": "https://api.example.com/mcp/x/agx_9kL2mP4qR8tV1wX3yZ5aBc",
+  "install": {
+    "claude_code": "claude mcp add --transport http research-agent https://api.example.com/mcp/x/agx_9kL2mP4qR8tV1wX3yZ5aBc",
+    "claude_desktop_connector_url": "https://api.example.com/mcp/x/agx_9kL2mP4qR8tV1wX3yZ5aBc",
+    "json_config": {
+      "mcpServers": {
+        "research-agent": {
+          "type": "http",
+          "url": "https://api.example.com/mcp/x/agx_9kL2mP4qR8tV1wX3yZ5aBc"
+        }
+      }
+    }
+  }
+}
+```
+
+### Manage and revoke connected external MCP apps
+
+Signed-in users can list every external MCP client they have authorized across all exposed agents and revoke any connection (which also ends its upstream OIDC session):
+
+```bash
+# List your connected external MCP apps (cursor pagination via X-Next-Cursor header)
+curl -sS "$AGENTFLOW_ENDPOINT/api/v1/agent-mcp-connections?limit=50" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Revoke a specific grant
+curl -sS -X DELETE "$AGENTFLOW_ENDPOINT/api/v1/agent-mcp-connections/$GRANT_ID" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Deployment configuration for Agent-as-MCP-Server
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `AGENT_MCP_SERVER_ENABLED` | `false` | Enables serving opted-in agents at `/mcp/x/{public_id}` and the built-in OAuth server |
+| `AGENT_MCP_PUBLIC_BASE_URL` | Unset | Public HTTPS origin of exposed agent MCP servers and OAuth issuer (no trailing slash) |
+| `AGENT_MCP_TOKEN_SECRET` | Unset | HMAC key (at least 32 bytes) signing access tokens and OAuth state; rotating revokes all active tokens |
+| `AGENT_MCP_OIDC_ISSUER` | Unset | Upstream OIDC issuer URL for human login (must also be a trusted user issuer) |
+| `AGENT_MCP_OIDC_CLIENT_ID` | Unset | Confidential OIDC web client ID for upstream user login |
+| `AGENT_MCP_OIDC_CLIENT_SECRET` | Unset | Confidential OIDC web client secret |
+| `AGENT_MCP_OIDC_AUDIENCE` | Unset | Optional audience parameter requested from the upstream OIDC provider |
+| `AGENT_MCP_OIDC_SCOPES` | `openid profile email offline_access` | Scopes requested during upstream login |
+| `AGENT_MCP_ALLOWED_REDIRECT_URIS` | Claude.ai / Claude.com auth callbacks | Comma-separated exact HTTPS redirect URIs allowed for public MCP clients (loopback is always allowed) |
+| `AGENT_MCP_ALLOWED_ORIGINS` | Empty | Comma-separated browser `Origin` values allowed on `/mcp/x/{public_id}` (DNS-rebinding protection; native clients send no `Origin`) |
+| `AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS` | `900` | Access token lifetime in seconds |
+| `AGENT_MCP_REFRESH_TOKEN_TTL_SECONDS` | `2592000` (30 days) | Refresh token lifetime in seconds |
+
+## Related documentation
+
+- [Integrations](/concepts/integrations) for personal connected accounts, workspace API-key integrations, and custom HTTP APIs
+- [SDK: MCP](/sdk/mcp) for Python and TypeScript SDK helpers
+- [MCP API reference](/api-reference/mcp/list-installable-mcp-catalog-entries) for full request and response schemas

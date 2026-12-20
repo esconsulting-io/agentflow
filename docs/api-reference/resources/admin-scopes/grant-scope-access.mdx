@@ -1,0 +1,13 @@
+---
+title: "Grant Scope Access"
+description: "Grant direct access to a subject. An existing assignment returns changed=false."
+api: POST /api/v1/admin/scopes/management/grants/grant
+---
+
+Grant direct access to a subject. An existing assignment returns changed=false.
+
+Request contract: request body: `ScopeGrantTarget` required.
+
+Success: `200` `ScopeGrantChange`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

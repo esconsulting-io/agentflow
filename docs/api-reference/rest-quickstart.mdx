@@ -1,0 +1,107 @@
+---
+title: "REST API Quickstart"
+sidebarTitle: "REST Quickstart"
+description: "Discover an agent and send your first streaming chat request using either local dev bypass or a bearer token"
+keywords: ["quickstart", "rest", "curl", "chat", "sse", "dev bypass", "bearer"]
+---
+
+This is the fastest path from zero to a live streaming turn against AgentFlow over raw HTTP. You can run it against a local Core instance (`DEV_AUTH_BYPASS=true`) or an authenticated deployment with a bearer token. See [Authentication](/api-reference/authentication) for token and tenant details.
+
+## 1. Set your endpoint and headers
+
+<Tabs>
+  <Tab title="Local dev bypass">
+    Start AgentFlow locally (`make local` or `uv run python -m uvicorn main:app --port 8000`) with `DEV_AUTH_BYPASS=true`:
+
+    ```bash
+    export AGENTFLOW_ENDPOINT="http://localhost:8000"
+    ```
+
+    No `Authorization` header is needed in dev bypass mode.
+  </Tab>
+  <Tab title="Bearer token">
+    Export the deployment endpoint and bearer token issued by your identity provider:
+
+    ```bash
+    export AGENTFLOW_ENDPOINT="https://customer-agentflow-endpoint.example.com"
+    export AGENTFLOW_ACCESS_TOKEN="<bearer-access-token>"
+    ```
+  </Tab>
+</Tabs>
+
+## 2. Discover an agent
+
+<Tabs>
+  <Tab title="Local dev bypass">
+    ```bash
+    curl -sS "$AGENTFLOW_ENDPOINT/api/v1/agents"
+    ```
+  </Tab>
+  <Tab title="Bearer token">
+    ```bash
+    curl -sS \
+      -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+      "$AGENTFLOW_ENDPOINT/api/v1/agents"
+    ```
+  </Tab>
+</Tabs>
+
+Save the returned canonical agent `id` (UUID) as `AGENT_ID`:
+
+```bash
+export AGENT_ID="<canonical-agent-uuid>"
+```
+
+Always pass the canonical `id`, not the display name, in path parameters.
+
+## 3. Send a streaming turn
+
+<Tabs>
+  <Tab title="Local dev bypass">
+    ```bash
+    curl -N -X POST \
+      -H "Content-Type: application/json" \
+      "$AGENTFLOW_ENDPOINT/api/v1/agents/$AGENT_ID/chat" \
+      -d '{
+        "message": "Use the calculator to multiply 19 by 47.",
+        "message_id": "msg_001",
+        "stream": true,
+        "selected_tools": ["calculator"]
+      }'
+    ```
+  </Tab>
+  <Tab title="Bearer token">
+    ```bash
+    curl -N -X POST \
+      -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+      -H "Content-Type: application/json" \
+      "$AGENTFLOW_ENDPOINT/api/v1/agents/$AGENT_ID/chat" \
+      -d '{
+        "message": "Use the calculator to multiply 19 by 47.",
+        "message_id": "msg_001",
+        "stream": true,
+        "selected_tools": ["calculator"]
+      }'
+    ```
+  </Tab>
+</Tabs>
+
+`message` and `message_id` are required. Omitting `conversation_id` creates a new conversation automatically. Capture `conversation_id` from the initial `stream_accepted` or `stream_run_started` frame and pass it on subsequent turns with a new `message_id`. Reuse a `message_id` only when replaying the same logical submission.
+
+## 4. Read the event stream
+
+The SSE stream starts with structural lifecycle events (`stream_accepted`, `stream_run_started`) and then emits typed execution events: text deltas, tool calls, approvals, questions, artifacts, progress updates, and a terminal `end` or `error` frame. Persist `conversation_id`, `run_id`, `call_id`, `parent_call_id`, `root_call_id`, and the SSE `id` when building a timeline or reconnecting a long-running request.
+
+For reconnect and replay behavior, see [Streaming](/concepts/streaming). For multi-turn, retry, and callback patterns, see [Integration recipes](/api-reference/recipes).
+
+## Common first-call failures
+
+Every error response returns the canonical [`ApiErrorBody`](/api-reference/overview#error-contract-apierrorbody) envelope (`code`, `message`, `details`, `request_id`).
+
+| Status | Likely cause | Next check |
+|---|---|---|
+| `401` | Token signature, issuer, audience, or expiry mismatch | Verify the issuer-bound trust entry and token principal type, or enable `DEV_AUTH_BYPASS=true` locally. |
+| `403` | Missing endpoint scope or tenant-admin permission | Inspect the operation's required scope and principal. |
+| `404` | Unknown agent or conversation ID | Discover the canonical UUID from `GET /api/v1/agents`; do not invent identifiers. |
+| `422` | Schema validation failure (missing `message_id` or unknown field) | Read `details.errors` for exact field paths and reasons. |
+| `503` | Auth trust or database/readiness configuration is unavailable | Check `/ready` and deployment auth/database settings. |

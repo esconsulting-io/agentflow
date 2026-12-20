@@ -18,7 +18,7 @@
     "dist",
     "packages",
     "cli",
-    "docs-site",
+    "docs",
     "tests",
     "tools",
     "scripts",

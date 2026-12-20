@@ -12,8 +12,9 @@ Production AI agent framework: FastAPI backend, modular agents with tool-sharing
 - Other client applications, such as an application API that owns records and mentions, live in their own repositories.
   Agent-chat mention work usually spans the client mention UI, application data providers, and AgentFlow runtime
   hydration/enrichment.
-- Customer-facing Mintlify documentation lives in [`docs-site/`](docs-site/) (with scoped instructions in
-  [`docs-site/AGENTS.md`](docs-site/AGENTS.md)); internal engineering docs live in [`docs/`](docs/).
+- All documentation lives in [`docs/`](docs/) (with scoped Mintlify instructions in [`docs/AGENTS.md`](docs/AGENTS.md)):
+  published Mintlify documentation uses `.mdx` pages configured by `docs/docs.json`, while internal engineering and
+  generated reference docs live alongside them as `.md` files excluded from Mintlify publishing via `docs/.mintignore`.
 
 ## Releases
 - Releases are cut by the **Release cut** workflow (`.github/workflows/release-cut.yml`), never by hand; see

@@ -85,7 +85,7 @@ This mode opens Chat directly against one local installation. It does not use Au
 directories, Cloudflare, or preview fixtures. Core still checks each request through its development principal.
 
 Run `make up` at the repository root. It installs this app's packages, starts isolated storage and the API, and serves
-the app; the [root README](../README.md#run-agentflow-locally) lists its requirements and settings.
+the app; the [root README](../README.md#quick-start) lists its requirements and settings.
 
 To run the app in its own terminal instead:
 

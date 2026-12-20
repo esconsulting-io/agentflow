@@ -1,0 +1,123 @@
+---
+title: "Memory"
+description: "Persistent core and archival memory scoped to a user or agent"
+---
+
+Memory carries durable facts and preferences across conversations. Each row belongs to the authenticated user in the current tenant and can optionally be scoped to one agent.
+
+> **Why use it:** Use memory for small facts that should survive a conversation—such as a user's preferred writing style, a stable relationship detail, or an agent-specific working preference. Enable automatic recall only when relevant past facts should be added to a run without an explicit recall step; keep recall deliberate when stale or noisy context would be worse than a missed fact.
+
+Memory is controlled separately from Wiki and knowledge bases. The user setting
+`capabilities.memoryEnabled` is the privacy switch for memory rows and memory
+recall. When it is `false`, AgentFlow does not inject core memory or perform
+automatic memory recall for the run; disabling it is not the same as deleting
+existing rows.
+
+Conversation history and compaction are separate; see [Conversations](/concepts/conversations).
+
+## Rows, kinds, and scopes
+
+Each memory row has an ID, `kind`, `scope`, `content`, timestamps, and an `agent_id` when agent-scoped.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `kind` | `core`, `archival` | Stable context or recallable context |
+| `scope` | `user`, `agent` | Available across agents or only for one agent |
+| `content` | non-empty string | Up to 4,000 characters for either kind |
+
+Agent scope requires `agent_id`. User scope does not accept it.
+
+## Manage memory through either SDK
+
+<CodeGroup>
+```python Python
+memory = await client.memory.create(
+    "Prefers concise account summaries with explicit next actions.",
+    kind="core",
+    scope="user",
+)
+
+rows = await client.memory.list(scope="user", kind="core", limit=50)
+updated = await client.memory.update(memory.id, kind="archival")
+await client.memory.delete(updated.id)
+```
+
+```ts TypeScript
+const memory = await client.memory.create({
+  content: "Prefers concise account summaries with explicit next actions.",
+  kind: "core",
+  scope: "user",
+});
+
+const rows = await client.memory.list({ scope: "user", kind: "core" });
+const updated = await client.memory.update(memory.id, { kind: "archival" });
+await client.memory.delete(updated.id);
+```
+</CodeGroup>
+
+Memory update accepts `content` and/or `kind`, with at least one required. It does not accept `expected_updated_at`.
+
+## Recall archival memory
+
+<CodeGroup>
+```python Python
+matches = await client.memory.recall("Acme renewal", agent_id=agent_id, limit=10)
+```
+
+```ts TypeScript
+const matches = await client.memory.recall("Acme renewal", {
+  agent_id: agentId,
+  limit: 10,
+});
+```
+</CodeGroup>
+
+Supplying `agent_id` searches user-wide archival rows plus rows scoped to that agent. An empty query lists archival rows, bounded by `limit`.
+
+For the cross-resource decision guide, see [Add capabilities and
+context](/getting-started/add-capabilities). Memory and Wiki are related but
+not interchangeable: memory is a set of small rows recalled as context, while
+Wiki is a navigable page tree that the agent can read and update when the
+deployment exposes its wiki tools. See [Wiki](/concepts/wiki).
+
+## Per-run injection policy
+
+Automatic archival and conversation recall are opt-in:
+
+```json
+{
+  "memory_policy": {
+    "archival_auto_recall": true,
+    "conversation_auto_recall": false,
+    "min_score": 0.25,
+    "archival_limit": 5,
+    "conversation_limit": 1,
+    "conversation_max_chars": 3000,
+    "include_user_core": true,
+    "include_agent_core": true
+  }
+}
+```
+
+| Field | Current behavior |
+|---|---|
+| `archival_auto_recall` | When `true`, inject relevant archival rows into the current turn; defaults to `false` |
+| `conversation_auto_recall` | When `true`, recall related prior conversations; defaults to `false` |
+| `min_score` | Non-negative relevance floor shared by automatic recall modes; defaults to `0.25` |
+| `archival_limit` | Maximum archival matches; 1-50, defaults to 10 |
+| `conversation_limit` | Maximum prior-conversation matches; 1-5, defaults to 1 |
+| `conversation_max_chars` | Maximum recalled conversation context; 500-12,000, defaults to 3,000 |
+| `include_user_core` | Defaults to `true` |
+| `include_agent_core` | Defaults to `true` |
+
+Omit `memory_policy` or send `null` to use the backend defaults.
+
+The Python and TypeScript SDKs also provide a convenience `MemoryPolicy` with
+`archival_mode="tool_only" | "auto" | "off"`; it serializes that choice to
+the backend's `archival_auto_recall` field. Use the SDK page for the complete
+helper behavior and use the backend-shaped fields above for REST or raw request
+mappings.
+
+## Good memory hygiene
+
+Keep each row focused on one durable fact. Core memory should be broadly useful; archival memory should contain specific context worth retrieving later. Never store credentials or secret values in memory.

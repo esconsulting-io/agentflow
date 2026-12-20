@@ -1,0 +1,13 @@
+---
+title: "Revoke Scope Access"
+description: "Remove a direct assignment if present. Inherited access may remain."
+api: POST /api/v1/admin/scopes/management/grants/revoke
+---
+
+Remove a direct assignment if present. Inherited access may remain.
+
+Request contract: request body: `ScopeGrantTarget` required.
+
+Success: `200` `ScopeGrantChange`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

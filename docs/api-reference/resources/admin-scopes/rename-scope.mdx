@@ -1,0 +1,13 @@
+---
+title: "Rename Scope"
+description: "Rename a scope at the supplied revision. A stale revision returns 409."
+api: POST /api/v1/admin/scopes/management/rename
+---
+
+Rename a scope at the supplied revision. A stale revision returns 409.
+
+Request contract: request body: `ScopeRename` required.
+
+Success: `200` `ManagedScope`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

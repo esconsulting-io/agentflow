@@ -1,0 +1,13 @@
+---
+title: "List Scope Grants"
+description: "Read direct access and provider-confirmed inherited sources for one subject and scope."
+api: POST /api/v1/admin/scopes/management/grants/list
+---
+
+Read direct access and provider-confirmed inherited sources for one subject and scope.
+
+Request contract: request body: `ScopeGrantQuery` required.
+
+Success: `200` `ScopeGrantList`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

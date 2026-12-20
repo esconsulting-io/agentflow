@@ -1,0 +1,178 @@
+---
+title: "Sandbox Execution"
+sidebarTitle: "Sandbox Execution"
+description: "How AgentFlow isolates tenant JavaScript/TypeScript tools and model-written Python data analysis using SugarBun and Pyodide WebAssembly workers"
+keywords:
+  - sandbox
+  - SugarBun
+  - Pyodide
+  - python_analysis
+  - python_stats
+  - JSDoc
+  - network allowlist
+  - host bridge
+---
+
+Running untrusted or dynamically generated code inside a multi-tenant AI platform is dangerous if that code shares memory, environment variables, filesystem access, or network reachability with your backend. AgentFlow solves this with **SugarBun**, an isolated worker runtime that powers two distinct execution environments:
+
+1. **JavaScript / TypeScript Tool Sandbox (`sandbox_mode="sugarbun"`):** Runs tenant-authored custom tools and multi-tool toolkits with deterministic bundling, JSDoc contract discovery, warm per-tenant worker pools, and host-mediated HTTP and integration calls.
+2. **Pyodide Python 3.14 Sandbox (`python_analysis` and `python_stats`):** Runs model-written Python data analysis inside CPython compiled to WebAssembly (`wasm32`) on single-use stateful SugarBun workers with vendored `numpy` and `pandas` and zero network or filesystem write access.
+
+```mermaid
+flowchart TB
+    subgraph JS["1. Customer JS/TS Tools & Toolkits"]
+        Src["JS/TS Module Source"] --> Inspect["sugarbun inspect + JSDoc Parser"]
+        Inspect --> Bundle["SugarbunBundleCache<br/>(LRU max 128 bundles)"]
+        Bundle --> Pool["SugarbunWorkerPool<br/>(keyed by tenant_id + bundle_hash)"]
+        Pool -->|"hostCall: http.request / integration.request"| Bridge["SandboxHostBridge<br/>(FQDN allowlist, public DNS, auth injection, redaction)"]
+    end
+
+    subgraph PY["2. Python Analysis (Pyodide wasm32)"]
+        Code["Model-written Python + optional cr_ dataset CSV"] --> PyPool["SandboxWorkerPool<br/>(single-use stateful workers + 1 warm spare/tenant)"]
+        PyPool --> Wasm["Pyodide CPython 3.14 wasm32<br/>(vendored stdlib, numpy, pandas)"]
+        Wasm -->|"No network, no env, no hostCall, read-only assets"| Art["python_execution_result artifact"]
+    end
+```
+
+## Part 1: SugarBun JavaScript / TypeScript Sandbox
+
+Every persisted custom tool (`POST /api/v1/tools`) and [Toolkit](/concepts/toolkits) (`POST /api/v1/toolkits/import`) runs in the SugarBun sandbox with `sandbox_mode="sugarbun"`.
+
+### Source inspection and JSDoc contract tags
+
+When you validate or register a JS/TS module (`.ts`, `.js`, `.mjs`, or `.cjs`; `.tsx` is rejected), AgentFlow invokes `sugarbun inspect` to extract export names, parameter lists, JSON schemas, and raw JSDoc tags, and then interprets every AgentFlow tag in `framework/tools/jsdoc_tool_parser.py`.
+
+| JSDoc tag | Purpose & syntax |
+| --- | --- |
+| `@name` | Override the exported function name as the model-facing tool name. |
+| `@description` | Model-facing description of what the tool does. |
+| `@param` | Parameter type and description (for example `@param {string} ticker Stock symbol`). Optional parameters use JS defaults or TS `?` markers. |
+| `@integrationDependencies.<integration_id>` | Declares a dependency on a tenant integration with mode `required` or `optional` (for example `@integrationDependencies.custom_api_billing required`). |
+| `@allowNet` | JSON string array of allowed public hostnames, populating the tool's `network_allowlist` (for example `@allowNet ["api.example.com"]`). Declare at most one `@allowNet` tag per tool. |
+| `@tags` | Comma-separated discovery tags (for example `@tags finance, pricing`). |
+| `@group` | UI catalog group label (`@category` is also accepted as an alias for group). |
+| `@icon` | Canonical UI icon key for the tool. |
+| `@timelineSource` | Timeline attribution label (`@sourceType` and `@source_type` are rejected). |
+| `@requireApproval` | Require human approval before execution (`@requireApproval`, `@requireApproval true`, or `@requireApproval false`). |
+
+### Identifier naming rules
+
+Both tool names and toolkit module names are strictly validated at parse time:
+
+| Identifier | Pattern | Constraints |
+| --- | --- | --- |
+| Tool name (`@name` or export name) | `^[A-Za-z_][A-Za-z0-9_]{0,127}$` | Starts with an ASCII letter or underscore; up to 128 characters. |
+| Toolkit `module_name` | `^[a-z][a-z0-9_-]{0,62}$` | Lowercase ASCII letter followed by up to 62 lowercase alphanumeric, underscore, or hyphen characters. |
+
+### Bundling, worker pool, and isolation limits
+
+AgentFlow bundles each module source together with two built-in virtual SDK modules and caches compiled bundles in an in-process LRU cache (**128 entries max**, keyed by module name, SHA-256 of source, and SHA-256 of the virtual SDK).
+
+Workers in `SugarbunWorkerPool` are keyed by `(tenant_id, bundle_hash)` so tenants never share a worker process. Even on a warm worker, **every tool invocation runs inside a fresh JavaScript context** with zero direct SugarBun capability grants (`allow_net=[]`, `allow_private_net=False`, `allow_env=[]`, `allow_read=[]`, `ca_certs=[]`). Any worker that hits a memory or output cap is immediately retired and killed.
+
+| Configuration variable | Default | Meaning |
+| --- | --- | --- |
+| `SANDBOX_MAX_WORKERS` | `20` | Maximum concurrent JS/TS SugarBun workers per event loop |
+| `SANDBOX_MAX_WORKERS_PER_TOOLKIT` | `4` | Maximum workers per `(tenant_id, bundle_hash)` key |
+| `SANDBOX_WORKER_IDLE_TTL_SECONDS` | `300` | Idle time before a warm worker is evicted |
+| `SANDBOX_WORKER_EVICT_INTERVAL_SECONDS` | `60` | Idle-sweeper interval |
+| `SANDBOX_WORKER_MEMORY_MB` | `128` | Memory cap per JS/TS worker (minimum `16` MB) |
+| `SANDBOX_MAX_BODY_MB` | `1` | Maximum host-bridge / HTTP payload size (`1 MiB`) |
+| `SANDBOX_MAX_RESULT_BYTES` | `1048576` | Maximum tool stdout/result payload (`1 MiB`); stderr is capped at `64 KiB` |
+
+### Host bridge and `@agentflow/sandbox` SDK
+
+Because the SugarBun worker itself has no direct network or secret access, all external HTTP traffic passes through `SandboxHostBridge` via two virtual modules bundled into every tool:
+
+1. **Host-mediated `fetch` (`@agentflow/sandbox/fetch`):** Automatically imported into every bundle, replacing `globalThis.fetch` with a proxy to the host's `http.request` handler.
+   - Enforces the tool's declared `network_allowlist`.
+   - Resolves DNS through `PublicNetworkResolver` so private, loopback, and link-local IP ranges are unreachable (SSRF protection).
+   - Refuses HTTP redirects (`3xx`), strips `Set-Cookie` headers, enforces a **1 MiB** cap on both request and response bodies, applies a **20-second** transport timeout, and enforces the evaluation egress guard during eval runs.
+2. **Authenticated integration client (`@agentflow/sandbox`):** Import `{ integration } from "@agentflow/sandbox"` and call `integration.client("<integration_id>")` for declared custom API integrations.
+   - Accepts only relative API paths (schemes, `//`, and backslashes are rejected).
+   - Injects the tenant's saved authentication (Bearer token, header API key, or query parameter) on the **host side** so raw credentials never enter sandbox memory.
+   - Redacts any resolved secrets from returned payloads and error messages.
+
+```ts
+import { integration } from "@agentflow/sandbox";
+
+/**
+ * Look up an order status from the configured billing API.
+ * @param {string} orderId Order identifier
+ * @integrationDependencies.custom_api_billing required
+ * @allowNet ["api.billing.example.com"]
+ * @tags billing, orders
+ */
+export async function get_order_status(orderId: string) {
+  const billing = integration.client("custom_api_billing");
+  return await billing.get(`/v1/orders/${encodeURIComponent(orderId)}`);
+}
+```
+
+### Strict FQDN network allowlist rules
+
+Both `@allowNet` in JSDoc and `network_allowlist` in the REST API are validated by `validate_sandbox_network_allowlist`:
+
+- **Maximum 10 unique hosts** per tool after lowercasing and deduplication.
+- **Bare DNS hostnames (FQDNs) only:** Must contain at least two labels ending in an alphabetic TLD (`2-63` letters) or an IDNA A-label (`xn--...`), up to `253` characters total.
+- **Explicitly rejected:** Schemes (`https://`), ports (`:443`), paths (`/v1`), wildcards (`*`, `*.example.com`), `localhost`, IPv4/IPv6 literals, trailing dots, and leading/trailing whitespace.
+
+<Warning>
+During [Tool Draft Previews](/concepts/versioning-and-portability#tool-and-skill-draft-previews) (`POST /api/v1/tools/drafts/{draft_id}/preview`), network access and integration credentials are always disabled even when the draft declares `@allowNet` or `@integrationDependencies`. Draft previews verify logic and schemas without touching live external systems.
+</Warning>
+
+---
+
+## Part 2: Pyodide Python 3.14 Sandbox (`python_analysis` and `python_stats`)
+
+When an agent needs to crunch numbers, clean tabular data, run regressions, or summarize a large query result, AgentFlow provides two built-in sandboxed Python tools:
+
+- **`python_analysis`:** Runs arbitrary model-written Python 3 code with `numpy` and `pandas`. Assign the final answer to `result` (scalars, lists, dicts, DataFrames, and Series serialize cleanly to JSON); `print()` output is captured in `stdout`. Every run, whether it succeeds or raises an exception, persists a `python_execution_result` artifact in the conversation.
+- **`python_stats`:** Computes descriptive statistics (`describe`), data types, missing-value counts and percentages, shape, and optional pairwise numeric correlations for a cached conversation dataset using the same sandbox.
+
+### Architecture and strict isolation
+
+Each Python execution runs on a **single-use stateful SugarBun worker** that boots **Pyodide** (CPython 3.14.8 compiled to `wasm32`) from a vendored, SHA-256-verified asset directory (`sandbox/pyodide/assets.json`).
+
+- **Installed packages:** Python 3.14 standard library, `numpy`, `pandas`, `python-dateutil`, `pytz`, and `six`. No arbitrary `pip install` or dynamic wheel downloads occur at runtime.
+- **Zero ambient authority:** The worker receives read-only permission solely for the vendored Pyodide asset directory. It has **no network access**, **no environment variables**, **no subprocesses**, **no filesystem writes**, and **no host bridge** (any `sugarbun.hostCall` attempt from Python raises `PermissionError`).
+- **Single-use isolation with warm spares:** `SandboxWorkerPool` keeps at most one pre-warmed spare worker per tenant (bounded globally by `SANDBOX_MAX_PYTHON_WORKERS`, default `2`). When a call finishes or times out, the worker is **killed immediately** so subsequent runs always begin with a clean interpreter and fresh memory.
+
+### Passing cached datasets (`cr_` IDs)
+
+When an earlier tool caches a tabular dataset in the conversation (returning a `cr_<12-hex-chars>` cache ID), the agent can pass `dataset="cr_..."` to `python_analysis` or `python_stats`. AgentFlow validates conversation ownership, exports the dataset to UTF-8 CSV (enforcing row and byte limits), and loads it into the sandbox automatically as a pandas DataFrame named `df` (with date/time columns arriving as ISO strings).
+
+### Exact limits and environment controls
+
+| Limit / Setting | Value / Default | Enforcement behavior |
+| --- | --- | --- |
+| Code length (`MAX_CODE_CHARS`) | `200,000` chars | Rejected before execution |
+| Captured stdout (`MAX_STDOUT_CHARS`) | `100,000` chars | Truncated with `stdout_truncated: true` |
+| Dataset rows (`MAX_TABLE_ROWS`) | `500,000` rows | Rejected with `PythonAnalysisInputTooLarge` |
+| Dataset CSV payload (`MAX_TABLE_CSV_BYTES`) | `16 MiB` | Rejected with `PythonAnalysisInputTooLarge` |
+| Execution timeout (`EXECUTION_TIMEOUT_SECONDS`) | `60` seconds | Worker killed; raises `PythonAnalysisTimeout` |
+| Result payload (`_MAX_RESULT_BYTES`) | `32 MiB` | Hard SugarBun stdout cap (`64 KiB` stderr) |
+| WebAssembly address space (`wasm32`) | `4096` MB hard ceiling | `SANDBOX_PYTHON_MEMORY_LIMIT_MB` (default `1024`, min `64`) must stay strictly below `4096` MB; process cap adds `608` MB headroom for JS/runtime overhead |
+| Concurrent Python workers (`SANDBOX_MAX_PYTHON_WORKERS`) | `2` | Caps running workers plus warm spares |
+| Startup timeout (`SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS`) | `60` seconds | Time allowed for a cold worker to load Pyodide before the 60s execution timer begins |
+
+<Tip>
+**Local macOS development note:** Loading Pyodide takes roughly 1.5 seconds on Linux, but can take over a minute on macOS because JavaScriptCore interprets WebAssembly rather than JIT-compiling it. Increase `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS` (for example to `120`) when running `python_analysis` locally on macOS.
+</Tip>
+
+## Related concepts
+
+<CardGroup cols={2}>
+  <Card title="Tools" icon="wrench" href="/concepts/tools">
+    Compare all four tool authoring paths, argument locks, and concurrency policies.
+  </Card>
+  <Card title="Toolkits" icon="toolbox" href="/concepts/toolkits">
+    Validate, import, export, and uninstall multi-tool SugarBun modules.
+  </Card>
+  <Card title="Artifacts" icon="shapes" href="/concepts/artifacts">
+    See how python_execution_result and other structured artifacts render in chat.
+  </Card>
+  <Card title="Versioning & Portability" icon="clock-rotate-left" href="/concepts/versioning-and-portability">
+    Preview custom tool drafts safely before registering them in the catalog.
+  </Card>
+</CardGroup>

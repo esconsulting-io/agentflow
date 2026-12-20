@@ -1,0 +1,11 @@
+---
+title: "Get Scoped Cache Report"
+description: "Read one verified scope. Only undeclared coverage permits a legacy report lookup."
+api: GET /api/v1/admin/usage/cache-reports
+---
+
+Read one verified scope. Only undeclared coverage permits a legacy report lookup.
+
+Request contract: query parameters: `range` optional.
+
+Success: `200` `ScopedCacheReport or CacheUsageNotRecorded`. Other documented outcomes: `422` `ApiErrorBody`.

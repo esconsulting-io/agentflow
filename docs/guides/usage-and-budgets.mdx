@@ -1,0 +1,145 @@
+---
+title: "Usage Tracking & Budgets"
+description: "Track exact LLM spend in the immutable usage ledger, enforce fail-closed monthly budgets and RPM limits, verify provider pricing, and monitor usage APIs."
+sidebarTitle: "Usage & Budgets"
+keywords: ["usage", "budgets", "llm_usage_events", "usage_summary_daily", "pricing", "rate limits", "cache-reports", "NUMERIC"]
+---
+
+## When you need this
+
+Use this guide when setting monthly tenant and user LLM spend caps, configuring Redis-backed rate limits, reconciling exact LLM spend against provider invoices, rebuilding reporting projections, or enabling per-scope cache analytics.
+
+<CardGroup cols={2}>
+  <Card title="Exact-NUMERIC spend ledger" icon="receipt">
+    Every billable provider call is recorded once in `llm_usage_events` using unconstrained exact `NUMERIC` USD columns, never binary floats.
+  </Card>
+  <Card title="Live fail-closed budgets" icon="gauge-high">
+    Monthly workspace, scoped funder, and per-user caps reserve allowance in Redis before outbound provider dispatch.
+  </Card>
+  <Card title="Code-owned pricing" icon="tags">
+    Standard rates live in reviewed code catalogs, with receipt-authoritative billing for OpenRouter and xAI chat.
+  </Card>
+  <Card title="Admin analytics & exports" icon="chart-line">
+    Query summaries, latency stages, prompt composition, scoped cache reports, and CSV exports under `/api/v1/admin/usage/*`.
+  </Card>
+</CardGroup>
+
+## Dashboard and admin APIs
+
+The Usage settings dashboard is tenant-admin only (`agentflow:admin` permission; local dev bypass user is an admin) and refreshes automatically every 30 seconds while open.
+
+```mermaid
+flowchart LR
+  Admin["Admin principal<br/>agentflow:admin"] --> Settings["Settings<br/>Usage tab"]
+  Settings --> Summary["GET /api/v1/admin/usage/summary"]
+  Settings --> Budget["GET / PUT /api/v1/admin/budget"]
+  Settings --> UserBudgets["GET / PUT /api/v1/admin/budget/users"]
+
+  Summary --> Charts["Cost trend, model mix,<br/>agent & user breakdowns"]
+  Budget --> TenantCard["Tenant budget card"]
+  UserBudgets --> UserTable["Per-user cap controls"]
+```
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v1/admin/usage/summary` | High-level spend, token, and trend overview (`7d`, `30d`, `90d`, `all`) |
+| `GET /api/v1/admin/usage/metrics` | Multi-dimensional operational metrics (supports `USAGE_METRICS_DEADLINE_SECONDS` and `USAGE_METRICS_SHARED_GATE`) |
+| `GET /api/v1/admin/usage/metrics/comparison` / `GET /api/v1/admin/usage/metrics/skills` | Period comparison and skill-level usage analytics |
+| `GET /api/v1/admin/usage/events` / `GET /api/v1/admin/usage/events.csv` | Raw paginated usage ledger rows and CSV export |
+| `GET /api/v1/admin/usage/latency-stages` / `GET /api/v1/admin/usage/prompt-composition` | Latency stage breakdown and prompt token composition |
+| `GET /api/v1/admin/usage/user-breakdown` | Per-user spend and cap breakdown |
+| `GET /api/v1/admin/usage/cache-reports` | Verified per-scope prompt caching report (requires declared coverage via `af.budgets.scoped_cache_coverage`) |
+| `GET /api/v1/admin/usage/enforcement-reconciliation` / `POST /api/v1/admin/usage/enforcement-reconciliation/query` | Reconcile recorded, pending, reserved, and effective spend |
+| `GET /api/v1/admin/budget` / `PUT /api/v1/admin/budget` | Read or update workspace monthly budget settings |
+| `GET /api/v1/admin/budget/usage` | Current-month budget utilization |
+| `GET /api/v1/admin/budget/users` / `PUT /api/v1/admin/budget/users` / `POST /api/v1/admin/budget/users/query` | Manage and query per-user monthly caps |
+| `GET /api/v1/admin/budget/templates/{policy_id}` / `PUT /api/v1/admin/budget/templates/{policy_id}` | Manage budget policy templates |
+| `GET /api/v1/admin/provider-batch-recoveries` / `POST /api/v1/admin/provider-batch-recoveries/{job_id}/attach` | Recover provider batch jobs parked in `submission_unknown` |
+
+## Tracking pipeline and source-of-truth ledger
+
+Every tracked LLM call (chat completions, Responses API, batch secondary calls, provider batches, and LiteLLM embeddings) passes through the LiteLLM gateway:
+
+```mermaid
+sequenceDiagram
+  participant User as User or service
+  participant API as AgentFlow API
+  participant LLM as LiteLLM gateway
+  participant Redis as Redis reservations & RPM
+  participant Outbox as Persistence outbox
+  participant Events as llm_usage_events
+  participant Proj as usage_summary_daily / hourly
+
+  User->>API: Agent request
+  API->>LLM: Call with tenant/user/scope context
+  LLM->>Redis: Check RPM & reserve allowance
+  LLM->>LLM: Dispatch to provider
+  LLM->>Outbox: Enqueue exact usage event
+  LLM->>Redis: Release reservation
+  Outbox->>Events: Insert immutable NUMERIC row
+  Events->>Proj: Aggregate reporting projections
+```
+
+### `llm_usage_events` vs. derived stores
+
+Exactly one table is the accounting source of truth. When any cache or summary disagrees with `llm_usage_events`, the ledger wins.
+
+| Store | Role | Rebuild / Maintenance |
+| --- | --- | --- |
+| `llm_usage_events` | **Source of truth.** One immutable row per provider call (`ON CONFLICT (usage_event_key) DO NOTHING`) with unconstrained exact `NUMERIC` USD columns. | Never mutated in place. Corrections append to `llm_usage_adjustments`; settled cost is `total_cost_usd + SUM(adjustments.amount_usd)`. |
+| `persistence_outbox_llm_usage` | In-flight pending copy before the ledger row commits. | Counts only while its `usage_event_key` is not yet in `llm_usage_events`. |
+| `usage_summary_daily`, `usage_summary_hourly` | Derived reporting projections powering usage dashboards. | Rebuildable anytime via `uv run python scripts/backfill_usage_summary.py`. |
+| `conversations.total_cost_usd` | Trigger-maintained cache (`AFTER INSERT` on `llm_usage_events`). | Chat headers recompute from the ledger; rebuild from `SUM(total_cost_usd)` in maintenance if needed. |
+| `execution_metrics.total_cost` | Per-execution observability number (`NUMERIC`). | Diagnostic only; always use `llm_usage_events` for financial reporting. |
+
+<Info>
+Keep **provider cost** and **budget charge** conceptually separate. Usage views report actual provider cost from `llm_usage_events`. Budget enforcement tracks settled **budget charges** in funder tables, which can differ when a reservation ceiling expires on an unknown/interrupted stream or when a scoped funder applies a custom policy.
+</Info>
+
+## Code-owned standard pricing and unknown charges
+
+AgentFlow reads model rates strictly from reviewed, code-owned JSON catalogs (`framework/llm/catalog/models.json`, `framework/llm/catalog/operations.json`, and extension `ModelSpec` declarations). There is no runtime pricing database, no vendor page scraping, and no fallback to unreviewed LiteLLM price maps:
+
+- **Direct providers (OpenAI, Anthropic, Google, Bedrock):** priced from the frozen reviewed rate card captured before dispatch, using native token fields (including cache-read, 5-minute/1-hour cache-write, and reasoning/thought tokens without double-counting).
+- **Receipt-authoritative providers (OpenRouter, xAI chat):** persist the provider's exact response cost receipt rather than an estimate.
+- **Missing rates fail closed:** attempting to call a model or operation without a reviewed rate card rejects before dispatch instead of logging `$0.00`.
+- **Interrupted streams and `unknown` charges:** if a stream breaks or a receipt is missing after dispatch, AgentFlow never fabricates `$0.00` or settles a partial subtotal. The attempt becomes `unknown` and holds its reserved ceiling until expiry or authoritative receipt settlement.
+- **Offline pricing verification:** operators can independently verify captures against reviewed rate cards and raw provider billing records with `uv run python scripts/verify_provider_pricing.py`.
+
+## Budget enforcement and rate controls
+
+```mermaid
+flowchart TD
+  Request["Outbound LLM request"] --> Reserve{"Recorded + pending spend<br/>+ active reservations within cap?"}
+  Reserve -- "Tenant cap exceeded" --> Tenant429["429 tenant_budget_exceeded"]
+  Reserve -- "User cap exceeded" --> User429["429 user_budget_exceeded"]
+  Reserve -- "Reserved" --> Provider["Call model provider"]
+  Provider --> Record["Enqueue exact usage<br/>and release reservation"]
+```
+
+Budget and rate controls stack in four layers:
+
+| Layer | Scope | Config / Enforcement |
+| --- | --- | --- |
+| Concurrency cap | Per API process | `LLM_CONCURRENCY_LIMIT` (default `30`) |
+| Fixed-window RPM | Fleet-wide via Redis | `LLM_RATE_LIMIT_RPM_PER_TENANT`, `LLM_RATE_LIMIT_RPM_PER_USER` (`0` disables; returns `429 llm_rate_limit_exceeded` + `Retry-After`) |
+| Monthly spend caps | Workspace, scoped funder, and per-user | `LLM_BUDGET_PER_TENANT` (default `100.0`), `LLM_BUDGET_PER_USER`, plus admin overrides via `/api/v1/admin/budget*` (resets 00:00:00 UTC on the 1st of each month) |
+| Per-call reservation | In-flight calls in Redis | `LLM_BUDGET_RESERVATION_USD` (default `1.0`) held until actual usage enqueues durably |
+
+BYO-key tenant calls count against the same workspace and user budget caps as platform-key calls.
+
+<Warning>
+Budget admission and enabled RPM controls **fail closed** when Redis is unavailable, with no in-process fallback. Every replica handling tenant-attributed LLM calls requires a reachable `REDIS_URL`.
+</Warning>
+
+## Scoped cache reports
+
+Installations using hierarchical scopes can expose per-scope prompt caching savings on `GET /api/v1/admin/usage/cache-reports?range=30d`. Register a `primary_context_provider` that populates `reporting_lineage` with every segment of the verified `ScopePath`, then declare the first full UTC day of complete recording using `af.budgets.scoped_cache_coverage(provider_id, recorded_since=date(...))`. See [Scopes & Access Control](/guides/scopes-and-access#scoped-cache-reports) for exact contract details.
+
+## Operations checklist
+
+- Verify reviewed pricing exists in the code catalog before exposing any new model or embedding operation.
+- Use `GET /api/v1/admin/usage/enforcement-reconciliation` when investigating in-flight budget holds or `429` rejections.
+- Run `uv run python scripts/backfill_usage_summary.py` if you need to rebuild `usage_summary_daily` or `usage_summary_hourly` from `llm_usage_events`.
+- Monitor `GET /api/v1/admin/provider-batch-recoveries` for any provider batch jobs interrupted during submission.
+- Keep `REDIS_URL` highly available and monitored on every API and worker replica.

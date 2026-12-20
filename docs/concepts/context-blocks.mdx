@@ -1,0 +1,136 @@
+---
+title: "Runtime Context & Dynamic Blocks"
+sidebarTitle: "Runtime Context"
+description: "How dynamic Prompt Blocks inject live user, workspace, and resource context at runtime without bloating static system prompts"
+keywords:
+  - context blocks
+  - runtime context
+  - dynamic prompt blocks
+  - current_user
+  - prewarm
+  - SkipPromptBlockCache
+---
+
+When an agent starts a conversation, some instructions never change ("always cite your sources"), while other facts depend on **who** is chatting, **which workspace** they belong to, **what timezone** they are in, and **which resources** are currently assigned.
+
+In AgentFlow, those live, code-computed facts are delivered by **dynamic Prompt Blocks** (historically called "Context Blocks") alongside per-turn runtime envelopes. Dynamic Prompt Blocks are not a separate customer-authored resource type: they live in the same [Prompt Builder](/concepts/prompt-system) catalog as static Prompt Blocks, except their text is produced at runtime by an async Python function instead of stored as static prose.
+
+<Note>
+Some SDK helpers (such as `list_context_blocks` and `build_context`) retain the historical "context block" name. They inspect, render, or prewarm assigned **dynamic Prompt Blocks**. Create, order, and compose blocks through Prompt Builder and `/api/v1/prompt-blocks`.
+</Note>
+
+## How runtime context fits around a turn
+
+Runtime context is split into explicit surfaces so cacheable instructions stay frozen in the system prompt while live turn inputs travel with the active message:
+
+| Surface | Lifetime | Typical contents |
+| --- | --- | --- |
+| **Static & dynamic Prompt Blocks** | Reusable configuration (`conversation` or `turn`) | Role instructions, `<current_user>`, `<company_context>`, assigned KB/skill/artifact catalogs, `<user_memory>` |
+| **`turn_context`** | Current user turn | Resolved `@mentions`, KB retrieval snippets, ingested attachments, page/selection context, inline request `prompt_blocks` |
+| **`system_reminders`** | Current user turn (never replayed) | Automatic archival memory recall, mid-conversation response-preference or company-fact refreshes |
+| **`system_events`** | Durable conversation history | Artifact summaries/actions and conversation compaction notices |
+
+Only the explicit replay-safe subset of `turn_context` (currently page and selection context) is persisted into hidden turn input. Normal chat UIs render visible conversation parts and keep these hidden envelopes invisible to end users.
+
+## Built-in dynamic Prompt Blocks
+
+AgentFlow discovers built-in dynamic blocks automatically at startup. Clients should inspect returned block metadata rather than hard-coding this list, because extensions and tenant policies can add or configure blocks. Representative Core blocks include:
+
+| Block name | What it injects |
+| --- | --- |
+| `available_knowledge_bases` | Compact catalog of assigned and readable knowledge bases |
+| `available_artifacts` | Compact catalog of assigned artifact types |
+| `available_skills` | Compact catalog of assigned skills loadable with the visible tools |
+| `company_context` | Tenant company name, website, and overview (HTML-escaped; detailed guidelines live in the on-demand `brand` skill) |
+| `about_user` | Current user's `personalization.aboutUser` notes |
+| `user_memory` | Current core user and agent memory snapshot |
+
+### Direct-only `<current_user>` profile
+
+When an agent runs at root position (`DIRECT`), AgentFlow injects a `<current_user>` envelope containing the signed-in user's profile fields (name, nickname, email, company, role, department, whether they manage a team, timezone, location, and `aboutUser`), omitting any blank fields.
+
+- **Timezone resolution:** The `Timezone:` line uses the request's `client_timezone`, falling back to the timezone AgentFlow detected for that user, and omitting the line if neither exists. Headless or SDK calls still get an accurate user timezone without guessing UTC. See [Personalization](/concepts/personalization#detected-timezone).
+- **Delegation boundary:** `<current_user>` is suppressed during delegated sub-agent runs so personal details do not leak implicitly. A parent agent passes only the relevant context explicitly in its delegation task.
+
+## Authoring a dynamic Prompt Block in an extension
+
+In an `AgentFlowExtension`, place dynamic block modules under `prompts/dynamic/<name>/PROMPT.py` and import exclusively from `framework.extensions.api.prompts`:
+
+```python
+from framework.extensions.api.prompts import (
+    PromptBlockEmpty,
+    PromptContext,
+    SkipPromptBlockCache,
+    prompt_block,
+)
+
+
+@prompt_block(
+    name="workspace_snapshot",
+    configurable=True,
+    scope="conversation",
+    ttl=300,
+)
+async def render(ctx: PromptContext) -> str:
+    snapshot = await load_workspace_snapshot(ctx)
+    if snapshot is None:
+        raise PromptBlockEmpty()
+    if snapshot.degraded:
+        raise SkipPromptBlockCache("workspace_status: temporarily degraded")
+    return f"workspace: {snapshot.name}\nstatus: {snapshot.status}"
+```
+
+Key runtime execution rules:
+- **Parallel with a strict timeout:** Dynamic block builders run in parallel with a 2-second runtime timeout. If a builder raises an unexpected error or times out, that block is omitted cleanly rather than failing the user's turn.
+- **Omitting output:** Return `None`, return blank text, or raise `PromptBlockEmpty` to omit the block from the prompt.
+- **Degraded values without poisoning cache:** Raise `SkipPromptBlockCache(fallback_text)` to include a safe fallback value for this single build without storing it in the TTL cache.
+- **Agent targeting:** Registering a dynamic block with `agents=["MyAgent"]`, `configurable=True`, and `default_enabled=True` includes it in that agent's default composition automatically. Untargeted dynamic blocks stay out of default compositions unless they are platform defaults.
+
+## Inspecting, prewarming, and invalidating caches
+
+You can inspect everything an agent's model receives or warm its cache before a user sends their first message:
+
+| Goal | Endpoint |
+| --- | --- |
+| Inspect full resolved prompt, model settings, tools, and catalogs | `GET /api/v1/agents/{agent_id}/context` |
+| Preview composed Prompt Builder output | `POST /api/v1/agents/{agent_id}/prompt-blocks/preview` |
+| Prewarm worker-local cache for eligible cached conversation blocks | `POST /api/v1/agents/{agent_id}/prewarm` |
+| Manually invalidate one block's cached output | `POST /api/v1/prompt-blocks/{prompt_block_id}/invalidate-cache` |
+
+<CodeGroup>
+```python Python
+blocks = await client.agents.list_context_blocks(agent_id)
+for block in blocks:
+    print(block.name, block.scope, block.mode, block.ttl)
+
+rendered = await client.agents.build_context(agent_id, include_content=True)
+for name, body in rendered.content_by_name.items():
+    print(name, body[:200])
+```
+
+```bash curl
+# Inspect full model-visible context for an agent
+curl "https://api.example.com/api/v1/agents/${AGENT_ID}/context" \
+  -H "Authorization: Bearer ${TOKEN}"
+
+# Optional prewarm when opening a chat view
+curl -X POST "https://api.example.com/api/v1/agents/${AGENT_ID}/prewarm" \
+  -H "Authorization: Bearer ${TOKEN}"
+```
+</CodeGroup>
+
+<Tip>
+Prewarming (`POST /api/v1/agents/{agent_id}/prewarm`) is strictly an optional latency optimization for chat pages about to send their first message. It runs only `scope="conversation"`, `mode="cached"` dynamic blocks to warm the worker-local cache (with distributed invalidation coordinating freshness). Chat builds blocks on demand if not prewarmed.
+</Tip>
+
+## Request-scoped turn inputs
+
+Per-run request fields add or narrow context for one turn without mutating durable agent settings:
+
+| Request field | Runtime placement |
+| --- | --- |
+| `context_refs` | Server-resolved into current-turn `turn_context` |
+| `attachment_ids` | Ingested attachment excerpts in `turn_context` |
+| Inline `prompt_blocks` | Current-turn `turn_context` |
+| `knowledge_bases`, `skills`, `artifacts` | Narrow assigned catalogs and retrieval for this run (never grant unassigned access) |
+| `memory_policy` | Controls core-memory inclusion and automatic archival/conversation recall reminders |

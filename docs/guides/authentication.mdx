@@ -1,0 +1,314 @@
+---
+title: "Deployment Authentication"
+description: "Configure OIDC/JWKS identity providers, static signing keys, machine clients, custom admin auth providers, runtime session exchange, and Agent MCP OAuth."
+sidebarTitle: "Authentication"
+keywords: ["authentication", "OIDC", "JWKS", "JWT", "M2M", "AdminAuthProvider", "runtime session", "Agent MCP OAuth", "chat-only"]
+---
+
+## When you need this
+
+Use this guide when configuring how AgentFlow verifies incoming bearer tokens, maps users and services to tenants, exchanges upstream identities for scoped runtime sessions, or authenticates MCP clients.
+
+Every authenticated request routes to **exactly one verifier** based on the token's `iss` claim or configured provider. There is no fallback between verifiers: a token refused by one verifier is never retried against another.
+
+| Credential type | Verifier | Configured by |
+| --- | --- | --- |
+| User and machine tokens from an OIDC/JWKS IdP | Built-in OIDC/JWKS verifier | `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` |
+| User tokens signed by your own backend | Built-in static-key verifier | `AGENTFLOW_AUTH_STATIC_*` |
+| User tokens checked by custom extension logic | Custom `AdminAuthProvider` | `AGENTFLOW_ADMIN_AUTH_PROVIDER` |
+| Short-lived scoped sessions issued by AgentFlow | Runtime session verifier | `AGENTFLOW_RUNTIME_SESSION_*` |
+| Agent MCP access tokens issued by AgentFlow | Agent MCP OAuth 2.1 server | `AGENT_MCP_*` |
+| Local development without bearer tokens | Local dev bypass | `DEV_AUTH_BYPASS=true` (non-production only) |
+
+## Human bearer tokens (OIDC / JWKS)
+
+List trusted OpenID Connect identity providers (Auth0, Keycloak, Clerk, Okta, Microsoft Entra ID, and others) in `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` as a JSON array:
+
+```env
+AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS='[{"issuer": "https://idp.yourcompany.com/realms/acme", "audiences": ["https://customer-agentflow-endpoint.example.com"], "provider": "keycloak", "discovery": true}]'
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `issuer` | Yes | Exact token `iss` (compared after trimming trailing `/`). Must use `https` outside `LOCAL_DEVELOPMENT=true`. |
+| `audiences` | Yes | Accepted `aud` values (nonempty, unique). |
+| `provider` | Yes | Identity-system label embedded in every principal ID (`<= 63` chars, lowercase letters/digits/`._-`). Choose once: changing `provider` or `issuer` changes every user's principal ID and breaks ownership of conversations and grants. |
+| `discovery` | No | `true` fetches `{issuer}/.well-known/openid-configuration` for `jwks_uri` (cannot be combined with `jwks_url`). Cached for 1 hour. |
+| `jwks_url` | No | Explicit JWKS URL when keys are not at `{issuer}/.well-known/jwks.json` or when using an internal Docker hostname. |
+| `algorithms` | No | Asymmetric algorithms only (`RS*`, `PS*`, `ES*`, `EdDSA`); default `["RS256"]`. `HS*` and `none` are rejected. |
+| `tenant_claim` | No | JSON array claim path locating the tenant for this issuer; overrides `AGENTFLOW_AUTH_TENANT_CLAIM`. |
+
+Invalid JSON, unknown fields, duplicate issuers, or overlapping issuers across verifiers fail startup immediately.
+
+## Static signing keys (backend-signed JWTs)
+
+If your application backend already issues JWTs, AgentFlow can verify them directly with a static key (no IdP or extension required). Static-key tokens are always user tokens.
+
+```env
+AGENTFLOW_AUTH_STATIC_ISSUER=https://backend.yourcompany.com
+AGENTFLOW_AUTH_STATIC_AUDIENCES='["agentflow"]'
+AGENTFLOW_AUTH_STATIC_ALGORITHM=ES256
+AGENTFLOW_AUTH_STATIC_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"
+AGENTFLOW_AUTH_DEFAULT_TENANT=agentflow
+AGENTFLOW_LEGACY_M2M_AUTH_ENABLED=false
+```
+
+For quick local development, you can use `AGENTFLOW_AUTH_STATIC_ALGORITHM=HS256` with a 32+ byte `AGENTFLOW_AUTH_STATIC_SECRET` (`openssl rand -hex 32`), and sign tokens with `iss`, `aud`, `sub`, and `exp`:
+
+```python
+import os
+import time
+
+import jwt
+
+claims = {
+    "iss": "https://backend.yourcompany.com",
+    "aud": "agentflow",
+    "sub": "user-42",
+    "exp": int(time.time()) + 900,
+}
+token = jwt.encode(claims, os.environ["AGENTFLOW_AUTH_STATIC_SECRET"], algorithm="HS256")
+print(token)
+```
+
+<Warning>
+With `HS256`/`HS384`/`HS512`, anyone holding the shared secret can mint valid tokens for any user, tenant, and admin permission. In production, prefer OIDC/JWKS or an asymmetric `AGENTFLOW_AUTH_STATIC_PUBLIC_KEY` (`RS*`, `PS*`, `ES*`, `EdDSA`) so AgentFlow holds no signing secret.
+</Warning>
+
+Rotate keys without downtime by placing the retiring key in `AGENTFLOW_AUTH_STATIC_PREVIOUS_SECRET` (or `AGENTFLOW_AUTH_STATIC_PREVIOUS_PUBLIC_KEY`), deploying the new key, and removing the `_PREVIOUS_` variable once old tokens expire.
+
+## Tenant claim resolution
+
+Every user and machine principal resolves to a canonical tenant name. By default, AgentFlow reads `{AGENTFLOW_AUTH_CLAIM_NAMESPACE}tenant` (default `https://useagentflow.co/tenant`) or the `tenant` key inside `{AGENTFLOW_AUTH_CLAIM_KEY}` (default `agentflow`):
+
+```json
+{
+  "sub": "user_123",
+  "agentflow": {
+    "tenant": "customer-tenant"
+  }
+}
+```
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `AGENTFLOW_AUTH_TENANT_CLAIM` | unset | JSON array path to the tenant claim (for example `["tenant"]` or `["https://example.com/tenant"]`). Keys are matched literally and never split on dots. |
+| `AGENTFLOW_AUTH_DEFAULT_TENANT` | unset | Fallback tenant for single-tenant installations whose tokens carry no tenant claim. Any token carrying a different or malformed tenant is rejected with HTTP `403` (`tenant_mapping_invalid`). |
+| `AGENTFLOW_AUTH_CLAIM_NAMESPACE` | `https://useagentflow.co/` | Namespace prefix for namespaced claims. |
+| `AGENTFLOW_AUTH_CLAIM_KEY` | `agentflow` | Claim-object key for nested claims. |
+| `AGENTFLOW_AUTH_FALLBACK_CLAIM_KEY` / `AGENTFLOW_AUTH_FALLBACK_CLAIM_NAMESPACES` | unset | Secondary claim locations checked only when the primary location lacks a claim. |
+
+Permissions (`scope` string or `permissions` array) must originate from server-side IdP role policy, never user-editable profile fields.
+
+## Machine clients (M2M)
+
+Machine-to-machine tokens are accepted while `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED=true` (default) from issuers listed in `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS`:
+
+```env
+AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS='[{"issuer": "https://idp.yourcompany.com/realms/acme", "audiences": ["https://customer-agentflow-endpoint.example.com"], "provider": "keycloak", "discovery": true, "machine_when": {"claim": "azp", "in": ["reporting-service"]}}]'
+AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE=agentflow:m2m
+AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE=agentflow:delegate
+```
+
+| `machine_when` value | Tokens classified as machine |
+| --- | --- |
+| `"all"` | Every token from the issuer (only valid when the issuer is not also in `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`) |
+| `"auth0_client_credentials"` | Tokens with `gty="client-credentials"` or `sub` ending in `@clients` |
+| `{"claim": "azp", "in": ["reporting-service"]}` | Tokens whose string claim matches one of the listed values |
+
+If your deployment accepts no machine tokens, set `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED=false`; otherwise production startup requires at least one trusted M2M issuer.
+
+Machine callers may send `x-agentflow-tenant` and `x-agentflow-user-id` as optional confirmation assertions (they must match the token's tenant and `sub`; they never impersonate a human). Endpoint families require specific scopes such as `agentflow:conversations`, `agentflow:cancellations`, `agentflow:agent:chat`, or `agentflow:*`. To act on behalf of a user, a machine token must carry signed `actor_user_id`, `actor_issuer`, and `actor_provider` claims plus `AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE`.
+
+## Custom `AdminAuthProvider`
+
+When your installation verifies bespoke upstream tokens or looks up tenant memberships dynamically, register a custom `AuthProvider` in an extension's `setup(af)` and select it with `AGENTFLOW_ADMIN_AUTH_PROVIDER`:
+
+```python
+from collections.abc import Mapping
+from typing import Any
+
+from framework.extensions import (
+    AgentFlowAPI,
+    AuthPrincipal,
+    AuthProvider,
+    ScopeRef,
+    TenantMapping,
+)
+
+
+class CustomerAuthProvider(AuthProvider):
+    async def authenticate(
+        self,
+        *,
+        token: str | None,
+        headers: Mapping[str, str] | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> AuthPrincipal | None:
+        # Verify signature, issuer, audience, expiry, and permissions.
+        return None
+
+
+class CustomerTenantMapper:
+    async def resolve_tenant_mapping(
+        self,
+        *,
+        principal: AuthPrincipal,
+        scope: ScopeRef | None = None,
+    ) -> TenantMapping | None:
+        return None
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.auth.admin_provider("customer", CustomerAuthProvider())
+    af.scopes.tenant_mapping("customer", CustomerTenantMapper())
+```
+
+```env
+AGENTFLOW_ADMIN_AUTH_PROVIDER=customer
+AGENTFLOW_TENANT_MAPPING_PROVIDER=customer
+```
+
+Key behaviors:
+
+- Leaving `AGENTFLOW_ADMIN_AUTH_PROVIDER` unset or set to `default` keeps the built-in OIDC/JWKS and static-key verifiers. Selecting an unregistered ID fails startup.
+- Returning `None` or raising a JWT error rejects with HTTP `401` (with no fallback to built-in verifiers). Provider outages return HTTP `503`.
+- If the returned `AuthPrincipal` omits `tenant_name`, Core resolves it via `AGENTFLOW_TENANT_MAPPING_PROVIDER` (failing closed if absent or mismatched).
+- Authentication and initial tenant lookup are cached for the same bearer token within a single request so mapping I/O stays bounded to one call per request.
+- `AGENTFLOW_AUTH_STATIC_*` cannot be combined with a custom `AGENTFLOW_ADMIN_AUTH_PROVIDER`.
+
+## Runtime session auth exchange and refresh
+
+Runtime sessions let web apps, embedded portals, and scoped workflows exchange an upstream identity and selected scope for a short-lived, generation-fenced AgentFlow bearer token (`AGENTFLOW_RUNTIME_SESSION_SECRET`, `AGENTFLOW_RUNTIME_SESSION_ISSUER`, `AGENTFLOW_RUNTIME_SESSION_AUDIENCE`, `AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS` clamped to `60`-`3600` seconds).
+
+<Steps>
+  <Step title="Exchange upstream credentials for a scoped runtime token">
+    Call `POST /api/v1/auth/runtime/exchange` with the upstream bearer token (in `Authorization: Bearer ...` or request `token`) and optional target scope:
+
+    ```json
+    {
+      "scope": {
+        "provider": "northwind",
+        "scopeType": "plant",
+        "scopeId": "lyon"
+      }
+    }
+    ```
+
+    Core verifies the principal through `AGENTFLOW_RUNTIME_AUTH_PROVIDER`, validates the scope path and tenant mapping, persists a generation-fenced snapshot of effective scoped configuration and budget context, and returns `accessToken`, `expiresAt`, `tenant`, `capabilities`, `scopedContext`, and `sessionFamily`.
+  </Step>
+  <Step title="Refresh an active user session">
+    Before `expiresAt`, call `POST /api/v1/auth/runtime/refresh` with the active runtime session bearer token to revalidate current permissions and issue a fresh token in the same session family. Machine runtime sessions cannot use generic refresh (it returns HTTP `403`); machines re-exchange through their external credential provider or in-process via `issue_machine_runtime_session` (capped at `300` seconds, requiring explicit nonempty grants and `RUNTIME_SCOPE_PARTITIONING_ENABLED=true`).
+  </Step>
+</Steps>
+
+## Agent MCP OAuth 2.1 summary
+
+When `AGENT_MCP_SERVER_ENABLED=true`, AgentFlow acts as an OAuth 2.1 authorization server for MCP clients (such as Claude or IDE agents) while signing each user in at your OIDC identity provider first.
+
+```env
+AGENT_MCP_SERVER_ENABLED=true
+AGENT_MCP_PUBLIC_BASE_URL=https://api.example.com
+AGENT_MCP_TOKEN_SECRET=<at-least-32-bytes>
+ENCRYPTION_KEY=<fernet-key>
+AGENT_MCP_OIDC_ISSUER=https://sso.example.com/realms/acme
+AGENT_MCP_OIDC_CLIENT_ID=agentflow-mcp
+AGENT_MCP_OIDC_CLIENT_SECRET=<client-secret>
+```
+
+- Register `{AGENT_MCP_PUBLIC_BASE_URL}/oauth/callback/oidc` as an allowed callback URL on a confidential web client that accepts `client_secret_post` and issues JWT access tokens plus refresh tokens (`offline_access`).
+- `AGENT_MCP_OIDC_ISSUER` must also be a trusted user issuer or `AGENTFLOW_AUTH_STATIC_ISSUER`, and Agent MCP sign-in requires the built-in user verifier (`AGENTFLOW_ADMIN_AUTH_PROVIDER=default`).
+- Refresh tokens are stored encrypted with `ENCRYPTION_KEY` and never returned to the MCP client. For full MCP server and tool configuration, see [MCP Servers](/concepts/mcp-servers).
+
+## Chat-only members
+
+To restrict non-admin members of specific tenants (such as public demos or shared logins) strictly to chat routes and conversation-local tools, configure `AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS`. See [Scopes & Access Control](/guides/scopes-and-access#chat-only-members-no-extension-required) for exact route, tool, and upload limits.
+
+## Local development auth
+
+For local backend work without an identity provider:
+
+```env
+DEV_AUTH_BYPASS=true
+DEV_TENANT_NAME=agentflow
+```
+
+When no `Authorization` header is sent, requests run as `dev|local-dev-user` in `DEV_TENANT_NAME`. If a bearer token is sent, AgentFlow verifies it normally. Startup rejects `DEV_AUTH_BYPASS=true` in production-like environments.
+
+## CLI and SDK authentication
+
+Create named profiles with the AgentFlow CLI (`--method device`, `--method m2m`, `--method bearer`, or `--method dev`):
+
+```bash
+agentflow login \
+  --endpoint https://customer-agentflow-endpoint.example.com \
+  --profile prod \
+  --method device \
+  --client-id <oauth-client-id> \
+  --issuer https://<identity-provider-issuer>/ \
+  --audience <api-audience>
+```
+
+Authenticate directly with a bearer access token using the Python (`agentflow`) or TypeScript (`@es-agentflow/sdk`) Core SDK:
+
+<CodeGroup>
+```python Python
+import os
+
+from agentflow import Client
+
+with Client(
+    base_url="https://customer-agentflow-endpoint.example.com",
+    http_bearer=os.environ["AGENTFLOW_ACCESS_TOKEN"],
+) as client:
+    for item in client.agents.list_agents_api_v1_agents_get().root:
+        print(item.id, item.name)
+```
+
+```ts TypeScript
+import {
+  authenticatedFetch,
+  createClient,
+  listAgentsApiV1AgentsGet,
+  StaticBearerTokenProvider,
+  TokenProviderAuthStrategy,
+} from "@es-agentflow/sdk";
+
+const auth = new TokenProviderAuthStrategy({
+  provider: new StaticBearerTokenProvider(process.env.AGENTFLOW_ACCESS_TOKEN!),
+});
+const client = createClient({
+  baseUrl: "https://customer-agentflow-endpoint.example.com",
+  fetch: authenticatedFetch(auth),
+});
+
+const { data } = await listAgentsApiV1AgentsGet({ client });
+console.log(data);
+```
+</CodeGroup>
+
+For expiring user tokens with an OAuth refresh token, pass `RefreshingBearer` (Python) or `UserBearer` (TypeScript) so the client refreshes automatically on `401`. For client-credentials machine services, use `M2MClientCredentials` in TypeScript or obtain a bearer token from your IdP's token endpoint.
+
+## Migrating from deprecated `AUTH0_*` variables
+
+The legacy `AUTH0_*` and `AGENT_MCP_AUTH0_*` settings still work with startup deprecation warnings (`auth.config.deprecated`, `agent_mcp.oauth.config_deprecated`), but setting a deprecated variable alongside its replacement fails startup even if the deprecated variable is empty. Delete the old variables in the same deployment.
+
+| Deprecated | Replacement |
+| --- | --- |
+| `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` | `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` (keep `"provider": "auth0"` to preserve principal IDs) |
+| `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES` | `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` (with `"provider": "auth0"` and `"machine_when": "auth0_client_credentials"`) |
+| `AUTH0_ALGORITHMS` | `algorithms` inside each issuer entry |
+| `AUTH0_M2M_REQUIRED_SCOPE` / `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE` / `AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE` |
+| `AUTH0_CLAIM_NAMESPACE` / `AUTH0_CLAIM_KEY` | `AGENTFLOW_AUTH_CLAIM_NAMESPACE` / `AGENTFLOW_AUTH_CLAIM_KEY` |
+| `AGENT_MCP_AUTH0_*` | `AGENT_MCP_OIDC_*` (add `/oauth/callback/oidc` at the provider first) |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Scopes & Access Control" icon="sitemap" href="/guides/scopes-and-access">
+    Add multi-level scope directories, memory partitioning, and chat-only tenants.
+  </Card>
+  <Card title="Multi-Tenancy" icon="database" href="/guides/multi-tenancy">
+    Learn how resolved tenants route to isolated PostgreSQL databases and S3 buckets.
+  </Card>
+</CardGroup>

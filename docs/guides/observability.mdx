@@ -1,0 +1,138 @@
+---
+title: "Observability"
+description: "Configure pluggable vendor-neutral telemetry, optional Datadog APM and LLM Observability, metric cardinality caps, pg_stat_statements query telemetry, structured logging, and admin operational endpoints."
+sidebarTitle: "Observability"
+keywords: ["observability", "AGENTFLOW_OBSERVABILITY_BACKEND", "Datadog", "DD_LLMOBS_ENABLED", "pg_stat_statements", "EnhancedLogger", "cardinality", "admin runs"]
+---
+
+## When you need this
+
+Use this guide when wiring AgentFlow metrics, distributed traces, log-trace correlation, LLM Observability, and PostgreSQL query diagnostics into your monitoring stack, or when inspecting live runs, queues, and audit logs during an incident.
+
+## Vendor-neutral observability architecture
+
+All telemetry in AgentFlow Core flows through `framework/observability` to a single configured backend. No other Core module imports vendor SDKs directly, so installations can run with zero telemetry dependencies, opt into the bundled Datadog backend, or register a custom host-level backend via `framework.observability.backend.register_observability_backend(...)` (an internal Core host hook, not part of the public `AgentFlowAPI` v1 extension surface).
+
+```mermaid
+flowchart LR
+  App["AgentFlow Core & Extensions<br/>safe_increment, start_span, EnhancedLogger, llmobs"]
+  Facade["framework/observability<br/>Signal switches + cardinality guard"]
+  None["none<br/>Zero-overhead no-op"]
+  DD["datadog ([datadog] extra)<br/>DogStatsD + ddtrace + LLMObs"]
+  Custom["Custom host backend<br/>framework.observability.backend"]
+
+  App --> Facade
+  Facade --> None
+  Facade --> DD
+  Facade --> Custom
+```
+
+### Selecting the backend and per-signal switches
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `AGENTFLOW_OBSERVABILITY_BACKEND` | `datadog` | `datadog`, `none`, or the name of a custom host-registered backend. If `datadog` is selected without the `[datadog]` extra installed, startup logs `observability.backend_unavailable` once and every signal becomes a safe no-op. |
+| `AGENTFLOW_METRICS_ENABLED` | `true` | Set `false` to disable all metric emissions. |
+| `AGENTFLOW_TRACING_ENABLED` | `true` | Set `false` to disable distributed trace spans. |
+| `AGENTFLOW_LOG_TRACE_CORRELATION_ENABLED` | `true` | Set `false` to stop injecting trace and span IDs into JSON log records. |
+| `AGENTFLOW_LLM_TRACING_ENABLED` | `true` | Set `false` to disable LLM-call observability spans. |
+
+## Installing and configuring Datadog
+
+The core wheel (`agentflow-backend`) installs without Datadog dependencies so slim deployments stay vendor-free. To enable Datadog, install the optional extra (already included in the official `Dockerfile` and `uv sync` dev group):
+
+```bash
+pip install 'agentflow-backend[datadog]'
+```
+
+Enable APM, DogStatsD metrics, and Datadog LLM Observability:
+
+```env
+AGENTFLOW_OBSERVABILITY_BACKEND=datadog
+DD_TRACE_ENABLED=true
+DD_LLMOBS_ENABLED=true
+DD_LLMOBS_ML_APP=agentflow-prod          # must be lowercase
+DD_LLMOBS_CAPTURE_CONTENT=false          # default: keeps raw prompts and tool payloads out of Datadog
+```
+
+<Tip>
+When neither `DD_TRACE_ENABLED` nor `DD_LLMOBS_ENABLED` is enabled, Core avoids importing `ddtrace` at startup, saving ~0.7 seconds of cold-start CPU per process. Keep `ddtrace>=4.15.6` for security fixes, `LLMObs.annotation_context()`, and Responses API support.
+</Tip>
+
+## Metric cardinality protection
+
+Unbounded tags (such as user IDs, request IDs, or conversation IDs) can cause runaway monitoring bills. AgentFlow's metrics facade enforces hard bounds before forwarding tags to any backend:
+
+- **Per-tag-key cap:** at most **500 distinct values** per `(metric, tag_key)` pair.
+- **Global tracked-pair cap:** at most **10,000 `(metric, tag_key)` pairs** per process.
+- **Overflow behavior:** values beyond the cap are emitted as `key:_other` and logged once as `telemetry.metric_tag_overflow`.
+
+Key operational metrics emitted across Core include:
+
+- **Database pools & admission:** `agentflow.database.pool.checkout`, `pool.checkin`, `pool.connection_hold_seconds`, `database.connection.opened`, `database.admission.*`, `database.registry.*`, and `database.session.lease_hold_seconds`.
+- **Workers & queues:** `worker.heartbeat_age_seconds` (tagged `loop:<name>`), `worker.batch.background.capacity`, `worker.batch.oldest_queue_age_ms`, `worker.batch.stale_jobs_recovered`, and `outbox.dead_letter`.
+- **Catalog & sandboxes:** `agentflow.agent_catalog.listing.row_skipped` and redacted sandbox execution telemetry (tenant, tool name, toolkit ID/version, duration, failure class, with zero inputs/results/secrets).
+
+## Database query telemetry (`pg_stat_statements`)
+
+Alembic revision `0148_database_query_telemetry` installs `pg_stat_statements` in each tenant database (PostgreSQL must preload `pg_stat_statements` via `shared_preload_libraries`).
+
+Generate a read-only, privacy-safe statement fingerprint report for explicitly named tenants:
+
+```bash
+uv run python scripts/report_database_query_telemetry.py \
+  --tenant tenant_a \
+  --tenant tenant_b \
+  --limit 20 \
+  --min-calls 5
+```
+
+Important safety and interpretation rules:
+
+- **Zero request-path overhead and zero sensitive text:** the script opens a server-enforced read-only connection with a 10-second statement timeout, caps results at 100 fingerprints per tenant, and never returns SQL text, bind values, prompts, or secrets.
+- **Window boundaries:** compare numbers only since `collector_reset_at`, watch `collector_deallocations` for statement-table evictions, and never merge metrics across tenants without preserving the `tenant` key.
+- **Fails closed:** if `pg_stat_statements` is missing, not preloaded, or installed in an unexpected schema, the report exits with an error rather than returning empty numbers.
+
+## Structured logging (`EnhancedLogger`)
+
+Extension code should import `get_logger`, `redact_text`, and `redact_value` from `framework.extensions.api.diagnostics`. `get_logger()` returns AgentFlow's `EnhancedLogger` (not stdlib `logging.Logger`):
+
+- Format messages inline with f-strings (never `%`-style positional args).
+- Pass structured context exclusively via keyword-only `event="..."` and `data={...}` (never stdlib `extra=`, which raises `TypeError`).
+- Redact untrusted errors or payloads with `redact_text` / `redact_value` before logging or returning diagnostics.
+
+```python
+from framework.extensions.api.diagnostics import get_logger, redact_text
+
+logger = get_logger()
+
+logger.info(
+    "Processed customer sync",
+    event="customer_sync.completed",
+    data={"records_updated": 14, "warning": redact_text("token=secret_value")},
+)
+```
+
+## Admin operational endpoints
+
+Tenant administrators (`agentflow:admin`) can inspect live execution health, queues, audit trails, and interrupted batch jobs directly over HTTP:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v1/admin/runs` | List recent conversation runs across the tenant (filter by `status`, `since`, cursor-paginated up to `200`) |
+| `GET /api/v1/admin/queues` | Snapshot pending, oldest-pending, and terminal counts for both `outbox` and `batch_jobs` |
+| `GET /api/v1/admin/audit-events` | Query paginated tenant administration and integration mutation audit events (`before`/`after` diffs, actor, resource) |
+| `GET /api/v1/admin/provider-batch-recoveries` | List provider batch jobs parked in `submission_unknown` |
+| `POST /api/v1/admin/provider-batch-recoveries/{job_id}/attach` | Attach a verified `provider_batch_id` and `evidence_reference` to resume polling an interrupted provider batch |
+| `GET /api/v1/admin/usage/latency-stages` | Inspect latency distributions across chat execution stages |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Usage & Budgets" icon="coins" href="/guides/usage-and-budgets">
+    Track exact USD spend, prompt caching efficiency, and reconciliation reports.
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/guides/troubleshooting">
+    Use `make doctor`, probes, and logs to diagnose live failures rapidly.
+  </Card>
+</CardGroup>

@@ -1,0 +1,109 @@
+---
+title: "Troubleshooting"
+description: "Diagnose startup failures, unmigrated databases, Docker credential drift, Redis 503 errors, auth/header conflicts, streaming disconnects, SugarBun and Pyodide timeouts, S3, and FFmpeg issues."
+sidebarTitle: "Troubleshooting"
+keywords: ["troubleshooting", "make doctor", "ready", "503", "401", "403", "SugarBun", "Pyodide", "SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS", "LocalStack", "FFmpeg"]
+---
+
+## When you need this
+
+Use this runbook when AgentFlow fails to boot, `/ready` returns `503`, authenticated calls fail with `401`/`403`, streams disconnect, or SugarBun/Pyodide tools, S3 uploads, or podcast audio synthesis misbehave. AgentFlow fails loudly at the boundary rather than silently repairing invalid inputs, so start by inspecting the exact HTTP status, error code, and probe output.
+
+## First-response diagnostic workflow
+
+```mermaid
+flowchart TD
+  Start["Failure observed"] --> Probe{"Check make doctor,<br/>/health, and /ready"}
+  Probe -->|Process won't boot| Startup["Check strict env validation,<br/>WORKER_MODE, & DB migrations"]
+  Probe -->|"/health 200, /ready 503"| Ready["Check DB reachability, migration<br/>receipts, and Redis ping (<1s)"]
+  Probe -->|401 / 403| Auth["Check issuer/aud, tenant claim,<br/>header conflicts, & chat-only mode"]
+  Probe -->|429| Budget["Check Retry-After, monthly budget,<br/>and Redis RPM counters"]
+  Probe -->|503 on LLM or DB| Sat["Check Redis availability or<br/>database_busy admission limits"]
+  Probe -->|SSE drop| Stream["Reconnect to conversation stream<br/>with saved IDs; do not resend"]
+  Probe -->|Tool / media error| Runtime["Check SugarBun, Pyodide timeout,<br/>S3 bucket, or FFmpeg backend"]
+```
+
+Start every local investigation with:
+
+```bash
+make doctor
+curl -i http://localhost:8001/health
+curl -i http://localhost:8001/ready
+```
+
+<Note>
+`make doctor` probes `http://localhost:8001` by default (the Docker dev port). Override with `DOCTOR_BASE_URL=http://localhost:8000 make doctor` for host-run `uvicorn` or `make start`.
+</Note>
+
+## Startup failures and unmigrated databases
+
+| Symptom | Root cause & fix |
+| --- | --- |
+| Startup fails mentioning `WORKER_MODE` | Non-local environments (`ENVIRONMENT` not in `dev`/`development`/`test`/`testing`/`local`) require an explicit `WORKER_MODE` (`web`, `worker`, or `both`). Set it and restart. |
+| Startup fails on deprecated + new auth env vars | Setting a deprecated `AUTH0_*` or `AGENT_MCP_AUTH0_*` variable alongside its `AGENTFLOW_AUTH_*` / `AGENT_MCP_OIDC_*` replacement fails startup even if the old variable is empty. Remove the old variables completely. |
+| Startup fails on invalid boolean/number | Strict parsers reject typos (such as `maybe` or `0` for `WORKER_CONCURRENCY`). Check the exact setting named in the startup error. |
+| `/health` returns `200`, `/ready` returns `503` | Database is unmigrated, unreachable, missing its `[agentflow-catalog:v1]` receipt, or Redis ping failed (`> 1s` in production). Run `make db-migrate-docker` (or `uv run python scripts/migrate_tenants.py`) and verify `REDIS_URL`. |
+| Migrations fail complaining `DATABASE_URL` is missing | Migration commands intentionally fail without a real database URL. Do not run migrations with `AGENTFLOW_ALLOW_NO_DATABASE=true`. |
+| OpenAPI routes return `404` | System probes (`/health`, `/ready`, `/docs`) are unversioned. Application endpoints live under `/api/v1/...` (for example `/api/v1/agents`, `/api/v1/artifact-types`). |
+
+## Docker vs. host database hostname drift
+
+A common local failure is keeping Docker's `postgres` hostname in `.env` while running Python commands directly on your laptop (or mismatching `POSTGRES_*` overrides against `DATABASE_URL`):
+
+- **Inside Docker Compose:** `postgresql://postgres:postgres@postgres:5432/agentflow`
+- **From your host shell:** `postgresql://postgres:postgres@localhost:5432/agentflow`
+
+`DatabaseEndpoint` fails fast if `AURORA_*`, `DATABASE_URL`, and `POSTGRES_*` disagree. Run `make doctor` to detect drift, or pass the host URL explicitly for one-off commands:
+
+```bash
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow \
+  uv run python scripts/db_migrate.py
+```
+
+## Redis fail-closed `503` and database saturation
+
+- **LLM calls return `503` even when the API is running:** Budget enforcement fails closed when `REDIS_URL` is unset or unreachable (even in single-process local dev). Start Redis (`make dev-db` or local Redis) and confirm `REDIS_URL=redis://localhost:6379/0` for host-run servers.
+- **Requests return `503` with `database_busy` and `Retry-After: 1`:** Managed tenant or process admission limits (`DB_TENANT_ADMISSION_LIMIT=11`, `DB_PROCESS_ADMISSION_LIMIT=50`) saturated past `DB_ADMISSION_TIMEOUT_SECONDS` (`1.0`s). Inspect `database.admission.*` and `database.session.lease_hold_seconds` metrics before scaling replicas or adjusting limits within your PostgreSQL connection budget.
+- **First request to a tenant is slow:** Add the tenant to `PREWARM_TENANTS` so bootstrap and catalog caches warm at API startup.
+
+## Authentication `401` / `403` and tenant header conflicts
+
+| Error | Cause & resolution |
+| --- | --- |
+| `401` invalid token | Verify the token's `iss` and `aud` match `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS`, or `AGENTFLOW_AUTH_STATIC_*`, the key algorithm is allowed, and `exp` is in the future. For local dev without tokens, set `LOCAL_DEVELOPMENT=true`, `DEV_AUTH_BYPASS=true`, and `DEV_TENANT_NAME=agentflow`. |
+| `503` OIDC discovery error | An issuer with `"discovery": true` could not be fetched or its document `issuer` did not match the configured string exactly (including trailing `/`). Check `auth.oidc_discovery.refresh_failed` logs. |
+| `400 identity_header_conflict` | Both `x-agentflow-tenant` and legacy `snc-tenant` (or `x-agentflow-user-id` and `snc-userid`) were sent with different values. Send only `x-agentflow-tenant` / `x-agentflow-user-id`. |
+| `403 tenant_mapping_invalid` | Token carried a tenant different from `AGENTFLOW_AUTH_DEFAULT_TENANT` or a malformed tenant name. |
+| `403 chat_only_member` | The tenant is listed in `AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS` and the caller lacks `agentflow:admin`. Only chat routes and conversation-local tools are permitted. |
+| `403` on machine request | Check `machine_when`, required scope (`AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE` plus endpoint scopes such as `agentflow:conversations`), and confirm optional `x-agentflow-tenant` / `x-agentflow-user-id` headers match the token. |
+
+## Streaming disconnects vs. cancellation
+
+A dropped network or SSE connection is **not** a cancellation and does **not** approve or deny a pending approval:
+
+- **Reconnect instead of resending:** Persist `conversation_id`, `run_id`, and `message_id` on the client. Reconnect via `GET /api/v1/runs/{run_id}/events` (or `GET /api/v1/conversations/{conversation_id}/runs/{run_id}/events`) to replay missed events instead of submitting a brand-new message that could duplicate side effects.
+- **Explicit cancellation:** Stop an in-flight run deliberately via `POST /api/v1/runs/{run_id}/cancel`.
+- **SSE `503` with `Retry-After: 1`:** One of the `MAX_SSE_CONNECTIONS_*` caps was reached (or Redis is unreachable in production).
+
+## SugarBun JS/TS tools and Pyodide (`python_analysis`)
+
+- **Custom tool validation/import fails:** Persisted custom tools and toolkits require JavaScript/TypeScript running in **SugarBun** (`sandbox_mode="sugarbun"`). Only `@agentflow/sandbox` is allowed as a bare import (`require()` and `.tsx` are rejected), and `@allowNet` accepts at most 10 public FQDNs. Legacy Python `function_code` tools are retired; migrate to SugarBun JS/TS or use `python_analysis`.
+- **SugarBun runtime `TIMEOUT` or `SECURE_EXECUTION_ERROR`:** Exceeding the tool timeout kills the worker. Verify `@allowNet` lists every target hostname (redirects are refused and HTTP bodies are capped at 1 MiB). Run `uv run python scripts/check_sandbox.py` to validate the sandbox binary and assets in your container image.
+- **Pyodide startup timeout on macOS:** Loading Pyodide takes ~1.5 seconds on Linux, but often over 60 seconds on macOS where JavaScriptCore interprets WebAssembly. Raise `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS=180` in your local macOS `.env`, and verify `AGENTFLOW_PYODIDE_DIR` contains the vendored assets (`uv run python scripts/fetch_pyodide_assets.py`).
+
+## S3 / LocalStack and FFmpeg podcast synthesis
+
+- **Imported toolkit or attachment upload fails locally:** Inline custom tools do not need S3, but imported toolkits, attachments, and KB files do. Set `S3_ENDPOINT_URL` (for LocalStack/MinIO/S3rver) and create the bucket with `make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL=<endpoint>`.
+- **Podcast audio synthesis fails with FFmpeg:** Podcast episodes stitch xAI TTS segments with FFmpeg (falling back to a packaged FFmpeg binary if system `ffmpeg` is absent). Run `make doctor` to check which FFmpeg backend is detected, and run `uv sync --locked` if missing.
+
+## An agent is missing from `GET /api/v1/agents`
+
+`GET /api/v1/agents` skips non-root active agents whose per-agent metadata enrichment fails (while preserving the rest of the list and incrementing `agentflow.agent_catalog.listing.row_skipped` with `reason:<code>`):
+
+| `reason` | Log level | Meaning |
+| --- | --- | --- |
+| `system_agent_not_in_release` | `WARNING` | Expected briefly during rolling deploys when two releases serve one tenant; if persistent, the agent was removed from code without retiring its row. |
+| `malformed_tool_authority_metadata` | `ERROR` | Corrupt catalog or tool assignment metadata on that agent. |
+| `invalid_sub_agent_approval_setting` | `ERROR` | Malformed `require_approval` value on a custom sub-agent. |
+
+`MainAgent` is never silently skipped; if its row is invalid, the listing request fails outright.

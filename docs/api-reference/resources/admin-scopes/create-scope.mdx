@@ -1,0 +1,13 @@
+---
+title: "Create Scope"
+description: "Create a scope under the complete parent path. Use an empty path for a new root."
+api: POST /api/v1/admin/scopes/management/create
+---
+
+Create a scope under the complete parent path. Use an empty path for a new root.
+
+Request contract: request body: `ScopeCreate` required.
+
+Success: `200` `ManagedScope`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

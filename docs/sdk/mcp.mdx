@@ -1,0 +1,117 @@
+---
+title: "SDK: MCP"
+sidebarTitle: "MCP"
+description: "Install curated MCP servers, configure credentials and OAuth, discover tools, and expose agents as MCP servers"
+keywords: ["mcp", "mcp-servers", "catalog", "oauth", "credentials", "agent mcp server"]
+---
+
+<Info>
+**Core OpenAPI-generated SDK alignment:** Every MCP route in `openapi.json` (`/api/v1/mcp-servers*`, `/api/v1/mcp-servers/catalog*`, `/api/v1/mcp-connections*`, and `/api/v1/agents/{agent_id}/mcp-server`) is generated directly in the Core SDKs. For example, call `client.mcp_servers.list_mcp_catalog_api_v1_mcp_servers_catalog_get()` in Python or `listMcpCatalogApiV1McpServersCatalogGet({ client })` in `@es-agentflow/sdk`. The higher-level `client.mcp_servers.*` snippets below reflect the wrapper resource pattern.
+</Info>
+
+Use `/api/v1/mcp-servers/catalog` for curated server definitions and `/api/v1/mcp-servers*` (`client.mcp_servers`) for custom server registration, credentials, OAuth flows, connectivity tests, discovery, and tool provisioning.
+
+## Install from the curated catalog
+
+```bash
+curl -sS "$AGENTFLOW_ENDPOINT/api/v1/mcp-servers/catalog" \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN"
+
+curl -sS -X POST \
+  "$AGENTFLOW_ENDPOINT/api/v1/mcp-servers/catalog/$CATALOG_ID/install" \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+See [List installable MCP catalog entries](/api-reference/mcp/list-installable-mcp-catalog-entries) and [Install a catalog entry as an MCP server](/api-reference/mcp/install-a-catalog-entry-as-an-mcp-server) for the full request and response schemas.
+
+## Register a server
+
+<CodeGroup>
+```python Python
+server = await client.mcp_servers.create(
+    name="support_mcp",
+    display_name="Support MCP",
+    endpoint_url="https://mcp.example.com",
+    allowed_credential_scopes=["tenant", "user"],
+    default_credential_scope="user",
+)
+```
+
+```ts TypeScript
+const server = await client.mcp_servers.create({
+  name: "support_mcp",
+  display_name: "Support MCP",
+  endpoint_url: "https://mcp.example.com",
+  allowed_credential_scopes: ["tenant", "user"],
+  default_credential_scope: "user",
+});
+```
+</CodeGroup>
+
+Server definitions can also include an icon, tenant-context header, and OAuth issuer/client configuration. OAuth client secrets and stored credentials are never returned by read methods.
+
+In the wrapper SDKs, Python exposes `client.mcp_servers.retrieve(server_id)` for a single server while TypeScript uses `list()` or [Get an MCP server](/api-reference/mcp/get-an-mcp-server) (`GET /api/v1/mcp-servers/{mcp_server_id}`). In the Core generated TypeScript SDK (`@es-agentflow/sdk`), `getMcpServerApiV1McpServersMcpServerIdGet` is generated directly.
+
+## Credentials and OAuth
+
+<CodeGroup>
+```python Python
+credential = await client.mcp_servers.upsert_credential(
+    server.id,
+    credential_scope="user",
+    auth_type="static_headers",
+    payload={"headers": {"Authorization": f"Bearer {access_token}"}},
+    background_safe=False,
+)
+
+oauth = await client.mcp_servers.oauth_start(
+    server.id,
+    redirect_uri="https://app.example.com/mcp/callback",
+    credential_scope="user",
+)
+```
+
+```ts TypeScript
+const credential = await client.mcp_servers.upsert_credential(server.id, {
+  credential_scope: "user",
+  auth_type: "static_headers",
+  payload: { headers: { Authorization: `Bearer ${accessToken}` } },
+  background_safe: false,
+});
+
+const oauth = await client.mcp_servers.oauth_start(server.id, {
+  redirect_uri: "https://app.example.com/mcp/callback",
+  credential_scope: "user",
+});
+```
+</CodeGroup>
+
+Open `oauth.authorization_url` in your application, then complete the flow via `POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete` (or `oauth_exchange(...)` in the wrapper SDK) with the authorization code, single-use state, and matching `redirect_uri`.
+
+## Discover and provision
+
+<CodeGroup>
+```python Python
+probe = await client.mcp_servers.test(server.id, credential_scope="user")
+discovery = await client.mcp_servers.discover(server.id, credential_scope="user")
+print([tool.remote_tool_name for tool in discovery.tools])
+```
+
+```ts TypeScript
+const probe = await client.mcp_servers.test(server.id, "user");
+const discovery = await client.mcp_servers.discover(server.id);
+console.log(discovery.tools.map((tool) => tool.remote_tool_name));
+```
+</CodeGroup>
+
+In the wrapper SDKs, TypeScript `discover(...)` uses the server/default credential resolution path, while Python also accepts an explicit `credential_scope`. When a credential becomes active or discovery runs manually, AgentFlow creates newly discovered tenant tools while preserving existing administrator enablement and assignment decisions on later reconnects.
+
+`import_tool(...)` (`POST /api/v1/mcp-servers/{mcp_server_id}/import-tools`) is an explicit recovery path for importing a remote tool definition when automatic provisioning did not create it. Assign the imported tool through `/api/v1/agents/{agent_id}/tools/{tool_id}`. Calling import after successful provisioning can return `409 Conflict` if the tool already exists.
+
+Use `list_credentials(...)`, `credentials_self(...)`, `rotate_credential(...)`, and `delete_credential(...)` (or the corresponding `/api/v1/mcp-servers/{mcp_server_id}/credentials*` generated operations) to manage credential metadata and lifecycle.
+
+## Expose an agent as an MCP server
+
+To publish an AgentFlow agent as a remote MCP server for external MCP clients, configure `PUT /api/v1/agents/{agent_id}/mcp-server` (choosing from `get_prompt`, `list_skills`, `get_skill`, `list_knowledgebases`, `search_knowledgebase`, `read_knowledgebase_document`, and `ask_agent`), read its URL and install snippets with `GET /api/v1/agents/{agent_id}/mcp-server`, and audit active OAuth grants with `GET /api/v1/agent-mcp-connections`. See [Expose an agent as an MCP server](/api-reference/recipes#expose-an-agent-as-an-mcp-server) and [Put Agent MCP Server](/api-reference/mcp/put-agent-mcp-server).

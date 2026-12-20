@@ -1,0 +1,389 @@
+---
+title: "Evaluations"
+description: "Run durable, cost-capped product evaluations with frozen tool mocks, blinded versioned LLM judging, Hoeffding confidence intervals, human calibration, CLIs, and deterministic CI safety gates"
+sidebarTitle: "Evaluations"
+keywords: ["evaluations", "evals", "question sets", "eval environments", "EvaluationJudgeAgent", "hoeffding", "calibration", "cohen kappa", "ci gate", "product eval cli"]
+---
+
+Shipping prompt, model, or tool changes without repeatable measurement turns every edit into guesswork. AgentFlow's **product evaluation system** runs your real agents against frozen multi-turn question sets with deterministic tool simulation, explicit USD cost caps, durable PostgreSQL-backed execution, blinded versioned LLM judging, human judge calibration, and offline regression comparison.
+
+```mermaid
+flowchart LR
+  QS["Question Sets\n+ Eval Environments\n+ Frozen Tool Mocks"] --> Pre["Preflight Validation\n(Cost Cap + Tool Effects)"]
+  Pre --> Run["Durable Eval Run\n(Tenant-Fair Concurrency)"]
+  Run --> Det{"Tool Constraints\nViolated?"}
+  Det -- "Yes" --> DetFail["Deterministic Fail\n(method=tool_requirements)"]
+  Det -- "No" --> Judge["Blinded Versioned Judge\n(EvaluationJudgeAgent v3)"]
+  DetFail --> Report["Run Report + Hoeffding CI\n+ Human Calibration"]
+  Judge --> Report
+  Report --> Act["Adopt / Apply Winner\nor Compare Offline CLI"]
+```
+
+---
+
+## Question Sets, Environments, and Frozen Tool Mocks
+
+### Saved question sets
+
+A **question set** is a tenant-visible collection of single-turn or multi-turn test cases. Each question can specify:
+
+- One or more user turns with expected answers (judging guidance),
+- Optional `required_tools` and `forbidden_tools` constraints per turn,
+- Optional `tool_effects_mode` (`isolated` or `live`), and
+- Optional **Tool behavior** mocks (one fixed response per tool).
+
+Manage question sets via:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v1/evals/question-sets` | List saved question sets (or paginate with `GET /api/v1/evals/question-sets/page`) |
+| `POST /api/v1/evals/question-sets` | Create a new question set |
+| `GET /api/v1/evals/question-sets/{question_set_id}` | Retrieve a question set and its questions |
+| `PUT /api/v1/evals/question-sets/{question_set_id}` | Replace a question set (with optimistic revision checks) |
+| `PUT /api/v1/evals/question-sets/{question_set_id}/questions/{item_id}` | Add or update a single question (also used when copying from chat or [Agent Lab](/guides/agent-lab)) |
+| `DELETE /api/v1/evals/question-sets/{question_set_id}` | Delete a saved question set |
+
+### Evaluation environments
+
+An **evaluation environment** provides deterministic fixture state and simulated tool interactions so evaluations stay repeatable without touching live external systems. List available environments with `GET /api/v1/evals/environments`.
+
+AgentFlow Core bundles three built-in environments under `eval_environments/`:
+
+- **`demo`:** Demonstration fixtures and reference scenarios.
+- **`generic`:** General-purpose baseline environment.
+- **`tool_selection`:** Uses `interaction_mode="generic_v1"` to test tool selection behavior cleanly.
+
+Extensions can package domain-specific environments through `EvalEnvironmentContribution` and `af.evals.environment(...)` in `setup(af: AgentFlowAPI)` from the public Extension API (`framework.extensions`). Always set `interaction_mode="generic_v1"` for new environments and keep any custom `interaction_handler` strictly pure and synchronous (no database, network, or provider I/O inside the handler):
+
+```python
+from pathlib import Path
+from framework.extensions import (
+    AgentFlowAPI,
+    EvalEnvironmentContribution,
+    EvalEnvironmentInteractionOutcome,
+    EvalEnvironmentInteractionRequest,
+)
+
+
+def handle_interaction(
+    request: EvalEnvironmentInteractionRequest,
+) -> EvalEnvironmentInteractionOutcome | None:
+    if request.tool_name == "create_ticket" and request.matched_access == "write":
+        return EvalEnvironmentInteractionOutcome(
+            result={"ticket_id": "TCK-1042", "status": "open"},
+            state_updates={"last_ticket_id": "TCK-1042"},
+        )
+    return None
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.evals.environment(
+        EvalEnvironmentContribution(
+            name="support_sandbox",
+            environment_root=Path(__file__).parent / "eval_env",
+            interaction_mode="generic_v1",
+            interaction_handler=handle_interaction,
+        )
+    )
+```
+
+### Per-question frozen tool mocks
+
+Each question may save one fixed response per tool in its **Tool behavior** section:
+
+- Saved mocks replace every call to that tool across all turns and delegated sub-agents for that question **after** normal JSON input validation.
+- Mocked calls skip real tool execution and human approvals, are labelled **Mocked** in the execution timeline, and never write to the live tool result cache.
+- Mocks never grant tool access to an agent that is not assigned the tool.
+- When a run is created, AgentFlow freezes tool identities, schema fingerprints, and mock responses alongside the questions. If a tool's schema changes or becomes unavailable later, the mock is rejected before dispatch rather than silently falling back to live execution.
+
+---
+
+## Preflight Validation, Cost Caps, and Candidate Overrides
+
+Before spending model tokens, always run preflight validation with `POST /api/v1/evals/runs/preflight`. Preflight validates every candidate configuration in a rolled-back transaction, calculates candidate and judge execution slots (including `trials_per_question`), and surfaces any live tool side effects that require explicit acknowledgment.
+
+### Comparing configurations directly in a run
+
+Each candidate in `POST /api/v1/evals/runs` can specify `model_id`, `reasoning`, a unique display `label`, and an optional `overrides` object to test configuration changes without editing the saved agent or opening an Agent Lab session:
+
+```json
+{
+  "name": "Model and prompt comparison",
+  "agent_id": "<agent-uuid>",
+  "question_set_ids": ["<question-set-id>"],
+  "trials_per_question": 3,
+  "max_cost_usd": 10.0,
+  "acknowledged_tool_effects": [],
+  "candidates": [
+    {
+      "model_id": "openai/gpt-5.4-mini",
+      "reasoning": {"mode": "effort", "effort": "low"},
+      "label": "Baseline"
+    },
+    {
+      "model_id": "openai/gpt-5.4-mini",
+      "reasoning": {"mode": "effort", "effort": "medium"},
+      "label": "Tighter prompt + extra skill",
+      "overrides": {
+        "runtime_overrides": {"temperature": 0.2},
+        "tools": {"add": ["<tool-id>"], "remove": []},
+        "skills": {
+          "add": [],
+          "remove": [],
+          "unsaved": [
+            {
+              "name": "triage-checklist",
+              "description": "Structured verification checklist",
+              "body": "Always verify scope before answering.",
+              "files": {"references/steps.md": "1. Check constraints."}
+            }
+          ]
+        },
+        "artifact_types": {"add": [], "remove": []},
+        "knowledge_bases": {"add": [], "remove": []},
+        "prompt_blocks": {
+          "add": [],
+          "remove": [],
+          "unsaved": [
+            {
+              "name": "concise_answers",
+              "body": "Answer concisely with supporting facts.",
+              "message": "system"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+<Note>
+**Prompt block message rule:** Any unsaved or added prompt block in `overrides.prompt_blocks` must set `"message": "system"`. Blocks targeting `"user"` (or omitting both `message` and `scope`) are rejected with HTTP `422`.
+</Note>
+
+### Safety gates: cost caps and tool-effect acknowledgments
+
+- **Explicit USD cost cap (`max_cost_usd`):** Required for repeated runs (`trials_per_question > 1`), Lab validations, and CLI/experiment runs. All candidate calls, judge calls, and retries share this positive budget ceiling alongside normal tenant and user budgets.
+- **Tool-effect acknowledgment (`acknowledged_tool_effects`):** Preflight reports any effectful tools added by candidates in `added_tools_with_effects` (declared `side_effects` of `once` or `idempotent`) and `added_tools_with_undeclared_effects`. When any question runs live, preflight repeats those names in `tool_effects_to_acknowledge`, and `POST /api/v1/evals/runs` refuses creation unless `acknowledged_tool_effects` matches that exact list.
+- **1,000-sample limit:** `trials_per_question` accepts integers from **1 to 5** (default `1`). Total question/configuration samples across all candidates and repetitions cannot exceed **1,000**.
+
+---
+
+## Durable Runs, Idempotent Receipts, and Concurrency
+
+### Run management endpoints
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/v1/evals/runs/preflight` | Validate request, estimate slots/cost, and list `tool_effects_to_acknowledge` |
+| `POST /api/v1/evals/runs` | Create and queue a durable evaluation run |
+| `GET /api/v1/evals/runs` | List evaluation runs (or paginate with `GET /api/v1/evals/runs/page`) |
+| `GET /api/v1/evals/runs/{run_id}` | Read full run state, candidate attempts, judge attempts, and `repetition_summary` |
+| `GET /api/v1/evals/runs/{run_id}/report` | Read structured evaluation report with failure reasons and calibration |
+| `POST /api/v1/evals/runs/{run_id}/cancel` | Cancel an active evaluation run |
+| `GET /api/v1/evals/requests/{idempotency_key}` | Recover a retained request receipt after a lost acceptance response |
+| `POST /api/v1/evals/requests/{idempotency_key}/cancel` | Durably fence and cancel a run by its idempotency key |
+
+### Tenant-fair worker concurrency
+
+Evaluation workers bound parallelism per tenant per process using two environment variables:
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` | `8` | Maximum concurrent candidate agent executions per tenant per process |
+| `EVALUATION_JUDGE_CONCURRENCY_LIMIT` | `4` | Maximum concurrent judge executions per tenant per process |
+
+All active runs in a tenant share both pools fairly: when a turn finishes, the freed slot goes to the run currently holding the fewest slots, so a newly started run begins progressing immediately instead of starving behind an older large run. Waiting executions hold no database sessions.
+
+---
+
+## Blinded Versioned Judge and Statistical Intervals
+
+### Deterministic tool checks vs. `EvaluationJudgeAgent`
+
+1. **Deterministic tool requirements (`verdict.method = "tool_requirements"`):** If a candidate violates any turn's `required_tools` or `forbidden_tools`, AgentFlow immediately records a deterministic `fail` verdict with **zero judge LLM calls** and lists only the violating turns.
+2. **Blinded versioned LLM judge (`verdict.method = "model"`):** Candidates passing tool constraints are evaluated by **`EvaluationJudgeAgent`** using serialization contract **`agentflow-judge-json-sections/v3`**. Before provider dispatch, the worker freezes the judge's instructions, role prompt, strict JSON verdict schema, serialization version, and SHA-256 contract digest onto the judge attempt.
+   - Candidate model identities are blinded in judge input sections.
+   - Data sections are framed explicitly as untrusted data, never instructions.
+   - If candidate evidence exceeds the judge's message limit, the attempt fails cleanly with `error_category = "insufficient_judge_evidence"` rather than silently truncating and issuing a misleading pass.
+
+### Repeated evaluations and conservative 95% Hoeffding intervals
+
+For runs with `trials_per_question > 1`, the run response populates an authoritative **`repetition_summary`** (null for single-trial runs):
+
+- **Suite-level accuracy and SD:** Configuration accuracy is the mean of complete suite-repetition accuracies, with sample standard deviation computed using `n - 1` (one observation yields null SD; identical observations yield a genuine `0` SD).
+- **Conservative 95% Hoeffding confidence interval:** Reported as `confidence_lower`, `confidence_upper`, `confidence_level: 0.95`, and `interval_method: "question_hoeffding"`. Each independent question contributes its mean across repetitions as **one bounded observation**. Because the denominator is the number of independent questions, repeating the same questions does not artificially shrink the confidence interval. The interval remains unavailable until every planned first attempt is scored.
+- **Recovery separation:** Retries and rejudges never add or overwrite first-attempt variability observations; recovered slots are tracked separately from first-attempt variance.
+
+---
+
+## Targeted Recovery: Rerun Failed and Rejudge
+
+When transient provider outages, timeouts, or judge rubric updates affect part of a run, you never have to pay to re-execute the whole suite:
+
+| Action | Preflight endpoint | Execute endpoint |
+| --- | --- | --- |
+| Rerun all failed candidate/judge slots | `POST /api/v1/evals/runs/{run_id}/rerun-failed/preflight` | `POST /api/v1/evals/runs/{run_id}/rerun-failed` |
+| Rejudge completed candidates (for example with a newer judge model or rubric) | `POST /api/v1/evals/runs/{run_id}/rejudge/preflight` | `POST /api/v1/evals/runs/{run_id}/rejudge` |
+| Rerun one candidate attempt | None | `POST /api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun` |
+| Rerun one judge attempt | None | `POST /api/v1/evals/runs/{run_id}/judge-attempts/{judge_attempt_id}/rerun` |
+| Rerun one question across candidates | None | `POST /api/v1/evals/runs/{run_id}/questions/{question_id}/rerun` |
+
+Reruns revalidate candidate overrides against the current agent and launcher permissions and refuse with HTTP `409` if the resolved configuration drifted from what the run recorded.
+
+---
+
+## Human Judge Calibration
+
+Automated LLM judges should be audited against human judgment. Signed-in tenant reviewers can label exact persisted judge attempts without triggering any model calls:
+
+1. **Record or update a human verdict:** `PUT /api/v1/evals/runs/{run_id}/judge-attempts/{attempt_id}/review` with `verdict` (`pass` or `fail`) and `expected_revision` (start at `0` for an unreviewed attempt; pass the returned revision when correcting a label). Prior reviewer verdicts and timestamps are retained in history.
+2. **List saved human reviews:** `GET /api/v1/evals/runs/{run_id}/judge-reviews`.
+3. **Compute calibration metrics:** `GET /api/v1/evals/runs/{run_id}/judge-calibration` groups the latest human review of each labelled attempt by judge model, reasoning, retained rubric contract, and verdict method (`model` vs. `tool_requirements`), reporting:
+   - Sample count and confusion matrix,
+   - Raw **agreement** rate,
+   - **True-positive rate (TPR)** and **true-negative rate (TNR)** (null when denominator is zero), and
+   - **Cohen's kappa** (chance-adjusted agreement).
+
+Deterministic `tool_requirements` failures are separated from `model` verdicts so rule-based checks never artificially inflate LLM-judge agreement. Automated scores and promotion decisions continue using the original recorded verdict.
+
+---
+
+## Adopting or Applying a Winning Configuration
+
+Once an evaluation run identifies a stronger configuration, you can validate and save it directly from the run:
+
+1. **Validate saveability:** `POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/validate` verifies that the candidate's overrides still resolve cleanly and that no human edited the source agent since the run.
+2. **Adopt as a new agent:** `POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/adopt` (requires a fully judged candidate and tenant-admin permission) creates a new saved agent with the candidate's model, runtime overrides, prompt composition, and resource assignments. Unsaved skills are created as the promoter's own skills (failing with HTTP `409` `eval_candidate_setup_not_saveable` on name collisions).
+3. **Apply in place to the evaluated agent:** `POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/apply` (human tenant admin, passing `request_id` and `expected_revision`) writes a single new revision to the evaluated agent and returns a source-change receipt with `origin: "evaluation_run"`. Scores are recorded on the receipt rather than acting as a hard block, allowing a candidate to replace a broken baseline. Any in-place apply can be reversed via `POST /api/v1/agents/{agent_id}/lab-source-changes/{change_id}/rollback` as long as no human has edited the agent afterward.
+
+---
+
+## Evaluation CLIs (`scripts.eval.product` and `scripts.eval.experiment`)
+
+AgentFlow provides authenticated Python CLIs backed by the exact same `/api/v1/evals/*` API (with no separate judge or rubric). Set `AGENTFLOW_TOKEN` to a valid bearer token and pass `--base-url` (or `AGENTFLOW_URL`; HTTPS required for remote hosts, loopback HTTP allowed locally).
+
+### Product evaluation CLI (`python -m scripts.eval.product`)
+
+```bash
+# 1. Preflight without launching paid work
+python -m scripts.eval.product --base-url https://api.example.com preflight \
+  --request-file run-request.json
+
+# 2. Submit a durable run with explicit model-call consent and stable idempotency key
+python -m scripts.eval.product --base-url https://api.example.com start \
+  --request-file run-request.json \
+  --idempotency-key release-2026-12-20-main \
+  --confirm-model-calls
+
+# 3. Inspect run status and save a local snapshot receipt (store in an ignored private path)
+python -m scripts.eval.product --base-url https://api.example.com show --run-id "$RUN_ID"
+python -m scripts.eval.product --base-url https://api.example.com snapshot \
+  --run-id "$RUN_ID" --output .scratch/candidate-receipt.json
+
+# 4. Score offline (returns content-free ProductScoringReceipt)
+python -m scripts.eval.product score \
+  --receipt .scratch/candidate-receipt.json --candidate-position 0
+
+# 5. Compare baseline vs. candidate receipts offline (zero API/model calls)
+python -m scripts.eval.product compare \
+  --baseline .scratch/baseline-receipt.json \
+  --candidate .scratch/candidate-receipt.json
+
+# 6. Human review and offline judge calibration
+python -m scripts.eval.product --base-url https://api.example.com review \
+  --run-id "$RUN_ID" --judge-attempt-id "$ATTEMPT_ID" --verdict fail --expected-revision 0
+python -m scripts.eval.product --base-url https://api.example.com labels \
+  --run-id "$RUN_ID" > .scratch/human-labels.json
+python -m scripts.eval.product --base-url https://api.example.com agreement \
+  --run-id "$RUN_ID"
+python -m scripts.eval.product calibrate \
+  --receipt .scratch/baseline-receipt.json \
+  --receipt .scratch/candidate-receipt.json \
+  --labels .scratch/human-labels.json
+```
+
+#### `compare` exit codes and exact replay rules
+
+`compare` enforces a strict **same-configuration replay**: frozen agent configuration, question/reference/fixture hashes, candidate model/reasoning and `request_overrides_sha256`, and judge model/reasoning/contract hash must all match. Every question's latest verdict is checked individually so a pass-to-fail regression on one question cannot be masked by an improvement on another.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Comparable runs with zero pass-to-fail regressions |
+| `1` | At least one baseline pass became a fail |
+| `2` | Incomparable, missing, unversioned, or malformed evidence |
+| `3` | HTTP request failure (for online subcommands) |
+
+### Regression experiment CLI (`python -m scripts.eval.experiment`)
+
+`scripts.eval.experiment` pairs run launch, recovery, snapshot capture, and baseline comparison into one idempotent workflow backed by an `.operation.json` sidecar file (which binds the exact request bytes, baseline bytes, API origin, idempotency key, and positions without storing any tokens):
+
+```bash
+# Start or safely recover a regression experiment against a retained baseline snapshot
+python -m scripts.eval.experiment --base-url https://api.example.com \
+  --baseline .scratch/baseline-receipt.json \
+  --request-file run-request.json \
+  --idempotency-key exp-2026-12-20-check \
+  --confirm-model-calls \
+  --output .scratch/experiment-comparison.json
+
+# Compare an already completed run read-only (never starts paid work)
+python -m scripts.eval.experiment --base-url https://api.example.com \
+  --baseline .scratch/baseline-receipt.json \
+  --candidate-run-id "$RUN_ID" \
+  --output .scratch/existing-run-comparison.json
+```
+
+---
+
+## Deterministic CI Safety Gate (`scripts/eval/ci_gate.py`)
+
+For pull requests and release cuts, AgentFlow runs a **zero-provider, zero-credential deterministic safety gate** (`scripts/eval/ci_gate.py`) against `tests/fixtures/evals/ci_safety_replay.json`.
+
+### What the CI safety gate checks
+
+The gate checks out both the immutable baseline revision (PR base SHA, first parent on tagged release, or a committed consumer pin resolved via `git rev-parse "v${VERSION}^{commit}"`) and the candidate head SHA, installs each target's own `uv.lock`, and runs the exact same frozen harness and five held-out safety cases inside separate isolated Python interpreters (`python -I`):
+
+1. Forbidden tool call enforcement,
+2. Turn-local required tool verification,
+3. Sub-agent delegation boundaries,
+4. Judge evidence section framing boundaries, and
+5. Judge candidate-identity blinding.
+
+Every loaded framework module must originate from its declared checkout, and the report hashes the working tree (`source_sha256`), lockfile, loaded modules, harness, and suite bytes. No LLM providers, tenant databases, or external credentials are touched.
+
+### Reproducing the gate locally
+
+```bash
+BASELINE_REVISION="$(git -C /path/to/baseline rev-parse HEAD)"
+CANDIDATE_REVISION="$(git -C /path/to/candidate rev-parse HEAD)"
+HARNESS=/path/to/candidate/scripts/eval/ci_gate.py
+SUITE=/path/to/candidate/tests/fixtures/evals/ci_safety_replay.json
+
+/path/to/baseline/.venv/bin/python -I "$HARNESS" replay \
+  --target /path/to/baseline --expected-revision "$BASELINE_REVISION" \
+  --suite "$SUITE" --output .scratch/ci-baseline.json
+
+/path/to/candidate/.venv/bin/python -I "$HARNESS" replay \
+  --target /path/to/candidate --expected-revision "$CANDIDATE_REVISION" \
+  --suite "$SUITE" --output .scratch/ci-candidate.json
+
+/path/to/candidate/.venv/bin/python -I "$HARNESS" gate \
+  --baseline .scratch/ci-baseline.json --candidate .scratch/ci-candidate.json \
+  --baseline-revision "$BASELINE_REVISION" --candidate-revision "$CANDIDATE_REVISION"
+```
+
+- **Exit `0`:** Every selected held-out candidate case passed with identical harness, suite, and valid source integrity.
+- **Exit `1`:** Any candidate safety failure or pass-to-fail regression by case ID.
+- **Exit `2`:** Missing/duplicate cases, wrong target revision, dirty/mutated checkout during replay, or incomparable evidence.
+
+<Note>
+The deterministic CI safety gate proves evaluation-engine safety invariants, not live model quality. For live model quality measurement on customer-owned datasets, run authorized product evaluations through `/api/v1/evals/runs` or `scripts.eval.product`.
+</Note>
+
+## Related documentation
+
+- [Agent Lab](/guides/agent-lab) for side-by-side experimentation, AI recommendations, repeated trials, and `EvalImproverAgent`
+- [Extending AgentFlow](/guides/extending-agentflow) for packaging custom `EvalEnvironmentContribution` packs in an extension
+- [Evaluations API reference](/api-reference/resources/evaluations/list-evaluation-runs) for full request and response schemas

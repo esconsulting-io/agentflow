@@ -1,102 +1,229 @@
-# AgentFlow
+<div align="center">
 
-FastAPI backend for a production AI agent framework. Modular agents with
-tool sharing, knowledge bases (RAG with PGVector), SSE streaming,
-database-per-tenant isolation, and cooperative cancellation. The web app is in
-[`web/`](web/README.md); it and other clients talk to the backend over HTTP and
-Server-Sent Events, and the backend installs and deploys without it.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/logo/light.png" />
+  <img alt="AgentFlow" src="docs/logo/light.png" width="320" />
+</picture>
 
-## Working on the clients
+<h3>The self-hosted, extensible production harness for multi-agent AI systems.</h3>
 
-[CLI development](cli/README.md) · [TypeScript SDK](packages/sdk-ts/README.md) · [Python SDK](packages/sdk-python/README.md) · [API changes and releases](docs/sdk-generation.md)
+<p>
+  Multi-agent orchestration · Sandboxed JS &amp; Python execution · Hybrid RAG · Interactive A2MDX artifacts · MCP Client &amp; Server · Agent Lab &amp; Evals · Database-per-tenant isolation
+</p>
 
-Run `make cli-setup` for the local JavaScript workspace, `make sdk-gen` after an API change, and `make cli-pack-test` to exercise the CLI and SDK as installed packages. After merging to `main`, run `make release-npm` to publish the TypeScript SDK and CLI under the public npm `core` tag.
+<p>
+  <a href="https://agentflow-docs.esconsulting.io"><img src="https://img.shields.io/badge/Docs-agentflow--docs.esconsulting.io-18181B?style=flat-square" alt="Documentation" /></a>
+  <img src="https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11 | 3.12" />
+  <img src="https://img.shields.io/badge/FastAPI-Async%20SSE-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL pgvector" />
+  <img src="https://img.shields.io/badge/Redis-Required-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis" />
+  <img src="https://img.shields.io/badge/Web%20App-Vue%203-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white" alt="Vue 3 Web App" />
+  <img src="https://img.shields.io/badge/MCP-Client%20%26%20Server-111827?style=flat-square" alt="MCP Client and Server" />
+</p>
 
-## Run AgentFlow locally
+<p>
+  <a href="https://agentflow-docs.esconsulting.io"><strong>Documentation</strong></a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#platform-capabilities">Capabilities</a> ·
+  <a href="#what-you-can-build">Use Cases</a> ·
+  <a href="#built-to-be-extended">Extensibility</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#clients-sdks-and-cli">Clients &amp; SDKs</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-`make up` runs the API and the web app as one local installation with no sign-in, tenant switching, scopes, or
-customer extension (unless you opt in below). It requires:
+</div>
 
-- Docker with Compose v2, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/) 0.13.x
-- Node `>=22.23.4 <25` and pnpm (`corepack enable pnpm`)
-- `GH_PACKAGES_TOKEN`, a classic GitHub token with the `read:packages` scope. Only installing the web app's packages
-  needs it, because the Acorn UI packages are private.
+---
+
+## What is AgentFlow?
+
+Building an AI prototype takes an afternoon. Running multi-agent AI reliably in production takes months of infrastructure: tenant isolation, streaming recovery across disconnects, human-in-the-loop approvals, sandboxed code execution, hybrid document retrieval, durable long-running goals, cost ledgers, guardrails, evaluations, and OAuth integrations.
+
+**AgentFlow** gives you that entire production harness as a self-hosted, cleanly layered system that you deploy in your own cloud and own outright. It ships as a FastAPI backend, an optional standalone Vue 3 web app (`web/`), generated Python and TypeScript SDKs, a standalone CLI, and a versioned **Extension API** so you build domain-specific products on top of Core without forking it.
+
+- **Own your stack:** Deploy on AWS, GCP, Azure, or local Docker with PostgreSQL (`pgvector`), Redis, and S3-compatible storage. No vendor lock-in.
+- **Built like a team, not a single prompt:** Coordinate a root agent with isolated specialist sub-agents, each with its own prompt blocks, model settings, knowledge bases, tools, skills, artifacts, and guardrails.
+- **Production controls out of the box:** Database-per-tenant isolation, provider-neutral OIDC/JWKS and static JWT auth, fail-closed Redis budgets, exact-decimal spend ledgers, cooperative cancellation, and replayable SSE event streams.
+- **Designed for humans and AI agents:** Clean OpenAPI contract (`contracts/openapi/agentflow.openapi.json`), Mintlify docs with `llms.txt`, and strict public boundaries.
+
+---
+
+## Architecture
+
+Every request flows through a single, auditable pipeline from client surfaces to isolated tenant storage:
+
+```mermaid
+flowchart TB
+  subgraph Clients["Clients & Channels"]
+    Web["Vue 3 Web App (web/)"]
+    SDK["Python & TS SDKs / CLI"]
+    Chat["Slack & Microsoft Teams"]
+    MCPIn["External MCP Clients<br/>(Claude Code, Desktop)"]
+  end
+
+  subgraph Edge["API & Identity Layer (FastAPI)"]
+    Auth["Provider-Neutral Auth<br/>OIDC/JWKS · Static JWT · Runtime Sessions · MCP OAuth 2.1"]
+    Scope["Tenant & Scope Resolution<br/>Database-per-Tenant · Hierarchical Scopes · Chat-Only Policy"]
+  end
+
+  subgraph Engine["Multi-Agent Runtime Engine"]
+    Turn["Root-Turn Orchestrator<br/>Cooperative Cancel · Replayable SSE · Callbacks"]
+    Context["Prompt Builder & Context Window<br/>Hydration Retention · Compaction · Memory & Wiki"]
+    Control["Safety & Autonomy<br/>Approvals · Guardrails · Goals & Delegation Events"]
+    Eval["Agent Lab & Product Evals<br/>Multi-Candidate Trials · Blinded Judge · Calibration"]
+  end
+
+  subgraph Capabilities["Execution & Intelligence Surfaces"]
+    Models["6 LLM Providers · 84 Models<br/>Model Council · Native Decisions"]
+    Sandbox["Sandboxed Execution<br/>SugarBun JS/TS · Pyodide Python"]
+    RAG["Hybrid RAG & Vision<br/>pgvector · PPTX Slides · Citations"]
+    Out["Artifacts & Connections<br/>27+ Types · 60 A2MDX Components · MCP Client · OAuth"]
+  end
+
+  subgraph Data["Isolated Data & Ops Plane"]
+    PG[("PostgreSQL + pgvector<br/>1 Database per Tenant")]
+    Redis[("Redis (Required)<br/>Fail-Closed Budgets · SSE Journal · Approvals")]
+    S3[("Per-Tenant S3<br/>Files · KB Sources · Exports")]
+  end
+
+  Clients --> Edge --> Engine --> Capabilities --> Data
+  Engine --> Data
+```
+
+> Read the full visual architecture in [`docs/architecture.mdx`](docs/architecture.mdx) or trace every source module end to end in [`docs/architecture.md`](docs/architecture.md).
+
+---
+
+## Platform Capabilities
+
+| Layer | What AgentFlow Ships Out of the Box |
+|---|---|
+| **Multi-Agent Orchestration** | Root agent + specialist sub-agents (`MainAgent`, `DefaultSubAgent`, `ResearchAgent`, `SlackAgent`, `ResourceAuthorAgent`, `EvalImproverAgent`, `EvaluationJudgeAgent`, `ModelCouncilAgent`) with strict capability boundaries, synchronous or background delegation, and single-owner root turns. |
+| **Sandboxed Code Execution** | **SugarBun** JS/TS runtime for custom tenant tools and toolkits (JSDoc schema parsing, worker pooling, 10-host FQDN network allowlist) plus **Pyodide (Python 3.14 wasm32)** for `python_analysis` / `python_stats` with vendored `numpy` + `pandas` and zero network/write access. |
+| **Rich Interactive Artifacts** | 27+ built-in artifact types (reports, magazines, formula-driven IronCalc spreadsheets, 8+ chart types, layered maps, static & animated HTML canvases, two-host xAI audio podcasts, draft plans) plus **A2MDX** custom artifacts (60 declarative components), button actions, and live view controls (`interact_artifact`). |
+| **Knowledge Bases, Vision & Citations** | Database-per-tenant `pgvector` hybrid search (semantic + keyword + reranking + contextual enrichment) across PDF, DOCX, PPTX, XLSX, HTML, images, and website crawls. Automatic PPTX slide rendering and ranking, `view_file` zoom inspection, and unified citations across KBs, web, attachments, and wiki. |
+| **Memory, Wiki & Context Hygiene** | Core & archival memory with pre-turn auto-recall and sleep-time curation; per-user Personal Markdown Wiki with 30-day version/trash retention and sleep-time curation; cache-aware batched tool-result eviction (**Hydration Retention**); summary & provider-native compaction; 10-category context inspection. |
+| **Models, Council & Decisions** | 84 catalog models across 6 providers (Anthropic, OpenAI, Gemini, Bedrock, OpenRouter, xAI), native adapters + OpenAI Responses API, reasoning effort/budget controls, BYO encrypted keys, **Model Council** (multi-LLM debate, 23 personas, voting & rapporteur synthesis), and **Native Decision Models** (calibrated probability/rubric batches up to 1,000 items). |
+| **Goals, Async & Streaming** | Conversation-level **Goals** with evidence-backed criteria, working journal, and durable wait primitives (`delay`, `wait_until`, `wait_for_any`, `wait_for_artifact_response`); background sub-agent delegation events (`wait_for_event`); replayable Redis SSE event journal (`Last-Event-ID`); async webhook completion callbacks. |
+| **MCP Client & Agent-as-MCP-Server** | **Consume** external MCP servers via curated catalog, probe, selective tool import, OAuth 2.1 + PKCE, and MCP resources. **Expose** any AgentFlow agent as a standards-compliant Streamable HTTP MCP server (`/mcp/x/{public_id}`) with built-in OAuth 2.1 Authorization Server and Claude Code / Claude Desktop setup snippets. |
+| **Integrations & Channels** | Personal OAuth 2.0 connected accounts (**GitHub**, **Google Drive**, **Notion**), 12 built-in workspace integrations, tenant-defined **Custom HTTP API** integrations, multi-bot **Slack** (webhooks, Socket Mode, automated app provisioning, OIDC user self-linking), and **Microsoft Teams** bots. |
+| **Agent Lab & Product Evals** | Side-by-side multi-candidate experimentation, repeated trials (1–5x), AI-assisted recommendations, durable product evaluation runs with frozen tool mocks, blinded versioned judge (`EvaluationJudgeAgent`), Hoeffding 95% intervals, human judge calibration (Cohen's kappa), CLI runners, and a zero-provider CI safety gate. |
+| **Governance, Security & Ops** | Human-in-the-loop approvals (including durable background & bulk approvals), blocking/background LLM guardrails (`pii_detection`, `adherence_detection`, `roost_open_safety`), exact-`NUMERIC` spend ledger, fail-closed Redis budgets, hierarchical scopes, chat-only members, definition versioning & export/import portability, and vendor-neutral observability. |
+
+---
+
+## What You Can Build
+
+AgentFlow is a general-purpose harness designed to power radically different products from one codebase. See [`docs/use-cases.mdx`](docs/use-cases.mdx) for complete architecture blueprints.
+
+| Use Case | Key AgentFlow Primitives Combined |
+|---|---|
+| **Deep Research & Synthesis Analyst** | `ResearchAgent` · Web search & URL context · Hybrid RAG KBs · Unified citations · Reports & two-host audio podcasts |
+| **White-Label Multi-Tenant SaaS Assistant** | Database-per-tenant isolation · Hierarchical scopes · Runtime session exchange · Custom A2MDX artifacts · Chat-only members |
+| **Enterprise Slack & Teams Knowledge Copilot** | Multi-bot Slack & Microsoft Teams · OIDC user self-linking · Personal Wiki & Memory · Human approvals · Bot budgets |
+| **Autonomous Long-Running Workflows** | Conversation Goals with evidence-backed criteria · `delay` / `wait_until` / `wait_for_any` · Background delegation events · Webhook callbacks |
+| **Sandboxed Data & Analytics Workbench** | Pyodide `python_analysis` (`numpy`/`pandas`) · IronCalc formula spreadsheets · Interactive charts & maps · SugarBun custom JS tools |
+| **Continuous Agent Quality Engineering** | Agent Lab side-by-side comparisons · Repeated trials · Durable eval runs · Human judge calibration · Deterministic CI safety gate |
+| **Vertical Domain Platform** | `AgentFlowExtension` (`AgentFlowAPI`) · Isolated extension Postgres schemas · Scoped settings & secrets · Bundled content packs |
+
+---
+
+## Built to Be Extended
+
+Build your product's agents, tools, prompts, skills, artifacts, scopes, routes, and settings in an **extension** — a standard Python package loaded explicitly via `AGENTFLOW_EXTENSION_MODULES`. Fork Core only to contribute to the framework itself.
+
+```python
+from framework.extensions import AgentFlowAPI, AgentFlowExtension
+from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+from framework.extensions.api.tools import tool
+
+
+@tool(name="pick_greeting", description="Return a localized greeting for a visitor.")
+async def pick_greeting(name: str, locale: str = "en") -> str:
+    greetings = {"en": "Hello", "es": "Hola", "fr": "Bonjour"}
+    return f"{greetings.get(locale, 'Hello')}, {name}!"
+
+
+@sub_agent(
+    name="HelloAgent",
+    description="Greets visitors in their preferred language.",
+    icon="chat",
+    parents=[MAIN_AGENT_NAME],
+)
+class HelloAgent(SubAgent):
+    pass
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.agents.add("HelloAgent", HelloAgent, tools=("pick_greeting",))
+
+
+extension = AgentFlowExtension(
+    id="hello-extension",
+    version="0.1.0",
+    setup=setup,
+)
+```
+
+`AgentFlowAPI` exposes **14 versioned registration namespaces** (`af.agents`, `af.tools`, `af.routes`, `af.auth`, `af.scopes`, `af.settings`, `af.mentions`, `af.integrations`, `af.policies`, `af.budgets`, `af.lifecycle`, `af.events`, `af.evals`, `af.slack`), isolated per-extension PostgreSQL schemas with a public-DDL guard, packaged `VIEW.a2mdx` artifact views, and a **database-free test kit**:
+
+```bash
+# Validate an extension offline with zero database or network setup
+python -m framework.bootstrap.check_extensions
+python -m framework.extensions.check_imports my_extension
+```
+
+- Start with the runnable [**Hello extension**](examples/hello_extension/) and the hierarchical [**Northwind (Region → Plant) extension**](examples/northwind_extension/).
+- Read the [Extending AgentFlow guide](docs/guides/extending-agentflow.mdx) (`docs/extending.md` for the CI-tested bash walkthrough) and the [Extension reference](docs/extension-reference.md).
+
+---
+
+## Quick Start
+
+Choose the fastest path for your machine.
+
+### Option 1: One-Command Full Stack (API + Vue Web App)
+
+`make up` boots the FastAPI backend, the Vue 3 web app, isolated PostgreSQL (`pgvector`), and Redis containers with no sign-in, tenant switching, or cloud accounts required.
+
+**Prerequisites:** Docker with Compose v2, Python 3.11 or 3.12, [`uv`](https://docs.astral.sh/uv/) 0.13.x, Node `>=22.23.4 <25`, pnpm (`corepack enable pnpm`), and `GH_PACKAGES_TOKEN` (classic GitHub token with `read:packages`, required only to install private Acorn UI web packages).
 
 ```bash
 export GH_PACKAGES_TOKEN=<token>
 make up
 ```
 
-Open `http://127.0.0.1:5173`. It opens Chat directly and uses the real API at `http://127.0.0.1:8001`, without Auth0 or
-Cloudflare. `make up` checks the prerequisites, installs the locked Python and web packages, starts this checkout's
-isolated PostgreSQL and Redis containers, migrates and seeds the `agentflow` database, then starts the API and the web
-app. It installs the web packages only when they are missing or `web/pnpm-lock.yaml` has changed. Everything binds to
-loopback only.
+Open **`http://127.0.0.1:5173`** (API runs at `http://127.0.0.1:8001`). On first start, an ignored `.env.local` is created with a persistent encryption key — add one provider key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`) and restart, or configure a provider on the web app's **Model Access** page.
 
-The first start creates an ignored `.env.local` with a persistent encryption key. Add a model-provider key there
-(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`) and restart, or configure a provider on the web app's
-Model Access page. Real chat needs a model key; nothing simulates responses without one.
+- **API only (no Node, pnpm, or GitHub token required):** run `make local` instead.
+- **Stop containers while keeping local data:** press `Ctrl-C`, then run `make local-stop`.
+- **Isolated ports:** storage binds to loopback ports `15432` and `16379` (override via `AGENTFLOW_LOCAL_*_PORT` in `.env.local`). Never use this unauthenticated local mode as a hosted deployment.
 
-Ctrl-C stops the API and the web app. `make local-stop` stops this checkout's storage containers and keeps
-conversations, settings, and encrypted credentials. Never use this unauthenticated development mode as a hosted
-deployment.
+### Option 2: Docker Compose Quick Start (Backend Stack)
 
-Storage uses ports 15432 and 16379, so existing development databases are left alone. If a port is taken, set
-`AGENTFLOW_LOCAL_WEB_PORT`, `AGENTFLOW_LOCAL_API_PORT`, `AGENTFLOW_LOCAL_POSTGRES_PORT`, or
-`AGENTFLOW_LOCAL_REDIS_PORT` in `.env.local`.
-
-### API only
-
-`make local` starts the same storage and API without the web app. It needs no Node, pnpm, or package token.
-
-### Extensions
-
-Neither command inherits `AGENTFLOW_EXTENSION_MODULES` or `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` from your shell.
-To develop an extension locally, opt in from `.env.local` and restart:
-
-```bash
-# .env.local (PYTHONPATH is relative to this checkout)
-PYTHONPATH=examples/hello_extension
-AGENTFLOW_EXTENSION_MODULES=hello_extension.extension
-# Optional: also load the bundled packs under content_packs/
-AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=true
-```
-
-## Quick start
-
-Requirements: Python 3.11 or 3.12, Docker, an API key for one LLM provider, and
-[`uv`](https://docs.astral.sh/uv/) 0.13.x (run `uv self update 0.13.4` if yours
-is another version; CI and Docker use 0.13.4).
+Requirements: Python 3.11 or 3.12, Docker, an API key for one LLM provider, and [`uv`](https://docs.astral.sh/uv/) 0.13.x (`uv self update 0.13.4` to match CI and Docker).
 
 ```bash
 uv sync --locked
 cp .env.sample .env
 ```
 
-Uncomment the **Minimal local setup** block at the top of `.env`: set
-`OPENAI_API_KEY` (or another provider key) and keep the Docker values for
-`DATABASE_URL`, the dev auth bypass, and the tenant name `agentflow`. Then migrate
-the database and start Redis and the hot-reload API. Migrate first: the API
-refuses to start against an unmigrated tenant database.
+Uncomment the **Minimal local setup** block at the top of `.env`: set `OPENAI_API_KEY` (or another provider key) and keep the Docker values for `DATABASE_URL`, `DEV_AUTH_BYPASS=true`, and `DEV_TENANT_NAME=agentflow`. Migrate first — the API refuses to start against an unmigrated tenant database:
 
 ```bash
-make db-migrate-docker     # starts PostgreSQL; Alembic migrations plus the system catalog sync
-make dev-db                # API on http://localhost:8001, PostgreSQL and Redis in Docker
-make health                # liveness
-curl http://localhost:8001/ready   # 200 once the tenant database is migrated and bootstrapped
+make db-migrate-docker          # starts PostgreSQL, runs Alembic migrations + system catalog sync
+make dev-db                     # API on http://localhost:8001, PostgreSQL and Redis in Docker
+make health                     # liveness check
+curl http://localhost:8001/ready # 200 once the tenant database is migrated and bootstrapped
 ```
 
-`make doctor` diagnoses a failing setup, and `make help` lists every target.
-To run the API on the host instead, see [Running on the host](#running-on-the-host).
+Run `make doctor` to diagnose setup issues, or `make help` to list every target.
 
-## First chat
+### Send Your First Chat
 
-With `DEV_AUTH_BYPASS=true`, a request without an `Authorization: Bearer` header
-acts as the local developer `dev|local-dev-user` in the `DEV_TENANT_NAME`
-tenant (`DEV_USER_NAME` and `DEV_USER_EMAIL` set its display name and email).
-Sending any `Authorization: Bearer` header turns the bypass off for that request:
-the token is verified like any other. Agent ids are per-tenant UUIDs, so look up
-the built-in `MainAgent` first:
+With `DEV_AUTH_BYPASS=true`, requests without an `Authorization: Bearer` header run as `dev|local-dev-user` in `DEV_TENANT_NAME` (sending any `Authorization: Bearer` header disables the bypass and verifies the token normally). Agent IDs are per-tenant UUIDs, so look up the built-in `MainAgent` first:
 
 ```bash
 BASE=http://localhost:8001
@@ -107,175 +234,184 @@ curl -N -X POST "$BASE/api/v1/agents/$AGENT_ID/chat" \
   -d '{"message": "Say hello in five words.", "message_id": "first-chat-1"}'
 ```
 
-`message` and `message_id` (a client-chosen id for this turn) are the only
-required fields. The response is a Server-Sent Events stream: each event is an
-`id:` line and a `data:` line holding one JSON object whose `type` says what it
-is. A first turn produces, in order:
+`message` and `message_id` are the only required fields. The response streams as Server-Sent Events (`id:` + JSON `data:`):
 
-| `type` | Meaning |
+| Event `type` | Meaning |
 |---|---|
-| `stream_accepted` | `content.conversation_id` names the new conversation; `content.recovery_stream` is the URL to resume the stream after a disconnect. |
-| `stream_run_started` | The run is admitted. |
-| `delta` with `content.type == "tool_progress"` | Preparation progress (`Loading conversation...`). |
+| `stream_accepted` | Returns `content.conversation_id` and `content.recovery_stream` to resume after any disconnect. |
+| `stream_run_started` | The run passed admission and started executing. |
+| `delta` (`type: "tool_progress"`) | Live preparation and tool execution progress updates. |
 | `start` | The agent began its turn. |
-| `delta` with a string `content` | Answer text, chunk by chunk. |
-| `end` | `content.result` is the full answer; `content.success`, token counts, and cost close the turn. |
+| `delta` (string `content`) | Streamed answer text, chunk by chunk. |
+| `end` | Final `content.result`, `content.success`, token counts, models used, and cost. |
 
-The `end` event of that request looked like this (abridged):
+Example `end` event (abridged):
 
 ```json
 {"type": "end", "content": {"result": "Hello! How can I help?", "success": true, "llm_calls": 1, "models_used": ["openai/gpt-5.4-nano"]}}
 ```
 
-Continue the same conversation by sending the `conversation_id` from
-`stream_accepted` with a new `message_id`. Under dev bypass with
-`LOCAL_DEVELOPMENT=true`, the `x-agentflow-tenant` and `x-agentflow-user-id` request headers
-select a different tenant database and user id for one request (the
-`snc-tenant` / `snc-userid` names are also accepted; sending both names with
-different values is rejected with 400). There is no environment variable for the
-default user id. Every dev-bypass user is a tenant admin, but only the default
-`dev|local-dev-user` subject also administers agent resources (shared agents,
-tools, and skills); with an `x-agentflow-user-id` override those routes treat you
-as an ordinary member. Interactive request and response schemas are at `$BASE/docs`.
+Pass the `conversation_id` from `stream_accepted` with a new `message_id` to continue the conversation. Interactive OpenAPI schemas are served at **`$BASE/docs`**.
 
-## Running on the host
+<details>
+<summary><strong>More local setups: Host Uvicorn · Extensions · Health-only mode · LocalStack S3 · Attachment limits</strong></summary>
 
-Point `.env` at services reachable from your machine, then migrate and start
-Uvicorn:
+#### Running directly on the host
+
+Point `.env` at local PostgreSQL and Redis (`DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow`, `REDIS_URL=redis://localhost:6379/0`), set `ENCRYPTION_KEY` (`openssl rand -hex 32`), then run:
 
 ```bash
-# .env: DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow
-#       REDIS_URL=redis://localhost:6379/0
 make db-migrate
 uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json
 ```
 
-Redis is required: budget admission is fail-closed, so every LLM request is
-refused with `503` until `REDIS_URL` is reachable. Set `ENCRYPTION_KEY`
-(`openssl rand -hex 32`) before saving provider keys or other tenant secrets
-through the API. `make db-setup` creates a local PostgreSQL database with
-pgvector without Docker.
+Redis is required: budget admission is fail-closed, so outbound LLM calls return `503` until `REDIS_URL` is reachable. `make db-setup` initializes a local PostgreSQL database with `pgvector` without Docker.
 
-### Health/docs-only mode
+#### Developing an extension with `make up` / `make local`
 
-To inspect imports, `/health`, and the OpenAPI explorer without a database:
+Neither command inherits `AGENTFLOW_EXTENSION_MODULES` or `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` from your shell. Opt in via `.env.local` and restart:
 
 ```bash
-AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --port 8000 --log-config config/uvicorn_logging.json
-curl http://localhost:8000/health  # 200 {"status": "healthy"}
-curl http://localhost:8000/ready   # 503 {"ready": false, "reason": "database not configured"}
-open http://localhost:8000/docs
+# .env.local (PYTHONPATH is relative to this checkout)
+PYTHONPATH=examples/hello_extension
+AGENTFLOW_EXTENSION_MODULES=hello_extension.extension
+# Optional: also load bundled packs under content_packs/
+AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=true
 ```
 
-Tenant-backed routes such as chat need PostgreSQL, migrations, and
-authentication or the local dev bypass. `DEV_AUTH_BYPASS=true` is refused
-outside development environments.
-
-### Fully local knowledge-base uploads
-
-Knowledge-base source files use tenant-scoped S3 buckets. For local uploads,
-start the optional LocalStack S3 service and point the API at it:
-
-```bash
-make local-s3-start
-
-export S3_ENDPOINT_URL=http://localhost:4566
-export AWS_ACCESS_KEY_ID=test
-export AWS_SECRET_ACCESS_KEY=test
-export AWS_REGION=us-east-1
-
-make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL="$S3_ENDPOINT_URL" \
-  PYTHON_BIN=.venv/bin/python
-```
-
-Use `http://localstack:4566` instead when the API itself runs in Docker Compose.
-Restart the API after changing the endpoint because tenant S3 clients are cached
-for the process lifetime. The LocalStack Community container keeps objects only
-for the current emulator session; after restarting it, reprovision the tenant
-bucket and upload the test files again. `LOCALSTACK_IMAGE` selects a different
-LocalStack image.
-
-### Attachment upload limits
-
-Chat attachments accept up to **100 MiB (104,857,600 bytes) per file** and
-25 files per message. `GET /api/v1/attachments/policy` is the authoritative
-client contract.
-
-Keep `AGENTFLOW_MAX_REQUEST_BODY_BYTES` and any upstream proxy body limit
-above the per-file cap to allow multipart overhead; the API accepts 104 MiB
-unless configured otherwise. Upload requests include parsing time, so clients
-must allow enough time for both transfer and processing. Inline text stays
-bounded at 50,000 tokens per file, with paginated `read_attachment` access to
-the original. Image vision processing has a separate 20 MiB limit.
-
-## Building on AgentFlow
-
-Build your agents, tools, prompts, skills, and knowledge bases in an
-**extension**: a Python package that AgentFlow loads by module path from
-`AGENTFLOW_EXTENSION_MODULES`. Fork this repository only to contribute to the
-framework itself.
-
-[Build your first extension](docs/extending.md) and check it without a database.
-The [extension reference](docs/extension-reference.md) covers each extension point,
-including [adding an agent](docs/extending.md#adding-an-agent) and the runnable
-[Hello extension](examples/hello_extension/).
-
-Inspect what an agent has registered:
+Inspect everything registered on an agent:
 
 ```bash
 uv run python scripts/inspect_agent.py MainAgent
 # or: GET /api/v1/agents/{agent_id}/manifest
 ```
 
-## Architecture
+#### Dev bypass tenant/user overrides
 
-Read [`docs/architecture.md`](docs/architecture.md) to trace a request
-end-to-end: routing, auth, tenant context, prompt assembly, LLM call,
-streaming, tool dispatch/approval, and the persistence outbox. That
-document names the source files that own each step.
+Under `DEV_AUTH_BYPASS=true` with `LOCAL_DEVELOPMENT=true`, `x-agentflow-tenant` and `x-agentflow-user-id` select a different tenant database and user ID for a single request (`snc-tenant` / `snc-userid` are also accepted; sending conflicting values returns `400`). Only the default `dev|local-dev-user` subject administers shared agent resources; overriding `x-agentflow-user-id` treats the caller as an ordinary member.
 
-- `main.py`: uvicorn shim.
-- `app/asgi.py`: FastAPI app, middleware, router mounting.
-- `app/endpoints/`: HTTP surface (`execution.py` for `/api/v1/agents/{agent_id}/chat`).
-- `framework/`: the engine (agents, tools, prompts, LLM, KB, services).
-- `framework/bootstrap/`: application startup and tenant system-data convergence.
-- `agents/`: built-in agent classes; `agents/__init__.py` registers them.
-- `tools/`: built-in tool implementations grouped by domain.
-
-## Common commands
+#### Health/docs-only mode (no database)
 
 ```bash
-# Format & lint
-uv run ruff check . --fix && uv run ruff format .
+AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --port 8000 --log-config config/uvicorn_logging.json
+curl http://localhost:8000/health   # 200 {"status": "healthy"}
+curl http://localhost:8000/ready    # 503 {"ready": false, "reason": "database not configured"}
+open http://localhost:8000/docs
+```
 
-# Type check
+#### Local knowledge-base uploads with LocalStack S3
+
+```bash
+make local-s3-start
+export S3_ENDPOINT_URL=http://localhost:4566 AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1
+make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL="$S3_ENDPOINT_URL" PYTHON_BIN=.venv/bin/python
+```
+
+Use `http://localstack:4566` when the API runs in Docker Compose, and restart the API after changing the endpoint.
+
+#### Attachment upload limits
+
+Chat attachments accept up to **100 MiB (104,857,600 bytes) per file** and **25 files per message** (`GET /api/v1/attachments/policy` is the authoritative client contract). Keep `AGENTFLOW_MAX_REQUEST_BODY_BYTES` (default 104 MiB) and upstream proxy limits above the per-file cap for multipart overhead. Inline text is bounded at 50,000 tokens per file (with paginated `read_attachment` access to the full source); image vision processing has a separate 20 MiB limit.
+
+</details>
+
+---
+
+## Clients, SDKs, and CLI
+
+All clients talk to AgentFlow Core over HTTP + Server-Sent Events and stay strictly synchronized with the canonical OpenAPI contract (`contracts/openapi/agentflow.openapi.json`).
+
+| Surface | Path | Description |
+|---|---|---|
+| **Web App** | [`web/`](web/README.md) | Standalone Vue 3 + Acorn UI workspace: Chat, Agent Lab, Evaluations, Topic Analytics, Configuration, Context Hub, Cloudflare Worker & Docker deploy. Backend installs and deploys cleanly without it. |
+| **Python SDK** | [`packages/sdk-python/`](packages/sdk-python/README.md) | Generated sync & async `Client` / `AsyncClient` (`httpx2` + `pydantic` v2), `RefreshingBearer`, and typed SSE streaming. |
+| **TypeScript SDK** | [`packages/sdk-ts/`](packages/sdk-ts/README.md) | `@es-agentflow/sdk` — generated operations, typed SSE streams, OIDC/M2M/dev auth strategies, and automatic 401 retry. |
+| **CLI** | [`cli/`](cli/README.md) | `@es-agentflow/cli` — profiles (`~/.agentflow/credentials.toml`), OIDC device/M2M/bearer/dev login, agents, tools, conversations, approvals, and interactive streaming `chat` REPL. |
+
+```bash
+make cli-setup       # Set up local JS workspace (CLI + TS SDK)
+make sdk-gen         # Regenerate OpenAPI spec, docs/openapi.json, Python SDK, and TS SDK
+make cli-pack-test   # Test CLI and TS SDK as installed packages
+make release-npm     # Publish TS SDK and CLI under the public npm `core` tag (post-merge)
+```
+
+---
+
+## Repository Structure
+
+```text
+agentflow/
+├── main.py                  # Uvicorn ASGI entrypoint shim
+├── app/                     # FastAPI app, auth/scope middleware, HTTP endpoints, Agent MCP server
+├── framework/               # Core engine (agents, tools, sandboxes, prompts, LLM, RAG, goals, memory, wiki, evals, extensions)
+├── agents/                  # Built-in system agents (MainAgent, ResearchAgent, SlackAgent, ResourceAuthorAgent, EvalImproverAgent, ...)
+├── tools/                   # Built-in tool implementations grouped by domain
+├── artifacts/               # 27+ built-in artifact types + A2MDX contract
+├── skills/                  # Built-in operational playbooks (SKILL.md)
+├── connection_providers/    # Personal OAuth 2.0 providers (GitHub, Google Drive, Notion)
+├── sandbox/                 # SugarBun JS/TS runtime config + vendored Pyodide Python 3.14 wasm32 assets
+├── migrations/              # Alembic database-per-tenant migrations
+├── eval_datasets/           # Built-in evaluation datasets and fixtures
+├── eval_environments/       # Built-in evaluation environments (demo, generic, tool_selection)
+├── examples/                # Runnable extensions (hello_extension, northwind_extension)
+├── packages/                # Generated Python (`sdk-python`) and TypeScript (`sdk-ts`) SDKs
+├── cli/                     # Standalone `@es-agentflow/cli`
+├── web/                     # Optional standalone Vue 3 web application (isolated pnpm project)
+└── docs/                    # Unified documentation home (Mintlify `.mdx` site + internal engineering `.md` docs)
+```
+
+### Common Development Commands
+
+```bash
+# Format, lint & type check
+uv run ruff check . --fix && uv run ruff format .
 uv run pyright
 
 # Tests (see tests/README.md)
+make test-changed            # Fast pre-push test run for changed files
 make test-quick
 make test-unit-parallel
 uv run pytest tests/integration tests/security -m "not real_api and not live" --no-cov
-uv run bash scripts/run_ci_tests.sh
 
 # Migrations (Alembic)
-make db-migrate                           # the database in DATABASE_URL
-uv run python scripts/migrate_tenants.py  # every configured tenant database
-uv run alembic heads                      # detect migration conflicts
+make db-migrate                           # Migrate database in DATABASE_URL
+uv run python scripts/migrate_tenants.py  # Migrate all configured tenant databases
+uv run alembic heads                      # Check for migration head conflicts
 
-# Dependencies
-uv lock            # regenerate uv.lock after pyproject changes (use uv 0.13.4)
-uv lock --check    # verify the lockfile is current (CI runs this)
+# Dependencies (pinned to uv 0.13.4)
+uv lock --check
+
+# Preview documentation locally (http://localhost:3000)
+cd docs && npx mintlify dev
 ```
 
-## Further reading
+---
 
-- [`docs/README.md`](docs/README.md): index of the internal engineering documentation.
-- [`docs-site/README.md`](docs-site/README.md): customer-facing Mintlify documentation site (`npx mintlify dev` from
-  `docs-site/`).
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): development setup, checks, and pull request expectations.
-- [`docs/deployment.md`](docs/deployment.md): Docker and container deployments, environment matrix, auth modes,
-  readiness.
-- [`docs/troubleshooting.md`](docs/troubleshooting.md): common startup, migration, auth, and streaming failures.
-- [`AGENTS.md`](AGENTS.md): conventions and a decorator cheat sheet for coding agents and contributors
-  (`CLAUDE.md` imports it).
-- [`SECURITY.md`](.github/SECURITY.md): how to report a vulnerability.
+## Documentation
+
+All documentation lives in a single unified directory: **[`docs/`](docs/README.md)** (published at **[agentflow-docs.esconsulting.io](https://agentflow-docs.esconsulting.io)**).
+
+| Guide | What You Will Find |
+|---|---|
+| [**Introduction**](docs/introduction.mdx) | First-principles overview of AgentFlow — start here with zero prior context. |
+| [**Quickstart**](docs/quickstart.mdx) | Full-stack local launch, Docker Compose, REST, SDKs, and CLI. |
+| [**Use Cases**](docs/use-cases.mdx) | Seven real-world reference architectures built on AgentFlow Core. |
+| [**Using Docs with AI Agents**](docs/ai-agents-guide.mdx) | `llms.txt`, `.md` mirrors, OpenAPI & Extension API contracts for coding agents. |
+| [**Extending AgentFlow**](docs/guides/extending-agentflow.mdx) | Building extensions on `AgentFlowAPI` v1 with isolated schemas and offline testing. |
+| [**Agent Lab & Evaluations**](docs/guides/evaluations.mdx) | Multi-candidate testing, blinded LLM judging, human calibration, and CI gates. |
+| [**Deployment & Operations**](docs/guides/deployment.mdx) | Process roles, connection budgets, Redis, observability, table retention, and troubleshooting. |
+| [**Engineering & Internals Index**](docs/README.md) | Deep request traces, ADRs, generated config & retention tables, and rules engine docs. |
+
+---
+
+## Contributing & Security
+
+- **[`CONTRIBUTING.md`](CONTRIBUTING.md):** Development setup, required checks, migration rules, and pull request expectations.
+- **[`AGENTS.md`](AGENTS.md):** Repository conventions and contracts for coding agents and contributors (`CLAUDE.md` imports it).
+- **[`SECURITY.md`](.github/SECURITY.md):** Responsible vulnerability disclosure process.
+
+---
+
+<div align="center">
+  <p>Built by <a href="https://esconsulting.io"><strong>ES Consulting</strong></a></p>
+</div>

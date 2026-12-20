@@ -1,0 +1,14 @@
+---
+title: "List Member Tenants"
+description: "List the signed-in person's tenants and roles before tenant selection."
+api: GET /api/v1/tenants
+---
+
+List the signed-in person's tenants and roles before tenant selection.
+
+Only the bearer determines membership. Pass next_cursor as cursor until it is null.
+A supported directory returns an empty page for no access. Unsupported installations return 501.
+
+Request contract: query parameters: `cursor` optional, `limit` optional.
+
+Success: `200` `MemberTenants`. Other documented outcomes: `400` `ApiErrorBody`, `401` `ApiErrorBody`, `403` `ApiErrorBody`, `422` `ApiErrorBody`, `501` `ApiErrorBody`, `503` `ApiErrorBody`.

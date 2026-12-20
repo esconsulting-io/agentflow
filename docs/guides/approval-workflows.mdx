@@ -1,0 +1,208 @@
+---
+title: "Approval Workflows"
+description: "Implement static and dynamic approval gates, durable background pauses, bulk responses, and tool approval policies."
+sidebarTitle: "Approval Workflows"
+keywords: ["approvals", "require_approval", "pre_approval_check", "RequiredApproval", "tool_approval_policies", "bulk-respond"]
+---
+
+## When you need this
+
+Use this guide when implementing approval gates in backend extension code, handling durable approval pauses in client applications, or configuring per-run tool approval policies. For the REST endpoint schemas and SDK quick reference, see [Human-in-the-Loop Approvals](/concepts/approvals).
+
+## Lifecycle at a glance
+
+```mermaid
+sequenceDiagram
+  participant Agent
+  participant Stream as Live stream
+  participant Reviewer
+  participant API
+  participant Tool
+
+  Agent->>API: Propose approval-gated tool
+  API-->>Stream: approval_required
+  Stream-->>Reviewer: Show proposed arguments and preview
+  Reviewer->>API: Approve, edit arguments, deny, or cancel
+  API-->>Stream: approval outcome
+  API->>Tool: Revalidate policy and execute after approval
+  Tool-->>Agent: Result or denial
+  Agent-->>Stream: Continue or terminal event
+```
+
+The approval record is durable in PostgreSQL. Persist its ID and proposed arguments before rendering a decision UI. If the client disconnects while waiting for review, the approval remains pending rather than auto-approving or cancelling; reconnect to the conversation stream or query `GET /api/v1/approvals/pending` to resume.
+
+## Defining approval gates in extensions
+
+### Static tool approval
+
+Set `require_approval=True` (or pass an approval configuration dict with a custom timeout) on `@tool` from `framework.extensions.api.tools`:
+
+```python
+from framework.extensions.api.tools import tool
+
+
+@tool(
+    name="delete_record",
+    description="Delete a production record permanently.",
+    auth="user",
+    supports_async=False,
+    side_effects="once",
+    operation="write",
+    cache="never",
+    require_approval=True,
+)
+async def delete_record(record_id: str) -> dict[str, str]:
+    # Only executes after the human reviewer approves the call.
+    # Call your registered domain client here to perform the irreversible delete.
+    return {"status": "deleted", "record_id": record_id}
+```
+
+### Dynamic approval with `pre_approval_check`
+
+When only high-impact calls need human review (for example refunds above a threshold or edits to locked records), pass an async `pre_approval_check` returning `RequiredApproval` from `framework.extensions.api.tools`:
+
+```python
+from typing import Any
+
+from framework.extensions.api.tools import RequiredApproval, ToolRuntimeContext, tool
+
+
+async def require_approval_for_large_credit(
+    args: dict[str, Any],
+    runtime: ToolRuntimeContext,
+) -> RequiredApproval | None:
+    if args["amount_cents"] <= 50_000:
+        return None
+    return RequiredApproval(
+        preview={
+            "account_code": args["account_code"],
+            "amount_cents": args["amount_cents"],
+        },
+        server_evidence={"requested_by": runtime.user_id, "tenant": runtime.tenant_id},
+    )
+
+
+@tool(
+    name="issue_credit",
+    description="Apply a credit memo to a billing account.",
+    auth="user",
+    side_effects="once",
+    operation="write",
+    pre_approval_check=require_approval_for_large_credit,
+)
+async def issue_credit(
+    account_code: str,
+    amount_cents: int,
+    *,
+    runtime: ToolRuntimeContext,
+) -> dict[str, Any]:
+    return {"account_code": account_code, "credited_cents": amount_cents, "tenant": runtime.tenant_id}
+```
+
+Returning `None` lets the tool run immediately; returning `RequiredApproval(preview=..., server_evidence=...)` pauses execution and attaches the server-verified preview to the approval record.
+
+### Gating sub-agent delegations
+
+Declare the default delegation gate on `@sub_agent` from `framework.extensions.api.agents`:
+
+```python
+from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+
+
+@sub_agent(
+    agent_id="538cb36a-6900-4dad-ba55-b08af4293d6c",
+    name="ContractReviewAgent",
+    description="Reviews commercial terms and renewal risk.",
+    parents=[MAIN_AGENT_NAME],
+    icon="document-text",
+    require_approval=True,
+)
+class ContractReviewAgent(SubAgent):
+    pass
+```
+
+Tenant administrators can toggle delegation approval per sub-agent via `PATCH /api/v1/agents/{agent_id}` (or at creation time with `POST /api/v1/agents`):
+
+```json
+{
+  "require_approval": false
+}
+```
+
+The tenant choice wins over the decorator default and survives deploys while preserving the decorator's timeout settings. Tool approval routes (`PUT /api/v1/agents/{agent_id}/tools/{tool_id}`) apply only to assigned tools, not sub-agent delegations.
+
+## Durable background pauses and revalidation
+
+Approvals work seamlessly across both interactive streaming turns and durable background runs:
+
+- **Pause without holding open sockets:** When a background run or asynchronous tool (`supports_async=True`) hits an approval gate, the worker persists the pending approval row and releases the worker slot until a reviewer responds or the timeout expires.
+- **Fail-closed revalidation after approval:** When a reviewer approves a request, the executor revalidates the agent's catalog assignment, installation tool runtime policy (`register_tool_runtime_policy`), and execution fingerprint under execution-start locks before running the tool. If a tool was disabled or modified while waiting, execution fails closed rather than running stale permissions.
+
+## Responding to approvals
+
+### Individual response with optional argument edits
+
+Reviewers can approve, deny, or approve with edited arguments using `POST /api/v1/approvals/{approval_id}/respond`:
+
+```json
+{
+  "status": "approved",
+  "reason": "Corrected recipient address before execution",
+  "modified_arguments": {
+    "recipient": "legal@acme.example"
+  }
+}
+```
+
+### Bulk responses for review queues
+
+When an operator reviews a batch of similar pending approvals, submit one decision across multiple approval IDs with `POST /api/v1/approvals/bulk-respond`:
+
+```json
+{
+  "approval_ids": ["appr_101", "appr_102", "appr_103"],
+  "status": "approved",
+  "reason": "Batch approved after compliance review"
+}
+```
+
+Use individual responses whenever each approval requires distinct `modified_arguments`. To withdraw an unneeded pending approval, call `DELETE /api/v1/approvals/{approval_id}`.
+
+## Tenant overrides and per-run tool approval policies
+
+Approval behavior resolves across three layers:
+
+1. **Code default:** `@tool(require_approval=...)`, `pre_approval_check`, or `@sub_agent(require_approval=...)`.
+2. **Tenant agent override:** `PUT /api/v1/agents/{agent_id}/tools/{tool_id}` sets `approval_required` and `approval_timeout` (default `300` seconds) per assigned tool; `PATCH /api/v1/agents/{agent_id}` sets `require_approval` for a sub-agent.
+3. **Per-run `tool_approval_policies` (machine principals):** Machine/service principals authorized with `agentflow:agent:chat` can supply per-turn `tool_approval_policies` (including `"never"` to run enabled tools unattended in automated workflows). Treat `agentflow:agent:chat` on machine credentials as workflow-trust authority; `agentflow:conversations` alone cannot start chat turns or override approvals.
+
+<Tip>
+Monitor approval queues and tool friction using `GET /api/v1/approvals/dashboard/summary` and `GET /api/v1/approvals/tools/{tool_id}/stats`, or inspect the approval contract metadata for candidate tools with `POST /api/v1/approvals/tool-contracts`.
+</Tip>
+
+## Streaming approval events
+
+When streaming chat responses, handle `approval_required` and outcome events (`approval_approved`, `approval_denied`, `approval_expired`, `approval_cancelled`):
+
+```json
+{
+  "type": "approval_required",
+  "content": {
+    "id": "appr_123",
+    "tool_name": "delete_record",
+    "arguments": { "record_id": "rec_123" },
+    "conversation_id": "conv_456"
+  }
+}
+```
+
+```json
+{
+  "type": "approval_approved",
+  "content": {
+    "id": "appr_123",
+    "tool_name": "delete_record",
+    "approver": "auth0|user_123"
+  }
+}
+```

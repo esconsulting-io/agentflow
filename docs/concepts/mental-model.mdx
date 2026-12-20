@@ -1,0 +1,119 @@
+---
+title: "AgentFlow mental model"
+description: "Understand catalogs, assignments, runs, and durable execution before choosing an API"
+---
+
+AgentFlow has two kinds of state: definitions that describe what an agent can
+do, and executions that describe what an agent is doing now. Most integration
+confusion comes from mixing those layers. Use the model below before choosing
+an endpoint or SDK method.
+
+> **In one sentence:** Define reusable resources, assign them to an agent, run a
+> conversation, and inspect the recorded execution; a per-run option can narrow
+> durable access but cannot create new access.
+
+## The four-step contract
+
+```mermaid
+flowchart LR
+  Define["Define a resource<br/>tool, KB, skill, artifact, guardrail"]
+  Assign["Assign it to an agent<br/>durable catalog relationship"]
+  Select["Select per run<br/>optional narrowing"]
+  Execute["Execute a turn<br/>agent, sub-agent, tools"]
+  Observe["Observe and recover<br/>SSE, conversation, artifacts"]
+  Define --> Assign --> Select --> Execute --> Observe
+  Observe -.->|change durable config| Define
+```
+
+| Layer | What it answers | Typical API/SDK surface |
+|---|---|---|
+| Catalog definition | What exists and can be reused? | Tools, skills, artifact types, knowledge bases, guardrails |
+| Durable assignment | Which agent can see it? | `agent_ids`, assignment endpoints, `client.agents.*` |
+| Per-run selection | What is allowed for this turn? | `selected_tools`, `knowledge_bases`, `memory_policy`, `response_format` |
+| Durable user state | What should persist for a user or conversation? | Memory rows, Wiki pages, conversation history |
+| Execution state | What happened and what can resume? | SSE events, conversations, runs, artifacts, approvals |
+
+Memory and Wiki are not catalog assignments: memory follows scope and policy,
+while Wiki follows the authenticated user's page tree and the tools exposed to
+the run.
+
+An empty assignment list means “assign none.” An omitted field usually means
+“preserve the current value” for an update or “use the service default” for a
+create request. A per-run selection never grants a resource that the agent
+cannot already see.
+
+## Control plane and runtime plane
+
+```mermaid
+flowchart TB
+  subgraph Control["Control plane — durable configuration"]
+    Tenant["Tenant policy and permissions"]
+    Catalog["Tenant catalogs<br/>tools, skills, KBs, artifacts, guardrails"]
+    Assignments["Agent and sub-agent assignments"]
+    Prompts["Prompt Builder composition"]
+    Tenant --> Catalog --> Assignments
+    Tenant --> Prompts
+  end
+  subgraph Runtime["Runtime plane — one turn"]
+    Request["Request + RunOptions"]
+    Context["Prompt, context blocks, memory, retrieval"]
+    Agent["Root agent"]
+    Specialist["Sub-agent call"]
+    Tools["Tools and approvals"]
+    Policy["Guardrails"]
+    Events["SSE and durable conversation events"]
+    Request --> Context --> Agent
+    Agent --> Specialist
+    Specialist --> Tools
+    Agent --> Policy
+    Tools --> Events
+    Policy --> Events
+    Agent --> Events
+  end
+  Assignments --> Request
+  Prompts --> Context
+  Catalog --> Tools
+```
+
+Control-plane writes change future turns. Runtime options narrow one turn and
+are not a substitute for durable assignment or tenant authorization. A useful
+debugging question is therefore: **is the problem in the catalog, the
+assignment, the request, or the execution?**
+
+## Where does a change live?
+
+| Change you want | Durable owner | Per-run narrowing |
+|---|---|---|
+| Add a capability | Tool, skill, artifact type, or integration catalog | Select the assigned ID only when the request supports it |
+| Make a capability available | Agent assignment | `selected_tools`, `knowledge_bases`, `skills`, or `artifacts` |
+| Change model-visible instructions | Prompt Builder composition or dynamic runtime context | Inline `prompt_blocks` or `context_refs` |
+| Add safety policy | Tenant guardrail setting plus agent assignment | No per-run selection can grant an unassigned guardrail |
+| Add user/agent recall | Memory rows and memory policy | `memory_policy` controls inclusion and recall for one run |
+| Continue or recover work | Conversation and execution events | `conversation_id`, `message_id`, and `Last-Event-ID` |
+
+The durable owner is the place to fix a recurring behavior. Per-run options are
+for a deliberate exception or narrower request, not a replacement for catalog
+ownership, assignment, or authorization.
+
+## Root agents and sub-agents
+
+The root agent is the deployment-provisioned entry point for customer
+conversation. A sub-agent is a specialist under a parent agent. During normal
+chat, a root agent may call a sub-agent as a nested execution; a direct
+sub-agent request runs that specialist as the root of its own call tree.
+
+| If you need to… | Start with… |
+|---|---|
+| Change what an agent can use on future turns | Agent configuration and assignment APIs |
+| Narrow capabilities for one request | `RunOptions` and per-run selection |
+| Understand nested work | `call_id`, `parent_call_id`, `root_call_id`, and verbose events |
+| Recover after disconnect | The conversation recovery stream, not a new message ID |
+| Change what the model is told | Prompt Builder blocks and context blocks, not a retired `system_prompt` field |
+
+## Choose the next page
+
+- Start integrating: [Quickstart](/quickstart)
+- Learn the runtime: [Architecture](/architecture)
+- Render events and reconnect: [Streaming](/concepts/streaming)
+- Configure durable capabilities: [Agents](/concepts/agents)
+- Operate a deployment: [Tenant Provisioning](/guides/tenant-provisioning)

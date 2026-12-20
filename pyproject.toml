@@ -356,7 +356,7 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "framework/prompts/blocks/__init__.py" = ["E402"]
 "framework/plugins/defaults.py" = ["ARG002"]
 "artifacts/**/ARTIFACT.py" = ["E501"]
-"docs-site/scripts/**/*.py" = ["E501"]
+"docs/scripts/**/*.py" = ["E501"]
 "tests/**/*.py" = ["ARG001", "ARG002", "DTZ", "ASYNC110", "ASYNC230", "S101"]
 # SEC-5: no `assert` in request, auth or scope code. Everywhere else S101 is not enforced.
 "!{app/middleware/**,app/mcp_server/**,app/scope_headers.py,app/endpoints/execution_principal.py,app/endpoints/conversation_read_scope.py,framework/identity/**}" = ["S101"]

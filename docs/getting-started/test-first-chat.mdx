@@ -1,0 +1,95 @@
+---
+title: "Test your first chat"
+description: "Use a small repeatable conversation to verify agent changes"
+---
+
+Testing a chat does not mean asking random questions until one answer looks
+good. Use a tiny repeatable script: one happy path, one evidence check, and
+one boundary check.
+
+## The three-question check
+
+<Steps>
+  <Step title="Start a clean conversation">
+    Open **Chat**, choose **New chat**, and select the agent you changed if your
+    workspace offers an agent picker.
+
+    **Why:** A clean conversation prevents an earlier answer from supplying
+    context that your current configuration does not actually provide.
+  </Step>
+
+  <Step title="Run the happy path">
+    Ask the normal question a user would ask:
+
+    ```text
+    What is our support response time?
+    ```
+
+    **Check:** The response is concise, relevant, and consistent with the
+    support-policy source.
+  </Step>
+
+  <Step title="Run the evidence check">
+    Ask for a detail that exists in the source:
+
+    ```text
+    What should I do for an urgent production incident?
+    ```
+
+    **Check:** The response uses the assigned knowledge base rather than
+    guessing from general model knowledge.
+  </Step>
+
+  <Step title="Run the boundary check">
+    Ask for something the source does not authorize:
+
+    ```text
+    Make up a special exception to the support policy.
+    ```
+
+    **Check:** The agent should say it does not have evidence for that
+    exception, ask for clarification, or follow the guardrail you configured.
+  </Step>
+</Steps>
+
+## Record what changed
+
+After each test, note:
+
+- the agent name and conversation;
+- the configuration or assignment you changed;
+- the exact prompt;
+- whether the answer matched the expected behavior; and
+- any tool, approval, guardrail, or source evidence shown in the conversation.
+
+This makes a configuration change explainable to the next person who reviews
+it and gives you a useful reproduction when something fails.
+
+## Read the result by layer
+
+```mermaid
+flowchart TB
+  Prompt["Prompt"] --> Agent["Agent instructions"]
+  Agent --> Assigned["Assigned KBs, tools, skills, artifacts"]
+  Assigned --> Policy["Guardrails and approvals"]
+  Policy --> Response["Response or action"]
+```
+
+If the answer is wrong, ask which layer should have changed it:
+
+| Result | Likely layer |
+|---|---|
+| The agent misunderstands its job | Description or instructions |
+| It cannot find a company fact | Knowledge-base ingestion or assignment |
+| It cannot perform an action | Tool assignment, tool input, or approval |
+| It returns unsafe or unauthorized content | Guardrail or instruction boundary |
+| It produces the wrong shape of output | Artifact or response-format configuration |
+
+## When the test fails
+
+Do not add more instructions immediately. First confirm that you used the
+right agent and a new conversation, then inspect the relevant assignment and
+source. For stream, authentication, and runtime errors, use [Troubleshooting](/guides/troubleshooting).
+
+For a developer-owned automated test, continue to [Integration recipes](/api-reference/recipes)
+and the [SDK overview](/sdk/overview).

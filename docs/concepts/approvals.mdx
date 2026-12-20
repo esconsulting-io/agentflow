@@ -1,0 +1,208 @@
+---
+title: "Human-in-the-Loop Approvals and Questions"
+sidebarTitle: "Approvals"
+description: "Gate sensitive tool calls and sub-agent delegations with human review, durable background and foreground handoffs, approval contracts, and structured user questions"
+keywords:
+  - approvals
+  - human in the loop
+  - require_approval
+  - durable approvals
+  - ask_question
+  - elicitation
+  - tool-contracts
+---
+
+Autonomous agents are most useful when they can take real actions (sending messages, modifying external records, triggering workflows), but some actions carry too much risk to execute blindly. AgentFlow provides two complementary human-in-the-loop primitives:
+
+1. **Approval gates**: Pause a proposed sensitive **tool call** or **sub-agent delegation** until an authorized reviewer approves it (optionally editing the arguments), denies it, or lets it expire.
+2. **Structured questions (`ask_question`)**: Elicit structured choices or freeform input from the user without requiring a gated side effect, supporting both live blocking prompts and durable non-blocking questions.
+
+<Tip>
+This page explains the core concepts and API contracts. For end-to-end UI wiring, SSE event handling, and operational rollout patterns, read the [Approval Workflows guide](/guides/approval-workflows).
+</Tip>
+
+```mermaid
+sequenceDiagram
+  participant Agent as Agent Turn / Worker
+  participant API as AgentFlow Approval Service
+  participant Human as Authorized Reviewer
+  participant Tool as Gated Tool or Sub-Agent
+
+  Agent->>API: Propose call (tool_id, arguments)
+  API-->>Human: Emit approval card + pending record
+  Human->>API: POST /api/v1/approvals/{approval_id}/respond
+  alt Approved (optional modified_arguments)
+    API->>Tool: Revalidate policy & execute reviewed args
+    Tool-->>Agent: Return result and continue turn
+  else Denied / Cancelled / Expired
+    API-->>Agent: Return denial/expiry (tool does not run)
+  end
+```
+
+## Configuring approval on tools and sub-agents
+
+### On assigned tools
+
+Configure per-agent approval overrides on an existing assigned tool:
+
+<CodeGroup>
+```python Python
+await client.agents.tools.set_approval(
+    agent_id,
+    "send_contract",
+    enabled=True,
+    timeout=300,
+)
+```
+
+```ts TypeScript
+await client.agents.tools.set_approval(agentId, "send_contract", {
+  enabled: true,
+  timeout: 300,
+});
+```
+
+```bash cURL
+curl -X PUT "https://api.example.com/api/v1/agents/$AGENT_ID/tools/$TOOL_ID" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "approval_required": true,
+    "approval_timeout": 300
+  }'
+```
+</CodeGroup>
+
+- Omitting `approval_required` or `approval_timeout` in `PUT /api/v1/agents/{agent_id}/tools/{tool_id}` clears that agent-level override and falls back to the tool's default.
+- Approval requests default to a **300-second** timeout when no custom timeout is set.
+
+### On sub-agent delegations
+
+A parent agent's delegation to a sub-agent can be gated in the same way using the sub-agent's tenant-editable `require_approval` field:
+
+```bash
+curl -X PATCH "https://api.example.com/api/v1/agents/$AGENT_ID" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "require_approval": true }'
+```
+
+- For code-defined sub-agents, `@sub_agent(require_approval=...)` supplies the initial default, and any tenant override survives future deploys while preserving declared approval terms (such as timeout).
+- Both `GET /api/v1/agents/{agent_id}` and `PATCH /api/v1/agents/{agent_id}` report the exact `require_approval` value enforced at runtime.
+- Sub-agents are not tool catalog entries, so `PUT /api/v1/agents/{agent_id}/tools/{tool_id}` does not configure sub-agent delegation gates. Once approved, a gated delegation follows the exact same decision, expiry, and cancellation contract as a gated tool.
+
+## Durable background and foreground approvals
+
+Historically, waiting for a human to click "Approve" held an in-memory waiter open in a worker process. AgentFlow adds PostgreSQL-backed **durable pre-execution approvals** that survive worker restarts and Redis restarts without holding worker capacity while waiting:
+
+- **Durable background approvals (`AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED`)**: Covers the top-level approval gate of a claimed `tool_async` or `sub_agent_async` job before its body or model starts. The worker commits an immutable approval intent in `approval_dispatch_waits`, parks the job with `run_after` set to the deadline, and releases its capacity slot. When the reviewer responds, the decision transaction share-locks the exact active job and wait binding (so a concurrent Stop cannot race approval), and any worker can resume the exact original call with revalidated arguments and saved approval policy.
+- **Durable foreground approval handoff (`AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED`)**: Parks a single blocking tool call (or serial single-child delegated chain) that does not require a request bearer, setting the run to `waiting_for_user` and releasing its root-turn lease and capacity slot. Sequential follow-up waits on the same root turn are separately gated by `AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED`, and phase-level crash recovery (`prepared` and `tool_complete` checkpoints) is gated by `AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED`.
+- **Fail-closed capability enforcement**: When durable mode is enabled, unsupported shapes (such as parallel approval groups or literal `auth="user"` tools requiring an uncapturable request bearer) fail explicitly with `DURABLE_APPROVAL_UNSUPPORTED` before creating a card rather than silently downgrading.
+
+<Note>
+Denial, cancellation, and expiration never execute the tool body. If a worker crashes *after* an approved tool body has started executing, AgentFlow treats the outcome conservatively as unknown rather than blindly re-executing a side effect.
+</Note>
+
+## Approval REST API
+
+All public approval routes live under `/api/v1/approvals` (without trailing slashes on collection or action paths).
+
+### List and inspect pending approvals
+
+```bash
+# List pending approvals with optional pagination and tool filter
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://api.example.com/api/v1/approvals/pending?page=1&page_size=20&tool_name=send_contract"
+
+# Fetch one approval request
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://api.example.com/api/v1/approvals/$APPROVAL_ID"
+```
+
+```json
+{
+  "approvals": [
+    {
+      "id": "appr_abc123",
+      "tool_id": "tool_xyz",
+      "tool_name": "send_contract",
+      "arguments": {
+        "recipient": "acme@example.com",
+        "contract_id": "contract_456"
+      },
+      "status": "pending",
+      "timestamp": "2026-01-15T10:30:00Z",
+      "expires_at": "2026-01-15T10:35:00Z"
+    }
+  ],
+  "total": 1,
+  "pending": 1,
+  "expired": 0,
+  "page": 1,
+  "page_size": 20
+}
+```
+
+### Respond to an approval (approve, edit arguments, or deny)
+
+<CodeGroup>
+```bash cURL
+curl -X POST "https://api.example.com/api/v1/approvals/$APPROVAL_ID/respond" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "status": "approved",
+    "reason": "Updated recipient to legal team",
+    "modified_arguments": {
+      "recipient": "legal@acme.example"
+    }
+  }'
+```
+
+```python Python
+await client.approvals.respond(
+    "appr_abc123",
+    decision="approved",
+    reason="Updated recipient to legal team",
+    modified_arguments={"recipient": "legal@acme.example"},
+)
+```
+</CodeGroup>
+
+- `status` accepts `approved` or `denied`.
+- `modified_arguments` is optional and valid only when `status` is `approved`; reviewed arguments are revalidated against the tool schema and permissions before execution.
+- Duplicate decisions against an already settled approval return `409` (`approval_resolved`) while preserving the original attributed response.
+
+### Bulk respond and cancel
+
+- **Bulk decision (`POST /api/v1/approvals/bulk-respond`)**: Apply one `status` (`approved` or `denied`) and `reason` across multiple `approval_ids` in a single request (use individual responses when arguments need per-call edits).
+- **Cancel (`DELETE /api/v1/approvals/{approval_id}`)**: Cancel a pending approval request (optionally passing `?reason=...`).
+
+### Monitoring statistics and automation tool contracts
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/approvals/tools/{tool_id}/stats` | Per-tool approval metrics (`total_requests`, `approved_count`, `denied_count`, `timeout_count`, `cancelled_count`, `orphaned_count`, `success_rate`, `avg_response_time`) |
+| `GET /api/v1/approvals/dashboard/summary` | Workspace-wide pending, expiring-soon, daily volume, approval rate, and average response time |
+| `POST /api/v1/approvals/tool-contracts` | Query each named tool's declared approval contract and policy fingerprint (used by automation and workflow engines so pre-authorized grants invalidate automatically if a tool's approval configuration changes) |
+
+## Non-blocking user elicitation (`ask_question`)
+
+When an agent needs clarification, preferences, or structured input from a person rather than approval for a side effect, it calls the built-in `ask_question` tool. Clients submit the user's answer through `POST /api/v1/questions/{question_id}/respond`:
+
+```bash
+curl -X POST "https://api.example.com/api/v1/questions/$QUESTION_ID/respond" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "answers": {
+      "q_format": "executive_summary",
+      "q_audience": ["finance", "operations"]
+    }
+  }'
+```
+
+- **Blocking questions**: Resumes the live waiting tool call immediately. Sending `{"answers": {}}` skips a live blocking question (`status: "skipped"`).
+- **Durable non-blocking questions**: Answered exactly once (`status: "answered"`), persisting the user's answers and triggering a `question_answer_follow_up` wake so the agent continues cleanly even if the user answers hours later.
+
+See [SDK: Approvals](/sdk/approvals) and the [Approval Workflows guide](/guides/approval-workflows) for client code and event-handling recipes.

@@ -246,7 +246,7 @@ With `make local`, put them in `.env.local` instead (`PYTHONPATH=examples/hello_
 `make local` ignores `AGENTFLOW_EXTENSION_MODULES` and `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` from your shell.
 
 HelloAgent is now in the catalog with `pick_greeting`, the `greeting-etiquette` skill, and the `hello_role` prompt
-block assigned, and MainAgent can delegate to it. Chat with it directly as in [First chat](../README.md#first-chat):
+block assigned, and MainAgent can delegate to it. Chat with it directly as in [Send Your First Chat](../README.md#send-your-first-chat):
 
 ```bash
 AGENT_ID=$(curl -s "$BASE/api/v1/agents" | jq -r '.[] | select(.name == "HelloAgent") | .id')

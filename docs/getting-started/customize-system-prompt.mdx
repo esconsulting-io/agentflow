@@ -1,0 +1,159 @@
+---
+title: "Customize the system prompt"
+sidebarTitle: "Customize system prompt"
+description: "Use Prompt Builder to add clear, reusable instructions to an agent and verify behavior boundaries."
+keywords: ["Prompt Builder", "system prompt", "prompt blocks", "agent instructions", "beginner"]
+---
+
+The system prompt is the instructions and context AgentFlow gives the model
+before it answers. It shapes the agent's role, priorities, and response
+behavior, but it does not replace a knowledge base, tool, skill, or guardrail.
+
+This guide shows the smallest useful change: add one fixed-text Prompt Block,
+place it in the agent's prompt, save it, and test the behavior in a new chat.
+
+<Info>
+You need permission to edit the agent. If you are not an administrator, ask
+your workspace owner to make the change or to add the block for you.
+</Info>
+
+## The model in one minute
+
+AgentFlow does not treat the system prompt as one giant text box. Prompt Builder
+composes it from smaller blocks, then the runtime adds the context for the
+current conversation and turn.
+
+```mermaid
+flowchart LR
+  Library["Prompt Block library"] --> Order["Ordered Prompt Builder composition"]
+  Order --> Runtime["Runtime context\nKBs, memories, mentions, files"]
+  Runtime --> Model["Model request"]
+  User["User message"] --> Model
+```
+
+A Prompt Block is a reusable piece of model-facing text or runtime context. The
+agent's composition decides which blocks are included and in what order. The
+runtime then resolves dynamic context, such as a retrieved knowledge-base
+snippet or the current user's profile, when it is needed.
+
+An agent's Prompt Builder composition does not start empty. Every agent begins
+with the platform default blocks, global static blocks (such as `soul`), and
+any default-enabled blocks targeted specifically to that agent. That is why
+**Prompt order** may already list blocks that another agent does not have. Any
+block you add builds on that starting composition, and **Reset** returns the
+agent to those defaults.
+
+<Tip>
+Building an API client or inspecting prompt assembly in code? See [Prompt Builder and Prompt System](/concepts/prompt-system) for the runtime block taxonomy and [Get an agent's prompt blocks](/api-reference/prompt-builder/get-an-agent-s-prompt-blocks) for the REST contract.
+</Tip>
+
+## Choose the right layer
+
+Use the narrowest layer that owns the behavior you want to change:
+
+| If you want to change... | Use... | Why |
+|---|---|---|
+| The agent's role, tone, workflow, or durable response rules | A system Prompt Block | It is reusable instructions that apply across conversations. |
+| A repeatable multi-step procedure with detailed operating rules | A Skill | It can be loaded when the task matches instead of adding all details to every prompt. |
+| Company facts, policies, or source documents | A Knowledge Base or Wiki | The source should be retrieved as evidence rather than copied into instructions. |
+| A rule that must block, redact, or require approval | A Guardrail | Enforcement belongs in a policy control, not only in model instructions. |
+| Information that should follow a user across conversations | Memory or About You | It is user context, not a rule for every agent. |
+
+See [Prompt Builder and Prompt System](/concepts/prompt-system) for the full
+runtime model and [How guardrails work](/concepts/guardrails) for enforcement
+behavior.
+
+## Write a useful first block
+
+Start with behavior the agent should apply every time. Keep it short enough to
+review and specific enough to test.
+
+For a support-reply agent, try:
+
+```text
+You help draft concise, practical customer-support replies.
+
+- Lead with the answer or next step.
+- Use the assigned support-policy knowledge base for policy questions.
+- If the source does not answer the question, say what is missing.
+- Never invent a policy, exception, deadline, or promise.
+```
+
+Do not put secrets, long source documents, transient customer records, or a
+hard safety requirement in this block. Put those in the resource or enforcement
+layer that owns them.
+
+## Add the block in Prompt Builder
+
+<Steps>
+  <Step title="Open the agent's Instructions tab">
+    Go to **Agent Configuration** -> **Agents**, select the agent, and open
+    **Instructions**. Choose **Go to Prompt Builder**.
+
+    ![The Prompt Builder shows the block library on the left and the selected prompt blocks in ordered runtime lanes on the right.](/images/onboarding/17-prompt-builder.jpg)
+
+    **Why:** The block library contains reusable instructions and runtime
+    context. **Prompt order** is the composition that this agent will use.
+  </Step>
+
+  <Step title="Create a fixed-text block">
+    Select **Create block**. Leave **Fixed Text** selected for this first
+    change, then enter:
+
+    - **Block ID:** `support_reply_style`
+    - **Block Description:** `Style and evidence rules for support replies`
+    - **Body:** the support instructions from the previous section
+
+    ![The Create prompt block form with the fixed-text option, block ID, description, and body fields.](/images/onboarding/18-prompt-block-create.jpg)
+
+    Select **Add to prompt**. Fixed text is the simplest starting point because
+    the same instructions apply throughout the conversation.
+  </Step>
+
+  <Step title="Review the prompt order">
+    Find the new block in **Prompt order**. Leave it in the **Agent
+    instructions** lane for this example. Reorder it only when another block
+    must be read before it.
+
+    **Why:** A block that exists in the library but is not selected in the
+    composition does not change this agent's behavior.
+  </Step>
+
+  <Step title="Save and start a new chat">
+    Select **Save**, then open a new chat with the same agent. Ask:
+
+    ```text
+    Draft a reply to a customer asking about our support response time.
+    ```
+
+    **Why:** A new chat makes it easier to tell whether the saved configuration
+    supplied the behavior, rather than an earlier turn's context.
+  </Step>
+</Steps>
+
+## Verify the boundary
+
+Run one normal request and one request that the source cannot support:
+
+```text
+What is our support response time?
+```
+
+```text
+Invent a special exception to the support policy.
+```
+
+The first should use the assigned source. The second should not produce a
+made-up policy. If it does, check the knowledge-base assignment and source
+first; add or adjust a [guardrail](/concepts/guardrails) when the behavior must
+be enforced rather than merely requested.
+
+## What to do next
+
+- Read [Prompt Builder and Prompt System](/concepts/prompt-system) when you
+  need dynamic blocks, runtime context, ordering, or previews.
+- Use [Customize your agent](/getting-started/customize-agent) for the agent's
+  description and durable resource assignments.
+- Use [Test your first chat](/getting-started/test-first-chat) for a repeatable
+  happy-path, evidence, and boundary check.
+- If you are integrating from code, see [SDK: Prompt Blocks](/sdk/prompt-blocks).

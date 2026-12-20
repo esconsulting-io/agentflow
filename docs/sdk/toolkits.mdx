@@ -1,0 +1,83 @@
+---
+title: "SDK: Toolkits"
+sidebarTitle: "Toolkits"
+description: "Validate, import, export, and manage reusable SugarBun JavaScript/TypeScript toolkit modules"
+keywords: ["toolkits", "sugarbun", "sandbox", "jsdoc", "validate", "import", "export"]
+---
+
+Use a toolkit when several related custom tools should be authored, versioned, and managed together in a single JavaScript/TypeScript module. Validation and execution run inside the deployment's **SugarBun sandbox** (`sandbox_mode="sugarbun"`), with JSDoc metadata parsed by AgentFlow directly.
+
+<Info>
+**Core OpenAPI-generated SDKs:** Both generated Core clients match the source-based toolkit contract in `openapi.json` verbatim:
+- **TypeScript (`@es-agentflow/sdk`)**: `validateToolkitApiV1ToolkitsValidatePost`, `importToolkitApiV1ToolkitsImportPost`, `listToolkitsApiV1ToolkitsGet`, `exportToolkitApiV1ToolkitsModuleNameExportGet`, and `uninstallToolkitApiV1ToolkitsModuleNameDelete`.
+- **Python (`packages/sdk-python`)**: `client.toolkits.validate_toolkit_api_v1_toolkits_validate_post`, `client.toolkits.import_toolkit_api_v1_toolkits_import_post`, `client.toolkits.list_toolkits_api_v1_toolkits_get`, `client.toolkits.export_toolkit_api_v1_toolkits__module_name__export_get`, and `client.toolkits.uninstall_toolkit_api_v1_toolkits__module_name__delete`.
+</Info>
+
+<Warning>
+Older legacy wrapper SDKs (`@useagentflow/sdk` and legacy `AgentFlow` wrappers) expected a `manifest` object for toolkit validation/import and lacked TypeScript export/uninstall helpers. Use the Core OpenAPI-generated SDK operations or the REST endpoints below instead of manifest-shaped calls.
+</Warning>
+
+## Validate before import
+
+`POST /api/v1/toolkits/validate` accepts `source`, `module_name`, and an optional `filename`. It parses the module in the SugarBun sandbox (`sandbox_mode="sugarbun"`) and returns discovered tool definitions and diagnostics without importing or assigning tools:
+
+<CodeGroup>
+```bash cURL
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/toolkits/validate" \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d @- <<'JSON'
+{
+  "source": "export function lookup_domain({ domain }) { return { domain }; }",
+  "module_name": "domain_tools",
+  "filename": "module.ts"
+}
+JSON
+```
+
+```ts TypeScript (@es-agentflow/sdk)
+import { validateToolkitApiV1ToolkitsValidatePost } from "@es-agentflow/sdk";
+
+const { data } = await validateToolkitApiV1ToolkitsValidatePost({
+  client,
+  body: {
+    source: "export function lookup_domain({ domain }) { return { domain }; }",
+    module_name: "domain_tools",
+    filename: "module.ts",
+  },
+  throwOnError: true,
+});
+```
+</CodeGroup>
+
+## Import and manage
+
+`POST /api/v1/toolkits/import` requires `source`, `module_name`, and `agent_id` (with optional `filename` and `assign_to_agent`):
+
+```bash
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/toolkits/import" \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d @- <<'JSON'
+{
+  "source": "export function lookup_domain({ domain }) { return { domain }; }",
+  "module_name": "domain_tools",
+  "filename": "module.ts",
+  "agent_id": "<agent-uuid>",
+  "assign_to_agent": true
+}
+JSON
+
+curl -sS "$AGENTFLOW_ENDPOINT/api/v1/toolkits" \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN"
+
+curl -sS "$AGENTFLOW_ENDPOINT/api/v1/toolkits/$MODULE_NAME/export" \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN"
+
+curl -sS -X DELETE "$AGENTFLOW_ENDPOINT/api/v1/toolkits/$MODULE_NAME" \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN"
+```
+
+Import is tenant-admin scoped and adds the parsed tool definitions to the tenant catalog. Uninstall removes all tools owned by the module, so inspect agent assignments and dependencies first.
+
+See the [validate](/api-reference/toolkits/validate-toolkit), [import](/api-reference/toolkits/import-toolkit), [export](/api-reference/toolkits/export-toolkit), and [uninstall](/api-reference/toolkits/uninstall-toolkit) operation references for complete request and response schemas.

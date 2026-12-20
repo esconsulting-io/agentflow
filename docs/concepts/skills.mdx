@@ -1,0 +1,154 @@
+---
+title: "Skills & Playbooks"
+sidebarTitle: "Skills"
+description: "On-demand operational playbooks that teach agents domain workflows through progressive disclosure, support files, draft previews, and version history"
+keywords:
+  - skills
+  - playbooks
+  - SKILL.md
+  - progressive disclosure
+  - load_skill
+  - brand skill
+  - skill previews
+---
+
+A **skill** is an on-demand operational playbook that teaches an agent *when* and *how* to accomplish a specialized workflow. If **tools** are the agent's hands (actions it can run), **skills** are the standard operating procedures it opens only when a matching job comes in.
+
+Why not paste every playbook directly into the agent's system prompt? Because system prompts get expensive and noisy fast. AgentFlow uses **progressive disclosure** so agents keep a lean, fast base prompt and pull detailed instructions only when needed:
+
+| Level | When it loads | What the agent sees |
+| --- | --- | --- |
+| **1. Catalog entry** | Always in `<available_skills>` | Only the assigned skill names and concise descriptions |
+| **2. Activated playbook** | When the agent calls `load_skill("<name>")` | The full `SKILL.md` operational playbook body and list of support files |
+| **3. Support files** | When the agent requests a specific file path | Reference tables, grammar specs, templates, or examples stored alongside `SKILL.md` |
+
+```mermaid
+flowchart LR
+    Prompt["System Prompt<br/>&lt;available_skills&gt; catalog<br/>(names + 1-line descriptions)"] -->|"Task matches skill"| Load["Agent calls load_skill(name)"]
+    Load --> Body["Full SKILL.md Playbook<br/>(workflow steps, constraints, checklist)"]
+    Body -->|"Needs detailed reference"| Files["Support Files<br/>(references/*.md, templates/*.md)"]
+```
+
+<Note>
+`load_skill` enforces strict per-agent catalog scoping: an agent can only load skills explicitly assigned to it (or derived through the resource dependency graph). Probing unassigned skill names or IDs is rejected.
+</Note>
+
+## Built-in Core skill categories
+
+AgentFlow Core ships with over 20 built-in playbooks covering research, visual design, goal orchestration, and catalog authoring, plus a tenant-rendered dynamic brand skill:
+
+| Category | Built-in skills | What they teach |
+| --- | --- | --- |
+| **Research & planning** | `deep-research`, `planning`, `report-preparation` | Multi-source web and KB investigation with parallel `ResearchAgent` runs, structured multi-step `draft_plan` maintenance, and cited standalone reports. |
+| **Goal & async orchestration** | `goal-management` | Managing durable multi-turn goals, criteria updates, checkpoints, journals, and scheduled waits. |
+| **Visuals, canvas & media** | `html-canvas`, `motion-html-canvas`, `html-template-registry`, `rich-ui`, `map-geography`, `podcast-production` | Designing responsive HTML canvases and timed motion decks with curated visual templates, choosing geographic boundary datasets for maps, composing rich inline visuals, and scripting multi-host AI podcasts. |
+| **Catalog & resource authoring** | `resource-authoring`, `agent-authoring`, `tool-authoring`, `skill-authoring`, `artifact-authoring`, `prompt-authoring`, `guardrail-authoring`, `knowledge-base-authoring` | Used by `ResourceAuthorAgent` (and Settings editors) to design valid agents, SugarBun JS/TS tools, skills, A2MDX custom artifacts, prompt blocks, guardrails, and knowledge bases. |
+| **External channels** | `x-mcp` | Searching and counting public X posts through assigned MCP tools. |
+| **Dynamic tenant brand skill** | `brand` (templated via `SKILL.md.j2`) | Rendered automatically per tenant from the workspace brand profile (`/api/v1/brand-profile`) and brand assets. Keeps rich typography, palette, and voice rules out of the base prompt until loaded with `load_skill("brand")`. Direct edits to `/skills/brand` return `409`; update it through the Brand Profile API. |
+
+## Anatomy of a `SKILL.md` package
+
+On disk (in Core or inside an `AgentFlowExtension` under `skills/<name>/`), a skill is a directory containing a canonical `SKILL.md` (or Jinja-templated `SKILL.md.j2`) plus any number of supporting text files:
+
+```text
+skills/
+  incident-triage/
+    SKILL.md
+    references/
+      severity-matrix.md
+      escalation-paths.md
+```
+
+`SKILL.md` starts with YAML frontmatter followed by Markdown instructions:
+
+```markdown
+---
+name: incident-triage
+description: Classify production incidents, collect timeline evidence, and draft status updates.
+tags:
+  - operations
+  - incident-response
+required_tools:
+  - search_web
+required_artifacts:
+  - report
+required_skills:
+  - planning
+---
+
+# Incident Triage Playbook
+
+1. Confirm impact scope, affected services, and start timestamp.
+2. Read `references/severity-matrix.md` before assigning SEV-1 through SEV-4.
+3. Produce a structured `report` artifact summarizing root cause candidates and immediate mitigations.
+```
+
+### Frontmatter fields and dependency convergence
+
+- `name` and `description` are required (for directory-based skills, `name` defaults to the directory slug and must match if declared).
+- `tags` accepts kebab-case labels for filtering and grouping.
+- `required_tools`, `required_artifacts`, and `required_skills` participate in AgentFlow's **resource dependency graph**. Assigning a skill to an agent automatically converges `load_skill` plus any declared required tools, artifacts, and dependent skills.
+- Optional `agents` (bundled disk skills only) lists code-defined agent names that receive the skill by default at bootstrap.
+- Support files stored as `.gz` on disk are transparently decompressed and stored under their path without `.gz`.
+
+## Managing skills via API and SDK
+
+### Catalog and assignment endpoints
+
+| Operation | Purpose |
+| --- | --- |
+| `GET /api/v1/skills` | List skills in the tenant catalog |
+| `POST /api/v1/skills` | Create a new tenant skill (`name`, `description`, `body`, `files`, `required_tools`, `required_artifacts`, `required_skills`, `tags`, `agent_ids`) |
+| `GET /api/v1/skills/{skill_id}` | Retrieve skill metadata, body, and support file index |
+| `PATCH /api/v1/skills/{skill_id}` | Update skill definition or support files |
+| `DELETE /api/v1/skills/{skill_id}` | Delete a tenant-created skill |
+| `GET /api/v1/skills/{skill_id}/files/{file_path}` | Read one support file from a skill |
+| `GET /api/v1/skills/{skill_id}/export` | Export a portable skill definition and its support files |
+| `GET /api/v1/agents/{agent_id}/skills` | List skills assigned to an agent |
+| `PUT /api/v1/agents/{agent_id}/skills/{skill_id}` | Assign a skill to an agent (idempotent) |
+| `DELETE /api/v1/agents/{agent_id}/skills/{skill_id}` | Detach a skill from an agent |
+
+<CodeGroup>
+```python Python
+skills = await client.skills.list()
+skill = await client.skills.retrieve(skills[0].id)
+content = await client.skills.content(skill.id)
+
+# Read one support file
+reference = await client.skills.content(
+    skill.id,
+    file_path="references/severity-matrix.md",
+)
+
+# Attach or detach on an agent
+await client.skills.attach_to_agent(agent_id, skill.id)
+await client.skills.detach_from_agent(agent_id, skill.id)
+```
+
+```ts TypeScript
+const skills = await client.skills.list();
+const skill = await client.skills.retrieve(skills[0].id);
+const content = await client.skills.content(skill.id);
+
+// Read one support file
+const reference = await client.skills.content(skill.id, {
+  file_path: "references/severity-matrix.md",
+});
+
+// Attach or detach on an agent
+await client.skills.attach_to_agent(agentId, skill.id);
+await client.skills.detach_from_agent(agentId, skill.id);
+```
+</CodeGroup>
+
+## Review, tool grant previews, draft previews, and versioning
+
+AgentFlow provides dedicated safety and testing tools before a skill reaches production agents:
+
+- **Parse and lint before saving:** Use `POST /api/v1/skills/preview` to parse an uploaded skill package without saving it, or `POST /api/v1/skills/review` to validate authored skill text.
+- **Tool grant impact preview (`POST /api/v1/skills/{skill_id}/tool-grants/preview`):** Before changing `required_tools` on an existing skill, preview exactly which agents will gain or lose managed tool grants (requires `expected_revision`).
+- **Draft A/B preview (`POST /api/v1/skills/drafts/{draft_id}/preview` and `GET /api/v1/skills/drafts/{draft_id}/preview`):** Test an unsaved skill draft against 1 to 3 test prompts on a selected agent. AgentFlow runs an isolated, cost-capped evaluation comparing the saved agent *without* the draft against the same agent *with* the draft overlay, recording observed skill loads and judge verdicts without mutating the live catalog.
+- **Save from draft (`POST /api/v1/skills/from-draft`):** Persist a reviewed `draft_skill` artifact into the tenant skill catalog.
+- **Version history:** Every edit to a tenant skill creates an immutable revision accessible via `GET /api/v1/skills/{skill_id}/versions`, `GET /api/v1/skills/{skill_id}/versions/{revision}`, `GET /api/v1/skills/{skill_id}/versions/{revision}/comparison`, and `POST /api/v1/skills/{skill_id}/versions/{revision}/restore`.
+
+See [Versioning and Portability](/concepts/versioning-and-portability) for full details on draft previews and revision history.

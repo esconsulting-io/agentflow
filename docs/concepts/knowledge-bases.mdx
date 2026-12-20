@@ -1,0 +1,265 @@
+---
+title: "Knowledge Bases"
+sidebarTitle: "Knowledge Bases"
+description: "Ingest documents and websites into PGVector-backed hybrid retrieval so agents ground answers in verified source material"
+keywords:
+  - knowledge bases
+  - RAG
+  - PGVector
+  - hybrid search
+  - retrieval_mode
+  - reranking
+  - citations
+---
+
+A **knowledge base (KB)** is a searchable library of documents and web pages that your agents can read before answering a question. Without a knowledge base, a language model only knows what was in its training data and whatever you paste into the chat window. With a knowledge base, AgentFlow splits your files into searchable chunks, indexes them in PostgreSQL with PGVector, and lets agents fetch exact passages on demand with citations back to the original source.
+
+This pattern is called **Retrieval-Augmented Generation (RAG)**: retrieve the right passages first, then let the model generate an answer grounded in those passages.
+
+```mermaid
+flowchart LR
+  Sources["Files & Websites<br/>(PDF, DOCX, PPTX, XLSX, HTML, Images, URLs)"] --> Parse["Bounded Parser<br/>& Optional OCR / Enrichment"]
+  Parse --> Chunk["Chunking<br/>& Metadata Extraction"]
+  Chunk --> Store["PGVector Index<br/>(Tenant-Scoped HNSW + FTS)"]
+  Store --> Search["Hybrid Search<br/>(Semantic + Keyword + Fusion + Rerank)"]
+  Search --> Agent["Agent Turn<br/>(Automatic Recall and/or KB Tools)"]
+  Agent --> Cite["Grounded Answer<br/>with Verifiable Citations"]
+```
+
+## Supported source formats and templates
+
+AgentFlow ingests both uploaded files and crawled websites inside a bounded parser worker with per-tenant isolation:
+
+| Source type | What AgentFlow extracts |
+|---|---|
+| **PDF** | Text, document metadata, and page structure; pages can also be visually inspected via `view_file` |
+| **DOCX** | Paragraphs, headings, tables, and Office metadata |
+| **PPTX (PowerPoint)** | Physical slide numbers, text (including grouped shapes), tables, native chart series and values, speaker notes, blank slides, plus local Tesseract OCR and rendered slide previews |
+| **XLSX / CSV** | Spreadsheet sheets and tabular text (full KB ingestion indexes rows without the 1,000-row preview cap) |
+| **HTML, Markdown, plain text, JSON, YAML** | Strict UTF-8 text decoding and structured metadata extraction |
+| **Images** | Image ingestion with captioning and visual metadata when configured |
+| **Website crawls** | Multi-page crawls with configurable `max_crawl_depth`, `max_crawl_pages`, `crawl_delay`, `include_patterns`, and `exclude_patterns` |
+| **KB templates** | Reusable declarative recipes (`knowledge_bases/<name>/KB.yaml`) listed via `GET /api/v1/knowledge-bases/templates` |
+
+<Tip>
+Want to see how AgentFlow handles PowerPoint slide rendering, OCR, and visual inspection? Read [Attachments, Vision, and Citations](/concepts/attachments-and-vision).
+</Tip>
+
+## Creating a knowledge base
+
+You can create a knowledge base from uploaded files, from a website URL, or from a staged draft (`POST /api/v1/knowledge-bases/from-draft`).
+
+<Tabs>
+  <Tab title="From files">
+    File uploads use multipart form data on the base collection route (`POST /api/v1/knowledge-bases`):
+
+    ```bash
+    curl -X POST "https://api.example.com/api/v1/knowledge-bases" \
+      -H "Authorization: Bearer $TOKEN" \
+      -F "name=Product Documentation" \
+      -F "description=Uploaded product guides and release notes" \
+      -F "files=@./product-guide.pdf" \
+      -F "files=@./release-notes.md" \
+      -F "chunk_size=1200" \
+      -F "overlap_percentage=0.15"
+    ```
+
+    In the Python SDK, use `client.knowledge_bases.create_from_files(...)`.
+  </Tab>
+  <Tab title="From a URL">
+    URL imports use form data on `POST /api/v1/knowledge-bases/from-url` with the `website_url` field. You can preview discovered pages first with `POST /api/v1/knowledge-bases/website-preview`.
+
+    ```bash
+    curl -X POST "https://api.example.com/api/v1/knowledge-bases/from-url" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/x-www-form-urlencoded" \
+      -d "name=Product Documentation" \
+      -d "description=Public product docs and API reference" \
+      --data-urlencode "website_url=https://docs.example.com" \
+      -d "chunk_size=1200" \
+      -d "overlap_percentage=0.125" \
+      -d "max_crawl_depth=2" \
+      -d "max_crawl_pages=100" \
+      -d "vector_db_type=pgvector"
+    ```
+
+    In the Python SDK, use `client.knowledge_bases.create_from_url(...)`.
+  </Tab>
+</Tabs>
+
+### Chunking, contextual enrichment, and reranking
+
+During creation (or via `POST /api/v1/knowledge-bases/preview`), you can configure how documents are split and enriched:
+
+| Parameter | Default | Description |
+|---|---|---|
+| `chunk_size` | `1200` | Target chunk size (units depend on strategy; the default recursive strategy counts characters) |
+| `overlap_percentage` | `0.15` | Overlap fraction between consecutive chunks (`0.0` to `1.0`) |
+| `chunking_strategy` | `auto` | Strategy for splitting documents into retrieval units |
+| `embedding_model` | Tenant default | Embedding model used to generate PGVector embeddings |
+| `enable_llm_enrichment` | `false` | Optional contextual enrichment that attaches structured metadata (`enrichment_schema`) and chunk context (`chunk_context_model`) during ingestion |
+| `reranker_model` | None | Optional reranker model applied after initial candidate retrieval |
+| `multi_vector_fields` | None | Extra metadata fields embedded separately for multi-vector retrieval |
+| `default_title_alpha` / `default_field_alphas` | None | Default weighting for source title and structured metadata fields |
+
+Vector storage runs on **PGVector** with tenant-scoped collections and HNSW indexes for fast approximate nearest-neighbor lookup.
+
+## PGVector hybrid search and metadata filtering
+
+A good search engine needs both **meaning** ("How do I turn on single sign-on?") and **exact terms** ("SAML 2.0 ACS URL"). AgentFlow's search pipeline combines PGVector semantic similarity with full-text keyword matching, merges candidates with Reciprocal Rank Fusion (RRF), and optionally applies reranking, Maximal Marginal Relevance (MMR) diversity filtering, freshness boosting, and neighboring chunks.
+
+```python
+response = await client.knowledge_bases.search(
+    "kb_abc123",
+    query="How do I configure SSO?",
+    limit=10,
+    search_type="hybrid",           # "semantic", "keyword", or "hybrid"
+    vector_weight=0.7,              # Hybrid vector contribution
+    keyword_weight=0.3,             # Hybrid keyword contribution
+    enable_mmr=True,                # Maximal Marginal Relevance for diversity
+    mmr_lambda=0.5,                 # 1.0 = pure relevance, 0.0 = pure diversity
+    neighboring_chunks_count=1,     # Include adjacent chunks for context
+)
+
+for document in response.documents:
+    metadata = document.metadata or {}
+    score = getattr(document, "score", None) or metadata.get("score")
+    print(f"Score: {score} | Source: {document.source_file}")
+    print(f"  {document.content[:200]}...")
+```
+
+Search endpoints return `documents`, `total_results`, and `search_metadata`. You can search a single KB with `POST /api/v1/knowledge-bases/{knowledge_base_id}/search` or fan out across multiple KBs with `POST /api/v1/knowledge-bases/search`.
+
+### Metadata schema discovery and filtering
+
+To inspect the structured metadata keys available for filtering before issuing a search, query:
+
+- `GET /api/v1/knowledge-bases/{knowledge_base_id}/metadata-schema` for one KB
+- `POST /api/v1/knowledge-bases/metadata-schema` for the combined schema across several `kb_ids`
+
+Pass structured predicates through `metadata_filters`. Raw SQL filter strings (`filters_sql`) are rejected at the boundary.
+
+<Accordion title="Complete search parameter reference">
+| Field | Description |
+|---|---|
+| `query` | Required search text |
+| `limit` | Maximum number of chunks to return |
+| `search_type` | `semantic`, `keyword`, or `hybrid` |
+| `vector_weight` / `alpha` | Hybrid semantic vector weight (`0.0` to `1.0`); `vector_weight` is the SDK-friendly alias |
+| `keyword_weight` | Hybrid keyword weight (`0.0` to `1.0`) |
+| `rrf_k` | Reciprocal Rank Fusion constant for merging semantic and keyword rankings |
+| `metadata_filters` | Structured metadata filters for narrowing results (replaces rejected `filters_sql`) |
+| `similarity_threshold` | Minimum similarity score required for a chunk to be returned |
+| `rerank` | Enable reranking when a reranker model is configured |
+| `enable_mmr` / `mmr_lambda` | Diversity filtering (`1.0` favors relevance, `0.0` favors diversity) |
+| `enable_surrounding_chunks` / `neighboring_chunks_count` | Pull adjacent chunks before and after each match so cited passages keep context |
+| `enable_query_rewrite` | Rewrite the query before retrieval |
+| `enable_query_expansion` | Expand the query into additional retrieval variants |
+| `enable_hyde` | Generate a hypothetical answer to improve semantic recall |
+| `freshness_boost` / `freshness_half_life_days` | Boost newer chunks with configurable decay |
+| `title_alpha` / `field_alphas` | Boost chunks whose source title or metadata fields match the query |
+| `conversation_id` | Optional conversation identifier for search telemetry |
+</Accordion>
+
+## How agents retrieve knowledge: `retrieval_mode`
+
+Every agent has a single setting, `retrieval_mode`, that decides **when** and **how** it queries its assigned knowledge bases:
+
+| `retrieval_mode` | Automatic search before the model runs? | Callable KB tools (`retrieval`, `read_kb_document`)? | Best for |
+|---|---|---|---|
+| `tool_calls` *(default for new agents)* | No (zero automatic search calls; no query-rewriting LLM call) | Yes | Multi-turn chats, greetings, follow-ups that depend on conversation history, and agents that decide when to look up facts |
+| `both` | Yes | Yes | Workloads that benefit from immediate context injection on direct questions while keeping tools for deeper follow-up reads |
+| `automatic` | Yes | Hidden | Tightly scoped single-shot Q&A where you want deterministic pre-fetch without tool calls |
+
+### Automatic context packing and saved search preferences
+
+When `retrieval_mode` is `automatic` or `both`:
+
+- AgentFlow runs the ranked search across the agent's readable knowledge bases and admits complete source chunks (including source and citation markup) up to **16,384 local KB tokens or one quarter of the selected model's context window**, whichever is smaller. If a large chunk does not fit, the packer skips it and tries the next ranked hit so the budget is used cleanly.
+- Agent defaults for result count, neighboring chunks, query rewriting, expansion query count, and search type are persisted on the agent in `kb_retrieval_options`. These preferences remain saved even if you switch `retrieval_mode` to `tool_calls`.
+- Per-run request overrides always take precedence over saved agent defaults, including explicit `false` or `0` values.
+- Automatic recall only searches the executing agent's own assigned readable KBs. It does **not** narrow a delegated sub-agent's own KB assignments unless the caller passes an explicit run-level `knowledge_bases` allowlist (including `[]` to disable KBs for that run).
+
+### Explicit KB tools (`retrieval` and `read_kb_document`)
+
+When `retrieval_mode` is `tool_calls` or `both`, the agent gets two built-in tools:
+
+- **`retrieval`**: Searches across authorized KBs with semantic, keyword, or hybrid ranking and returns matching chunks with source locators and section markers (such as `section: Slide N` for PowerPoint decks).
+- **`read_kb_document`**: Reads paginated full-source text from a specific KB document when a snippet is not enough.
+
+Both tools are marked evictable under [Hydration Retention](/concepts/hydration-retention), so large retrieved passages stay in working memory while fresh and are replaced with compact re-fetch stubs once stale.
+
+## Binding knowledge bases to agents
+
+Bind KBs permanently to an agent or supply ad-hoc KB IDs on a single chat request:
+
+```python
+from agentflow import AsyncAgentFlow, RunOptions
+
+async with AsyncAgentFlow.from_profile("prod") as client:
+    agent_id = {agent.name: agent.id for agent in await client.agents.list()}["SupportAgent"]
+    kbs = await client.agents.knowledge_bases.list(agent_id)
+
+    # Pass explicit KB IDs for one run
+    response = await client.agents.run(
+        agent_id=agent_id,
+        message="How do I configure SSO?",
+        options=RunOptions(knowledge_bases=[kbs[0].id]),
+    )
+```
+
+Agent-scoped REST operations:
+
+- `GET /api/v1/agents/{agent_id}/knowledge-bases` - List KBs bound to an agent
+- `PUT /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}` - Bind a KB to an agent
+- `DELETE /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}` - Unbind a KB from an agent
+- `POST /api/v1/agents/{agent_id}/chat` - Pass `"knowledge_bases": ["<kb-id>"]` in the JSON body for per-request scoping
+
+## Durable ingestion, refresh, reindex, and async deletion
+
+Creating, refreshing, reindexing, or deleting a knowledge base can outlive the initial HTTP request. Always treat the persisted KB status and source records as the source of truth rather than assuming a `202` response means indexing has finished.
+
+```mermaid
+stateDiagram-v2
+  [*] --> queued: create, upload, refresh, or reindex
+  queued --> processing
+  processing --> completed
+  processing --> failed
+  processing --> cancelled
+  failed --> processing: retry failed sources
+  completed --> searchable: ready for retrieval
+  searchable --> processing: refresh or reindex
+```
+
+1. **Submit the mutation** (`POST /api/v1/knowledge-bases`, `POST /api/v1/knowledge-bases/from-url`, `POST /api/v1/knowledge-bases/{knowledge_base_id}/documents`, `POST /api/v1/knowledge-bases/{knowledge_base_id}/refresh`, or `POST /api/v1/knowledge-bases/{knowledge_base_id}/reindex`).
+2. **Poll readiness** using `GET /api/v1/knowledge-bases/{knowledge_base_id}` and `GET /api/v1/knowledge-bases/{knowledge_base_id}/sources` until the status reaches a terminal state (`completed`, `failed`, or `cancelled`).
+3. **Retry failed sources safely** with `POST /api/v1/knowledge-bases/{knowledge_base_id}/sources/retry` instead of blindly re-creating the entire KB.
+4. **Track async deletions**: `DELETE /api/v1/knowledge-bases/{knowledge_base_id}` returns a `deletion_id`; poll `GET /api/v1/knowledge-bases/deletions/{deletion_id}` until deletion completes.
+
+<Note>
+Use `refresh` to pull updated source content (such as re-crawling a website), and use `reindex` to rebuild embeddings, OCR, or chunk metadata from retained sources after upgrading extraction or changing indexing settings.
+</Note>
+
+### Knowledge base lifecycle endpoints
+
+| Operation | Purpose |
+|---|---|
+| `GET /api/v1/knowledge-bases` | List all knowledge bases in the tenant |
+| `POST /api/v1/knowledge-bases` | Create a KB from uploaded files |
+| `POST /api/v1/knowledge-bases/from-url` | Create a KB by crawling a website URL |
+| `GET /api/v1/knowledge-bases/{knowledge_base_id}` | Inspect KB metadata and readiness status |
+| `PATCH /api/v1/knowledge-bases/{knowledge_base_id}` | Update KB metadata and defaults |
+| `DELETE /api/v1/knowledge-bases/{knowledge_base_id}` | Start asynchronous KB deletion |
+| `GET /api/v1/knowledge-bases/deletions/{deletion_id}` | Check status of an async KB deletion |
+| `GET /api/v1/knowledge-bases/{knowledge_base_id}/files` | List files belonging to a KB |
+| `GET /api/v1/knowledge-bases/{knowledge_base_id}/documents` | List indexed documents and chunks |
+| `POST /api/v1/knowledge-bases/{knowledge_base_id}/documents` | Add documents to an existing KB |
+| `GET /api/v1/knowledge-bases/{knowledge_base_id}/content` | Browse KB content hierarchy |
+| `GET /api/v1/knowledge-bases/{knowledge_base_id}/chunks/{chunk_id}` | Inspect a single indexed chunk |
+| `GET /api/v1/knowledge-bases/{knowledge_base_id}/sources` | List source ingestion records and per-source statuses |
+| `POST /api/v1/knowledge-bases/{knowledge_base_id}/sources/retry` | Retry failed source ingestions |
+| `DELETE /api/v1/knowledge-bases/{knowledge_base_id}/sources/{document_id}` | Remove a retained source from the KB |
+| `POST /api/v1/knowledge-bases/{knowledge_base_id}/refresh` | Refresh sources from their origin |
+| `POST /api/v1/knowledge-bases/{knowledge_base_id}/reindex` | Rebuild vectors and chunk indexes from retained sources |
+
+See [SDK: Knowledge Bases](/sdk/knowledge-bases) for typed Python and TypeScript client examples.

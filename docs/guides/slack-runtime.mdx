@@ -1,0 +1,321 @@
+---
+title: "Slack Runtime"
+description: "Connect multiple tenant-owned Slack bots to AgentFlow agents with automated manifest provisioning, OIDC user self-linking, workspace access controls, and durable streaming delivery"
+sidebarTitle: "Slack Runtime"
+keywords: ["slack", "slack bots", "socket mode", "webhooks", "slack oidc", "user link", "workspace access", "bot budgets", "af.slack.action"]
+---
+
+AgentFlow lets teams interact with their agents directly inside Slack through direct messages, `@mentions`, slash commands, channel thread replies, and Slack Assistant threads.
+
+Instead of hardcoding a single workspace bot, AgentFlow uses **multi-bot per-agent bindings**: a tenant can create and run multiple independent Slack applications in the same workspace, each bound to a specific AgentFlow agent. Slack acts strictly as a transport into the normal agent runtime; tools, prompts, memory, knowledge bases, permissions, and usage accounting remain owned by the bound agent.
+
+```mermaid
+flowchart LR
+  subgraph Slack["Slack Workspace"]
+    User["Workspace Member"]
+    AppA["Bot A (Research)"]
+    AppB["Bot B (Support)"]
+  end
+
+  subgraph Ingress["AgentFlow Ingress"]
+    HTTP["Signed HTTP Webhooks\n/api/v1/slack/tenants/{tenant_id}/*"]
+    SM["Socket Mode Supervisor\nscripts/run_slack_socket_worker.py"]
+  end
+
+  subgraph Runtime["Durable Execution"]
+    Q["Outbox + Leased Worker\n(slack_turn)"]
+    Agent["Bound AgentFlow Agent\n+ Bot Budget Ledger"]
+  end
+
+  User --> AppA
+  User --> AppB
+  AppA --> HTTP
+  AppB --> SM
+  HTTP --> Q
+  SM --> Q
+  Q --> Agent
+  Agent -- "Streamed replies & file outbox" --> Slack
+```
+
+---
+
+## Multi-Bot Per-Agent Bindings
+
+Each Slack bot record (`slack_bots`) links one tenant-owned Slack app to one active agent and owns its own:
+
+- Encrypted Slack app credentials (`client_id`, `client_secret`, `signing_secret`, optional `app_token`) encrypted with `ENCRYPTION_KEY`,
+- Workspace installations (`slack_installations`),
+- Slash commands and bot OAuth scopes,
+- Event receipts and durable thread bindings.
+
+New Slack threads execute with the bot's currently bound agent. Existing threads retain their original conversation and bound agent even if you edit the bot binding later. **Slack user links** are shared across all bots installed in the same tenant and workspace, so members link their identity only once per workspace.
+
+### Create and configure a bot binding
+
+All Slack administration endpoints under `/api/v1/admin/slack/*` require a tenant-admin principal.
+
+```bash
+# 1. Create a bot binding for an agent
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/admin/slack/bots" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "agent_id": "<agent-uuid>",
+    "name": "research-bot",
+    "commands": ["/research"],
+    "bot_scopes": [
+      "app_mentions:read",
+      "channels:history",
+      "chat:write",
+      "commands",
+      "files:read",
+      "files:write",
+      "im:history",
+      "users:read",
+      "users:read.email"
+    ],
+    "is_active": true
+  }'
+```
+
+You can list existing bots with `GET /api/v1/admin/slack/bots` and update a binding with `PUT /api/v1/admin/slack/bots/{bot_id}`. Callers that omit `?bot_id=...` on legacy endpoints address the tenant's explicit default binding rather than picking an arbitrary first bot.
+
+### Bot appearance and custom icons
+
+Customize how the bot looks in Slack without changing its underlying binding:
+
+- `GET /api/v1/admin/slack/bots/{bot_id}/appearance` and `PUT /api/v1/admin/slack/bots/{bot_id}/appearance`: Set the Slack app name (up to 35 characters) and independent bot display name (up to 80 characters).
+- `PUT /api/v1/admin/slack/bots/{bot_id}/icon`: Upload a custom bot icon image.
+
+---
+
+## Automated Provisioning vs. Manual Credentials
+
+AgentFlow supports two ways to connect a bot binding to an actual Slack application:
+
+<Tabs>
+  <Tab title="Automated manifest provisioning (recommended)">
+    Automated provisioning creates and updates Slack apps from AgentFlow using Slack's App Manifest APIs, automatically wiring your public HTTPS callback URLs, slash commands, event subscriptions, and OAuth redirect URIs (including `SLACK_USER_LINK_REDIRECT_URIS`).
+
+    <Steps>
+      <Step title="Store the tenant configuration refresh token once">
+        Generate an App Configuration token in the Slack App Dashboard, then save its refresh token via `PUT /api/v1/admin/slack/provisioning` (inspect safe status with `GET /api/v1/admin/slack/provisioning`). AgentFlow verifies and encrypts the token pair and refreshes access tokens on demand without a separate worker.
+      </Step>
+      <Step title="Provision the bot's Slack app">
+        Call `POST /api/v1/admin/slack/bots/{bot_id}/provision` with the bot username and OAuth `redirect_uri`. AgentFlow validates the manifest, creates or updates the Slack app, stores its encrypted credentials, and configures only the entry points and scopes you selected.
+      </Step>
+      <Step title="Complete workspace OAuth consent">
+        Generate the install URL with `GET /api/v1/admin/slack/oauth/install-url` (passing `?bot_id={bot_id}`), complete Slack's consent screen, and exchange the callback code via `POST /api/v1/admin/slack/oauth/exchange`.
+      </Step>
+    </Steps>
+
+    <Note>
+    Localhost URLs cannot be provisioned as public HTTP callback endpoints. Use manual credentials and Socket Mode for local development without a public HTTPS tunnel.
+    </Note>
+  </Tab>
+  <Tab title="Manual Slack app credentials">
+    If you already manage your Slack app in the Slack dashboard (or need Socket Mode for local development), save the app's credentials directly on the bot binding. Saving manual credentials transfers that binding out of automated manifest management so older provisioning calls cannot overwrite your settings.
+
+    ```bash
+    # Save encrypted credentials for a specific bot_id
+    curl -sS -X PUT "$AGENTFLOW_ENDPOINT/api/v1/admin/slack/settings?bot_id=$BOT_ID" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "client_id": "1234567890.1234567890",
+        "client_secret": "<slack-client-secret>",
+        "signing_secret": "<slack-signing-secret>",
+        "app_token": "<optional-xapp-token-for-socket-mode>"
+      }'
+    ```
+
+    Read back redacted credential status and exact tenant-specific callback URLs with `GET /api/v1/admin/slack/settings`. Plaintext secrets are never returned.
+  </Tab>
+</Tabs>
+
+### Workspace installations and health checks
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v1/admin/slack/oauth/install-url` | Build a bot-scoped Slack OAuth installation URL (`?bot_id=...`) |
+| `POST /api/v1/admin/slack/oauth/exchange` | Exchange an OAuth callback code and persist the encrypted workspace installation |
+| `GET /api/v1/admin/slack/installations` | List workspace installations (with token fingerprints, never plaintext tokens) |
+| `GET /api/v1/admin/slack/installations/{slack_team_id}` | Inspect one workspace installation |
+| `PUT /api/v1/admin/slack/installations/{slack_team_id}` | Save a development bot token manually (OAuth is preferred for production) |
+| `PATCH /api/v1/admin/slack/installations/{slack_team_id}` | Enable or disable a workspace installation (`{"is_enabled": false}`) |
+| `DELETE /api/v1/admin/slack/installations/{slack_team_id}` | Revoke and remove a stored workspace installation |
+| `POST /api/v1/admin/slack/installations/{slack_team_id}/test` | Verify the stored bot token live against Slack |
+| `GET /api/v1/admin/slack/health` | Check app readiness, Socket Mode status, and enabled installation counts |
+
+---
+
+## Delivery Modes: Signed HTTP Webhooks vs. Socket Mode
+
+Both delivery modes feed the exact same durable execution pipeline (`slack_turn` on the leased batch worker) and share identical thread-binding, identity, and streaming behavior. Do not enable both delivery modes for the same Slack app unless you intentionally split event subscriptions.
+
+| Mode | Best for | Setup |
+| --- | --- | --- |
+| **Signed HTTP callbacks (recommended for production)** | Publicly reachable HTTPS AgentFlow API | Configure Slack Events, Interactivity, and Slash Commands with the bot-specific tenant URLs below |
+| **Socket Mode worker** | Private networks or local development behind NAT | Store an app-level `xapp-...` token (`app_token`) on the bot and run `scripts/run_slack_socket_worker.py` |
+
+### Tenant-specific signed HTTP callback routes
+
+In production, always configure Slack with the tenant-specific callback URLs returned by `GET /api/v1/admin/slack/settings`:
+
+- **Events API:** `POST /api/v1/slack/tenants/{tenant_id}/events` (with `?bot_id={bot_id}`)
+- **Interactivity & Shortcuts:** `POST /api/v1/slack/tenants/{tenant_id}/interactivity` (with `?bot_id={bot_id}`)
+- **Slash Commands:** `POST /api/v1/slack/tenants/{tenant_id}/commands` (with `?bot_id={bot_id}`)
+
+Each request verifies the bot's Slack signing secret, workspace installation, and app identity, persists an idempotent receipt to the database outbox (or queues slash commands directly), and acknowledges Slack immediately before worker execution begins.
+
+<Note>
+The legacy shared callback endpoints (`POST /api/v1/slack/events` and `POST /api/v1/slack/interactivity`) remain only for backward compatibility and require explicit tenant scanning via `SLACK_SIGNING_SECRET` and `SLACK_EVENT_TENANTS`. Prefer tenant-specific URLs for all new bots.
+</Note>
+
+### Running the Socket Mode supervisor
+
+Run the Socket Mode worker separately from web API replicas:
+
+```bash
+uv run python scripts/run_slack_socket_worker.py
+```
+
+The supervisor loads configured extensions, discovers tenants through standard tenant configuration (`TENANT`, `TENANT_NAMES`, `TENANT_DATABASES`, or PostgreSQL tenant discovery), and maintains one live WebSocket connection per active bot that has a saved `app_token`. Credential or profile edits replace that bot's connection automatically; disabling the bot closes it.
+
+Tenants missing Slack settings or app tokens are logged and retried without crash-looping. If tenant discovery itself fails three consecutive times at `SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS` intervals, the process exits nonzero so your container supervisor (such as ECS or Kubernetes) replaces the task and reloads rotated database secrets.
+
+---
+
+## Supported Surfaces, Thread Replies, and Media Delivery
+
+| Slack event or surface | AgentFlow behavior |
+| --- | --- |
+| Direct messages (`message.im`) | Starts or continues a DM thread bound to the bot's agent (requires `im:history`). |
+| App mentions (`app_mention`) | Starts or continues a channel thread when the bot is `@mentioned` (requires `app_mentions:read`). |
+| Channel thread replies | When **Thread replies** is enabled (`channels:history`, `groups:history`, `mpim:history`), follow-up replies inside an already-bound bot thread continue the conversation without needing another `@mention`. Unrelated channel messages and unbound threads are ignored. |
+| Slash commands | Posts a persistent root anchor message in the invoking channel (identifying requester and command without exposing private arguments) and streams the reply inside its thread. |
+| Slack Assistant threads | Handles `assistant_thread_started` and `assistant_thread_context_changed`. Adds `assistant_thread.context.channel_id` as an `active_context` reference only after confirming the bot can read it via `conversations.info`. |
+| File attachments | Allowed attached files are ingested as AgentFlow attachments before turn execution; ingestion errors post a notice and stop the turn. |
+| `slack_regenerate` button | Revalidates user identity, thread binding, and target message part before running a replacement turn for an interrupted reply. |
+
+- **Deterministic conversation origins:** Each thread maps to one AgentFlow conversation with origin `slack:{team_id}:{channel_id}:{thread_ts}` scoped by bot ID. Conversations appear in **Your Chats** inside the web app, and new threads include an authenticated **Open conversation in the app** link when the web origin is configured.
+- **Broadcast protection:** Broad mentions (`<!here>`, `<!channel>`, `<!everyone>`) are ignored by default (configurable via `SLACK_BROAD_MENTION_POLICY`).
+- **Ordered file delivery and image loading cards:** When an agent calls `generate_image`, Slack displays a native loading card (**Generating image...**, then **Uploading image...**) while buffering subsequent response text so introductory prose does not appear before the image is ready. Server-managed files and text are queued on the persistence outbox: each file reserves its Slack file ID before uploading and is posted with native Markdown (up to Slack's 12,000-character limit) and inline image blocks in exact presentation order. Delivery retries reuse the saved attachment and reserved uploads without re-invoking the agent or regenerating media.
+
+---
+
+## Human User Self-Linking (Slack OIDC)
+
+Human users can link their own Slack workspace identity to their AgentFlow account via **Sign in with Slack (OpenID Connect)** without asking an administrator. Configure every allowed callback URL in `SLACK_USER_LINK_REDIRECT_URIS` (exact comma-separated list) and add those URLs to your Slack app's redirect allowlist (automated provisioning adds them automatically).
+
+<Warning>
+Never add `openid`, `profile`, or `email` to `SLACK_USER_SCOPES`. Those scopes belong strictly to the user self-linking OIDC flow and are rejected on the admin bot-install rail.
+</Warning>
+
+<Steps>
+  <Step title="Check existing links">
+    Call `GET /api/v1/slack/user-link` as the authenticated human user to list their active workspace links.
+  </Step>
+  <Step title="Start the OIDC flow">
+    ```bash
+    curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/slack/user-link/oauth/start" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "slack_team_id": "T01234567",
+        "redirect_uri": "https://app.example.com/settings/slack/callback"
+      }'
+    ```
+    AgentFlow binds a single-use, 10-minute state and encrypted PKCE S256 verifier to the caller's canonical principal, tenant, workspace, and an active installed bot app, returning `authorization_url` with `openid profile email`.
+  </Step>
+  <Step title="Complete verification and store the link">
+    After Slack redirects back to `redirect_uri`, exchange the callback parameters server-side:
+
+    ```bash
+    curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/slack/user-link/oauth/complete" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "code": "<slack-oidc-code>",
+        "state": "<returned-state>",
+        "redirect_uri": "https://app.example.com/settings/slack/callback"
+      }'
+    ```
+    AgentFlow verifies Slack's signed ID token and nonce, confirms workspace and user ID via `openid.connect.userInfo`, and links the canonical principal. Slack OIDC tokens are discarded immediately and never stored. Duplicate or conflicting mappings return HTTP `409`.
+  </Step>
+  <Step title="Unlink at any time">
+    A user removes their own workspace link with `DELETE /api/v1/slack/user-link/{slack_team_id}`.
+  </Step>
+</Steps>
+
+Tenant admins can also inspect or manage workspace links directly via `GET /api/v1/admin/slack/user-links`, `POST /api/v1/admin/slack/user-links`, `POST /api/v1/admin/slack/user-links/me`, and `DELETE /api/v1/admin/slack/user-links/{link_id}`.
+
+---
+
+## Workspace Member Access and Bot Budgets
+
+By default, only Slack users with an explicit AgentFlow user link can run turns. You can optionally enable **Workspace member access** for a Slack workspace so full active human members can chat with your bots without needing an AgentFlow platform account first.
+
+1. Ensure each installed bot in that workspace has the `users:read` and `users:read.email` scopes (reconnect after updating scopes if needed).
+2. Read or update the workspace policy with `GET /api/v1/admin/slack/workspaces/{slack_team_id}/access` and `PUT /api/v1/admin/slack/workspaces/{slack_team_id}/access`.
+
+### Access and billing guarantees
+
+- **Human workspace members only:** Bots, guest accounts, deactivated users, and members from external Slack workspaces are rejected.
+- **No credential leakage:** Unlinked workspace members never inherit the installer's personal OAuth connections; personal integrations still require a linked account.
+- **Per-bot budget principal:** Every Slack turn (from both linked and unlinked members) charges the installed bot's canonical service principal under the shared tenant funder. Each bot enforces its own finite monthly cap (editable in Integrations or Cost & Budget), independently of human-user caps. Two bots bound to the same agent maintain distinct budget identities and survive OAuth reconnects without resetting saved limits.
+- **Immediate kill switch:** Disabling workspace access immediately stops new unlinked turns and pending unlinked file deliveries while linked members continue normally.
+
+---
+
+## Extension Interactive Actions (`af.slack.action`)
+
+Extensions can register custom Slack Block Kit button handlers through `af.slack.action(...)` inside `setup(af: AgentFlowAPI)` using `SlackActionContext` from the public Extension API (`framework.extensions.api.slack`).
+
+```python
+from framework.extensions import AgentFlowAPI
+from framework.extensions.api.slack import SlackActionContext
+
+
+async def handle_approve_ticket(ctx: SlackActionContext) -> str | None:
+    ticket_id = ctx.action.value
+    # Validate ticket_id against your persisted domain record and apply idempotently.
+    await ctx.slack_client.chat_postMessage(
+        channel=ctx.action.channel_id,
+        thread_ts=ctx.action.thread_ts,
+        text=f"Confirmed ticket {ticket_id}.",
+    )
+    # Return None to finish, or return a prompt string to continue the bound agent conversation.
+    return None
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.slack.action("support.approve_ticket", handle_approve_ticket)
+```
+
+- Action IDs must be lowercase strings up to 255 characters (use a namespace like `support.approve_ticket`). `slack_regenerate` is reserved by AgentFlow Core.
+- Handlers run on the durable Slack job path (for both HTTP interactivity webhooks and Socket Mode) only after AgentFlow verifies the Slack installation, requester access, bot-owned thread, and message author.
+- Keep handlers idempotent: Slack retries reuse the same message identity and may arrive out of order.
+
+---
+
+## Runtime Configuration Reference
+
+| Environment variable | Purpose |
+| --- | --- |
+| `ENCRYPTION_KEY` | Platform master key (64 hex chars / 32 bytes) encrypting stored Slack app credentials and installation tokens |
+| `SLACK_USER_LINK_REDIRECT_URIS` | Exact comma-separated callback URLs permitted for human OIDC self-linking |
+| `SLACK_EVENT_MAX_AGE_SECONDS` | Maximum accepted age of signed inbound Slack webhook timestamps |
+| `SLACK_FILE_MAX_BYTES` | Maximum Slack file attachment size to ingest into a conversation |
+| `SLACK_BROAD_MENTION_POLICY` | Controls handling of broadcast mentions (`<!here>`, `<!channel>`, `<!everyone>`) |
+| `SLACK_SOCKET_MODE_CONCURRENCY` | Maximum concurrent Socket Mode callback admissions per worker |
+| `SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS` | Delay before reconnecting a failed Socket Mode connection |
+| `SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS` | Interval for discovering new or updated tenant bot configurations |
+| `SLACK_USER_SCOPES` | Optional non-OIDC user-token scopes on the admin install rail (rejects `openid`, `profile`, `email`) |
+
+## Related documentation
+
+- [Microsoft Teams](/guides/microsoft-teams) for connecting agents to Microsoft Teams channels
+- [Integrations](/concepts/integrations) for workspace and personal connection architecture
+- [Usage and Budgets](/guides/usage-and-budgets) for tenant funding and per-bot budget ceilings
+- [SDK: Slack Admin](/sdk/slack-admin) and [Slack Administration API reference](/api-reference/resources/slack-administration/list-slack-bots)

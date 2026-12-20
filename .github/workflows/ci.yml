@@ -49,7 +49,6 @@ jobs:
           non-code: |
             *.md
             docs/*
-            docs-site/*
             .cursor/*
             web/*
       # With the wheel cached, no job needs to check and cache it. A failed lookup leaves the output empty, which runs

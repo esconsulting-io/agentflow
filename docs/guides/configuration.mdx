@@ -1,0 +1,166 @@
+---
+title: "Configuration"
+description: "Environment variables for databases, Redis, LLM providers, authentication, extensions, SugarBun/Pyodide sandboxes, S3 storage, observability, and workers."
+sidebarTitle: "Configuration"
+keywords: ["configuration", "environment variables", "DATABASE_URL", "REDIS_URL", "ENCRYPTION_KEY", "AGENTFLOW_EXTENSION_MODULES", "SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS"]
+---
+
+## When you need this
+
+Use this guide to configure a local `.env` file or tune a production AgentFlow deployment. Settings are validated strictly at startup: malformed booleans, invalid JSON arrays, out-of-range timeouts, and conflicting legacy/new auth variables stop startup immediately rather than falling back silently.
+
+<Tip>
+For the complete generated catalog of every environment variable in the codebase, inspect `docs/configuration-reference.md` and `.env.sample` in the AgentFlow repository.
+</Tip>
+
+## Minimal local `.env`
+
+Create a `.env` file at the repository root (or start from `cp .env.sample .env`):
+
+```env
+# Platform LLM provider key (optional if tenants exclusively use BYO keys)
+OPENAI_API_KEY=<platform-provider-key>
+
+# PostgreSQL and Redis (budget enforcement fails closed without Redis)
+DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
+REDIS_URL=redis://redis:6379/0
+TENANT=agentflow
+TENANT_NAMES=agentflow
+PREWARM_TENANTS=agentflow
+
+# Encrypts tenant BYO keys, MCP OAuth tokens, toolkit secrets, and callback signing secrets
+ENCRYPTION_KEY=<64-hex-chars-from-openssl-rand-hex-32>
+
+# Local development conveniences (must be false/unset in production)
+LOCAL_DEVELOPMENT=true
+DEV_AUTH_BYPASS=true
+DEV_TENANT_NAME=agentflow
+
+# Runtime
+ENVIRONMENT=development
+CORS_ALLOWED_ORIGINS=http://localhost:3000
+LOG_LEVEL=INFO
+```
+
+<Note>
+Inside Docker Compose, point `DATABASE_URL` at the `postgres` service hostname (`postgresql://postgres:postgres@postgres:5432/agentflow`). When running host scripts directly from your shell, override `DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow`.
+</Note>
+
+## Database and Redis (fail-closed)
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `AURORA_ENDPOINT`, `AURORA_USERNAME`, `AURORA_PASSWORD` | unset | Preferred production PostgreSQL endpoint configuration (takes priority over `DATABASE_URL`). |
+| `DATABASE_URL` | unset | Fallback PostgreSQL DSN. Leave unset only with `AGENTFLOW_ALLOW_NO_DATABASE=true` for health/docs-only startup. |
+| `AGENTFLOW_ALLOW_NO_DATABASE` | `false` | Permits boot without PostgreSQL (`/health` returns `200`, `/ready` returns `503`). Never use for serving traffic or migrations. |
+| `DB_HEALTHCHECK_DATABASE` | `postgres` | Admin database probed by `/ready` before a tenant is bound. |
+| `DB_TENANT_REGISTRY_ENABLED` | `true` | Enables managed tenant engine registry, admission gates, and idle eviction. |
+| `MAX_TENANT_DATABASE_INSTANCES` | `200` | Per-process cap on cached tenant SQLAlchemy engines. |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | `1` / `10` | Per-tenant SQLAlchemy pool sizes per process. |
+| `DB_TENANT_ADMISSION_LIMIT` / `DB_PROCESS_ADMISSION_LIMIT` | `11` / `50` | Max concurrent managed session leases per tenant and per process (`503 database_busy` on timeout). |
+| `DB_TENANT_IDLE_TTL_SECONDS` / `DB_TENANT_SWEEP_INTERVAL_SECONDS` | `900` / `60` | Idle engine eviction TTL and sweep interval. |
+| `REDIS_URL` | required | Shared Redis for fail-closed budget admission, RPM rate limits, SSE fleet caps, caches, and approval wakeups. Production replicas report unready if Redis ping fails or exceeds 1 second; LLM calls return `503` while Redis is unreachable. |
+| `ENCRYPTION_KEY` | required | 64-character hex key (`openssl rand -hex 32`) encrypting tenant secrets at rest. |
+
+## LLM providers and BYO policy
+
+AgentFlow routes outbound model calls through LiteLLM using provider-prefixed IDs such as `openai/gpt-5.4-mini`, `anthropic/claude-sonnet-4-20250514`, `gemini/gemini-2.5-flash`, `bedrock/...`, `xai/...`, and `openrouter/...`.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `XAI_API_KEY` | unset | Platform-owned provider credentials. |
+| `PLATFORM_LLM_API_KEY_SOURCE` | `environment` | Selects platform key authority: `environment`, `secrets_manager`, or `secrets_manager_then_environment`. |
+| `LLM_CONCURRENCY_LIMIT` | `30` | Maximum concurrent outbound LLM calls per API process. |
+| `LLM_RATE_LIMIT_RPM_PER_TENANT` / `LLM_RATE_LIMIT_RPM_PER_USER` | `0` / `0` | Shared Redis fixed-window RPM caps (`0` disables). |
+| `LLM_BUDGET_PER_TENANT` / `LLM_BUDGET_PER_USER` | `100.0` / inherits | Default monthly USD caps when no tenant/user override exists. |
+| `LLM_BUDGET_RESERVATION_USD` | `1.0` | Per-call allowance reserved in Redis while an outbound call is in flight. |
+
+### Tenant BYO LLM keys
+
+Tenant administrators can store encrypted provider keys via `POST /api/v1/llm/config`, verify credentials non-billably with `POST /api/v1/llm/config/test-key`, inspect available models via `GET /api/v1/llm/config/model-options`, and switch the tenant to BYO-only mode via `PUT /api/v1/llm/config/mode`:
+
+```json
+{
+  "mode": "byo"
+}
+```
+
+In `byo` mode, every tenant LLM operation (chat, tools, sub-agents, titles, embeddings, reranking, summaries, vision) must resolve to an allowed tenant model; disallowed requests return HTTP `403`.
+
+## Authentication and scopes
+
+| Variable | Purpose |
+| --- | --- |
+| `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` | JSON array of trusted OIDC/JWKS user-token issuers. |
+| `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` | JSON array of trusted M2M issuers with `machine_when` classifiers. |
+| `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` | Defaults to `true`; set `false` when no machine clients are configured. |
+| `AGENTFLOW_AUTH_STATIC_ISSUER`, `_AUDIENCES`, `_ALGORITHM`, `_SECRET` or `_PUBLIC_KEY` | Static-key JWT verifier for backend-signed user tokens. |
+| `AGENTFLOW_AUTH_TENANT_CLAIM` / `AGENTFLOW_AUTH_DEFAULT_TENANT` | Claim path locating the tenant or fallback tenant for single-tenant installations. |
+| `AGENTFLOW_ADMIN_AUTH_PROVIDER` / `AGENTFLOW_RUNTIME_AUTH_PROVIDER` | Selects extension-registered admin or runtime auth providers (default `default`). |
+| `AGENTFLOW_SCOPE_DIRECTORY_PROVIDER` / `AGENTFLOW_SCOPE_RESOLVER_PROVIDER` / `AGENTFLOW_TENANT_MAPPING_PROVIDER` | Selects registered hierarchical scoping providers. |
+| `RUNTIME_SCOPE_PARTITIONING_ENABLED` | Enables per-scope partitioning of conversations, personal memory, and wiki reads. |
+| `AGENTFLOW_RUNTIME_SESSION_SECRET`, `_ISSUER`, `_AUDIENCE`, `_TTL_SECONDS` | Signing key and TTL (`60`-`3600` seconds) for AgentFlow runtime session tokens. |
+| `AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS` | Comma-separated tenants where non-admin members are restricted to chat routes and conversation-local tools. |
+
+See [Authentication](/guides/authentication) and [Scopes & Access Control](/guides/scopes-and-access) for complete examples.
+
+## Extensions and content packs
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `AGENTFLOW_EXTENSION_MODULES` | unset | Comma-separated dotted module paths exporting an `extension` (`AgentFlowExtension`) descriptor. |
+| `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` | `true` | Controls generic loading of directories under `content_packs/`. |
+| `AGENTFLOW_BASE_CONTENT_PATHS` | unset | Colon/comma-separated installation baseline content roots loaded before built-ins. |
+| `AGENTFLOW_DEFAULT_CONTENT_ENABLED` | `true` | Set `false` to disable optional shipped filesystem content while preserving required engine prompt contracts. |
+| `AGENTFLOW_AGENT_PACKAGES` / `AGENTFLOW_TOOL_PACKAGES` | `agents` / `tools` | Comma-separated discovery packages; set empty (`""`) for extension-only registration. |
+| `AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED` | `true` | Set `false` only when deployment migrations and provisioning own catalog convergence exclusively. |
+
+## Sandboxes (SugarBun and Pyodide)
+
+Custom JavaScript/TypeScript tools and toolkits run in SugarBun (`sandbox_mode="sugarbun"`). `python_analysis` and `python_stats` run in single-use stateful Pyodide workers on SugarBun.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SANDBOX_MAX_WORKERS` / `SANDBOX_MAX_WORKERS_PER_TOOLKIT` | `20` / `4` | Replica-wide and per-toolkit warm JavaScript worker caps. |
+| `SANDBOX_WORKER_IDLE_TTL_SECONDS` | `300` | Reaps idle JavaScript sandbox workers. |
+| `SANDBOX_WORKER_MEMORY_MB` | `128` | Memory cap per JavaScript worker. |
+| `SANDBOX_MAX_BODY_MB` / `SANDBOX_MAX_RESULT_BYTES` | `1` / `1048576` | HTTP request/response and tool result byte caps. |
+| `AGENTFLOW_PYODIDE_DIR` | `/opt/agentflow/pyodide` | Directory holding sha256-verified vendored Pyodide assets. |
+| `SANDBOX_MAX_PYTHON_WORKERS` | `2` | Cap on running plus spare Pyodide workers per API replica. |
+| `SANDBOX_PYTHON_MEMORY_LIMIT_MB` | `1024` | WebAssembly memory cap per Pyodide worker (supervisor kills at cap + 608 MiB). |
+| `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS` | `60` | Pyodide cold-load timeout (~1.5s on Linux; raise above 90-120s on macOS where JavaScriptCore interprets WebAssembly). |
+| `DOCUMENT_PARSER_CPU_SECONDS`, `_WALL_SECONDS`, `_MEMORY_MB`, `_CONCURRENCY` | `60` / `120` / `1024` / `2` | Isolated native document/PDF/image parser worker bounds. |
+
+## Storage (S3 / LocalStack)
+
+| Variable | Purpose |
+| --- | --- |
+| `S3_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_S3`) | Custom S3 endpoint for local development (LocalStack, MinIO, S3rver). |
+| `AWS_REGION` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | AWS S3 credentials (or IAM task role in ECS/EKS). |
+
+Imported custom toolkits, attachments, knowledge-base source files, and generated media use per-tenant S3 buckets provisioned by `python -m framework.database.tenant_provisioning <tenant>` (or `make s3-create-bucket` locally).
+
+## Observability and workers
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `AGENTFLOW_OBSERVABILITY_BACKEND` | `datadog` | `datadog` (no-op without `[datadog]` extra or `DD_TRACE_ENABLED`), `none`, or a custom extension backend. |
+| `AGENTFLOW_METRICS_ENABLED`, `AGENTFLOW_TRACING_ENABLED`, `AGENTFLOW_LOG_TRACE_CORRELATION_ENABLED`, `AGENTFLOW_LLM_TRACING_ENABLED` | backend-dependent | Per-signal telemetry switches. |
+| `DD_TRACE_ENABLED`, `DD_LLMOBS_ENABLED`, `DD_LLMOBS_ML_APP`, `DD_LLMOBS_CAPTURE_CONTENT` | `false` / unset | Datadog APM and LLM Observability settings (keep `DD_LLMOBS_ML_APP` lowercase and `DD_LLMOBS_CAPTURE_CONTENT=false` in production). |
+| `WORKER_MODE` | `both` in local/dev only | Required in non-local environments: `web`, `worker`, or `both`. |
+| `WORKER_CONCURRENCY` | `5` | Positive integer capping concurrent tenant polls per worker loop. |
+| `BATCH_WORKER_MAX_BACKGROUND_TASKS` / `BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT` | `20` / process limit | Process-wide and per-tenant caps on concurrent long-lived background tasks. |
+| `AGENTFLOW_TENANT_ROUTING_MODE` | `configured` | Set `context` on multi-tenant API/worker fleets to reject any unbound DB or cache access before I/O. |
+| `AGENTFLOW_TENANT_DISCOVERY_PROVIDER` | unset | Dotted `module:callable` returning the authoritative active tenant list (mutually exclusive with `TENANT_NAMES`). |
+| `AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS` / `AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS` | `5` / `1800` | Per-DDL lock wait and per-statement timeout for Alembic migrations. |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Deployment" icon="server" href="/guides/deployment">
+    Size PostgreSQL pools, configure process roles, and roll out migrations safely.
+  </Card>
+  <Card title="Observability" icon="activity" href="/guides/observability">
+    Wire vendor-neutral telemetry, Datadog LLM Observability, and PostgreSQL query tracking.
+  </Card>
+</CardGroup>

@@ -1,0 +1,183 @@
+---
+title: "Versioning, Portability & Resource Authoring"
+sidebarTitle: "Versioning & Portability"
+description: "Track immutable definition revisions, export and import authored agents across tenants, and build resources safely with AI-assisted drafts and previews"
+keywords:
+  - version history
+  - definition versions
+  - agent portability
+  - export agent
+  - import agent
+  - ResourceAuthorAgent
+  - draft previews
+  - from-draft
+---
+
+As an AgentFlow workspace matures, teams need three operational superpowers that are easy to overlook in prototype frameworks:
+
+1. **Definition Version History:** Safely compare and roll back edits to agents, custom tools, skills, prompt blocks, and custom artifact types without losing live assignments or credentials.
+2. **Agent Portability:** Export a tuned, authored agent from staging and import it cleanly into production or another tenant with explicit, reviewed resource bindings.
+3. **AI-Assisted Resource Authoring & Previews:** Let administrators build and test new agents, tools, skills, artifacts, guardrails, and knowledge bases through `ResourceAuthorAgent` and isolated draft previews before anything enters the live catalog.
+
+---
+
+## 1. Definition Version History
+
+Every time an authorized editor updates an authored definition across five core catalog resources, AgentFlow archives the exact preceding snapshot (with a canonical SHA-256 content digest and metadata-only audit entry) inside the **same PostgreSQL transaction**. If audit persistence fails, the entire edit rolls back cleanly.
+
+| Resource | List revisions | Read revision | Compare diff | Restore revision |
+| --- | --- | --- | --- | --- |
+| **Agents** | `GET /api/v1/agents/{agent_id}/versions` | `GET /api/v1/agents/{agent_id}/versions/{revision}` | `GET /api/v1/agents/{agent_id}/versions/{revision}/comparison` | `POST /api/v1/agents/{agent_id}/versions/{revision}/restore` |
+| **Custom Tools** | `GET /api/v1/tools/{tool_id}/versions` | `GET /api/v1/tools/{tool_id}/versions/{revision}` | `GET /api/v1/tools/{tool_id}/versions/{revision}/comparison` | `POST /api/v1/tools/{tool_id}/versions/{revision}/restore` |
+| **Skills** | `GET /api/v1/skills/{skill_id}/versions` | `GET /api/v1/skills/{skill_id}/versions/{revision}` | `GET /api/v1/skills/{skill_id}/versions/{revision}/comparison` | `POST /api/v1/skills/{skill_id}/versions/{revision}/restore` |
+| **Prompt Blocks** | `GET /api/v1/prompt-blocks/{prompt_block_id}/versions` | `GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}` | `GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/comparison` | `POST /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/restore` |
+| **Artifact Types** | `GET /api/v1/artifact-types/{artifact_type_id}/versions` | `GET /api/v1/artifact-types/{artifact_type_id}/versions/{revision}` | `GET /api/v1/artifact-types/{artifact_type_id}/versions/{revision}/comparison` | `POST /api/v1/artifact-types/{artifact_type_id}/versions/{revision}/restore` |
+
+### Shared versioning guarantees
+
+- **Cursor pagination:** List endpoints default to 25 entries, accept `before_revision`, and cap pages at 100.
+- **Optimistic concurrency (`expected_revision`):** Every restore requires the exact current `expected_revision` you compared against. If another admin edited the resource concurrently, the restore fails with a revision conflict (`409`) so no silent overwrites occur.
+- **Definition restore never rewinds live policy:** Restoring a historical revision restores the *authored definition* (settings, source code, body, A2MDX template) while keeping live operational state authoritative:
+  - Current `available` flags, agent assignments, approval overrides, locked arguments, encrypted host credentials, and model-policy restrictions stay intact.
+  - A disabled workspace model or a retired legacy format (such as a pre-A2MDX section-based artifact renderer) cannot be resurrected via restore (`409`).
+- **Code-defined resources stay code-owned:** System/bundled agents, built-in tools, MCP/toolkit tools, and framework-only prompt blocks keep their code or integration lifecycle and are not restored through tenant definition history.
+- **Agent-owned prompt blocks:** When inspecting or restoring an agent-owned prompt block, include the `owner_agent_id` query parameter.
+
+```bash
+# 1. Compare historical revision 2 against current revision
+curl "https://api.example.com/api/v1/agents/${AGENT_ID}/versions/2/comparison" \
+  -H "Authorization: Bearer ${TOKEN}"
+
+# 2. Restore revision 2 with strict expected_revision guard
+curl -X POST "https://api.example.com/api/v1/agents/${AGENT_ID}/versions/2/restore" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{ "expected_revision": 5 }'
+```
+
+---
+
+## 2. Portable Authored Agents (Export & Import)
+
+Tenant administrators can promote an authored agent from one environment or tenant to another using a versioned **`agentflow.agent.v1`** bundle:
+
+- **Export:** `GET /api/v1/agents/{agent_id}/export` (read-only consistent database snapshot).
+- **Import:** `POST /api/v1/agents/import` (creates a brand-new agent atomically in the destination tenant).
+
+```mermaid
+flowchart LR
+    Src["Source Tenant<br/>Authored Agent"] -->|"GET /api/v1/agents/{agent_id}/export"| Doc["agentflow.agent.v1 Document<br/>(settings, prompt order, references[])"]
+    Deps["Individual Resource Exports<br/>(tools, skills, prompt blocks, artifact types)"] --> DestRes["Install / Choose Resources<br/>in Destination Tenant"]
+    Doc --> Bind["Reviewed Bindings Map<br/>(explicit source_id -> dest_id)"]
+    DestRes --> Bind
+    Bind -->|"POST /api/v1/agents/import"| DestAgent["New Destination Agent<br/>(validated & committed atomically)"]
+```
+
+### What export includes (and excludes)
+
+- **Included:** Authored settings (`llm_config`, `voice`, `style`, `verbosity`, `max_turns`, `keep_messages`, `memory_policy`, `additional_context`), tool approval and timeout overrides, ordered prompt block selection, `prior_disabled_tool_ids`, and a complete `references` list (`{kind, id, name}`) for human review.
+- **Excluded:** Runtime state, conversation history, tenant IDs, provenance receipts, and credentials. If any setting matches sensitive-secret redaction rules, export fails explicitly rather than silently emitting redacted placeholders (and import rejects sensitive settings with `422 agent_import_invalid`).
+- **Unsupported exports (`409 agent_export_unsupported`):** Code-defined system agents (which belong to their owning package/extension) and agents with configured guardrail instances cannot be exported as tenant bundles.
+
+### Exporting individual resources
+
+Before importing an agent, export and recreate (or select existing equivalents for) any custom resources it depends on:
+
+- Custom tool: `GET /api/v1/tools/{tool_id}/export`
+- Toolkit module: `GET /api/v1/toolkits/{module_name}/export`
+- Skill + support files: `GET /api/v1/skills/{skill_id}/export`
+- Prompt block: `GET /api/v1/prompt-blocks/{prompt_block_id}/export`
+- Custom artifact type: `GET /api/v1/artifact-types/{artifact_type_id}/export`
+
+### Explicit resource rebinding on import
+
+`POST /api/v1/agents/import` takes `{ "name", "document", "bindings" }`. AgentFlow **never guesses destination resources by name or source UUID**. Every one of the ten binding maps is required (empty `{}` when unused), must cover every source reference 1-to-1 without collapsing distinct source IDs, and is validated against the destination tenant's resource dependency graph:
+
+```json
+{
+  "name": "ProductionSupportAgent",
+  "document": { "...": "unchanged export document" },
+  "bindings": {
+    "tool_ids": { "<src_tool_id>": "<dest_tool_id>" },
+    "required_tool_ids": { "<src_req_tool_id>": "<dest_req_tool_id>" },
+    "skill_ids": { "<src_skill_id>": "<dest_skill_id>" },
+    "artifact_type_ids": {},
+    "knowledge_base_ids": {},
+    "prompt_block_ids": { "<src_block_id>": "<dest_block_id>" },
+    "mention_type_ids": {},
+    "parent_ids": {},
+    "sub_agent_ids": {},
+    "prompt_chip_agent_names": {}
+  }
+}
+```
+
+If any destination resource is unavailable, incompatible with derived `required_tool_ids`, or introduces a parent/child cycle, the entire transaction rolls back and leaves no partial agent behind.
+
+---
+
+## 3. AI-Assisted Resource Authoring & Draft Previews
+
+Administrators can author and maintain catalog resources conversationally in chat or through the Settings editors via **`ResourceAuthorAgent`** (an administrator-only specialist sub-agent of `MainAgent`).
+
+### Approval-gated catalog CRUD in chat
+
+In normal chat, `MainAgent` delegates catalog creation, updates, and deletions to `ResourceAuthorAgent`, which uses its own isolated catalog tools (`read_resource`, `create_resource`, `update_resource`, `delete_resource`, plus `read_settings`/`edit_settings` for agent assignments and prompt composition):
+- Every mutation requires explicit human approval showing the exact arguments.
+- Mutation tools use `side_effects="once"` so a single logical operation cannot be blindly replayed.
+- Revisioned resources (agents, tools, skills, artifact types, prompt blocks) require their exact current revision on update.
+
+### Six reviewable draft artifacts and `/from-draft` endpoints
+
+In Settings authoring flows, `ResourceAuthorAgent` produces a reviewable draft artifact that administrators inspect, edit in the sidebar, and persist through a dedicated finalization endpoint:
+
+| Resource | Draft artifact type | Finalize endpoint |
+| --- | --- | --- |
+| **Agent** | `draft_agent` | `POST /api/v1/agents/from-draft` |
+| **Custom JS/TS Tool** | `draft_tool` | `POST /api/v1/tools/from-draft` |
+| **Skill** | `draft_skill` | `POST /api/v1/skills/from-draft` |
+| **Custom Artifact Type (A2MDX)** | `draft_artifact_renderer` | `POST /api/v1/artifact-types/from-draft` |
+| **Guardrail** | `draft_guardrail` | `POST /api/v1/guardrails/from-draft` |
+| **Knowledge Base** | `draft_knowledge_base` | `POST /api/v1/knowledge-bases/from-draft` |
+
+A draft artifact in a conversation never registers or modifies a live catalog resource on its own. Persistence happens only when the administrator explicitly saves via the corresponding `/from-draft` endpoint.
+
+### Tool and Skill Draft Previews
+
+Before saving a custom tool or skill draft, administrators can run safe, isolated previews directly against the unsaved draft:
+
+<Tabs>
+  <Tab title="Tool Draft Previews">
+    **Endpoints:** `POST /api/v1/tools/drafts/{draft_id}/preview`, `GET /api/v1/tools/drafts/{draft_id}/preview`, and `POST /api/v1/tools/validate`.
+
+    - Runs the draft's JavaScript/TypeScript source with sample JSON arguments in the **SugarBun** sandbox (**5-second** default timeout, **10-second** maximum).
+    - **Strictly network-free and credential-free:** Even if the draft declares `@allowNet` or `@integrationDependencies`, neither network egress nor tenant credentials are available during preview.
+    - **Idempotent receipts:** Each request binds a client request ID to the exact content hash, arguments, and permission review fingerprint. Editing the draft marks earlier preview receipts superseded.
+    - Never registers the tool or changes agent assignments.
+  </Tab>
+  <Tab title="Skill Draft Previews">
+    **Endpoints:** `POST /api/v1/skills/drafts/{draft_id}/preview` and `GET /api/v1/skills/drafts/{draft_id}/preview`.
+
+    - Select a saved agent and supply **1 to 3 test prompts** with expected results and expected skill usage.
+    - Runs an isolated, cost-capped A/B evaluation comparing the saved agent **baseline** against the same agent carrying the **exact unsaved draft overlay** (served through the production `load_skill` loader without registering the skill).
+    - Executes on the durable evaluation queue with product-judge verdicts and observed skill requests, excluded from shared evaluation run lists and strictly gated by editor access to the originating draft.
+    - Live-write tools are disabled in preview runs; editing the draft marks earlier preview runs superseded.
+  </Tab>
+</Tabs>
+
+## Related concepts
+
+<CardGroup cols={2}>
+  <Card title="Agents" icon="robot" href="/concepts/agents">
+    Configure root agents, manifests, and response preferences.
+  </Card>
+  <Card title="Sandbox Execution" icon="box" href="/concepts/sandbox-execution">
+    See how SugarBun isolates tool previews and production execution.
+  </Card>
+  <Card title="Skills & Playbooks" icon="book-open" href="/concepts/skills">
+    Author SKILL.md playbooks, support files, and tool grant previews.
+  </Card>
+  <Card title="Artifacts" icon="shapes" href="/concepts/artifacts">
+    Build reusable A2MDX custom artifacts and interactive views.
+  </Card>
+</CardGroup>

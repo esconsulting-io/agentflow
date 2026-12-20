@@ -1,0 +1,118 @@
+---
+title: "API Overview"
+sidebarTitle: "Overview"
+description: "Public AgentFlow tenant API conventions, resource map, canonical error contract, and retry rules"
+keywords: ["api", "rest", "openapi", "errors", "ApiErrorBody", "retry", "sse"]
+---
+
+The AgentFlow tenant API is defined by the canonical OpenAPI document published alongside this reference. Your onboarding materials or local setup provide the base endpoint; examples below use `https://customer-agentflow-endpoint.example.com`.
+
+## Authentication
+
+```bash
+curl -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  https://customer-agentflow-endpoint.example.com/api/v1/agents
+```
+
+Send a bearer token issued for your deployment. Machine-to-machine callers use `x-agentflow-tenant` and `x-agentflow-user-id` only as required by their token policy (confirming the token's tenant/actor claims when present, or selecting the target tenant/user when the token does not embed them). Against a local development server running with `DEV_AUTH_BYPASS=true`, no `Authorization` header is required. Do not send LLM provider API keys to AgentFlow endpoints outside the tenant-admin provider configuration flow. See [Authentication](/api-reference/authentication).
+
+## Resource map
+
+Every public v1 surface uses the canonical prefixes below:
+
+| Surface | Prefix |
+|---|---|
+| Agents, sub-agents, and agent MCP servers | `/api/v1/agents*`, `/api/v1/agent-mcp-connections*` |
+| Guardrail policy and assignment | `/api/v1/guardrails*`, `/api/v1/agents/{agent_id}/guardrails*` |
+| Prompt Builder catalog and composition | `/api/v1/prompt-blocks*`, `/api/v1/agents/{agent_id}/prompt-blocks*` |
+| Custom tools and toolkits | `/api/v1/tools*`, `/api/v1/agents/{agent_id}/tools*`, `/api/v1/toolkits*` |
+| MCP catalog, servers, credentials, and OAuth | `/api/v1/mcp-servers*`, `/api/v1/mcp-servers/catalog*`, `/api/v1/mcp-connections*`, `/api/v1/mcp/oauth/*` |
+| Native integrations and actions | `/api/v1/integrations*`, `/api/v1/integration-actions*` |
+| Mention catalog, discovery, and resolution | `/api/v1/mention-types*`, `/api/v1/mentions*`, `/api/v1/agents/{agent_id}/mention-types*` |
+| Conversations, runs, and cancellation | `/api/v1/conversations*`, `/api/v1/runs*`, `/api/v1/cancel*` |
+| Knowledge bases and ingestion sources | `/api/v1/knowledge-bases*`, `/api/v1/agents/{agent_id}/knowledge-bases*` |
+| Memory and Wiki | `/api/v1/memories*`, `/api/v1/wiki/*` |
+| Models and tenant provider policy | `/api/v1/models`, `/api/v1/llm/*` |
+| Artifacts, types, and views | `/api/v1/artifacts*`, `/api/v1/artifact-types*`, `/api/v1/artifact-views*` |
+| Approvals and questions | `/api/v1/approvals*`, `/api/v1/questions/*` |
+| Attachments and documents | `/api/v1/attachments*`, `/api/v1/agents/{agent_id}/attachments*`, `/api/v1/documents/*` |
+| Batches and batch files | `/api/v1/batches*`, `/api/v1/files*` |
+| Evaluations and Agent Lab | `/api/v1/evals*`, `/api/v1/agent-lab*` |
+| Settings, skills, brand, Slack, scopes, and tenant admin | `/api/v1/settings*`, `/api/v1/skills*`, `/api/v1/brand-profile*`, `/api/v1/slack*`, `/api/v1/scopes*`, `/api/v1/admin/*` |
+
+The published OpenAPI document mirrors the backend contract for authenticated tenant and administrative operations, including control-plane and callback contracts. Check each operation's authentication and authorization requirements before exposing it to an end user.
+
+For end-to-end workflow patterns, start with [Integration recipes](/api-reference/recipes). For exact request and response schemas, use the operation pages generated from OpenAPI.
+
+## Request rules
+
+- JSON request objects are strict where the schema closes the object; unknown fields return `422` validation errors.
+- Omission and `null` are not interchangeable. Omit partial-update fields to preserve them; send `null` only for a documented reset.
+- Empty arrays are meaningful. For assignment updates they generally mean "assign none"; for `selected_tools`, `[]` disables every callable for the run.
+- Agent chat (`POST /api/v1/agents/{agent_id}/chat`) requires `message` and `message_id`. Omit `conversation_id` for a new thread or pass an ID returned by the conversations API.
+- Direct tool and sub-agent routes do not implicitly create a supplied conversation ID. Passing a non-existent `conversation_id` returns `404`.
+
+## Streaming
+
+Streaming operations return Server-Sent Events (`text/event-stream`). Parse complete frames separated by a blank line and concatenate multiple `data:` lines before decoding JSON. Live streams start with structural lifecycle frames and then emit execution and domain events. See [Streaming](/concepts/streaming).
+
+## Error contract (`ApiErrorBody`)
+
+Every AgentFlow HTTP error response uses one canonical JSON envelope, `ApiErrorBody`:
+
+```json
+{
+  "code": "agent_not_found",
+  "message": "Agent 'support' not found.",
+  "details": null,
+  "request_id": "6c1f0c8e-4f1b-4b2a-9a7e-8c2d1f3a5b7c",
+  "retryable": true,
+  "retry_after_seconds": 5,
+  "detail": "Agent 'support' not found."
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `code` | Yes | Stable machine-readable error code. Branch on `code`, never on `message`. Also echoed in the `X-AgentFlow-Error-Code` header. |
+| `message` | Yes | One human-readable sentence describing the failure. Wording can change. |
+| `details` | Yes | Structured JSON object with error context, or `null` when none applies. For `422` request validation, `details.errors` lists `{loc, msg, type}` per invalid field. |
+| `request_id` | Yes | Correlation ID, also returned in `X-Request-ID`. Include it in support requests and bug reports. |
+| `retryable` | No | Boolean indicating whether retrying may succeed, included only when the server knows. |
+| `retry_after_seconds` | No | Suggested wait time in seconds when rate-limited or transiently unavailable. Also mirrored in the `Retry-After` HTTP header. |
+| `detail` | Deprecated | Compatibility mirror for clients built against FastAPI's legacy `detail` shape. Scheduled for removal no earlier than 2027-03-31. Read `code`, `message`, and `details` instead. |
+
+<Note>
+The OpenAPI document publishes the complete error code registry (including extension codes) under the top-level `x-error-codes` list of `{code, owner, description}` entries. Released codes never change value. Core extension codes are namespaced as `<extension-id>.<code>`.
+</Note>
+
+### HTTP status codes
+
+| Status | Meaning |
+|---|---|
+| `400` | Invalid operation or state transition |
+| `401` | Missing or invalid authentication |
+| `403` | Authenticated, but not authorized or model/resource not allowed |
+| `404` | Resource does not exist or is not accessible |
+| `409` | Duplicate or in-progress request, or optimistic concurrency conflict |
+| `422` | Request failed schema validation (`details.errors` lists field violations) |
+| `429` | Rate or budget limit reached (check `Retry-After` and `retry_after_seconds`) |
+| `503` | Service, database, auth trust, or callback registration temporarily unavailable |
+
+Branch on `code` and inspect `details` for the exact failure semantics rather than matching `message` text.
+
+## Retry safely
+
+Retry based on durable server state, not solely on a transport error.
+
+| Situation | Safe next action |
+|---|---|
+| Chat timeout or dropped SSE connection | Reconnect to `GET /api/v1/conversations/{conversation_id}/stream`; reuse `message_id` only for the same logical submission. |
+| Failed turn that needs a clean rerun | Call `POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry` with delivery options only, preserving the accepted input. |
+| `429` rate or budget response | Honor `Retry-After` / `retry_after_seconds` and the error scope; do not create a duplicate message to bypass the limit. |
+| `409` conflict or duplicate/in-progress response | Read the returned resource or run state before retrying. |
+| Asynchronous operation failure | Follow `allowed_actions`; retry only when the operation explicitly allows it. |
+| Approval, cancellation, or other terminal state mutation | Fetch the current state first; a terminal record is not safe to replay blindly. |
+| Unknown `5xx` after a provider-backed mutation | Treat completion as unknown until the durable resource or operation is inspected. |
+
+For client-facing recovery sequences, see [Integration recipes](/api-reference/recipes).

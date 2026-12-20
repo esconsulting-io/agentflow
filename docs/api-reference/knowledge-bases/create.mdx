@@ -1,0 +1,63 @@
+---
+title: Create Knowledge Base
+api: POST /api/v1/knowledge-bases
+description: "Create a new knowledge base from uploaded files"
+---
+
+## Request
+
+`Content-Type: multipart/form-data`
+
+Send a stable, non-empty `Idempotency-Key` header (maximum 255 characters). It is required when the deployment uses durable asynchronous KB creation and safely identifies retries of the same creation request.
+
+```bash
+curl -X POST "https://customer-agentflow-endpoint.example.com/api/v1/knowledge-bases" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: product-docs-2026-03" \
+  -F "name=Product Docs" \
+  -F "description=Product documentation and guides" \
+  -F "files=@./product-guide.pdf" \
+  -F "files=@./release-notes.md" \
+  -F "chunk_size=1200" \
+  -F "overlap_percentage=0.15" \
+  -F "vector_db_type=pgvector"
+```
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `name` | `string` | yes | — | KB name |
+| `files` | `file[]` | yes | — | Documents to upload |
+| `description` | `string` | no | — | What the KB contains |
+| `tags` | `string` | no | — | Comma-separated tags |
+| `group` | `string` | no | `Knowledge Bases` | Display group |
+| `chunk_size` | `int` | no | `1200` | Target chunk size |
+| `overlap_percentage` | `float` | no | `0.15` | Overlap between chunks |
+| `chunk_overlap` | `int \| null` | no | `null` | Explicit chunk overlap, when supported by the chosen strategy |
+| `chunking_strategy` | `string \| null` | no | `null` | Optional chunking strategy override |
+| `vector_db_type` | `string` | no | `pgvector` | Vector database backend |
+| `enable_llm_enrichment` | `boolean` | no | `true` | Enable configured LLM enrichment during ingestion |
+
+Use `POST /api/v1/knowledge-bases/from-url` to create a KB by crawling a website.
+
+## Response
+
+Successful inline creation returns `201`. Deployments that process creation asynchronously can instead return `202` with a creation-operation resource that includes its current `status`, `attempt`, `allowed_actions`, and timestamps.
+
+```json
+{
+  "message": "Knowledge base 'Product Docs' created successfully",
+  "id": "kb_abc123",
+  "name": "Product Docs",
+  "files_uploaded": 2,
+  "status": "completed",
+  "configuration": {
+    "id": "kb_abc123",
+    "name": "Product Docs",
+    "description": "Product documentation and guides",
+    "chunk_size": 1200,
+    "overlap_percentage": 0.15,
+    "vector_db_type": "pgvector"
+  },
+  "source_type": "pdf"
+}
+```

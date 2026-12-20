@@ -1,0 +1,234 @@
+---
+title: "Web app tour"
+sidebarTitle: "Web app tour"
+description: "Complete guide to the standalone Vue 3 web app in web/: starting locally with make up, navigating Chat, Agent Lab, Configuration, and Context hubs, tenant modes, OIDC auth, Cloudflare Workers, and Docker deployment."
+keywords: ["web app", "Vue 3", "Acorn UI", "make up", "Agent Lab", "Configuration", "Context", "OIDC", "Cloudflare Worker", "Docker"]
+---
+
+AgentFlow includes a complete standalone **Vue 3** web application in `web/`, built on Acorn UI components and the public Core TypeScript SDK (`@es-agentflow/sdk`). It runs as a separate pnpm project (Core installs, tests, and deploys without `web/` or Node) and talks to the backend exclusively over `/api/v1/*` HTTP and SSE endpoints through a built-in server proxy.
+
+## Start the web app locally
+
+<Tabs>
+  <Tab title="One command (make up)">
+    From the repository root, start the API, isolated PostgreSQL and Redis containers, and the web app together with no sign-in required:
+
+    ```bash
+    export GH_PACKAGES_TOKEN=<classic-token-with-read:packages>
+    make up
+    ```
+
+    Open `http://127.0.0.1:5173`. It opens **Chat** directly against the local API at `http://127.0.0.1:8001`. Add a model provider key in `.env.local` (or configure one under **Configuration -> Model Access**) before sending your first chat.
+  </Tab>
+
+  <Tab title="Separate terminals (dev:local)">
+    If you prefer running the API and frontend independently:
+
+    ```bash
+    # Terminal 1 (repo root): start isolated storage and API on http://127.0.0.1:8001
+    make local
+
+    # Terminal 2 (web/): install locked deps and start local dev server
+    cd web
+    corepack pnpm install --frozen-lockfile
+    corepack pnpm dev:local
+    ```
+
+    If Core runs on another loopback port, set `AGENTFLOW_LOCAL_API_URL=http://127.0.0.1:<port>` before starting `dev:local`. Local mode binds to loopback only and strips bearer/tenant/scope headers so every request uses Core's single local developer principal.
+  </Tab>
+
+  <Tab title="Synthetic preview mode (no backend)">
+    To inspect UI layouts with sample data and no running Core backend or database:
+
+    ```bash
+    cd web
+    export GH_PACKAGES_TOKEN=<classic-token-with-read:packages>
+    corepack pnpm install --frozen-lockfile
+    corepack pnpm dev
+    ```
+
+    Default Wrangler dev settings enable `APP_PREVIEW_MODE=true`. Preview mode never contacts an identity provider or live API and resets sample edits on reload.
+  </Tab>
+</Tabs>
+
+---
+
+## Workspace map
+
+The web app organizes every workflow into four top-level workspace areas: **Chat**, **Agent Lab**, **Configuration**, and **Context**.
+
+```mermaid
+flowchart LR
+  App["AgentFlow Web App"] --> Chat["Chat & Authoring\n/chat, /chat/conversations"]
+  App --> Lab["Agent Lab & Analytics\n/lab/experiments, /lab/evals\n/lab/analytics, /lab/explorer"]
+  App --> Config["Configuration Hub\n/configuration/*"]
+  App --> Context["Context Hub\n/context/*"]
+```
+
+### 1. Chat and Authoring Workspace
+
+| Route | What you can do here |
+|---|---|
+| `/chat` | Primary chat workspace and **Authoring Workspace** (chat-driven drafting of tools, skills, artifacts, guardrails, agents, and knowledge bases with live draft review). |
+| `/chat/conversations` | Conversation workspace with full sidebar history. Append `?layout=focused` for a distraction-free single conversation without history, or `?layout=inbox` to start at the conversation list. Both layouts accept `&conversation=<id>` to deep-link to a saved chat. |
+
+Key chat capabilities built into the workspace:
+
+- **Streaming reasoning and step timelines:** Watch live text deltas, tool progress phrases, sub-agent call trees, and approval cards inline.
+- **Interactive artifacts:** Open reports, IronCalc spreadsheets, charts, maps, podcasts, custom A2MDX views, and app-owned Vue artifacts in the companion panel beside the thread.
+- **Conversation Info popover:** Available to verified tenant admins on saved conversations; shows owner, total cost, message count, tool calls, artifacts, duration span, and context-window utilization.
+
+### 2. Agent Lab, Evaluations, Analytics, and Explorer
+
+| Route | Purpose |
+|---|---|
+| `/lab/experiments` | Searchable, sortable list of saved **Agent Lab** experiments plus the full experiment creation wizard (Compare agents, Compare configurations, Test consistency, or improve from an existing saved turn). |
+| `/lab/experiments/:recordId` | Full side-by-side comparison workspace with pinned baseline, numbered candidate runs, aligned turn responses, shared prompt composer, **Compare settings** matrix (overview, resources, instructions), artifact preview drawer, execution trace dialog, and **Promote to agent**. |
+| `/lab/evals` | Durable **Evaluations** workspace with tabs for evaluation runs (`?run=:runId`) and saved question sets (`?tab=sets&set=:setId`), launch wizard with monthly budget headroom check, scoring receipts, and human judge review. |
+| `/lab/analytics` | **Topic Analytics** (`Topics` tab: weekly line trends for top 5 topics and drilldown tables) and **Feedback** (`?tab=feedback`: positive rate, coverage, thumbs-up/down breakdown by topic), sharing one date range filter. |
+| `/lab/explorer` | **Conversation Explorer** with owner and feedback filters, paginated loading, and a read-only conversation companion for reviewing production threads or seeding Lab sessions. |
+
+### 3. Configuration Hub (Workspace Admins)
+
+All tenant configuration routes live under `/configuration/*` and require `agentflow:admin` authorization (members without admin permissions receive Chat only):
+
+| Route | What you configure |
+|---|---|
+| `/configuration/agent` | Shared chat configuration defaults for the workspace. |
+| `/configuration/agents` | Agent catalog table and detail views: `/config` (identity, model, reasoning, response preferences, custom tenant icon library), `/instructions` (Prompt Builder block library, ordered lanes, preview), and `/:assignment` (sub-agents, tools, KBs, skills, artifacts, guardrails, mentions). |
+| `/configuration/tools` | Unified hub for **Tools**, **Toolkits** (SugarBun JS/TS modules), **MCP Servers** (catalog install, discovery, OAuth/static credentials, tool import), and **Integrations** (connection setup and guarded tests). |
+| `/configuration/skills` | Operational playbooks, support file previewer, authoring, and per-agent assignments. |
+| `/configuration/artifacts` | Built-in and custom A2MDX artifact types, sample preview, and agent availability. |
+| `/configuration/guardrails` | Prompt and response safety policies, model selection, and per-agent assignment. |
+| `/configuration/topics` | Conversation topic taxonomy and automatic classification settings. |
+| `/configuration/mentions` | Typed `@` mention definitions, providers, and data-object previews. |
+| `/configuration/cost` | Monthly spend tracking, daily/model/agent/user breakdowns, prompt-caching savings, tenant/user budget caps, and scoped budget policies. |
+| `/configuration/usage` | Request volume, token diagnostics, latency stage breakdown, sub-agent/tool/skill usage, and people-vs-agent reports. |
+| `/configuration/model-access` | Tenant-wide model providers (Source, Providers, Embedding tabs), BYOK API keys, explicit source activation, default models, and embedding policy. |
+| `/configuration/extensions` | Administrator settings declared by installed `AgentFlowExtension` packages (`SettingsSection`). |
+| `/configuration/scopes` | Hierarchical scope directory, scope overrides, and resource bindings (visible when a scope provider extension is active). |
+
+### 4. Context Hub
+
+| Route | What lives here |
+|---|---|
+| `/context/files` | Uploaded files and universal attachments across conversations. |
+| `/context/knowledge-bases` | Create knowledge bases from uploaded files or website URLs, inspect source files and indexed chunks, preview documents, run test retrieval queries, and recover failed refreshes. |
+| `/context/wiki` | Personal, user-owned Markdown Wiki tree with search, page version history, restore, and trash. |
+| `/context/memory` | Inspect, edit, or delete Core and Archival memory entries persisted for your user profile. |
+| `/context/about-you` | Personal identity and preference context injected into direct root-agent conversations. |
+| `/context/brand` | Tenant brand profile (voice, visual identity, asset URLs) with website regeneration and reset. |
+
+---
+
+## Tenant modes and workspace controls
+
+In hosted deployments, the web app's proxy (`src/worker.ts`, shared by both the Cloudflare Worker and Node container server) exposes browser-safe configuration at `/api/runtime-config` and proxies `/api/v1/*` requests to `AGENTFLOW_API_URL`.
+
+### Tenant modes (`AGENTFLOW_TENANT_MODE`)
+
+| Value | Required backend | How tenant and scope are chosen |
+|---|---|---|
+| `fixed` | AgentFlow Core | Pins the site to the single `AGENTFLOW_TENANT` value at tenant level; hides tenant and scope pickers. |
+| `token` | AgentFlow Core | Uses the tenant claim from the user's verified access token. Shows a scope hierarchy only when Core reports an active scope provider. |
+| `standalone` | Core + standalone access extension | Lets authorized users switch between allowed tenants and browse hierarchical scopes. |
+
+### Useful workspace switches
+
+- **`AGENTFLOW_WORKSPACE=chat`**: Restricts the UI to Chat only for the token's own tenant; every other route redirects to Chat and the app makes no tenant-admin requests. Cannot be combined with `AGENTFLOW_TENANT_SWITCHING=true` or with `fixed` / `standalone` tenant modes.
+- **`APP_NOTICE`**: Displays a single-line plain-text banner above every page (including sign-in). HTML/Markdown is never interpreted.
+- **`AGENTFLOW_FEATURE_KNOWLEDGE_BASES=false`**: Hides the Knowledge Bases section inside Agent details (UI-only setting; existing agent KB assignments remain intact on Core).
+
+---
+
+## Authentication (OIDC and Auth0)
+
+The web app signs users in via Authorization Code + PKCE as a public SPA client (no client secret). Configure any OpenID Connect provider that publishes a discovery document (Keycloak, Okta, Microsoft Entra ID, Auth0, and others) with `AUTH_PROVIDER=oidc`:
+
+```dotenv
+APP_PREVIEW_MODE=false
+AUTH_REQUIRED=true
+AUTH_PROVIDER=oidc
+OIDC_ISSUER=https://idp.example.com/realms/acme
+OIDC_CLIENT_ID=agentflow-web
+OIDC_PROVIDER=keycloak
+AGENTFLOW_API_URL=https://api.example.com
+AGENTFLOW_SCOPES="offline_access agentflow:admin agentflow:conversations agentflow:agent:chat"
+```
+
+- `OIDC_PROVIDER` must match the `provider` string in Core's `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` entry because it forms part of every user's principal ID.
+- Register `<app-origin>/auth/callback` as an allowed redirect URI and `<app-origin>` as an allowed web origin / post-logout redirect URI.
+- Include `offline_access` in `AGENTFLOW_SCOPES` when your provider requires it to issue rotating refresh tokens.
+- Setting both legacy `AUTH0_*` variables and `OIDC_*` variables is rejected at startup (`500 auth_settings_conflict`).
+
+<Tip>
+**Enabling MCP OAuth in the web app:** Add the web app's origin to Core's `MCP_OAUTH_COMPLETION_ORIGINS`. When a user connects an OAuth MCP server, Core redirects the popup back to `/mcp/oauth/callback` on the web app to complete the grant safely.
+</Tip>
+
+---
+
+## Deploying the web app
+
+You can deploy the exact same `src/worker.ts` proxy and Vue bundle either to **Cloudflare Workers** or as a **standard container image**.
+
+<Tabs>
+  <Tab title="Docker / Kubernetes / ECS (web/Dockerfile)">
+    `web/Dockerfile` runs `src/worker.ts` on Node (`server/node.ts`) with static asset serving, SPA fallback, and `GET /healthz`.
+
+    Build with `GH_PACKAGES_TOKEN` passed strictly as a **BuildKit secret** (never as a build arg):
+
+    ```bash
+    export GH_PACKAGES_TOKEN=<token-with-read:packages>
+    docker build --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN -t agentflow-web web
+    ```
+
+    Run behind a TLS-terminating load balancer or ingress (disable response buffering and allow long-lived responses so SSE chat streams flush immediately):
+
+    ```bash
+    docker run --rm -p 8080:8080 \
+      -e APP_PREVIEW_MODE=false \
+      -e APP_ORIGIN=https://agentflow.example.com \
+      -e AUTH_PROVIDER=oidc \
+      -e OIDC_ISSUER=https://idp.example.com/realms/acme \
+      -e OIDC_CLIENT_ID=agentflow-web \
+      -e OIDC_PROVIDER=keycloak \
+      -e AGENTFLOW_API_URL=http://api:8000 \
+      -e AGENTFLOW_ALLOW_INSECURE_UPSTREAM=true \
+      agentflow-web
+    ```
+
+    - Set `APP_ORIGIN` whenever TLS terminates upstream (`X-Forwarded-*` headers are intentionally ignored).
+    - Set `AGENTFLOW_ALLOW_INSECURE_UPSTREAM=true` only when `AGENTFLOW_API_URL` uses plain `http://` over a private container network.
+    - The container runs read-only as UID 1000, exposes `GET /healthz`, and drains open SSE streams for up to 8 seconds on `SIGTERM`.
+  </Tab>
+
+  <Tab title="Cloudflare Workers (Wrangler)">
+    The app bundles with Cloudflare's Vite plugin and Workers Static Assets. Configure live variables in `wrangler.jsonc` or your Worker environment (`APP_PREVIEW_MODE=false`, `AUTH_REQUIRED=true`, `AGENTFLOW_API_URL`, and your OIDC or Auth0 settings), and keep the `enable_request_signal` and `request_signal_passthrough` compatibility flags enabled so browser cancellations propagate to the upstream API.
+
+    ```bash
+    cd web
+    pnpm cf:dev           # local Worker preview
+    pnpm deploy:dry-run   # validate bundle and bindings
+    pnpm deploy           # deploy Worker + static assets
+    ```
+
+    The Worker proxies only `/api/v1/*` suffixes under `AGENTFLOW_PROXY_PATH`, forwards bearer tokens and `X-AgentFlow-Scope-*` headers, strips cookies and caller identity headers, and never caches authenticated responses.
+  </Tab>
+</Tabs>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Hello world: your first chat" icon="message" href="/getting-started/hello-world">
+    Walk through sending your first message in the web app.
+  </Card>
+  <Card title="Admin workspace setup" icon="sliders" href="/getting-started/admin-workspace">
+    Configure model access, shared defaults, and budgets in the UI.
+  </Card>
+  <Card title="Authentication guide" icon="key" href="/guides/authentication">
+    Align Core's `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` with your web app OIDC settings.
+  </Card>
+  <Card title="Deployment guide" icon="server" href="/guides/deployment">
+    Run Core API and worker processes alongside the web app in production.
+  </Card>
+</CardGroup>

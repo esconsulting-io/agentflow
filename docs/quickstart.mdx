@@ -1,0 +1,310 @@
+---
+title: "Quickstart"
+sidebarTitle: "Quickstart"
+description: "Run AgentFlow locally in one command with make up or Docker Compose, or connect to an existing deployment via REST, CLI, Python SDK, or TypeScript SDK."
+keywords: ["quickstart", "make up", "make local", "Docker Compose", "REST", "CLI", "Python SDK", "TypeScript SDK", "SSE"]
+---
+
+Choose how you want to start:
+
+| Path | Best for | What you need |
+|---|---|---|
+| **1. One-command local stack** (`make up` / `make local`) | Trying the full API + Vue 3 web app (or API alone) on your laptop with zero auth setup | Docker Compose v2, Python 3.11 or 3.12, `uv` 0.13.x, LLM API key (plus Node/pnpm and `GH_PACKAGES_TOKEN` only for `make up`) |
+| **2. Docker Compose dev stack** (`make dev-db`) | Developing the backend with hot-reload inside Docker | Docker Compose v2, `uv` 0.13.x, `.env` file, LLM API key |
+| **3. Connect to an existing deployment** | Integrating an app or running scripts against a hosted AgentFlow API | API endpoint, credentials (or local dev bypass), and a provisioned root agent |
+
+---
+
+## Option 1: One-command local stack (`make up` or `make local`)
+
+`make up` starts the API, the standalone Vue 3 web app, and isolated PostgreSQL and Redis containers for this checkout with no sign-in, tenant switching, or cloud accounts required.
+
+<Tabs>
+  <Tab title="API + Web App (make up)">
+    <Steps>
+      <Step title="Verify prerequisites">
+        Make sure you have:
+        - Docker with Compose v2
+        - Python 3.11 or 3.12 and [uv](https://docs.astral.sh/uv/) `0.13.x` (CI pins `0.13.4`)
+        - Node `>=22.23.4 <25` and pnpm (`corepack enable pnpm`)
+        - `GH_PACKAGES_TOKEN`, a classic GitHub token with the `read:packages` scope (needed only to install the private Acorn UI packages in `web/`)
+      </Step>
+
+      <Step title="Start the full stack">
+        ```bash
+        export GH_PACKAGES_TOKEN=<your-read-packages-token>
+        make up
+        ```
+
+        `make up` checks prerequisites, installs locked Python and web dependencies, starts isolated PostgreSQL (port `15432`) and Redis (port `16379`) containers, migrates and seeds the `agentflow` tenant database, and starts the API on `http://127.0.0.1:8001` and the web app on `http://127.0.0.1:5173`.
+      </Step>
+
+      <Step title="Add a model provider key">
+        The first run generates an ignored `.env.local` file with a persistent `ENCRYPTION_KEY`. Add a real provider key to `.env.local` (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`) and restart, or configure a provider directly in the web app under **Configuration -> Model Access**.
+
+        <Note>
+        Real chat requires a configured model provider key. AgentFlow never simulates model responses without one.
+        </Note>
+      </Step>
+
+      <Step title="Open the web app">
+        Open `http://127.0.0.1:5173`. It opens Chat directly against your local API. Press `Ctrl-C` to stop the API and web app; run `make local-stop` to stop the storage containers while keeping your saved conversations and settings.
+      </Step>
+    </Steps>
+  </Tab>
+
+  <Tab title="API only (make local)">
+    If you do not need the web app, run `make local`. It requires **no Node, no pnpm, and no `GH_PACKAGES_TOKEN`**.
+
+    ```bash
+    make local
+    ```
+
+    This starts the same isolated PostgreSQL (`15432`) and Redis (`16379`) containers, migrates and seeds the `agentflow` database, and exposes the API on `http://127.0.0.1:8001` (interactive OpenAPI docs at `http://127.0.0.1:8001/docs`). Add a provider key in `.env.local` and restart before sending your first chat.
+  </Tab>
+</Tabs>
+
+<Tip>
+If ports `5173`, `8001`, `15432`, or `16379` are already in use, override `AGENTFLOW_LOCAL_WEB_PORT`, `AGENTFLOW_LOCAL_API_PORT`, `AGENTFLOW_LOCAL_POSTGRES_PORT`, or `AGENTFLOW_LOCAL_REDIS_PORT` in `.env.local`. Never expose this unauthenticated local mode on a public network.
+</Tip>
+
+---
+
+## Option 2: Docker Compose development stack
+
+Use this workflow when you are working on backend services or running migrations and tests against Dockerized PostgreSQL and Redis.
+
+<Steps>
+  <Step title="Install dependencies and create .env">
+    ```bash
+    uv sync --locked
+    cp .env.sample .env
+    ```
+
+    Uncomment the **Minimal local setup** block at the top of `.env`, set `OPENAI_API_KEY` (or another provider key), generate an `ENCRYPTION_KEY` (`openssl rand -hex 32`), and keep the Docker Compose values (`DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow`, `DEV_AUTH_BYPASS=true`, `DEV_TENANT_NAME=agentflow`).
+  </Step>
+
+  <Step title="Migrate the database first">
+    The API refuses to start against an unmigrated tenant database, so run migrations before booting the server:
+
+    ```bash
+    make db-migrate-docker
+    ```
+  </Step>
+
+  <Step title="Start Redis, PostgreSQL, and the hot-reload API">
+    ```bash
+    make dev-db
+    ```
+
+    Verify liveness and readiness:
+
+    ```bash
+    make health
+    curl http://localhost:8001/ready
+    ```
+
+    If anything fails, run `make doctor` to diagnose database, Redis, migration, or auth issues.
+  </Step>
+</Steps>
+
+<Warning>
+**Redis is required for LLM execution.** Budget admission is fail-closed: every LLM request returns `503` until `REDIS_URL` is reachable, even in a single-replica local setup. Docker Compose (`make dev-db`) and `make up` / `make local` start Redis automatically.
+</Warning>
+
+---
+
+## Option 3: Connect to an existing deployment
+
+Whether you just started AgentFlow locally on `http://localhost:8001` or received an endpoint from your organization, you can talk to AgentFlow over REST, the CLI, Python, or TypeScript.
+
+<Tabs>
+  <Tab title="REST (curl)">
+    Agent IDs are per-tenant UUIDs. First list the available agents to get the ID for `MainAgent`:
+
+    ```bash
+    BASE=http://localhost:8001
+    # Against a hosted deployment, add: -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN"
+    AGENT_ID=$(curl -s "$BASE/api/v1/agents" | jq -r '.[] | select(.name == "MainAgent") | .id')
+    ```
+
+    Start a new conversation by omitting `conversation_id` (passing an unknown `conversation_id` returns `404`):
+
+    ```bash
+    curl -N -X POST "$BASE/api/v1/agents/$AGENT_ID/chat" \
+      -H 'Content-Type: application/json' \
+      -d '{
+        "message": "Say hello in five words.",
+        "message_id": "first-chat-1",
+        "stream": true
+      }'
+    ```
+
+    `message` and `message_id` (a client-chosen idempotency key for this turn) are required. Reuse the same `message_id` only when retrying that exact submission. To continue the conversation, send the `conversation_id` returned in `stream_accepted` with a fresh `message_id`.
+  </Tab>
+
+  <Tab title="CLI (@es-agentflow/cli)">
+    Install the standalone Core CLI from public npm:
+
+    ```bash
+    npm install --global @es-agentflow/cli@core
+    agentflow --version
+    ```
+
+    Log in and save a profile to `~/.agentflow/credentials.toml`:
+
+    ```bash
+    # Local server with DEV_AUTH_BYPASS=true
+    agentflow login --endpoint http://localhost:8001 --method dev --profile local
+
+    # Hosted deployment with any OIDC provider (device flow)
+    agentflow login \
+      --endpoint https://agentflow.example.com \
+      --issuer https://idp.example.com/realms/acme \
+      --client-id agentflow-cli \
+      --profile prod
+    ```
+
+    List agents and send a message:
+
+    ```bash
+    agentflow agents list --profile local
+    agentflow chat --profile local
+    ```
+  </Tab>
+
+  <Tab title="Python SDK">
+    Install the Core Python SDK from your configured Python package index:
+
+    ```bash
+    pip install 'agentflow==<version>'
+    ```
+
+    Stream a chat turn with `Client` and `RefreshingBearer` (or pass `http_bearer=token` for a static bearer token, or omit auth against a local `DEV_AUTH_BYPASS=true` server):
+
+    ```python
+    import uuid
+    from agentflow import Client, RefreshingBearer
+    from agentflow.generated.models import BaseAgentRequest
+
+    auth = RefreshingBearer(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        client_id=client_id,
+        token_url=issuer_token_url,
+    )
+
+    with Client(base_url="https://agentflow.example.com", auth=auth) as client:
+        chat = client.protocols.agent_execution.chat_with_agent_api_v1_agents__agent_id__chat_post
+        with chat.open(
+            agent_id=agent_id,
+            body=BaseAgentRequest(
+                message="Say hello and explain what you can help me with in three bullets.",
+                message_id=str(uuid.uuid4()),
+            ),
+        ) as stream:
+            for event in stream:
+                print(event.data.root)
+    ```
+
+    For async applications, import `AsyncClient`, open the stream with `async with await chat.open(...) as stream:`, and iterate with `async for`. Leaving the stream context disconnects the reader; to stop the server-side run, call `client.runs.cancel_conversation_run_api_v1_runs__run_id__cancel_post(run_id=...)`.
+  </Tab>
+
+  <Tab title="TypeScript SDK">
+    Install the Core TypeScript SDK from public npm:
+
+    ```bash
+    npm install @es-agentflow/sdk@core
+    ```
+
+    Stream a chat turn using `UserBearer` (for OAuth refresh), `StaticBearerTokenProvider`, `M2MClientCredentials`, or `DevBypass`:
+
+    ```typescript
+    import {
+      authenticatedFetch,
+      createClient,
+      UserBearer,
+      streamChatWithAgentApiV1AgentsAgentIdChatPost,
+      cancelConversationRunApiV1RunsRunIdCancelPost,
+    } from "@es-agentflow/sdk";
+
+    const bearer = new UserBearer({
+      token: accessToken,
+      refresh_token: refreshToken,
+      client_id: clientId,
+      issuer: "https://idp.example.com/realms/acme",
+    });
+
+    const client = createClient({
+      baseUrl: "https://agentflow.example.com",
+      fetch: authenticatedFetch(bearer),
+    });
+
+    const controller = new AbortController();
+    for await (const event of streamChatWithAgentApiV1AgentsAgentIdChatPost({
+      client,
+      path: { agent_id: agentId },
+      signal: controller.signal,
+      body: {
+        message: "Say hello and explain what you can help me with in three bullets.",
+        message_id: crypto.randomUUID(),
+        stream: true,
+      },
+    })) {
+      console.log(event);
+    }
+    ```
+
+    Calling `controller.abort()` disconnects the local reader. To cancel the execution on the server, call `cancelConversationRunApiV1RunsRunIdCancelPost` with the run ID.
+  </Tab>
+</Tabs>
+
+## What the SSE stream returns
+
+`POST /api/v1/agents/{agent_id}/chat` streams Server-Sent Events where each frame carries an `id:` sequence line and a `data:` JSON payload with a `type` field. A normal first turn emits events in this order:
+
+| Event `type` | Meaning |
+|---|---|
+| `stream_accepted` | Returns `content.conversation_id` for the conversation and `content.recovery_stream`, the URL to resume streaming after a disconnect. |
+| `stream_run_started` | Confirms the durable run was admitted and started. |
+| `delta` (`content.type == "tool_progress"`) | Preparation progress updates (for example `Loading conversation...`). |
+| `start` | Marks the start of the root agent's execution call (`call_id`, `root_call_id`). |
+| `delta` (string `content`) | Streamed assistant answer text, chunk by chunk. |
+| `end` | Closes the turn with `content.result`, `content.success`, token counts, models used, and cost metadata. |
+
+An abridged `end` event looks like this:
+
+```json
+{
+  "type": "end",
+  "content": {
+    "result": "Hello! How can I help?",
+    "success": true,
+    "llm_calls": 1,
+    "models_used": ["openai/gpt-5.4-nano"]
+  }
+}
+```
+
+When the agent delegates to a sub-agent, calls a tool, produces an artifact, or pauses for approval, nested `start` / `delta` / `end`, artifact lifecycle, or `approval_required` events appear between the root `start` and `end` events with `parent_call_id` linking them into one execution tree.
+
+<Note>
+**Tool selection contract (`selected_tools`):** Once basic chat works, you can optionally narrow the tools visible on a run with `selected_tools`. It has three exact states: omit it or send `null` to expose all tools assigned to the agent, send `[]` to disable every callable for that turn, or send a non-empty list of visible tool names. Unknown or unassigned names are rejected.
+</Note>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Explore the Web App" icon="browser" href="/getting-started/web-app">
+    Tour every screen in the Vue 3 workspace: Chat, Agent Lab, Configuration, and Context.
+  </Card>
+  <Card title="Streaming & Recovery" icon="signal-stream" href="/concepts/streaming">
+    Learn sequence ordering, disconnect recovery, and cooperative cancellation.
+  </Card>
+  <Card title="Integration Recipes" icon="book" href="/api-reference/recipes">
+    Follow complete request sequences for multi-turn chat, approvals, KBs, and guardrails.
+  </Card>
+  <Card title="SDK & CLI Overview" icon="code" href="/sdk/overview">
+    Compare the Python SDK, TypeScript SDK, and `@es-agentflow/cli`.
+  </Card>
+</CardGroup>

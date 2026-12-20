@@ -29,7 +29,6 @@ on:
       - "*.md"
       - "**/*.md"
       - "docs/**"
-      - "docs-site/**"
       - ".cursor/**"
       - "web/**"
   workflow_dispatch:

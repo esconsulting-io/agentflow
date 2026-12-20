@@ -1,0 +1,11 @@
+---
+title: "Get Scope Management"
+description: "List declared directory operations and those enabled by the rules at each level."
+api: GET /api/v1/admin/scopes/management
+---
+
+List declared directory operations and those enabled by the rules at each level.
+
+Request contract: query parameters: `provider_id` required.
+
+Success: `200` `ScopeManagementSupport`. Other documented outcomes: `422` `ApiErrorBody`.

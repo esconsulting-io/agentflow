@@ -34,7 +34,7 @@ repos:
         exclude: ^(\.venv/|venv/|migrations/|web/(.*/)?tsconfig[^/]*\.json$|web/wrangler\.jsonc$)
       - id: check-added-large-files
         args: [--maxkb=1000]
-        exclude: ^(\.venv/|venv/|migrations/|datasets/|knowledge_bases/|contracts/openapi/agentflow\.openapi\.json$|docs-site/openapi\.json$|packages/sdk-ts/tests/contract/backend-openapi-contract\.json$|framework/services/fonts/droid_sans_fallback/DroidSansFallback\.ttf$|sandbox/pyodide/packages/.*\.(whl|zip)$)
+        exclude: ^(\.venv/|venv/|migrations/|datasets/|knowledge_bases/|contracts/openapi/agentflow\.openapi\.json$|docs/openapi\.json$|packages/sdk-ts/tests/contract/backend-openapi-contract\.json$|framework/services/fonts/droid_sans_fallback/DroidSansFallback\.ttf$|sandbox/pyodide/packages/.*\.(whl|zip)$)
       - id: check-case-conflict
         exclude: ^(\.venv/|venv/|migrations/)
       - id: check-merge-conflict

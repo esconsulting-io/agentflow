@@ -1,0 +1,160 @@
+---
+title: "Personalization and Workspace Branding"
+sidebarTitle: "Personalization"
+description: "Separate user identity context and timezone detection from agent response shaping, workspace Brand Profiles, dynamic brand skills, and custom tenant icons"
+keywords:
+  - personalization
+  - aboutUser
+  - detectedTimezone
+  - voice
+  - style
+  - verbosity
+  - brand profile
+  - brand skill
+  - custom icons
+---
+
+Good AI assistants adapt to **who** is asking, **how** each agent should communicate, and **which organization** they represent, without tangling those concerns into one giant fragile system prompt.
+
+AgentFlow keeps four personalization layers cleanly separated:
+
+1. **User identity context (`aboutUser` and `detectedTimezone`)**: Owned by the user in `/api/v1/settings`.
+2. **Agent response shaping (`voice`, `style`, `verbosity`)**: Owned by each agent.
+3. **Workspace Brand Profile and brand assets**: Tenant-wide company context, colors, typography, and logos rendered dynamically through the built-in Jinja `brand` skill.
+4. **Custom tenant icons**: Uploaded workspace imagery usable across agents, tools, and UI surfaces.
+
+## 1. User identity context (`aboutUser`)
+
+User settings store lightweight biographical context about the caller:
+
+```json
+{
+  "personalization": {
+    "aboutUser": "I lead customer success for North America and prefer executive summaries first."
+  }
+}
+```
+
+Update this field via `PATCH /api/v1/settings` (or `client.settings.patch(...)`). Settings patches intentionally reject response-shaping fields (`voice`, `style`, `verbosity`) and custom instruction fields (`custom_instructions`, `customInstructions`). When an agent includes the user-context prompt block, `aboutUser` is rendered automatically.
+
+Supporting settings routes:
+
+- `GET /api/v1/settings` - Read effective user settings
+- `PATCH /api/v1/settings` - Update user settings
+- `GET /api/v1/settings/defaults` - Inspect default settings values
+- `POST /api/v1/settings/reset` - Reset user settings to defaults
+
+## 2. Automatic timezone detection (`detectedTimezone`)
+
+The settings payload also exposes a read-only field populated automatically by AgentFlow:
+
+```json
+{
+  "personalization": {
+    "detectedTimezone": "America/New_York"
+  }
+}
+```
+
+AgentFlow captures `detectedTimezone` from the IANA `client_timezone` sent on the user's own requests:
+
+- `GET /api/v1/settings` (advisory: ignores empty or non-IANA values so login bootstrap never fails)
+- Chat, run, and prompt-preview requests (`POST /api/v1/agents/{agent_id}/prompt-blocks/preview`, `POST /api/v1/agents/preview`), which strictly validate `client_timezone`
+
+A direct `PATCH /api/v1/settings` attempting to overwrite `detectedTimezone` is rejected, and `detectedTimezone` stays user-owned even when shared tenant settings are active.
+
+During a run, AgentFlow resolves the timezone in strict order:
+
+1. Explicit `client_timezone` on the current request.
+2. Stored `detectedTimezone` on the user's settings.
+3. None (there is **no silent UTC fallback**).
+
+When a timezone resolves on a root (`DIRECT`) agent turn, the `<current_user>` block renders a `Timezone:` line. Storing `detectedTimezone` ensures headless runs, SDK calls, and scheduled jobs still know the user's local timezone after any client has reported it once.
+
+## 3. Agent response preferences (`voice`, `style`, `verbosity`)
+
+How an agent writes belongs to the agent, not the user profile:
+
+<CodeGroup>
+```python Python
+await client.agents.update(
+    agent_id,
+    voice="professional",
+    style="bullet-pointed",
+    verbosity="medium",
+)
+```
+
+```ts TypeScript
+await client.agents.update(agentId, {
+  voice: "professional",
+  style: "bullet-pointed",
+  verbosity: "medium",
+});
+```
+</CodeGroup>
+
+| Preference | Allowed values |
+|---|---|
+| `voice` | `default`, `professional`, `friendly`, `candid`, `quirky`, `efficient`, `nerdy`, `cynical` |
+| `style` | `default`, `balanced`, `bullet-pointed`, `narrative`, `step-by-step` |
+| `verbosity` | `low`, `medium`, `high` |
+
+The REST chat request can override `voice`, `style`, and `verbosity` for a single turn without changing the saved agent. SDK `RunOptions` do not expose these three fields; update the durable agent when using an SDK.
+
+<Tip>
+For reusable domain policies or workflow instructions, use [Prompt Builder blocks](/concepts/prompt-system). Agent and settings endpoints intentionally reject `system_prompt`, `custom_instructions`, and `customInstructions`.
+</Tip>
+
+## 4. Workspace Brand Profile and the dynamic `brand` skill
+
+Every tenant can maintain a structured **Brand Profile** describing the organization's identity, visual design system, and links so agents generating documents, slides, web previews, or customer-facing copy stay on-brand automatically.
+
+A Brand Profile holds structured, validated fields:
+
+- **Company context**: `company_name`, `overview`, `company_links`, `social_links`
+- **Visual identity**: `colors`, `color_blends` (up to 4), `color_usage_rules` (up to 8), `typography`, `hierarchy`, `design_tokens`, and `hero_image_url`
+- **Logos and brand assets**: Tenant logo and asset URLs managed alongside the profile
+
+### Brand Profile and brand-asset endpoints
+
+| Endpoint | Purpose | Authority |
+|---|---|---|
+| `GET /api/v1/brand-profile` | Read the tenant's Brand Profile (also reports `autofill_available`) | Authenticated tenant caller |
+| `PUT /api/v1/brand-profile` | Partially update Brand Profile fields (omitted keys are preserved) | `agentflow:branding:write` or tenant admin |
+| `POST /api/v1/brand-profile/regenerate` | Regenerate the Brand Profile automatically from the tenant's website | `agentflow:branding:write` or tenant admin |
+| `POST /api/v1/brand-profile/reset` | Reset the Brand Profile to its empty baseline | `agentflow:branding:write` or tenant admin |
+| `GET /api/v1/tenant/brand-assets` | Fetch tenant brand asset URLs (such as logos and marks) | Authenticated tenant caller |
+| `PUT /api/v1/tenant/brand-assets` | Partially update tenant brand asset URLs | `agentflow:branding:write` or tenant admin |
+
+```bash
+curl -X PUT "https://api.example.com/api/v1/brand-profile" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "company_name": "Acme Robotics",
+    "overview": "Industrial warehouse automation and fleet telemetry.",
+    "color_usage_rules": [
+      "Use primary indigo for call-to-action buttons and primary chart series.",
+      "Keep neutral slate for body copy and secondary gridlines."
+    ]
+  }'
+```
+
+### Dynamic Jinja `brand` skill
+
+AgentFlow ships a first-party **`brand` skill** (`SKILL.md.j2` with `references/company-context.md.j2` and `references/visual-identity.md.j2`) rendered dynamically from the tenant's live Brand Profile and brand assets. When an agent loads the `brand` skill (for example before building an HTML artifact, presentation, or branded report), it receives up-to-date company context, palette tokens, typography, and logo URLs without hard-coding brand specs into static prompts.
+
+## 5. Custom tenant icons
+
+In addition to AgentFlow's built-in UI icon vocabulary, tenants can upload and manage custom icon assets for their workspace:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/icons` | List custom icons uploaded to the tenant |
+| `POST /api/v1/icons` | Upload a new custom icon image |
+| `GET /api/v1/icons/{asset_id}/image` | Serve the custom icon image bytes |
+| `PATCH /api/v1/icons/{asset_id}` | Rename an existing custom icon |
+| `DELETE /api/v1/icons/{asset_id}` | Delete a custom icon asset |
+
+See [SDK: Settings](/sdk/settings) for Python and TypeScript settings client methods.

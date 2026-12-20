@@ -1,0 +1,198 @@
+---
+title: "Use cases"
+sidebarTitle: "Use cases"
+description: "Seven production AI architectures built on AgentFlow Core primitives: deep research, white-label SaaS assistants, Slack and Teams copilots, long-running workflows, sandboxed analytics, quality loops, and vertical domain extensions."
+keywords: ["use cases", "ResearchAgent", "white-label SaaS", "Slack", "Microsoft Teams", "goals", "Pyodide", "IronCalc", "Agent Lab", "extensions"]
+---
+
+AgentFlow ships as composable primitives rather than a single hard-coded vertical app. The seven architectures below show how real teams combine Core agents, sandboxes, knowledge bases, artifacts, channels, evaluations, and extensions to solve demanding production problems.
+
+---
+
+## 1. Deep research and synthesis analyst
+
+**The problem:** Analysts, product teams, and consultants need multi-source briefs that synthesize both open-web findings and private internal documents, verify conflicting claims, cite primary sources accurately, and produce executive-ready deliverables (including audio summaries) without hallucinating figures or URLs.
+
+**How AgentFlow solves it:**
+
+```mermaid
+flowchart LR
+  User["Analyst question + attachments"] --> Main["MainAgent"]
+  Main --> R1["ResearchAgent (web + KB)"]
+  Main --> Council["ModelCouncilAgent (optional consensus)"]
+  R1 --> Web["search_web + get_url_context"]
+  R1 --> KB["PGVector Hybrid Knowledge Bases"]
+  R1 --> Main
+  Council --> Main
+  Main --> Report["report artifact (cited Markdown)"]
+  Main --> Audio["podcast_episode artifact (xAI TTS)"]
+```
+
+| Primitive | Role in this workflow |
+|---|---|
+| **`ResearchAgent`** | Built-in specialist sub-agent configured to search broadly, read full pages with `get_url_context` (never relying on snippets for exact figures), evaluate primary vs secondary sources, and flag contested claims explicitly. |
+| **PGVector Knowledge Bases** | Hybrid semantic + BM25 search with HyDE and MMR over uploaded PDFs, slide decks, and crawled websites (`POST /api/v1/knowledge-bases/from-url`) with verifiable citation locators. |
+| **`ModelCouncilAgent`** | Optional multi-model synthesis when high-stakes questions benefit from comparing answers across multiple cataloged models. |
+| **`report` and `podcast_episode` artifacts** | Structured, editable Markdown reports with embedded charts and tables, plus spoken audio briefings generated from the transcript with built-in xAI podcast voices. |
+
+**Start building:** [Sub-agents](/concepts/sub-agents), [Knowledge bases](/concepts/knowledge-bases), [Artifacts](/concepts/artifacts), [Model council and decisions](/concepts/model-council-and-decisions).
+
+---
+
+## 2. Multi-tenant white-label SaaS embedded assistant
+
+**The problem:** B2B SaaS vendors want to embed an AI assistant directly inside their existing product for hundreds of enterprise customers. Each customer requires hard database isolation, brand customization, hierarchical access control (for example workspace -> division -> team), domain-specific interactive cards, and a chat-only member experience that never leaks admin controls.
+
+**How AgentFlow solves it:**
+
+```mermaid
+flowchart TB
+  Host["Host SaaS App (OIDC / Static JWT)"] -->|"POST /api/v1/auth/runtime/exchange"| Auth["Runtime Session + Policy Snapshot"]
+  Auth --> API["AgentFlow API (x-agentflow-tenant)"]
+  API --> DB["Isolated PostgreSQL DB + S3 per Tenant"]
+  API --> Brand["Tenant Brand Profile & Custom A2MDX / Vue Artifacts"]
+  API --> UI["Embedded Chat (AGENTFLOW_WORKSPACE=chat or SDK)"]
+```
+
+| Primitive | Role in this workflow |
+|---|---|
+| **Database-per-tenant PostgreSQL** | Every customer tenant gets a dedicated PostgreSQL database and S3 bucket with zero shared business tables. |
+| **Hierarchical scopes & runtime session exchange** | Extensions declare custom `ScopeLevel` hierarchies; clients exchange a verified identity token at `POST /api/v1/auth/runtime/exchange` for a session bound to an immutable server-owned policy snapshot (`X-AgentFlow-Scope-*` headers are always validated server-side). |
+| **Brand profiles & custom artifacts** | Per-tenant brand profiles (`GET /api/v1/brand-profile`), custom A2MDX artifact views, and app-owned Vue artifact renderers make outputs match your product's visual language. |
+| **Chat-only workspace mode** | Deploying `web/` with `AGENTFLOW_WORKSPACE=chat` (or embedding via `@es-agentflow/sdk`) gives end users a focused chat interface while Core enforces tenant-admin restrictions on every management route. |
+
+**Start building:** [Multi-tenancy](/guides/multi-tenancy), [Scopes and access](/guides/scopes-and-access), [Authentication](/guides/authentication), [Web app tour](/getting-started/web-app).
+
+---
+
+## 3. Internal operations and knowledge copilot in Slack and Microsoft Teams
+
+**The problem:** Employees ask questions and trigger operational requests where they already collaborate (Slack channels, Slack DMs, and Microsoft Teams), but answers must reflect internal documentation, respect each person's individual external tool permissions, remember personal preferences, and pause for human approval before modifying external systems.
+
+**How AgentFlow solves it:**
+
+```mermaid
+flowchart LR
+  Slack["Slack Multi-Bot / Microsoft Teams"] --> Runtime["Shared AgentFlow Execution Engine"]
+  Runtime --> KB["Published Team KBs & Personal Wiki"]
+  Runtime --> MCP["MCP Servers (Per-User OAuth Projection)"]
+  Runtime --> Approval["Approval Gate (require_approval=True)"]
+  Approval -->|"Confirm / Deny"| Slack
+```
+
+| Primitive | Role in this workflow |
+|---|---|
+| **Multi-bot Slack & Teams runtime** | Run one or more Slack bots (with custom appearance, OAuth installation, and user account linking) and Microsoft Teams bots connected to the exact same durable conversation engine as the web app. |
+| **Knowledge bases + Personal Wiki + Memory** | Company playbooks and docs live in shared PGVector knowledge bases; individual employees keep private, versioned notes in their personal Wiki and benefit from sleep-time memory distillation. |
+| **Per-user MCP OAuth** | Administrators register approved MCP servers once via `/api/v1/mcp-servers/catalog`; each employee signs in with their own OAuth grant, and Core's per-user tool projection guarantees one person's OAuth credentials are never shared with another user (not even admins). |
+| **Human-in-the-loop approvals** | Any mutating tool marked `require_approval=True` pauses execution and prompts the user to approve or reject before side effects occur, with full audit history. |
+
+**Start building:** [Slack runtime](/guides/slack-runtime), [Microsoft Teams](/guides/microsoft-teams), [MCP servers](/concepts/mcp-servers), [Approvals](/concepts/approvals), [Wiki](/concepts/wiki).
+
+---
+
+## 4. Autonomous long-running workflows
+
+**The problem:** Real operational work rarely finishes inside a single 30-second HTTP request. An agent may need to kick off parallel background research, wait 48 hours for a vendor reply, react to whichever external event arrives first, verify evidence-backed completion criteria, and notify a downstream system once the run finishes.
+
+**How AgentFlow solves it:**
+
+```mermaid
+flowchart LR
+  Start["Trigger (Chat, API, or Scheduled Job)"] --> Goal["Conversation Goal (Evidence-Backed Criteria)"]
+  Goal --> BG["Background Sub-Agent (blocking=False)"]
+  Goal --> Wait["Durable Wait (delay / wait_until / wait_for_any)"]
+  Ext["External System"] -->|"POST /api/v1/delegation-events/deliver"| Wait
+  BG --> Resume["Worker Resumes Goal Turn"]
+  Wait --> Resume
+  Resume --> Callback["Signed Webhook (callback_url)"]
+```
+
+| Primitive | Role in this workflow |
+|---|---|
+| **Goals with evidence-backed criteria** | Track multi-turn objectives durably across pauses, check-ins, and worker restarts until verifiable completion criteria are satisfied. |
+| **Durable wait primitives** | Built-in goal wait tools (`delay`, `wait_until`, `wait_for_any`) pause cleanly for durations (seconds to days), RFC3339 timestamps, or typed external workflow events discovered via `search_workflow_events`. |
+| **Background non-blocking sub-agents** | Tools and sub-agents declared with `supports_async=True` run asynchronously when called with `blocking=False`, returning a task handle immediately while workers execute and wake the parent conversation upon completion. |
+| **Delegation events & completion callbacks** | External services deliver structured events via `POST /api/v1/delegation-events/deliver` (and inspect or cancel bindings), while chat requests can specify a signed `callback_url` to receive run-completion webhooks (encrypted with `ENCRYPTION_KEY`). |
+
+**Start building:** [Goals and async execution](/concepts/goals-and-async), [Batch processing](/concepts/batch-processing), [Streaming](/concepts/streaming).
+
+---
+
+## 5. Sandboxed data and analytics workbench
+
+**The problem:** Analysts and operations teams upload CSVs, spreadsheets, and multi-table exports and ask for statistical analysis, financial models, interactive charts, and geospatial views. Running LLM-generated code directly on the application host is a severe security risk, while asking an LLM to do arithmetic in text produces silent calculation errors.
+
+**How AgentFlow solves it:**
+
+```mermaid
+flowchart LR
+  Data["Uploaded Files / Cached Dataset (cr_*)"] --> Py["python_analysis & python_stats (Pyodide on SugarBun)"]
+  Data --> JS["Custom JS/TS Tools (sandbox_mode='sugarbun')"]
+  Py --> PyArt["python_execution_result artifact"]
+  Py --> Sheet["spreadsheet artifact (IronCalc formulas -> XLSX/CSV)"]
+  Py --> Viz["chart & map artifacts"]
+```
+
+| Primitive | Role in this workflow |
+|---|---|
+| **Pyodide on SugarBun workers** | `python_analysis` and `python_stats` run model-written Python (with `pandas`) inside single-use stateful SugarBun workers that can read only vendored Pyodide assets and have zero network, environment, subprocess, or filesystem write access. Cached datasets stream in as CSV up to 500,000 rows or 16 MiB. |
+| **IronCalc formula spreadsheets** | The `spreadsheet` artifact builds multi-sheet workbooks with real calculated Excel-style formulas via IronCalc, persisted with revision checks and one-click XLSX or CSV export. |
+| **Interactive charts & maps** | Built-in `chart`, `map`, `kpi_card`, `sparkline`, `table`, and `python_execution_result` artifacts render data directly beside the conversation while keeping large raw datasets out of the LLM context window via cache-refs. |
+| **SugarBun JS/TS tools & toolkits** | Teams author reusable JavaScript/TypeScript data transformation tools (`sandbox_mode="sugarbun"`) with JSDoc schemas that execute in isolated SugarBun workers. |
+
+**Start building:** [Sandbox execution](/concepts/sandbox-execution), [Toolkits](/concepts/toolkits), [Artifacts](/concepts/artifacts), [Attachments and vision](/concepts/attachments-and-vision).
+
+---
+
+## 6. Continuous quality engineering loop
+
+**The problem:** Changing a prompt block, upgrading a model across providers, or adding a new tool often fixes one case while silently breaking ten others. Teams need a structured loop to compare candidates on real production transcripts, quantify consistency across repeated runs, calibrate automated judges against human reviewers, and roll back regressions cleanly.
+
+**How AgentFlow solves it:**
+
+```mermaid
+flowchart LR
+  Prod["Conversation Explorer & Topic Analytics"] --> Seed["Seed Agent Lab Session"]
+  Seed --> Lab["Side-by-Side Candidate Comparison & Consistency Trials"]
+  Lab --> Eval["Durable Product Evaluation Run (Question Sets + Judges)"]
+  Eval --> Cal["Human Judge Calibration & Scoring Receipts"]
+  Cal --> Promote["Promote Winning Config or Roll Back Version"]
+```
+
+| Primitive | Role in this workflow |
+|---|---|
+| **Topic Analytics & Conversation Explorer** | Cluster live conversations by topic, inspect thumbs-up/down feedback coverage, and seed an Agent Lab session directly from a real production conversation (with full privacy-preserving audit logging). |
+| **Agent Lab** | Compare multiple agents, models, reasoning settings, or prompt overrides side by side on shared prompts, inspect aligned tool traces and artifacts, run repeated consistency trials, and request assisted configuration suggestions. |
+| **Durable Evaluations & Human Calibration** | Run saved question sets against candidate configurations with durable candidate and judge attempts, immutable scoring receipts, human judge review and calibration metrics, and failed-attempt reruns. |
+| **Versioning & Portability** | Agents, prompt blocks, tools, skills, and artifact types support version history, diffs, restore, and portable export/import for release safety. |
+
+**Start building:** [Agent Lab](/guides/agent-lab), [Evaluations](/guides/evaluations), [Versioning and portability](/concepts/versioning-and-portability).
+
+---
+
+## 7. Vertical domain platform via extensions
+
+**The problem:** Product engineering teams want to build an industry-specific AI platform (logistics, manufacturing, healthcare operations, financial compliance, field services) on top of AgentFlow Core without forking Core, losing upstream updates, or mixing domain tables into Core's schema.
+
+**How AgentFlow solves it:**
+
+```mermaid
+flowchart TB
+  Ext["Python Package (AGENTFLOW_EXTENSION_MODULES)"] --> API["setup(af: AgentFlowAPI)"]
+  API --> Agents["Custom @sub_agent & @tool"]
+  API --> Content["Content Root: prompts/, skills/, artifacts/, mentions/"]
+  API --> Routes["Validated FastAPI APIRouter (/api/v1/...)"]
+  API --> Scopes["ScopeDirectory + ScopeResolver + TenantMapping (Northwind pattern)"]
+  API --> Settings["Scoped SettingsSection & Encrypted Secrets"]
+  API --> Mig["Isolated PostgreSQL Schema Alembic Lineage"]
+```
+
+| Primitive | Role in this workflow |
+|---|---|
+| **`AgentFlowExtension` & `AgentFlowAPI`** | Register agents, tools, prompt blocks, skills, A2MDX artifacts, mention resolvers, HTTP routers, scheduled jobs, readiness checks, and policies cleanly through `setup(af)`. |
+| **Isolated PostgreSQL migrations** | Core runs its own migration lineage first, then runs each extension's Alembic revisions in a private PostgreSQL schema with its own `alembic_version` table, verified automatically by `/ready`. |
+| **Hierarchical scopes (`northwind_extension` pattern)** | Model real-world hierarchies (such as Region -> Plant, where users browse Regions and enter only granted Plants) with server-enforced `ConversationScopePolicy` and `PersonalScopePolicy`. |
+| **Offline contract verification** | Validate imports (`python -m framework.extensions.check_imports`), run `check_extension()` in a clean process without a database or LLM key, and verify startup composition (`python -m framework.bootstrap.check_extensions`) in CI before deploying. |
+
+**Start building:** [Extending AgentFlow](/guides/extending-agentflow), [Decorators](/guides/decorators), [Scopes and access](/guides/scopes-and-access), [AI Agents Guide](/ai-agents-guide).

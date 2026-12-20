@@ -1,0 +1,287 @@
+---
+title: "System architecture"
+sidebarTitle: "Architecture"
+description: "Layered technical architecture of AgentFlow: clients, API and auth, delegation-first orchestration, sandboxes, RAG, durable streaming, database-per-tenant PostgreSQL, and required Redis."
+keywords: ["architecture", "FastAPI", "orchestration", "SSE", "outbox", "PostgreSQL", "PGVector", "Redis", "SugarBun", "Pyodide"]
+---
+
+AgentFlow is built around a **delegation-first orchestration engine** on top of strict **database-per-tenant** storage and a **required Redis** coordination layer. Whether you are evaluating the platform for the first time or tracing a production request through the codebase, this page maps how every layer fits together and where each boundary lives.
+
+## Five-layer system map
+
+```mermaid
+graph TB
+  subgraph L1["Layer 1: Clients and Channels"]
+    Web["Vue 3 Web App (web/)"]
+    CLI["@es-agentflow/cli"]
+    SDKs["Python & TypeScript SDKs"]
+    SlackTeams["Slack & Microsoft Teams Bots"]
+    MCPIn["External MCP Clients"]
+  end
+
+  subgraph L2["Layer 2: API, Auth & Tenant Routing"]
+    ASGI["FastAPI (app/asgi.py): Tracing, GZip, CORS"]
+    Auth["Auth Middleware: OIDC/JWKS, Static Keys, M2M, Runtime Sessions"]
+    TenantCtx["Tenant ContextVar -> TenantDatabaseRegistry"]
+  end
+
+  subgraph L3["Layer 3: Orchestration Engine"]
+    Turn["Root Turn Authority & Request Lock"]
+    Prompt["Prompt Builder + Context Surfaces + Hydration Retention"]
+    Loop["Agent Turn Loop & ToolExecutor"]
+    Safety["Guardrails, Human Approvals & Cooperative Cancellation"]
+    Async["Goals, Durable Waits & Background Sub-Agents"]
+    SSE["SSE Streaming & Persistence Outbox"]
+  end
+
+  subgraph L4["Layer 4: Capabilities Plane"]
+    LLM["6 LLM Providers (84 Chat Models, 5 Embeddings)"]
+    Sandbox["SugarBun JS Sandbox & Pyodide Python Workers"]
+    RAG["PGVector Hybrid Search (Semantic + BM25 + HyDE + MMR)"]
+    Artifacts["A2MDX Artifacts & Cache-Ref System"]
+    MemWiki["Core/Archival Memory & Personal Wiki"]
+    MCPOut["MCP Client (OAuth / Static) & Integrations"]
+  end
+
+  subgraph L5["Layer 5: Data and Operations Plane"]
+    PG["PostgreSQL (Database per Tenant)"]
+    Redis["Required Redis (Fail-Closed Budgets, Rate Limits, Fleet SSE, Cache)"]
+    S3["Per-Tenant S3 Buckets"]
+    Workers["Supervised Workers (Outbox, Batch, Eval, Goal, Cleanup)"]
+  end
+
+  L1 --> L2 --> L3 --> L4 --> L5
+```
+
+## Find the boundary you need
+
+| Question | Go to |
+|---|---|
+| How do catalogs, assignments, and per-run options interact? | [Mental model](/concepts/mental-model), [Agents](/concepts/agents), [Tools](/concepts/tools) |
+| How are system prompts and hidden runtime context assembled? | [Prompt system](/concepts/prompt-system), [Context blocks](/concepts/context-blocks), [Hydration retention](/concepts/hydration-retention) |
+| How does sandboxed JS/TS and Python execution stay isolated? | [Sandbox execution](/concepts/sandbox-execution), [Toolkits](/concepts/toolkits) |
+| How are prompts, outputs, and risky tool calls controlled? | [Guardrails](/concepts/guardrails), [Approvals](/concepts/approvals), [Approval workflows](/guides/approval-workflows) |
+| How do clients survive disconnects or cancel in-flight runs? | [Streaming](/concepts/streaming), [Goals and async](/concepts/goals-and-async) |
+| How do tenants, scopes, and worker modes run in production? | [Multi-tenancy](/guides/multi-tenancy), [Scopes and access](/guides/scopes-and-access), [Deployment](/guides/deployment) |
+
+---
+
+## Layer 1 & 2: Clients, API, authentication, and tenant routing
+
+All interactive clients (the Vue 3 web app, CLI, Python/TypeScript SDKs, Slack, Microsoft Teams, and MCP adapters) converge on the same FastAPI backend (`app/asgi.py`) and shared execution service (`app/agent_chat_execution.py`).
+
+1. **Middleware stack**: `TracingMiddleware`, `SelectiveGZipMiddleware`, and domain-matched CORS run first.
+2. **Principal verification**: `app/middleware/auth/` verifies bearer JWTs against configured OIDC/JWKS trusted issuers (`AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS`), static signing keys (`AGENTFLOW_AUTH_STATIC_*`), or an extension-registered admin/runtime auth provider. Service-delegated user tokens are strictly confined to their signed runtime scopes. `DEV_AUTH_BYPASS=true` is restricted to local development and rejected in production environments.
+3. **Tenant binding**: The middleware extracts the verified tenant claim (or validates `x-agentflow-tenant` for authorized machine/switching flows), runs `validate_tenant_name()`, and binds `_current_tenant` in a Python `ContextVar` (`framework/database/connection.py`).
+4. **Runtime scope snapshots**: When hierarchical scopes are active, `POST /api/v1/auth/runtime/exchange` mints a runtime session bound to an immutable server-owned policy snapshot (`RuntimePolicySnapshot`). Middleware reloads that snapshot and enforces it as the maximum authority for catalogs, execution, and data access.
+
+---
+
+## Layer 3: Orchestration engine
+
+`POST /api/v1/agents/{agent_id}/chat` is the canonical streaming path. Direct tool runs (`POST /api/v1/agents/{agent_id}/tools/{tool_id}/run`) and direct sub-agent runs (`POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run`) share the same auth, tenant, and execution spine without the root turn loop.
+
+### End-to-end request lifecycle
+
+```mermaid
+sequenceDiagram
+  participant Client
+  participant API as FastAPI (/api/v1/agents/{agent_id}/chat)
+  participant Prep as Parallel Preparation
+  participant PB as Prompt Builder
+  participant LLM as LLM Gateway + Redis Budget
+  participant Sub as Sub-Agent
+  participant Tool as ToolExecutor / Sandbox
+  participant Outbox as Persistence Outbox + DB
+
+  Client->>API: POST /api/v1/agents/{agent_id}/chat (SSE)
+  API->>Outbox: Acquire request lock + admit run + reserve sequence block
+  API->>Prep: Rebuild canonical history, attachments, KBs, mentions, context blocks
+  Prep-->>PB: Cached blocks + turn context + request context
+  PB-->>API: System prefix + history + active turn + trailing request context
+
+  API->>LLM: Reserve budget in Redis -> stream completion
+  LLM-->>Client: SSE delta text + structured artifact events
+
+  Note over LLM: Model delegates to a specialist
+  LLM-->>API: tool_call (sub_agent)
+  API->>Sub: Child ExecutionContext (parent_call_id, root_call_id)
+  Sub->>Tool: Execute assigned tool or sandbox worker
+  Tool->>Outbox: Cache large result (cache_id) + enqueue part completion
+  Tool-->>Sub: Compact summary + cache_id
+  Sub-->>API: Sub-agent result
+
+  API->>LLM: Continue root turn -> candidate final response
+  API->>API: Run response guardrails (retry if budget remains)
+  API->>Outbox: Persist final response, artifacts, and usage metrics
+  API-->>Client: SSE end event
+```
+
+### Root turn ownership and call hierarchy
+
+Every execution produces an explicit **tree of events** linked by `call_id`, `parent_call_id`, and `root_call_id`:
+
+```mermaid
+graph TD
+  Root["MainAgent (root_call_id: call_1)"] --> Research["ResearchAgent (call_id: call_2, parent: call_1)"]
+  Research --> Web["search_web (call_id: call_3, parent: call_2)"]
+  Research --> KB["retrieval (call_id: call_4, parent: call_2)"]
+  Root --> Py["python_analysis (call_id: call_5, parent: call_1)"]
+```
+
+- **Root agent**: Entry point (`MainAgent` or another configured root). Answers directly or delegates to assigned sub-agents. Delegation never grants a capability that is not assigned to the child.
+- **Sub-agents**: Fully autonomous `SubAgent` configurations with their own Prompt Builder blocks, model settings, tools, knowledge bases, skills, and guardrails. Multiple roots, multiple parents, and nested delegation are supported; cycles are rejected before catalog writes.
+- **Non-blocking delegation**: Tools or sub-agents declared with `supports_async=True` and invoked with `blocking=False` persist a durable job, emit a `start` event with `non_blocking=True`, return a task handle stub to the model, and complete in the background worker pool.
+
+### Prompt assembly and context surfaces
+
+Prompt composition is **blocks-only** (legacy `system_prompt` and `custom_instructions` fields are rejected). Before each model call, AgentFlow separates stable cacheable prefix content from per-turn and ephemeral data so provider prompt caching stays high:
+
+| Context surface | Placement and lifetime | Examples |
+|---|---|---|
+| **`prompt_blocks`** | Cached system prefix; ordered by Prompt Builder (`static`, `@prompt_block` dynamic, or inline) | Role instructions, `execution_protocol`, `data_provenance`, `available_skills`, user-authored blocks |
+| **`turn_context`** | Hidden model-only context attached to the user turn; only explicitly replay-safe items persist | Resolved `@` mentions, KB snippets, attachment excerpts, page/selection context |
+| **`system_reminders`** | Hidden current-turn reminders regenerated from live state (never replayed) | Automatic archival memory recall, bounded runtime notices |
+| **`system_events`** | Durable system-authored facts persisted between turns | Artifact user actions, artifact summaries, history compaction notices |
+| **`request_context`** | Trailing ephemeral system message for one request | Current datetime, direct-only `<current_user>` block, mutable goal/wiki state |
+
+Direct invocations receive `<current_user>` identity and About You context; delegated sub-agents do not inherit user personalization unless the parent passes relevant facts explicitly. When conversations grow long, **hydration retention** and **handoff-summary compaction** compress older turns into fingerprinted `MemoryCheckpoint` records without dropping durable artifacts or tool citations.
+
+### Safety, approvals, and recovery boundaries
+
+```mermaid
+flowchart LR
+  Input["User input"] --> InGuard["Prompt guardrail"]
+  InGuard -->|blocked| Replace["Persist replacement"]
+  InGuard -->|pass| Agent["Agent turn loop"]
+  Agent --> Approval{"Approval required?"}
+  Approval -->|yes| Wait["Emit approval_required & wait"]
+  Wait --> Decision{"Human response"}
+  Decision -->|deny or cancel| Term["Persist terminal outcome"]
+  Decision -->|approve| Exec["Execute tool"]
+  Approval -->|no| Exec
+  Exec --> Draft["Candidate response"]
+  Draft --> OutGuard["Response guardrail"]
+  OutGuard -->|retry remaining| Agent
+  OutGuard -->|pass| Pub["Publish response & artifacts"]
+  OutGuard -->|rejected| Term
+  Pub --> Durable["Durable conversation + live SSE stream"]
+```
+
+- **Guardrails**: Tenant-scoped prompt and response policies explicitly assigned per agent.
+- **Approvals**: Any tool marked `require_approval=True` (or overridden per tenant) pauses in `ApprovalManager`, emits `approval_required` even when `verbose=False`, and resumes when `POST /api/v1/approvals/{approval_id}/respond` resolves it.
+- **Cooperative cancellation**: `POST /api/v1/runs/{run_id}/cancel` or `POST /api/v1/cancel/{call_id}` trips the `asyncio.Event` cancellation token threaded through agents, tools, and child tasks without corrupting conversation state.
+
+### Streaming durability and the persistence outbox
+
+Live SSE connections observe execution state rather than owning it:
+
+- **Transactional outbox**: Hot-path writes (`enqueue_outbox` / `enqueue_outbox_in_session`) commit durably into `persistence_outbox`. An inline `fire_and_forget` claim applies the handler with `FOR UPDATE SKIP LOCKED` for low latency; if the process dies mid-stream, `_run_outbox_worker` polls every 10 seconds with exponential backoff (capped at 1 hour) and replays idempotent handlers.
+- **SSE connection caps**: Four nested limits protect the fleet: `MAX_SSE_CONNECTIONS_PER_REPLICA` (default `200`, local semaphore), `MAX_SSE_CONNECTIONS_FLEET` (default `200`, Redis sorted set), `MAX_SSE_CONNECTIONS_PER_TENANT` (default `50`, Redis), and `MAX_SSE_CONNECTIONS_PER_USER` (default `10`, Redis). Exhausting any level returns `503` with `Retry-After: 1`. In production-like environments, missing Redis fails SSE admission closed.
+- **Disconnect and shutdown**: Heartbeats emit every `SSE_HEARTBEAT_INTERVAL_SECONDS` (default `15s`) with a 30-minute default stream lifetime. On graceful shutdown, `mark_sse_shutting_down()` rejects new streams immediately while workers and active leases drain cleanly.
+
+---
+
+## Layer 4: Capabilities plane
+
+### Multi-provider LLM gateway and code-owned pricing
+
+AgentFlow catalogs **84 chat models across 6 providers** (`anthropic`, `bedrock`, `gemini`, `openai`, `openrouter`, `xai`) plus **5 embedding models** in `framework/llm/catalog/models.json`. Pricing is code-owned and reviewed in JSON (`models.json`, `operations.json`, and extension `ModelSpec` entries), with no silent fallback to unreviewed third-party rate tables. Missing prices fail closed.
+
+### Sandboxed code execution (SugarBun and Pyodide)
+
+Untrusted or tenant-authored code never runs in the FastAPI process:
+
+- **Custom JS/TS tools and toolkits**: Execute in **SugarBun** (`sandbox_mode="sugarbun"`). AgentFlow parses JSDoc metadata in `framework/tools/jsdoc_tool_parser.py` and manages worker pooling (`framework/tools/sandbox/worker_pool.py`).
+- **Python data analysis (`python_analysis`, `python_stats`)**: Executes model-written Python inside **Pyodide** on single-use stateful SugarBun workers with read-only access to vendored Pyodide assets and no network, environment, subprocess, or filesystem write access. Cached conversation datasets (`cr_*`) stream in as CSV up to 500,000 rows or 16 MiB and produce a persisted `python_execution_result` artifact.
+
+### A2MDX artifacts and cache-ref resolution
+
+Artifacts are structured outputs (`report`, `spreadsheet`, `chart`, `map`, `podcast_episode`, `python_execution_result`, `table`, `timeline`, plus custom tenant and extension A2MDX types).
+
+When a tool opts into result caching via `register_cached_tool`:
+
+1. The full structured payload is stored in PostgreSQL `cached_results` with a per-tool TTL.
+2. Only a compact summary (~200 tokens) and `cache_id` return to the LLM.
+3. The artifact payload references the `cache_id`, allowing the UI to render the complete dataset and the agent to inspect slices via `get_cached_result` without blowing up the context window.
+
+### Knowledge bases, memory, wiki, and MCP
+
+- **Knowledge bases (RAG)**: Stored in tenant PostgreSQL `kb_documents` with 1536-dimension PGVector HNSW indexes and computed `content_tsvector` columns for hybrid semantic + BM25 keyword search, plus HyDE and MMR. Source originals live in per-tenant S3 buckets.
+- **Memory and Wiki**: Core and archival memory rows (up to 4,000 characters each) support asynchronous sleep-time distillation after a conversation settles; personal Wiki pages provide user-owned, versioned Markdown notes with citation locators.
+- **MCP servers and integrations**: Tenant-level MCP server configs support no-auth, static-header credentials, and per-user OAuth (`MCP user tool projection` ensures an individual user's OAuth grant is never shared across the tenant, even for admins).
+
+---
+
+## Layer 5: Data, caching, and operations plane
+
+### Database-per-tenant PostgreSQL
+
+Every tenant owns a dedicated PostgreSQL database whose name equals the tenant name (`validate_tenant_name`). There are no shared multi-tenant business tables and no `tenant_id` filtering bugs between customers.
+
+- **Managed pool registry**: `TenantDatabaseRegistry` (`DB_TENANT_REGISTRY_ENABLED=true` by default) owns one `AsyncEngine`/QueuePool per active tenant per process, enforces bounded per-tenant (`DB_TENANT_ADMISSION_LIMIT`) and process-wide (`DB_PROCESS_ADMISSION_LIMIT`, default `50`) session leases, and evicts idle engines safely outside registry locks (`DB_TENANT_IDLE_TTL_SECONDS`, default `900s`).
+- **Migrations**: Core Alembic migrations run first, followed by each configured `AgentFlowExtension` lineage in its own private PostgreSQL schema (sorted deterministically by extension ID). Verified heads are recorded in PostgreSQL database comments (`[agentflow-catalog:v1]`) so `/ready` checks fleet state in one catalog query.
+
+### Multi-tier caching and required Redis
+
+```mermaid
+graph LR
+  subgraph Hot["Hot (In-Process)"]
+    PromptCache["Prompt Block Cache (5m TTL)"]
+    AgentCache["Agent Instance Cache (5m TTL)"]
+    ToolDefCache["Tool Schema Cache (Invalidation)"]
+    SecretsCache["Secrets Cache (Lifetime / 60s neg)"]
+  end
+
+  subgraph Coord["Coordination & Warm Cache (Required Redis)"]
+    Budgets["Fail-Closed Budget Admission & Rate Limits"]
+    FleetSSE["Fleet / Tenant / User SSE Caps & Stream Wakes"]
+    SharedCache["Shared Cache (Profiles, Settings, History Snapshots, 5m TTL)"]
+  end
+
+  subgraph Cold["Durable Store (PostgreSQL)"]
+    ResultCache["Result Cache (cached_results, 10m to 24h TTL)"]
+    OutboxDB["persistence_outbox & Conversation Ledger"]
+  end
+
+  Hot --> Coord --> Cold
+```
+
+<Warning>
+**Redis is mandatory in all environments, including single-replica deployments.**
+AgentFlow enforces LLM spend budgets fail-closed through Redis (`REDIS_URL`). Without reachable Redis, every LLM request is refused with `503`, and production-like replicas report unready on `/ready` when a Redis ping fails or exceeds 1 second. While the warm shared-cache helper can fall back to an in-process LRU dictionary for non-critical cache reads, budget admission, rate limiting, and production fleet SSE admission require Redis.
+</Warning>
+
+### Process roles (`WORKER_MODE`) and health probes
+
+The same Docker image runs every service role via `WORKER_MODE`:
+
+| `WORKER_MODE` | Serves HTTP/SSE | Runs durable worker loops | Intended deployment |
+|---|---|---|---|
+| `web` | Yes | No | Scaled API replicas behind a load balancer |
+| `worker` | Probes only | Yes | Dedicated background worker service (outbox, batches, evals, goals, scheduled jobs, cleanup) |
+| `both` | Yes | Yes | Single-replica development or intentionally combined small deployments |
+
+In non-local environments, omitting `WORKER_MODE` fails startup so scaled API replicas can never accidentally multiply background pollers.
+
+- `GET /health`: Liveness probe (process health).
+- `GET /ready`: Readiness probe (verifies database connectivity, Core and extension migration receipts, startup prewarm, and Redis reachability in production-like environments).
+
+### Extending without forking
+
+Custom agents, tools, prompt blocks, skills, artifacts, mention resolvers, HTTP routers, scheduled jobs, scope providers, and database migrations live in external Python packages declared via `AGENTFLOW_EXTENSION_MODULES`. Extension code imports exclusively from the public Extension API:
+
+```python
+from framework.extensions.api.tools import tool
+
+@tool(
+    name="lookup_order_status",
+    label="Look up order status",
+    description="Fetch the latest fulfillment status for an order ID.",
+    require_approval=False,
+)
+async def lookup_order_status(order_id: str) -> dict[str, str]:
+    return {"order_id": order_id, "status": "shipped"}
+```
+
+See [Extending AgentFlow](/guides/extending-agentflow) and [AI Agents Guide](/ai-agents-guide) for the full extension contract and offline verification tools.

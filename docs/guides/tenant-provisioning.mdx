@@ -1,0 +1,109 @@
+---
+title: "Tenant Provisioning"
+description: "Provision and verify new tenant PostgreSQL databases, hardened S3 buckets, Core and extension Alembic migrations, and system catalog bootstrap."
+sidebarTitle: "Tenant Provisioning"
+keywords: ["tenant provisioning", "TenantProvisioner", "provisioning-status", "migrations", "S3 bucket", "advisory lock"]
+---
+
+## When you need this
+
+Use this runbook whenever you onboard a new tenant to AgentFlow. Tenant provisioning is an explicit operator control-plane action executed outside customer request paths: an API request binds only to an already-provisioned tenant and never creates physical storage on first access.
+
+## Provision a tenant from the CLI
+
+Run the provisioning entrypoint from the active application image (with your deployment's `DATABASE_URL` or `AURORA_*`, `ENCRYPTION_KEY`, `AGENTFLOW_EXTENSION_MODULES`, and AWS/S3 credentials configured):
+
+```bash
+uv run python -m framework.database.tenant_provisioning acme
+```
+
+Useful CLI flags:
+
+| Flag | Purpose |
+| --- | --- |
+| `--no-migrations` | Skip Alembic migrations (only for intentional partial maintenance) |
+| `--no-seed` | Skip system catalog bootstrap seeding |
+| `--no-s3` | Skip tenant S3 bucket creation and hardening |
+| `--drop` | Deprovision the tenant S3 bucket and PostgreSQL database (add `--force` to terminate active connections first) |
+
+<Warning>
+Provisioning and deprovisioning automatically reject infrastructure database names (PostgreSQL system databases, `POSTGRES_ADMIN_DB`, `DB_HEALTHCHECK_DATABASE`, `AGENTFLOW_RETIRED_DATABASE_NAMES`, and `TENANT_DATABASES_EXCLUDE`) before opening connections or touching S3.
+</Warning>
+
+## What each provisioning step does
+
+```mermaid
+sequenceDiagram
+  participant Op as Operator / Provisioning Job
+  participant Lock as Admin DB Advisory Lock
+  participant PG as Tenant PostgreSQL DB
+  participant S3 as Tenant S3 Bucket
+  participant Cat as System Catalog Bootstrap
+
+  Op->>Lock: Acquire per-tenant session advisory lock
+  Op->>PG: 1. Create database & record provisioning receipt
+  Op->>S3: 2. Create & harden per-tenant S3 bucket
+  Op->>PG: 3. Run Core + configured extension Alembic migrations
+  Op->>Cat: 4. Bootstrap system agents, tools, skills, artifacts, defaults
+  Op->>PG: 5. Stamp [agentflow-catalog:v1] membership & heads receipt
+  Op->>Lock: Release advisory lock
+```
+
+1. **Cooperative concurrency fence:** Acquires a tenant-specific PostgreSQL session advisory lock on one explicit admin connection so concurrent provisioners or teardowns fail fast (`409`) instead of racing.
+2. **Database creation & resumable receipt:** Creates the tenant PostgreSQL database (named identically to the canonical tenant slug) and stamps a versioned provisioning receipt before each external stage.
+3. **S3 bucket provisioning and hardening:** Creates and hardens the tenant's dedicated S3 bucket used for attachments, knowledge-base source objects, and SugarBun toolkit archives.
+4. **Core and extension migrations:** Runs the exact same migration plan as fleet upgrades: AgentFlow Core Alembic revisions first, then each configured extension's isolated schema revisions in descriptor-ID order.
+5. **System catalog bootstrap:** Converges code-defined agents, sub-agents, tools, prompt blocks, skills, artifact types, KB templates, and default model configuration without overwriting tenant-owned customizations on reruns.
+6. **Cluster catalog registration:** Verifies actual Alembic version tables and records the tenant's membership, Core/extension heads, and completed provisioning state in `[agentflow-catalog:v1]` inside `COMMENT ON DATABASE` (without requiring PostgreSQL superuser privileges).
+
+## Retrying a partial failure
+
+If S3, migrations, or bootstrap fail partway through, the database keeps its phase receipt intact and nothing is destructively rolled back. Fix the underlying dependency and re-run the exact same command:
+
+```bash
+uv run python -m framework.database.tenant_provisioning acme
+```
+
+Retries rerun idempotent S3 configuration, remaining migrations, and catalog convergence while preserving any previously committed model selections.
+
+Inspect the recorded catalog metadata from an admin connection:
+
+```sql
+SELECT d.datname, pg_catalog.shobj_description(d.oid, 'pg_database') AS comment_meta
+FROM pg_catalog.pg_database d
+WHERE d.datname = 'acme';
+```
+
+## Checking readiness over HTTP
+
+Verify existence and full readiness without opening a business database pool by calling `GET /api/v1/tenants/{tenant}/provisioning-status` with either a tenant-admin token or a tenant-bound machine token holding `agentflow:tenants:provision`:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  https://api.example.com/api/v1/tenants/acme/provisioning-status
+```
+
+```json
+{
+  "tenant": "acme",
+  "database_exists": true,
+  "provisioned": true
+}
+```
+
+`provisioned: true` requires all three conditions: a valid tenant membership marker, current Core and configured extension migration head receipts, and a completed provisioning receipt with no pending initialization.
+
+### Operator HTTP provisioning endpoints
+
+Control planes with internal operator ingress can also invoke the internal machine-authenticated routes (never expose `/internal/*` publicly):
+
+- `POST /internal/tenants/{tenant}/provision` (requires machine scope `agentflow:tenants:provision` bound to `{tenant}`): runs synchronous provisioning by default, or returns HTTP `202` with `Location: /internal/tenants/{tenant}/provision-operation` when `AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED=true` and the caller sends `Prefer: respond-async`.
+- `GET /internal/tenants/{tenant}/provision-operation`: polls asynchronous operation status (`queued`, `running`, `failed`, `completed`) and verifies `operation_id`.
+- `DELETE /internal/tenants/{tenant}` (requires machine-only scope `agentflow:tenants:deprovision` and exact `{"confirm_tenant": "<tenant>"}` body): tears down S3 and drops the tenant database.
+
+## Before admitting production traffic
+
+- Confirm `GET /api/v1/tenants/{tenant}/provisioning-status` returns `provisioned: true`.
+- Ensure your tenant discovery source (`AGENTFLOW_TENANT_DISCOVERY_PROVIDER`, `TENANT_NAMES`, or cluster catalog discovery) includes the tenant, and add it to `PREWARM_TENANTS` if first-request latency matters.
+- Verify your PostgreSQL cluster's `max_connections` has headroom for the added tenant within your fleet's connection budget (see [Deployment](/guides/deployment#postgresql-connection-budget)).
+- Run an authenticated smoke check against `/ready` and `GET /api/v1/agents`.

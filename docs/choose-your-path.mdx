@@ -1,0 +1,109 @@
+---
+title: "Choose your path"
+sidebarTitle: "Choose your path"
+description: "Pick the shortest AgentFlow onboarding path for your role: end user, workspace admin, local builder, backend or extension engineer, platform operator, or AI coding agent."
+keywords: ["role guide", "onboarding", "end user", "admin", "extension engineer", "platform operator", "AI agent"]
+---
+
+AgentFlow serves people who chat with agents, administrators who configure workspaces, engineers who build extensions and integrations, operators who run multi-tenant fleets, and AI coding agents reading these docs. Pick the path that matches what you are doing right now.
+
+<CardGroup cols={2}>
+  <Card title="End User" icon="user" href="/getting-started/hello-world">
+    You have access to a workspace and want to chat with agents, work with artifacts, and manage your About You profile, memory, and personal Wiki.
+  </Card>
+  <Card title="Workspace Admin" icon="sliders" href="/getting-started/admin-workspace">
+    You manage agents, knowledge bases, skills, guardrails, model access, MCP connections, and monthly budgets inside a tenant workspace.
+  </Card>
+  <Card title="Full-Stack Local Builder" icon="laptop-code" href="/quickstart">
+    You want the real AgentFlow API, Vue 3 web app, PostgreSQL, and Redis running locally on your machine in one command (`make up`).
+  </Card>
+  <Card title="Backend & Extension Engineer" icon="puzzle-piece" href="/guides/extending-agentflow">
+    You are integrating via REST/SDK/CLI or building a Python `AgentFlowExtension` with custom agents, tools, routes, scopes, or A2MDX artifacts.
+  </Card>
+  <Card title="Platform Operator" icon="server" href="/guides/deployment">
+    You provision tenant databases, configure OIDC/JWKS auth, manage worker modes (`web`, `worker`, `both`), monitor Datadog/OTel, and run migrations.
+  </Card>
+  <Card title="AI Coding Agent" icon="robot" href="/ai-agents-guide">
+    You are an LLM or coding assistant reading AgentFlow docs to write compliant code, call exact `/api/v1/*` routes, or build an extension.
+  </Card>
+</CardGroup>
+
+## Recommended reading order by role
+
+<AccordionGroup>
+  <Accordion title="End User: chat, artifacts, and personalization">
+    1. [Hello world: your first chat](/getting-started/hello-world) to send a first message and confirm your workspace works.
+    2. [Web app tour](/getting-started/web-app) to navigate Chat layouts, Context hubs, and artifacts.
+    3. [Personalize your workspace](/getting-started/personalize-your-workspace) to configure About You, Memory, and your personal Wiki.
+    4. [Memory](/concepts/memory) and [Wiki](/concepts/wiki) to understand what stays private to you and how recall works.
+  </Accordion>
+
+  <Accordion title="Workspace Admin: agents, knowledge, policies, and spend">
+    1. [Admin workspace setup](/getting-started/admin-workspace) to enable providers, set shared chat defaults, and configure monthly caps.
+    2. [Create your first agent](/getting-started/first-agent) and [Create your first knowledge base](/getting-started/first-knowledge-base).
+    3. [Customize the system prompt](/getting-started/customize-system-prompt) and [Add capabilities](/getting-started/add-capabilities).
+    4. [Agent Lab](/guides/agent-lab) and [Evaluations](/guides/evaluations) to compare models and prompts before promoting changes.
+    5. [Usage and budgets](/guides/usage-and-budgets) to track spend, caching, and latency.
+  </Accordion>
+
+  <Accordion title="Full-Stack Local Builder: API + web app on your laptop">
+    1. [Quickstart](/quickstart) to run `make up` (full stack with web UI) or `make local` (API only without Node/pnpm).
+    2. [Web app tour](/getting-started/web-app) to inspect every route in `web/` and test live chat locally.
+    3. [Use cases](/use-cases) for concrete combinations of Core primitives.
+    4. [System architecture](/architecture) to see how requests flow end to end.
+  </Accordion>
+
+  <Accordion title="Backend & Extension Engineer: APIs, SDKs, and extensions">
+    1. [Quickstart](/quickstart) for REST, CLI (`@es-agentflow/cli`), Python SDK, and TypeScript SDK (`@es-agentflow/sdk`).
+    2. [REST quickstart](/api-reference/rest-quickstart) and [Integration recipes](/api-reference/recipes) for durable chat, recovery, approvals, and guardrails.
+    3. [Extending AgentFlow](/guides/extending-agentflow) and [Decorators](/guides/decorators) to package code in an `AgentFlowExtension` using only the public extension API.
+    4. [Scopes and access](/guides/scopes-and-access) if your product uses hierarchical multi-level scopes.
+  </Accordion>
+
+  <Accordion title="Platform Operator: deployment, tenancy, and security">
+    1. [System architecture](/architecture) to understand process roles, Redis requirements, and database-per-tenant isolation.
+    2. [Deployment](/guides/deployment) and [Configuration](/guides/configuration) for Docker/Kubernetes/ECS rollouts and the environment matrix.
+    3. [Tenant provisioning](/guides/tenant-provisioning) and [Multi-tenancy](/guides/multi-tenancy) for database creation, S3 setup, and migrations.
+    4. [Authentication](/guides/authentication), [Observability](/guides/observability), and [Security and limitations](/guides/security-and-limitations).
+  </Accordion>
+
+  <Accordion title="AI Coding Agent: contracts, boundaries, and verification">
+    1. [AI Agents Guide](/ai-agents-guide) for `/llms.txt`, `/llms-full.txt`, `.md` page mirrors, and authoritative repo contract files.
+    2. [Mental model](/concepts/mental-model) for catalog vs assignment vs per-run selection rules.
+    3. [API Reference overview](/api-reference/overview) backed by `docs/openapi.json`.
+  </Accordion>
+</AccordionGroup>
+
+## What onboarding must provide for hosted deployments
+
+If you are connecting a client to an existing hosted AgentFlow deployment rather than running locally with `make up`, your deployment administrator or onboarding team must provide:
+
+- The **API endpoint** URL and (if using the web app) the web app origin.
+- Your **authentication configuration**: OIDC issuer, client ID, API audience, or a static bearer token / machine client credentials.
+- A principal carrying the **scopes** needed for your workflow (for example `agentflow:conversations` and `agentflow:agent:chat` for chat, or `agentflow:admin` for configuration).
+- The **root agent** provisioned for the tenant (commonly `MainAgent`).
+
+<Note>
+**Root agents vs custom agents vs sub-agent assignments:**
+The tenant's default root agent (`MainAgent`) is created during tenant bootstrap (`python -m framework.database.tenant_provisioning <tenant>`). Once the tenant is bootstrapped, administrators create additional custom agents with `POST /api/v1/agents` and attach a specialist as a child of an existing agent with `PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}` (and inspect assigned children via `GET /api/v1/agents/{agent_id}/sub-agents`).
+</Note>
+
+## Shared vocabulary
+
+Read [Mental model](/concepts/mental-model) whenever you need to decide whether an action belongs in the tenant catalog, an agent assignment, a per-run option, or an execution recovery endpoint.
+
+| Term | Meaning |
+|---|---|
+| **Tenant** | An organization boundary backed by its own PostgreSQL database and S3 bucket. |
+| **Workspace** | The signed-in AgentFlow environment where a tenant's users, agents, data, and settings live. |
+| **Root agent** | The deployment-provisioned entry point for user conversations (commonly `MainAgent`). |
+| **Sub-agent** | A specialist agent assigned under a parent agent and invoked through the tool interface. |
+| **Agent** | A configured AI worker with its own model settings, prompt composition, and assigned capabilities. |
+| **Tool** | A callable operation (built-in, custom SugarBun JS/TS, MCP-imported, or integration-backed) with a typed input schema. |
+| **Skill** | A curated operational playbook that an agent can load on demand when a task matches. |
+| **Artifact** | A structured, interactive deliverable (report, spreadsheet, chart, map, podcast, or custom A2MDX view) persisted beside the chat. |
+| **Knowledge base** | A published, searchable PGVector collection of documents or crawled web sources. |
+| **Tenant catalog** | The tenant-scoped definitions for agents, tools, prompt blocks, skills, artifacts, guardrails, and mentions. |
+| **Assignment** | The durable link that makes a catalog resource visible to a specific agent. |
+| **Per-run selection** | A request-time narrowing (such as `selected_tools`) of already-assigned resources; it never grants an unassigned resource. |
+| **Extension** | A Python package implementing `AgentFlowExtension` that adds agents, tools, routes, scopes, or content to Core without forking it. |

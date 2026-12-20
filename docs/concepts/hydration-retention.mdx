@@ -1,0 +1,173 @@
+---
+title: "Hydration Retention"
+sidebarTitle: "Hydration Retention"
+description: "Prompt-cache-aware batched eviction of stale, large tool and sub-agent results from LLM working memory without losing durable history"
+keywords:
+  - hydration retention
+  - eviction
+  - prompt cache
+  - get_cached_result
+  - context window
+  - evictable
+---
+
+## Why old tool outputs hurt both cost and quality
+
+Suppose a user asks an agent to read a 40-page document, search a knowledge base, and inspect three past conversations. Each tool call can return 15,000 to 40,000 tokens of raw text. On turn 1, the model needs all of that text to answer the question. By turn 6, the conversation has moved on, yet every new model call is still paying to re-send those giant raw tool outputs. Worse, filling the prompt with stale payloads crowds out fresh context and degrades model focus.
+
+Naively deleting or shrinking old tool outputs on every turn creates a second problem: **prompt cache thrashing**. Modern LLM providers cache the unchanged prefix of a conversation at a steep discount (often 50% to 90% cheaper). If you edit an early message on turn 4, turn 5, and turn 6, you break the provider's prefix cache on every single turn.
+
+**Hydration retention** solves both problems at once:
+
+1. **Keep fresh tool results in full** while the model is actively reasoning over them.
+2. **Wait until stale results accumulate** (at least 3 real user turns later).
+3. **Evict them in a single prompt-cache-aware batch** only when the token savings pay for a cache break, when the provider's prompt cache has already expired, or right before compaction rewrites the prompt anyway.
+4. **Replace each evicted payload with a tiny stub** pointing to `get_cached_result`, while leaving the original data untouched in PostgreSQL and the user's UI.
+
+```mermaid
+flowchart LR
+  Call["Tool / Sub-Agent Returns<br/>(>= 5,000 chars)"] --> Fresh["Turns 1-3: Stay Full<br/>(Prefix Cache Intact)"]
+  Fresh --> Stale["3+ Real User Turns Later:<br/>Marked Stale"]
+  Stale --> Batch{"Cache-Aware Trigger?<br/>(Savings / Cache Expired / Compaction)"}
+  Batch -->|"Not yet"| Keep["Keep Full Payload<br/>(Preserve Cache Hit)"]
+  Batch -->|"Yes"| Stub["Advance Watermark &<br/>Replace Batch with Stubs"]
+  Stub --> Refetch["Model Can Re-Fetch Anytime<br/>via get_cached_result"]
+```
+
+This mechanism is distinct from [conversation-local compaction](/concepts/conversations#conversation-local-compaction-and-compression). Compaction summarizes older conversation turns when a thread approaches the model's context limit. Hydration retention replaces only eligible tool-role payloads (tool and sub-agent responses) with stubs, leaving user messages, assistant messages, and tool calls untouched.
+
+## How eviction works
+
+### Eligibility and staleness
+
+A tool-role message in LLM working memory is eligible for eviction only when all four conditions hold:
+
+- Its tool or sub-agent is marked evictable (`@tool(..., evictable=True)`, `@sub_agent` which defaults to `True`, a tenant custom tool with `evictable=True`, or a retired evictable tool).
+- Its serialized string content is at least **5,000 characters** and does not already start with the stub prefix `[Evicted `.
+- It is **not** already a summarized cached-tool result.
+- It has a non-empty `tool_call_id` and a durable source sequence number (`seq`). Results without a durable `seq` are skipped so the scope watermark stays exact.
+
+An eligible result becomes **stale** once at least **3 real user turns** follow it in the scope's history. Internal continuation prompts and replayed durable system events do not count as user turns, so framework plumbing never ages out active results prematurely.
+
+### Per-scope watermarks and batch triggers
+
+Each history scope (the root conversation or a delegated sub-agent scope) persists a single sequence watermark (`evicted_through_seq`). Every eligible result at or below the watermark replays as a stub; every eligible result above it replays in full. Because the watermark only advances during a batch, the serialized prefix remains byte-identical across normal turns. A batch always stops below the lowest `seq` of any eligible result that is still younger than the 3-turn TTL.
+
+At the start of a turn (and immediately before compaction), a batch advances the watermark and stubs all pending stale results together when any of three triggers fires:
+
+| Trigger | When it fires |
+|---|---|
+| **`compaction`** | Outbound history exceeds the model's compaction threshold (or compaction is forced), so the prompt prefix is about to be rewritten anyway. |
+| **`removable_tokens`** | `removed_tokens >= max(20_000, fraction * resent_tokens)`, where `resent_tokens` is every token re-sent from the earliest evicted result to the end of the evicted history, and `fraction` is `0.5` (or `1.0` when the model's published cached input read price is `<= 0.05` of its uncached input price). |
+| **`cache_expired`** | More than the model's published prompt-cache TTL has elapsed on the database clock since the conversation last dispatched a request to that model. The dispatch ledger is conversation-wide (another scope hitting the same model keeps it warm), and models without a published TTL skip this branch. |
+
+On a **cold resume**, AgentFlow replays the persisted watermark deterministically (stubbing every eligible result with `seq <= evicted_through_seq` regardless of age) rather than re-sweeping by age. A result never oscillates back to full content, and no result is stubbed without a committed watermark.
+
+### Stub format
+
+When evicted, the tool-role message's `content` becomes a compact re-fetch stub:
+
+```text
+[Evicted retrieval result. To re-fetch, call get_cached_result with cache_id='call_abc123'.]
+```
+
+If the evicted payload is JSON containing artifact IDs, the stub preserves them inline:
+
+```text
+[Evicted retrieval result. To re-fetch, call get_cached_result with cache_id='call_abc123'. artifact_ids=["art_01abc"].]
+```
+
+## Three-view preservation
+
+AgentFlow keeps three separate views of a conversation. Eviction modifies only the first:
+
+| View | What it is | Affected by eviction? |
+|---|---|---|
+| **LLM working memory** | The message list assembled for the next model request | Yes: evicted tool-role slots become stubs |
+| **Durable conversation parts** | Append-only PostgreSQL history of messages, tool calls, and responses | No: never mutated |
+| **Timeline and chat UI** | What users and API consumers see | No: renders from durable parts, not working memory |
+
+`GET /api/v1/conversations/{conversation_id}/timeline` always returns the original tool response with its full `output_data`. Eviction replaces the message list slot with a new message object rather than mutating cached dicts in place.
+
+## Marking an extension tool or sub-agent as evictable
+
+Extension tools opt in with `evictable=True` using the public Extension API:
+
+```python
+from framework.extensions.api.tools import tool
+
+
+@tool(
+    name="fetch_document_bundle",
+    description="Fetch a bundle of source documents for analysis.",
+    evictable=True,
+)
+async def fetch_document_bundle(bundle_id: str) -> dict:
+    """Fetch all documents in a bundle.
+
+    Args:
+        bundle_id: The bundle to fetch.
+    """
+    ...
+```
+
+- **`@tool`**: Defaults to `evictable=False`. Set `evictable=True` for tools that return large, un-summarized payloads backed by durable storage or re-fetchable results.
+- **`@sub_agent`**: Defaults to `evictable=True`. Pass `evictable=False` if a sub-agent's full output must remain pinned in working memory.
+- **Tenant custom tools**: Also support the `evictable` flag (default `False`).
+
+Tools that already return short payloads or use [`register_cached_tool`](/concepts/artifacts) summaries do not need `evictable=True`. The 5,000-character threshold, 3-turn TTL, and batching triggers are framework-wide contracts; only per-tool and per-sub-agent evictability is configured per capability.
+
+## Re-fetching evicted payloads with `get_cached_result`
+
+If the model later needs a detail from an evicted result, it calls the built-in `get_cached_result` tool using the `cache_id` printed in the stub (clients can also inspect cached results via `GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}`):
+
+```python
+# Retrieve a full evicted response (or the first page if it exceeds the tool-result budget)
+result = await get_cached_result(cache_id="call_abc123")
+
+# Or search inside a specific nested list/text field instead of paging everything
+matches = await get_cached_result(cache_id="call_abc123", path="chunks", query="renewal")
+```
+
+### Supported ID shapes and access enforcement
+
+| ID shape | Resolution path | Authorization scope |
+|---|---|---|
+| `cr_*` | Reads durable execution responses first; falls back to the live result cache with matching provenance during the brief outbox window | Conversation-scoped execution access check |
+| `art_*` | Reads artifact content from the artifact store | Scoped to the current conversation |
+| `tool_call_id` (other IDs) | Looks up both tool response and sub-agent response rows in durable conversation parts | Enforces tenant, conversation owner or editor grant, partition key, parent/root scope, and async job ownership |
+
+### Paging, path addressing, and search parameters
+
+When a re-fetched payload exceeds the model's tool-result token budget or character limit, `get_cached_result` returns one page plus a continuation cursor (`next_offset` or `next_start_char`):
+
+| Parameter | Purpose |
+|---|---|
+| `path` | Dot/bracket path into the stored value (for example `items` or `contents[0].text`; `""` for root) |
+| `path_indices` | Sorted object-key or list index path (mutually exclusive with `path`); append `"key"` to read an oversized key name |
+| `offset`, `limit` | Starting entry and maximum count for list or object slices |
+| `start_char` | Starting character offset for text pagination |
+| `query` | Case-insensitive literal search inside the addressed text or list |
+| `view` | `"result"` (default) returns the original model-visible payload; `"summary"` returns a saved summary when present |
+
+### Error semantics
+
+- **`ToolResultNotReady` (retryable)**: The backing execution is still in-flight or committing to durable storage. Retry `get_cached_result` instead of re-running the original tool.
+- **`CachedResultNotFound` (non-retryable)**: The ID does not exist or falls outside the caller's authorized scope. Never blindly re-execute the original tool unless it is known to be read-only and idempotent.
+
+## Built-in evictable tools
+
+All `@sub_agent` definitions default to `evictable=True`. Built-in tools that commonly return large payloads also opt into eviction:
+
+| Category | Representative built-in tools |
+|---|---|
+| **Knowledge and wiki** | `retrieval`, `read_kb_document`, `load_wiki` |
+| **Attachments and vision** | `read_attachment`, `search_attachment_text`, `view_file` |
+| **Web and media research** | `search_web`, `get_url_context`, `get_youtube_transcript` |
+| **Conversation history** | `read_conversation`, `search_current_conversation`, `search_past_conversations` |
+| **Skills, artifacts, and cache** | `load_skill`, `read_artifact`, `load_artifact_spec`, `get_cached_result` |
+| **MCP resources and settings** | `list_mcp_resources`, `read_mcp_resource`, `read_settings`, `read_budget_status` |
+
+<Note>
+Historical payloads from the retired `read_file` tool (replaced by `read_attachment` for chat files and `read_kb_document` for knowledge-base sources) remain eligible for eviction so older conversations continue to compact cleanly.
+</Note>

@@ -1,0 +1,269 @@
+---
+title: "Scopes & Access Control"
+description: "Build hierarchical multi-level scopes, conversation and memory isolation, scoped settings, optional scope management, and chat-only member tenants."
+sidebarTitle: "Scopes & Access Control"
+keywords: ["scopes", "ScopeLevel", "ScopeDirectoryProvider", "ScopeResolver", "TenantMappingProvider", "ConversationScopePolicy", "PersonalScopePolicy", "chat-only members", "SettingsSection"]
+---
+
+## When you need this
+
+Use this guide when a single tenant database serves multiple business units, regions, plants, workspaces, or customer sub-accounts that need isolated conversations, personal memory, configuration overrides, budgets, or settings, or when you want to lock a shared login down to chat-only access without writing an extension.
+
+## Hierarchical multi-level scoping
+
+A tenant database is AgentFlow's primary isolation boundary. Inside a tenant, extensions can plug in a **hierarchical scope tree** (for example `Region -> Plant` or `Division -> Branch -> Team`) using three composable providers registered through `AgentFlowAPI` in `setup(af)`:
+
+```mermaid
+flowchart TD
+  Dir["ScopeDirectoryProvider<br/>Declares ScopeLevel hierarchy & lists options"]
+  Res["ScopeResolver<br/>Validates full path & enforces access policies"]
+  Map["TenantMappingProvider<br/>Maps root scope to canonical tenant DB"]
+  Ex["POST /api/v1/auth/runtime/exchange <br/>Issues generation-fenced scoped runtime token"]
+
+  Dir --> Ex
+  Res --> Ex
+  Map --> Ex
+```
+
+Register each provider in your extension's `setup(af)` and activate it by ID with environment variables:
+
+| Capability | Registration in `setup(af)` | Selection env var |
+| --- | --- | --- |
+| Scope directory | `af.scopes.directory("northwind", provider)` | `AGENTFLOW_SCOPE_DIRECTORY_PROVIDER` |
+| Scope resolver | `af.scopes.resolver("northwind", resolver)` | `AGENTFLOW_SCOPE_RESOLVER_PROVIDER` |
+| Tenant mapper | `af.scopes.tenant_mapping("northwind", mapper)` | `AGENTFLOW_TENANT_MAPPING_PROVIDER` |
+
+See `examples/northwind_extension/` in the repository for a complete, runnable `Region -> Plant` reference implementation with integration tests.
+
+### Declaring `ScopeLevel` hierarchies
+
+Attach a tuple of `ScopeLevel` declarations to your directory provider so Core and clients know the exact parent-child chain and which operations each level supports:
+
+```python
+from framework.extensions import (
+    AgentFlowAPI,
+    AuthPrincipal,
+    ScopeLevel,
+    ScopeOption,
+    ScopeRef,
+)
+
+
+class NorthwindDirectory:
+    scope_levels = (
+        ScopeLevel("region", label="Region", can_enter=False, can_create=True),
+        ScopeLevel(
+            "plant",
+            label="Plant",
+            parent="region",
+            can_enter=True,
+            can_grant=True,
+            can_create=True,
+        ),
+    )
+
+    async def list_scope_options(
+        self,
+        *,
+        principal: AuthPrincipal,
+        parent: ScopeRef | None = None,
+    ) -> list[ScopeOption]:
+        # Filter strictly by verified principal and active tenant.
+        return []
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.scopes.directory("northwind", NorthwindDirectory())
+```
+
+| `ScopeLevel` rule | Meaning |
+| --- | --- |
+| `can_enter` | Whether a caller can select this level as an active runtime workspace |
+| `can_grant` | Whether administrators can grant or revoke access at this level |
+| `can_create` | Whether administrators can create or rename scopes at this level |
+
+<Warning>
+Level rules describe structural capability and **never grant access to a person**. Every directory lookup, runtime exchange, and write must independently authorize the authenticated principal within the active tenant. Omitted rules are `None` (unstated); explicit `False` disables the capability.
+</Warning>
+
+## Conversation and personal memory isolation
+
+Enable `RUNTIME_SCOPE_PARTITIONING_ENABLED=true` to partition conversations, personal memory, and wiki reads by verified scope path. Your registered scope resolver opts into custom isolation rules by inheriting `ConversationScopePolicy` and/or `PersonalScopePolicy` from `framework.extensions` (matching method names without inheriting the base class has no effect):
+
+```python
+from framework.extensions import (
+    AuthPrincipal,
+    ConversationScopePolicy,
+    PersonalScopePolicy,
+    ScopePath,
+    ScopeRef,
+)
+
+
+class NorthwindResolver(ConversationScopePolicy, PersonalScopePolicy):
+    def conversation_read_scope(self, *, path: ScopePath) -> str | frozenset[str]:
+        # Return "tenant" (root only), "exact" (one partition), or a nonempty
+        # frozenset of immediate child scope types to include alongside the selection.
+        return "exact"
+
+    def authorize_personal_scope(
+        self,
+        *,
+        principal: AuthPrincipal,
+        scope: ScopeRef,
+        is_tenant_admin: bool,
+    ) -> None:
+        if not self._has_grant(principal, scope):
+            raise PermissionError("Principal lacks access to selected scope")
+
+    def require_personal_scope_partition(self, *, scope: ScopeRef) -> None:
+        if scope.scope_type != "plant":
+            raise PermissionError("Personal memory requires a Plant scope")
+
+    def _has_grant(self, principal: AuthPrincipal, scope: ScopeRef) -> bool:
+        return True
+```
+
+Both policies are synchronous local checks: return `None` to allow or raise `PermissionError` to deny. Any unexpected return value or error fails closed.
+
+## Scope and identity HTTP headers
+
+Administrative and scoped endpoints accept exact header contracts (no whitespace padding, no partial sets):
+
+| Header | Purpose |
+| --- | --- |
+| `x-agentflow-tenant` | Optional tenant assertion (or required tenant selection on `GET /api/v1/scopes` when a `TenantDirectoryProvider` is configured). Legacy alias `snc-tenant` is accepted, but sending conflicting values returns HTTP `400` (`identity_header_conflict`). |
+| `x-agentflow-user-id` | Optional user assertion for machine requests confirming the authenticated `sub`. |
+| `x-agentflow-scope-provider` | Scope provider ID (must be supplied together with type and ID). |
+| `x-agentflow-scope-type` | Scope level/type identifier (for example `plant`). |
+| `x-agentflow-scope-id` | Canonical scope identifier (for example `lyon`). |
+| `x-agentflow-scope-path` | Optional full root-to-leaf path assertion verified by the scope resolver. |
+
+Sending only a subset of the three scope identity headers (`provider`, `type`, `id`) is rejected rather than partially applied.
+
+## Scoped configuration, resource bindings, and budget overrides
+
+Tenant administrators manage scope hierarchy metadata, overrides, bindings, and tenant mappings through `/api/v1/admin/scopes/*`:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v1/admin/scopes/providers` | List registered scope providers and their typed `ScopeLevel` hierarchies |
+| `GET /api/v1/admin/scopes/options` | Enumerate scope directory options for administration |
+| `GET /api/v1/admin/scopes/path` | Resolve the canonical root-to-leaf `ScopePath` for a scope |
+| `GET /api/v1/admin/scopes/effective-config` / `POST /api/v1/admin/scopes/effective-config` | Inspect effective merged configuration along a scope path |
+| `GET /api/v1/admin/scopes/overrides` / `PUT /api/v1/admin/scopes/overrides` / `DELETE /api/v1/admin/scopes/overrides` | Read, update (with optimistic concurrency), or clear scoped configuration overrides |
+| `PATCH /api/v1/admin/scopes/overrides/budget` | Update scoped budget policy overrides |
+| `GET /api/v1/admin/scopes/resource-bindings` / `PUT /api/v1/admin/scopes/resource-bindings` / `DELETE /api/v1/admin/scopes/resource-bindings` | Bind or exclude resources (such as knowledge bases) for a scope |
+| `GET /api/v1/admin/scopes/tenant-mappings` / `PUT /api/v1/admin/scopes/tenant-mappings` / `DELETE /api/v1/admin/scopes/tenant-mappings` | Manage root-scope to tenant database mappings (`POST /api/v1/admin/scopes/tenant-mappings/resolve` and `POST /api/v1/admin/scopes/tenant-mappings/provision`) |
+
+<Tip>
+To protect against archiving scopes that still own Core records (overrides, resource bindings, tenant mappings, wiki pages, KBs, prompt blocks, skills, or artifact types), implement `TransactionalScopeWriteValidator` on your scope resolver so writers take shared transaction locks before saving.
+</Tip>
+
+## Scoped extension settings and encrypted secrets
+
+Extensions can declare typed administrator settings and encrypted secrets using `SettingsSection` and `SettingsField` from `framework.extensions`. Core renders these automatically in **Agent Configuration -> Extension settings** (backed by the internal `/api/v1/admin/scopes/extension-settings` route) and merges defaults -> tenant values -> each scope in path order.
+
+```python
+from framework.extensions import (
+    AgentFlowAPI,
+    ScopeRef,
+    SettingsField,
+    SettingsSection,
+    read_settings,
+)
+
+SYNC_SETTINGS = SettingsSection(
+    "erp_sync",
+    "ERP sync",
+    (
+        SettingsField(
+            "frequency",
+            "Sync frequency",
+            "choice",
+            options=("hourly", "daily"),
+            default="daily",
+        ),
+        SettingsField("api_key", "API key", "secret"),
+    ),
+    allow_scopes=True,
+)
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.settings.section(SYNC_SETTINGS)
+
+
+async def get_sync_frequency(trusted_path: tuple[ScopeRef, ...]) -> str:
+    # Always pass a server-verified root-to-leaf path, never raw caller input.
+    values = await read_settings(SYNC_SETTINGS, path=trusted_path)
+    return str(values["frequency"])
+```
+
+Supported field kinds are `text`, `long_text`, `number`, `boolean`, `choice`, `multiple`, and `secret`. Secret fields cannot have defaults, are stored encrypted with `ENCRYPTION_KEY`, and must never be logged or echoed from endpoints. Saving settings at a scope revokes active runtime sessions whose path contains that scope or any descendant so callers re-enter with fresh settings.
+
+## Optional scope management and two-phase audit durability
+
+If your directory provider exposes a `scope_management = ScopeManagement(...)` attribute (from `framework.extensions`), administrators can create scopes, rename scopes with optimistic `revision` checks, and list/grant/revoke access through Core:
+
+| Endpoint | Callback | Required level rule |
+| --- | --- | --- |
+| `GET /api/v1/admin/scopes/management` | Introspection | Returns declared `operations` and effective `by_level` |
+| `POST /api/v1/admin/scopes/management/create` | `create` | `can_create` |
+| `POST /api/v1/admin/scopes/management/rename` | `rename` | `can_create` |
+| `POST /api/v1/admin/scopes/management/grants/list` | `list_grants` | `can_grant` |
+| `POST /api/v1/admin/scopes/management/grants/grant` | `grant` | `can_grant` |
+| `POST /api/v1/admin/scopes/management/grants/revoke` | `revoke` | `can_grant` |
+
+Runtime sessions calling these routes are strictly confined to their own canonical session path and descendants (ancestors, siblings, and root creation return HTTP `403` `scope_session_hierarchy_forbidden`).
+
+Every mutating management call uses **two-phase audit durability**:
+
+1. **Intent commit:** Before invoking your extension callback, Core commits `scope.<op>.intent` with the actor, target, and a unique `operation_id`. If intent cannot be written, Core returns HTTP `503` (`scope_write_not_started`) and never calls your extension.
+2. **Outcome commit:** Core releases the audit transaction while your extension executes, then commits `scope.<op>.outcome` (`completed`, `refused`, `conflict`, or `unconfirmed`) with the same `operation_id`. If outcome confirmation fails, Core returns HTTP `502` (`scope_write_unconfirmed`) containing `details.operation_id` so operators can inspect actual directory state before retrying.
+
+## Pre-exchange member discovery
+
+Before a human user enters a workspace via `POST /api/v1/auth/runtime/exchange`, clients can discover which tenants and scopes that user is allowed to see:
+
+1. **Discover tenants (`GET /api/v1/tenants`):** Implement `TenantDirectoryProvider` on your configured admin auth provider to return all verified `TenantAccess(principal=..., role="member"|"admin")` memberships in a single bulk read. Results are sorted by tenant name and cursor-paginated up to `500` items per page. Without a tenant directory, this endpoint returns HTTP `501` (`discovery_not_supported`).
+2. **Discover scopes (`GET /api/v1/scopes`):** When your `ScopeDirectoryProvider` declares typed `ScopeLevel` entries with explicit `can_enter` flags (at least one `True`), members can list root scopes (omit `parent_type` and `parent_id`) or direct children (supply both) up to `500` items (`truncated` signals overflow). With a tenant directory enabled, supply `x-agentflow-tenant` to pick the tenant; Core verifies membership before listing.
+3. **Enter the scope (`POST /api/v1/auth/runtime/exchange`):** Only runtime exchange and the scope resolver authorize entry. `GET /api/v1/scopes` and `GET /api/v1/tenants` always send `Cache-Control: no-store`. For runtime sessions enumerating inside their own authorized path, use `GET /api/v1/scopes/options`.
+
+## Scoped cache reports
+
+To enable per-scope prompt-caching analytics on `GET /api/v1/admin/usage/cache-reports`:
+
+1. Record every verified scope path segment in `reporting_lineage` via `af.budgets.primary_context_provider(...)` while keeping the default tenant attribution subject.
+2. After verifying live recorded rows, declare the first full UTC day with complete coverage using `af.budgets.scoped_cache_coverage("northwind", recorded_since=date(2026, 4, 12))`.
+
+Requests require tenant-admin authority plus valid `x-agentflow-scope-*` headers. If coverage is undeclared, starts in the future, or lacks matching lineage, the route returns `status="not_recorded"` with `reason` (`undeclared`, `future`, or `incompatible`) rather than silently showing tenant totals.
+
+## Chat-only members (no extension required)
+
+When a tenant shares a public or demo login and you want non-admin users restricted strictly to chatting, list those exact tenant names in `AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS` on **both API and worker processes**, then restart:
+
+```bash
+AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS=demo_tenant,public_sandbox
+AGENTFLOW_CHAT_ONLY_MAX_UPLOAD_BYTES=10485760   # default 10 MiB per file
+AGENTFLOW_CHAT_ONLY_MAX_UPLOADS=200             # default 200 stored attachments per user
+```
+
+How chat-only enforcement works:
+
+- **Who is restricted:** Every user in a listed tenant whose token lacks tenant-admin authority (`agentflow:admin`). Tenant admins and machine tokens retain normal permissions. Background jobs without an admin token run with member permissions.
+- **Allowed routes:** Only chat, the caller's own conversations and attachments, answering questions/approvals, and read-only chat screen metadata. Every other route (including `PATCH /api/v1/settings`, admin routes, and extension routes) returns HTTP `403` with code `chat_only_member`.
+- **Allowed tools:** Only conversation-local bundled tools; web search, URL fetching, memory, wiki, settings writes, goals, file export, and extension tools are neither offered nor executed. Custom, toolkit, and MCP tools assigned to an agent still run, so only assign safe tools on chat-only tenants.
+- **No callbacks:** Chat requests specifying callback URLs are refused.
+- **What it does not replace:** Chat-only mode does not enforce spend limits (configure a [budget](/guides/usage-and-budgets)) and does not isolate two people sharing the exact same user `sub`.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Authentication" icon="lock" href="/guides/authentication">
+    Configure OIDC/JWKS issuers, custom admin auth providers, and runtime session exchange.
+  </Card>
+  <Card title="Usage & Budgets" icon="coins" href="/guides/usage-and-budgets">
+    Enforce tenant, user, and scoped spend policies backed by exact usage ledgers.
+  </Card>
+</CardGroup>

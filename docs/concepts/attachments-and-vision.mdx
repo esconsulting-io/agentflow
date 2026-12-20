@@ -1,0 +1,152 @@
+---
+title: "Attachments, Vision, and Citations"
+sidebarTitle: "Attachments & Vision"
+description: "Universal file uploads, paginated reading, PowerPoint and PDF visual inspection, and canonical source citations across channels"
+keywords:
+  - attachments
+  - vision
+  - view_file
+  - pptx
+  - slide preview
+  - citations
+  - read_attachment
+---
+
+When a user drops a 40-page PDF, a PowerPoint slide deck, a spreadsheet, or a screenshot into chat, an agent faces three practical challenges:
+
+1. **Files can be huge.** Pasting an entire 200-page PDF into the prompt blows past the model's context window and wastes tokens.
+2. **Some information is visual.** Charts, architecture diagrams, and slide layouts lose critical detail if you only extract raw text.
+3. **Answers need proof.** Users want clickable citations that jump straight to the exact slide, page, attachment line range, wiki page, or web source without leaking private storage URLs.
+
+AgentFlow solves all three with a unified pipeline covering **universal attachments**, **dispatch-time visual inspection**, and **canonical citation delivery**.
+
+```mermaid
+flowchart LR
+  Upload["User Uploads File<br/>POST /api/v1/attachments"] --> Store["Tenant Object Storage<br/>(SHA-256 Checksummed)"]
+  Store --> Text["Native Text Extraction<br/>(<= 50,000 tokens inline or manifest)"]
+  Store --> Visual["Background Slide Prep<br/>(PPTX -> PDF + OCR Archive)"]
+  Text --> Tools["Agent File Tools<br/>read_attachment / search_attachment_text"]
+  Visual --> View["Vision Pipeline<br/>Auto Slide Injection + view_file"]
+  Tools --> Cite["Canonical <cite> Markup<br/>& Authenticated Viewers"]
+  View --> Cite
+```
+
+## 1. Universal attachments
+
+Attachments are uploaded once through `POST /api/v1/attachments` and referenced by `file_id` (or `attachment_ids` in the SDK) on `POST /api/v1/agents/{agent_id}/chat`. Clients can query the active deployment limits before uploading with `GET /api/v1/attachments/policy`.
+
+### Hard limits and policy
+
+| Limit | Default value | Notes |
+|---|---|---|
+| Maximum file size (`max_file_size_bytes`) | **100 MiB** (`104,857,600` bytes) | Enforced identically by upload and chat admission |
+| Maximum files per message (`max_file_count`) | **25 files** | Per user message |
+| Inline context budget (`max_context_tokens_per_file`) | **50,000 tokens** | Files within budget can be inlined; larger files defer to a compact manifest with `file_id`, title, and `read_attachment` guidance |
+| Image vision upload cap | **20 MiB** (`20,971,520` bytes) | Accepted vision formats: `.jpg`, `.jpeg`, `.png`, `.webp` (max 16,384 px dimension, 40M pixels, normalized to max 1,568 px long edge and 3.7 MB encoded so every provider receives identical bytes) |
+
+<Note>
+Even if an individual file fits under the 50,000-token per-file cap, the outbound context-window guard (`fit_attachment_context`) automatically defers latest user attachment bodies to a manifest if the complete assembled prompt (system instructions + tools + history + output reserve) would exceed the model's budget.
+</Note>
+
+### Uploading and reading attachments via REST
+
+```bash
+# 1. Inspect upload limits
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://api.example.com/api/v1/attachments/policy"
+
+# 2. Upload a file
+curl -X POST "https://api.example.com/api/v1/attachments" \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "file=@./quarterly-review.pptx"
+```
+
+Core attachment routes:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/attachments/policy` | Return `max_file_size_bytes`, `max_file_count`, and `max_context_tokens_per_file` |
+| `POST /api/v1/attachments` | Upload a new attachment |
+| `GET /api/v1/attachments` | List attachments accessible to the caller |
+| `GET /api/v1/attachments/{file_id}` | Fetch attachment record and processing status |
+| `GET /api/v1/attachments/{file_id}/metadata` | Fetch extracted document metadata |
+| `GET /api/v1/attachments/{file_id}/excerpt` | Fetch a compact text excerpt |
+| `GET /api/v1/attachments/{file_id}/content` | Stream authenticated file bytes for inline viewing |
+| `GET /api/v1/attachments/{file_id}/download` | Download the original file bytes |
+| `DELETE /api/v1/attachments/{file_id}` | Delete the attachment and its derived visual assets |
+
+### Agent tools for reading, searching, and authoring files
+
+When a file is too large to inline or lives earlier in the conversation, agents use dedicated built-in tools instead of asking the user to re-upload:
+
+- **`search_attachments`**: Finds matching attachments by metadata or content across the conversation.
+- **`read_attachment`**: Reads paginated line ranges from an attachment's extracted or source text. Sequential page reads share a tenant- and checksum-scoped 256 MiB in-process LRU cache so paging through a large PDF transfers the object from storage only once while resident.
+- **`search_attachment_text`**: Runs literal or regex searches across an attachment's logical lines (including matches crossing 1,024-character wrap boundaries) and maps matches back to exact reader line coordinates. Unsearched oversized lines and regex timeouts (`PATTERN_TIMEOUT`) are reported explicitly rather than truncated silently.
+- **`write_file`, `edit_file`, and `save_as_file`**: Allow agents to author new files, apply targeted edits, or export authored content/artifacts as downloadable attachments.
+
+## 2. PowerPoint and visual inspection pipeline
+
+PowerPoint decks and PDFs often encode crucial facts inside charts, diagrams, screenshots, and spatial layouts. AgentFlow combines deterministic native extraction with an on-demand visual pipeline that adds **zero extra captioning or slide-selection LLM calls**.
+
+### Background slide-deck preparation
+
+1. **Native extraction runs first.** Both chat PPTX uploads and KB PowerPoint files share the same native reader, extracting physical slide numbers, grouped text, tables, native chart series and values, speaker notes, and blank slides. Pictures and diagrams are explicitly marked when unextracted in native text.
+2. **Immutable visual archive.** A durable background job (`slide_deck_prepare` for uploads, or the ingestion worker for KBs) renders the deck through LibreOffice Impress and PDFium and runs local English Tesseract OCR, storing one checksum-bound archive (`<original-key>.<original-sha256>.slides-v2.zip`).
+3. **Strict preprocessing bounds.** Visual preparation enforces limits of up to **200 slides**, **128 MiB** source/archive reads, **256 MiB** expanded PPTX package size, and a **120-second** conversion timeout. Macros, linked-content updates, embedded OLE/VML, and external asset relationships are stripped or rejected before rendering.
+4. **Slide preview for clients.** `GET /api/v1/documents/slide-preview` authorizes the attachment or KB locator and serves the cached rendered PDF as a private, non-cacheable preview without triggering on-the-fly rendering.
+
+### Automatic slide injection
+
+Before the answering model runs on a turn involving attached PPTX files or retrieved KB slide decks, AgentFlow runs a **local lexical ranker** (matching sub-questions, explicit slide numbers, and quoted titles, with a small reserve for image-only slides) to inject relevant full-slide PNGs directly into the model turn:
+
+- Up to **4 sources** and **8 slides** automatically injected per turn.
+- Reauthorized and checksum-verified at dispatch; zero extra model calls are used to rank or caption slides.
+- Retrieval results from KB tools (`retrieval`) can also trigger automatic slide images within the same user turn.
+
+### Explicit visual inspection with `view_file`
+
+When automatic slides do not show the exact slide, PDF page, or fine print needed, the model calls `view_file(source, previous_observations, pages, crop)`:
+
+- **Supported sources**: Attachment UUIDs (PPTX, PDF, or images) and exact `kb://` locators (PPTX or PDF). Image attachments take no `pages` or `crop`.
+- **Page batch limit**: **1 to 8 pages or slides** per `view_file` call.
+- **Per-step image cap**: Up to **16 images per model step** (shared across automatic slides, explicit `view_file` calls, and zoom crops). Rendered PNGs are capped at **1,600 pixels** on the longest side.
+- **Normalized `crop` zoom**: Optional rectangle using top-left origin coordinates from `0` to `1` (minimum width and height `0.02`). A crop renders that region at full detail while keeping the full-page overview image alongside it (consuming 2 images from the step budget, with repeated overviews deduplicated).
+- **Transient pixels and `previous_observations`**: Raw PNG bytes are injected transiently at model dispatch and **never written into durable tool history**. Before loading a new batch of slides in the same user turn, the model passes its findings and uncertainties in `previous_observations`, which AgentFlow binds to the prior source, slide numbers, crop coordinates, and asset checksum in durable history. This lets an agent review an entire 50-slide deck sequentially across any vision-capable provider without retaining megabytes of old images.
+
+<Warning>
+If the active agent runs on a text-only model, AgentFlow supplies an explicit notice that images were not delivered. The model relies on native text and OCR rather than pretending to inspect pixels.
+</Warning>
+
+## 3. Unified citations
+
+AgentFlow uses one canonical citation format across **knowledge base chunks**, **web search results**, **chat attachments**, and **wiki pages**. Models emit canonical `<cite ...>` markup referencing verified handles from tool outputs; AgentFlow expands and authorizes those handles before delivery.
+
+### Channel-aware rendering
+
+Saved conversation transcripts and web-chat responses preserve the canonical `<cite>` markup so rich clients can open inline source viewers. Destination adapters render a clean copy for external channels without changing the model prompt:
+
+| Destination | Example rendering for `<cite type="web" url="https://example.com/report" title="Report"></cite>` |
+|---|---|
+| **Web chat / saved transcript** | Canonical `<cite>` markup resolved to interactive viewer cards |
+| **Slack Markdown text** | `[Report](https://example.com/report)` |
+| **Slack Block Kit `mrkdwn`** | `<https://example.com/report\|Report>` |
+| **Plain-text / notification fallback** | `Report` |
+
+- Citations inside Markdown code spans or fenced code blocks stay literal.
+- Private locators (KB documents, attachments, wiki pages without a public HTTP(S) URL, or URLs with credentials/whitespace) render their safe source label without minting public URLs or granting extra access.
+- Streaming citation parsing caps incomplete opener and body buffering at **8,192 characters** each; overlong or unfinished markup is released literally so streaming never stalls.
+
+### Document viewer and citation-text endpoints
+
+Clients open and highlight cited passages through authenticated endpoints that re-check tenant and resource authorization on every request:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/documents/viewer` | Resolve an authorized document viewer payload for a KB document, attachment, or artifact source |
+| `GET /api/v1/documents/download` | Download the authorized original document bytes |
+| `GET /api/v1/documents/slide-preview` | Stream the private cached slide PDF for a PPTX attachment or KB document |
+| `GET /api/v1/documents/citation-text` | Fetch the exact checksum-verified line range (`start_line` to `end_line`) for a KB citation |
+| `GET /api/v1/documents/attachment-citation-text` | Fetch the exact checksum-verified line range for a chat attachment citation |
+| `GET /api/v1/wiki/citation` | Resolve an authorized wiki citation source |
+
+See [SDK: Attachments](/sdk/attachments) and [SDK: Documents](/sdk/documents) for client helper methods.

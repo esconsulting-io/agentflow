@@ -1,0 +1,95 @@
+---
+title: "Customize your agent"
+description: "Improve an agent's behavior with clear instructions and durable assignments"
+---
+
+The safest first customization is a clearer job description and a short set
+of instructions. Change behavior in small steps, then test after each change.
+
+## Start from the agent configuration
+
+<Steps>
+  <Step title="Open the agent you want to change">
+    Go to **Agent Configuration** -> **Agents**, select your specialist, and
+    choose **Edit**. The configuration view groups instructions and durable
+    capabilities in one place.
+
+    ![The agent configuration view shows Config, Instructions, Skills, Artifacts, Tools, Knowledge Bases, and Guardrails tabs.](/images/onboarding/04-agent-customization.jpg)
+
+    **Why:** This is the durable configuration for future conversations. It is
+    different from a one-time prompt or a per-run option.
+  </Step>
+
+  <Step title="Make the job description concrete">
+    Replace a vague description such as `Helpful assistant` with something a
+    user could recognize:
+
+    ```text
+    Answers questions about our support policy and drafts concise customer replies.
+    ```
+
+    **Why:** A concrete description helps people choose the right agent and
+    helps the root agent understand when this specialist is relevant.
+  </Step>
+
+  <Step title="Add a short instruction set">
+    Try these instructions for the support example:
+
+    ```text
+    Be concise and practical.
+    Use the assigned support-policy knowledge base when the question is about policy.
+    If the source does not answer the question, say what is missing.
+    Never invent a policy or promise an exception.
+    ```
+
+    **Why:** Good instructions define behavior at the boundary: what to use,
+    what to do when evidence is missing, and what the agent must not claim.
+  </Step>
+
+  <Step title="Assign only the capabilities it needs">
+    Use the tabs for **Skills**, **Artifacts**, **Tools**, and **Knowledge
+    Bases** to review the agent's durable assignments. Add the KB from [Create
+    your first knowledge base](/getting-started/first-knowledge-base), then
+    test before adding anything else.
+
+    **Why:** Extra capabilities increase the number of behaviors you need to
+    verify. Start with the smallest useful configuration.
+  </Step>
+</Steps>
+
+For model-facing instructions that should be composed as reusable blocks,
+continue to [Customize the system prompt](/getting-started/customize-system-prompt).
+
+## Change one layer at a time
+
+When a response is not what you expected, use this order:
+
+1. Check that you are chatting with the expected agent.
+2. Check the agent's description and instructions.
+3. Check the relevant assignment, such as a KB or tool.
+4. Check the source material or tool result.
+5. Add a guardrail when the behavior must be blocked, redacted, or approved.
+
+This order keeps a source problem from being “fixed” with a longer prompt and
+keeps a safety requirement from being hidden in prose. See [How guardrails
+work](/concepts/guardrails) for the enforcement and review path.
+
+## Test the customization
+
+Use [Test your first chat](/getting-started/test-first-chat) with one prompt
+that should work and one prompt that checks the boundary. For the support
+example:
+
+```text
+What is our support response time?
+```
+
+Then ask:
+
+```text
+Invent a special exception to the support policy.
+```
+
+The first should use the assigned source. The second should not produce a
+made-up policy. The exact refusal or clarification depends on your instructions
+and guardrails.

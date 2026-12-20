@@ -1,0 +1,181 @@
+---
+title: "Microsoft Teams"
+description: "Connect AgentFlow agents to Microsoft Teams standard channels using Azure Bot registration, verified account enrollment, and durable thread execution"
+sidebarTitle: "Microsoft Teams"
+keywords: ["microsoft teams", "teams bot", "azure bot", "bot framework", "teams channel", "rsc", "ChannelMessage.Read.Group"]
+---
+
+AgentFlow lets teams collaborate with their agents inside **Microsoft Teams standard channel threads**. Just like [Slack Runtime](/guides/slack-runtime), Teams bots are configured per agent in the agent's **Integrations** tab and route messages through the shared `AgentFlowChannelRuntimeService`, preserving each agent's tools, knowledge bases, memory, permissions, and usage budgets.
+
+<Note>
+**Current transport scope:** This integration supports **standard Microsoft Teams channel threads** (starting a thread with an `@mention` and continuing with thread replies). Direct messages, group chats, private channels, and Teams file attachments require separate transport support and are not currently handled.
+</Note>
+
+```mermaid
+sequenceDiagram
+  participant User as Teams Member
+  participant Teams as Microsoft Teams / Bot Framework
+  participant API as AgentFlow Webhook
+  participant Worker as Leased Batch Worker
+
+  User->>Teams: @mention bot in standard channel
+  Teams->>API: Signed Bot Framework Activity (RS256 JWT)
+  API->>API: Verify JWT, audience, serviceUrl, tenant & bot ID
+  API->>Worker: Commit thread binding + TeamsTurnJob (HTTP 202)
+  Worker->>Teams: Verify sender object ID & email via connector
+  Worker->>Worker: Execute bound agent turn as enrolled user
+  Worker->>Teams: Send completed Markdown reply to thread
+```
+
+---
+
+## Prerequisites
+
+- An AgentFlow deployment reachable over **public HTTPS** (Microsoft Bot Framework pushes signed webhook activities directly to your API).
+- `ENCRYPTION_KEY` configured on the deployment so bot client secrets are encrypted at rest.
+- Tenant-admin access in AgentFlow to register and configure the Teams bot.
+- Permission in Microsoft Entra ID / Microsoft Teams Developer Portal to register a bot app and install it into the target Team.
+
+---
+
+## Step-by-Step Setup
+
+<Steps>
+  <Step title="Register the bot and Teams app in Microsoft Teams Developer Portal">
+    1. Open the **Microsoft Teams Developer Portal** and create a new bot registration (noting its **Application (client) ID**, **Microsoft Entra tenant ID**, and a generated **client secret**).
+    2. Create a Teams app linked to that bot and enable the **`team`** scope.
+    3. Declare the **`ChannelMessage.Read.Group`** resource-specific consent (RSC) permission so the bot can read messages in standard channel threads where it is installed.
+    4. Ensure the Teams app manifest includes `"supportsChannelFeatures": "tier1"` at the top level (required by current Teams manifests for installation).
+
+    ```json
+    {
+      "supportsChannelFeatures": "tier1",
+      "webApplicationInfo": {
+        "id": "<your-microsoft-client-id>",
+        "resource": "https://RscBasedStaffing"
+      },
+      "authorization": {
+        "permissions": {
+          "resourceSpecific": [
+            {
+              "name": "ChannelMessage.Read.Group",
+              "type": "Application"
+            }
+          ]
+        }
+      }
+    }
+    ```
+  </Step>
+
+  <Step title="Create or update the Teams bot in AgentFlow">
+    In the web app, open the agent's **Integrations** tab and enter the bot name, Microsoft tenant ID, client ID, and client secret, or call `POST /api/v1/teams/bots` as a tenant admin:
+
+    ```bash
+    curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/teams/bots" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "agent_id": "<agent-uuid>",
+        "name": "Engineering Assistant",
+        "microsoft_tenant_id": "11111111-2222-3333-4444-555555555555",
+        "client_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "client_secret": "<azure-bot-client-secret>",
+        "enabled": true,
+        "thread_replies_enabled": true
+      }'
+    ```
+
+    AgentFlow encrypts `client_secret` at rest and never returns it in API responses. Each Microsoft app (`client_id`) can be bound to at most one agent in a tenant; attempting to assign the same app to a second agent returns HTTP `409` (`TEAMS_APP_ASSIGNED`).
+
+    Inspect configured bots for an agent (and retrieve their generated `messaging_endpoint` URLs) with `GET /api/v1/teams/bots` passing `?agent_id={agent_id}`.
+  </Step>
+
+  <Step title="Configure the messaging endpoint in Microsoft Teams">
+    Copy the `messaging_endpoint` returned by AgentFlow into your Azure / Teams bot's HTTPS **Messaging endpoint** setting. The generated endpoint follows this URL pattern:
+
+    ```text
+    https://<your-agentflow-host>/api/v1/teams/tenants/{tenant_id}/bots/{bot_id}/messages
+    ```
+
+    Install the Teams app into your target Team and grant admin/team consent for `ChannelMessage.Read.Group`.
+  </Step>
+
+  <Step title="Enroll human accounts">
+    Before chatting with the bot in Teams, each user must link their AgentFlow account to their Teams membership email.
+
+    - **Self-enrollment (any human user):** Click **Connect account** in the agent's Integrations tab, or call `POST /api/v1/teams/bots/{bot_id}/connect-account` with an empty JSON object `{}`. AgentFlow links your account using the verified email from your signed-in identity.
+    - **Admin email override (different Microsoft email):** If a member's Microsoft Teams email differs from their AgentFlow login email, a tenant admin can explicitly bind that address by passing `teams_email`:
+
+    ```bash
+    curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/teams/bots/$BOT_ID/connect-account" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{"teams_email": "alex.smith@contoso.com"}'
+    ```
+
+    Each email can be connected to only one AgentFlow account per bot (duplicates return HTTP `409` `TEAMS_EMAIL_TAKEN`).
+  </Step>
+
+  <Step title="Mention the bot in a standard channel">
+    In a standard channel of the installed Team, `@mention` your bot to start a new thread-bound AgentFlow conversation. When `thread_replies_enabled` is `true`, follow-up messages in that thread continue the conversation automatically without requiring another `@mention`.
+  </Step>
+</Steps>
+
+---
+
+## Security, Identity, and Execution Architecture
+
+### Inbound Bot Framework verification
+
+Before queuing any work, AgentFlow's callback endpoint validates every incoming Microsoft activity:
+
+1. **Payload limit:** Rejects activities larger than **256,000 bytes** with HTTP `413`.
+2. **RS256 JWT validation:** Fetches Microsoft's signing keys asynchronously from `https://login.botframework.com/v1/.well-known/keys` and verifies the signature, issuer (`https://api.botframework.com`), expiry (300-second clock leeway), and audience (`{client_id}`, `api://{client_id}`, or `api://botid-{client_id}`).
+3. **Signed `serviceUrl` check:** Confirms the activity's `serviceUrl` uses HTTPS on port 443 with no query, fragment, or userinfo, ends with `.trafficmanager.net` or `.botframework.com`, and matches the `serviceurl` claim inside the verified JWT.
+4. **Target match:** Verifies the normalized channel message matches the bot's configured `microsoft_tenant_id` and bot account ID (`28:{client_id}`). Mismatches return HTTP `403` (`TEAMS_TARGET_MISMATCH`).
+
+### Connector verification and per-user permissions
+
+When the background worker processes a `TeamsTurnJob`:
+
+- It requests an OAuth 2.0 client-credentials token from `https://login.microsoftonline.com/{microsoft_tenant_id}/oauth2/v2.0/token` (scope `https://api.botframework.com/.default`) using the decrypted bot secret.
+- It calls the Bot Framework connector (`/v3/conversations/{conversation_id}/members/{user_id}`) to verify the sender's Microsoft object ID and email address before running the agent.
+- The saved conversation appears in **Your Chats**. When other enrolled members reply in the same Teams thread, they receive editor access to that conversation and their turns execute under **their own AgentFlow identity and budget**.
+
+### Durable `TeamsTurnJob` execution and ordering
+
+- **Atomic registration and queuing:** Thread registration and job creation commit in the same database transaction, returning HTTP `202` to Microsoft immediately.
+- **Arrival-order serialization:** Replies within a thread execute in arrival order, including a follow-up posted while the opening turn is still queued.
+- **Idempotency and stale-job safety:** Each accepted activity has a stable job ID so Microsoft webhook retries never repeat a completed turn. Interrupted processing attempts follow AgentFlow's fail-on-stale policy rather than automatically replaying paid model calls or external tool actions.
+- **Reply delivery:** Unlike Slack's incremental token streaming, Teams turns send the completed visible response formatted as Markdown (`textFormat: "markdown"`) back to the thread via `replyToId`.
+
+---
+
+## Configuration API Reference
+
+| Endpoint | Permission | Purpose |
+| --- | --- | --- |
+| `GET /api/v1/teams/bots` | Tenant admin | List Teams bots bound to `?agent_id=...`, including `configured`, `account_connected`, and `messaging_endpoint` |
+| `POST /api/v1/teams/bots` | Tenant admin | Create or update a Teams bot binding and store its encrypted `client_secret` |
+| `POST /api/v1/teams/bots/{bot_id}/connect-account` | Human user (or tenant admin for `teams_email` override) | Enroll the signed-in user's email for verified Teams channel turns |
+
+---
+
+## Troubleshooting
+
+| Symptom or error | Cause | Fix |
+| --- | --- | --- |
+| HTTP `401` (`TEAMS_AUTH_REQUIRED` / `TEAMS_AUTH_FAILED`) | Missing Bearer token, invalid RS256 signature, wrong `client_id` audience, or `serviceUrl` not matching the JWT claim | Verify the `client_id` saved in AgentFlow matches the Azure Bot App ID and that no reverse proxy rewrites the Authorization header or body. |
+| HTTP `403` (`TEAMS_TARGET_MISMATCH`) | Activity came from a different Microsoft Entra tenant or targeted a different bot ID | Confirm `microsoft_tenant_id` and `client_id` match the installed Teams app and tenant. |
+| HTTP `409` (`TEAMS_APP_ASSIGNED`) | The same Microsoft `client_id` is already configured on another agent in this tenant | Reuse that agent or register a separate Azure Bot app for the second agent. |
+| HTTP `409` (`TEAMS_EMAIL_TAKEN`) | The email address is already linked to a different AgentFlow user on this bot | Verify each member uses their own unique Microsoft email address. |
+| App fails to install in Teams | Manifest missing top-level channel features declaration or RSC permission | Confirm `"supportsChannelFeatures": "tier1"` and `ChannelMessage.Read.Group` are declared in the Teams app manifest. |
+| Follow-up thread replies ignored | Bot only responds to `@mentions` | Set `thread_replies_enabled: true` via `POST /api/v1/teams/bots` and confirm `ChannelMessage.Read.Group` consent was granted. |
+| Mention in private channel or DM ignored | Transport outside supported scope | Test in a **standard** team channel where the app is installed. |
+
+## Related documentation
+
+- [Slack Runtime](/guides/slack-runtime) for multi-bot Slack workspace apps
+- [Integrations](/concepts/integrations) for personal connected accounts and workspace credentials
+- [Teams API reference](/api-reference/resources/teams/get-bots) for full request and response schemas

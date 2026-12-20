@@ -1,0 +1,152 @@
+---
+title: "Deployment"
+description: "Run AgentFlow locally with Make/Docker and deploy multi-process production services with sized PostgreSQL pools, supervised workers, fail-closed Redis, and safe migrations."
+sidebarTitle: "Deployment"
+keywords: ["deployment", "WORKER_MODE", "connection budget", "supervised workers", "outbox", "table retention", "migrations", "LocalStack", "readiness"]
+---
+
+## When you need this
+
+Use this guide to stand up a local AgentFlow environment or operate a multi-replica production deployment. It covers local startup shortcuts, explicit `WORKER_MODE` process roles, PostgreSQL connection budgeting, fail-closed Redis, S3/LocalStack, supervised workers and transactional outbox recovery, storage retention sizing, readiness probes, and release compatibility channels.
+
+<Warning>
+There is no `agentflow db upgrade` CLI in the backend repository. Use the Make targets (`make db-migrate`, `make db-migrate-docker`) and Python migration runners (`scripts/db_migrate.py`, `scripts/migrate_tenants.py`) documented below.
+</Warning>
+
+## Local development modes
+
+Choose the local workflow that matches what you are working on:
+
+| Command | Starts | Notes |
+| --- | --- | --- |
+| `make up` | API + Vue web app (`web/`) together, no sign-in | Requires Node, pnpm, and `GH_PACKAGES_TOKEN` for private web packages |
+| `make local` | API without the web app | Reads `.env.local` (note: ignores shell `AGENTFLOW_EXTENSION_MODULES` and `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED`) |
+| `make dev-db` | Docker Compose stack (PostgreSQL, Redis, hot-reload API on `:8001`) | Sets `LOCAL_DEVELOPMENT=true`; run `make db-migrate-docker` before starting |
+| `make start` | Production Docker Compose profile (`127.0.0.1:8000`) | Safe by default (`LOCAL_DEVELOPMENT=false`, refuses `DEV_AUTH_BYPASS=true` unless explicitly opted in) |
+| `AGENTFLOW_ALLOW_NO_DATABASE=true uvicorn main:app` | Health/docs-only mode | `/health` returns `200`, `/ready` returns `503` (`database not configured`); not an agent runtime |
+
+Quick local Docker Compose bootstrap:
+
+```bash
+cp .env.sample .env
+# Set OPENAI_API_KEY, DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow,
+# DEV_AUTH_BYPASS=true, DEV_TENANT_NAME=agentflow, TENANT=agentflow,
+# TENANT_NAMES=agentflow, PREWARM_TENANTS=agentflow, and ENCRYPTION_KEY=$(openssl rand -hex 32)
+
+make db-migrate-docker
+make dev-db
+make health
+make doctor
+```
+
+<Note>
+Use `postgresql://postgres:postgres@postgres:5432/agentflow` inside Docker Compose containers, and override with `DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow` when running host Python scripts directly.
+</Note>
+
+## Production process roles (`WORKER_MODE`)
+
+AgentFlow ships as a single application image (`Dockerfile`). Every non-local process must explicitly set `WORKER_MODE` (omitting it defaults to `both` only when `ENVIRONMENT` is `dev`, `development`, `test`, `testing`, or `local`; all other environments fail startup):
+
+| `WORKER_MODE` | HTTP API | Background worker loops | Recommended deployment |
+| --- | --- | --- | --- |
+| `web` | Yes | No | Scaled API replicas serving HTTP/SSE traffic |
+| `worker` | Probes only | Yes | Dedicated background-worker service (do not register behind public traffic load balancers) |
+| `both` | Yes | Yes | Single-replica combined installations only |
+
+Confirm each process's resolved role in startup logs via `application.process_role.resolved`. Tune worker throughput with `WORKER_CONCURRENCY` (positive integer, default `5`, capping concurrent tenant poll lanes) and `BATCH_WORKER_MAX_BACKGROUND_TASKS` (default `20` per worker process) / `BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT`.
+
+## PostgreSQL connection budget
+
+With the managed tenant engine registry enabled (`DB_TENANT_REGISTRY_ENABLED=true`, default), every process logs its exact worst-case PostgreSQL connection count at startup (`database.connection_footprint`). Under default settings (`MAX_TENANT_DATABASE_INSTANCES=200`, `DB_POOL_SIZE=1`, `DB_MAX_OVERFLOW=10`, `DB_PROCESS_ADMISSION_LIMIT=50`):
+
+| Registry | Max cached engines | `DB_POOL_SIZE` | `DB_MAX_OVERFLOW` | `DB_PROCESS_ADMISSION_LIMIT` | Held idle | Checked out | Readiness | Worst case per process |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **On (default)** | 200 | 1 | 10 | 50 | 200 | 50 | 1 | **251** |
+| **Off** | 200 | 1 | 10 | not enforced | 200 | 2200 | 1 | **2201** |
+
+Size PostgreSQL `max_connections` using:
+
+```text
+total_connections = (replicas * worst_case_per_process) + migration_and_admin_reserve
+```
+
+Target roughly 80% of PostgreSQL's `max_connections`; beyond that, introduce PgBouncer (`DB_PGBOUNCER_MODE=true`) rather than starving tenant capacity. Set `DB_MAX_CONNECTIONS_PER_PROCESS` to fail startup automatically if a configuration change exceeds your per-process budget.
+
+## Fail-closed Redis and SSE caps
+
+`REDIS_URL` is a hard runtime dependency for both API and worker processes:
+
+- **Budget admission and RPM limits:** Outbound LLM calls fail closed (`503`) if Redis is unreachable, with no in-process fallback.
+- **Readiness:** Production-like replicas report `/ready` unhealthy (`503`) when a Redis ping fails or exceeds 1 second.
+- **SSE concurrency caps:** `MAX_SSE_CONNECTIONS_PER_REPLICA` (`200`), `MAX_SSE_CONNECTIONS_FLEET` (`200`), `MAX_SSE_CONNECTIONS_PER_TENANT` (`50`), and `MAX_SSE_CONNECTIONS_PER_USER` (`10`) coordinate active streams via Redis (returning `503` with `Retry-After: 1` when saturated; production fails closed without Redis).
+
+## Object storage (S3 / LocalStack)
+
+Attachments, knowledge-base source documents, generated podcast audio, and imported SugarBun toolkit modules live in per-tenant S3 buckets:
+
+- **Production:** Attach an IAM role (or AWS credentials + `AWS_REGION`) with permissions to create/harden buckets in provisioning tasks and read/write objects in API/worker services.
+- **Local development:** Point `S3_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_S3`) at LocalStack, MinIO, or S3rver, then create the local tenant bucket with `make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL=<endpoint>`.
+
+## Supervised workers and transactional outbox
+
+Every background loop in a `worker` or `both` process runs under `framework/workers/supervision.py` (covering tenant discovery, batch jobs, approvals, expired caches, scheduled jobs, persistence outbox, conversation run reaper, MCP token refresh, tenant provisioning, funder recovery, and financial projections):
+
+- **Bounded per-tenant polling:** Per-tenant pollers enforce per-tenant `asyncio.timeout` ceilings and exponential failure backoff (30 seconds up to 15 minutes) so one degraded tenant cannot stall others.
+- **Heartbeats and restarts:** Crashed loops restart with exponential backoff (1s to 60s), and `workers.heartbeat_monitor` publishes `worker.heartbeat_age_seconds` while alerting via `worker.supervised.heartbeat_stale` if a loop stalls.
+- **Transactional outbox recovery:** Handlers declare finite retry budgets (`OutboxRetryPolicy`: 8-12 attempts for transcripts/wakes/callbacks, 64 for financial receipts). Exhausted rows park at `next_retry_at = infinity` instead of losing evidence, emitting `outbox.dead_letter`. Operators with a tenant-bound service principal holding `agentflow:outbox:operate` can inspect parked metadata via `GET /internal/outbox/parked` and schedule a single audited retry via `POST /internal/outbox/<id>/retry` for non-financial handlers.
+
+## Storage sizing and table retention
+
+AgentFlow audits every one of its **160 tenant database tables** into five explicit lifecycle classes (`docs/table-retention.md` in the repository):
+
+| Lifecycle class | Table count | Storage behavior |
+| --- | ---: | --- |
+| **Bounded** | 45 | Configuration, catalogs, singletons, and upserted registries that do not grow with traffic |
+| **Cascade** | 62 | Deleted automatically when their parent conversation, agent, KB, batch job, or resource is deleted |
+| **Kept** | 32 | Durable user content (`conversations`, `memories`, `wiki_pages`, `knowledge_bases`) and immutable financial/audit ledgers (`llm_usage_events`, `admin_audit_events`, `tool_operation_receipts`) |
+| **Retention** | 15 | Automatically reaped by scheduled jobs (for example `llm_request_snapshots` 30d, `agent_lab_trace_phase_*` 21d, `wiki_page_versions` 30d, `runtime_session_snapshots` 30d post-expiry, `scheduled_job_executions` 7d, `slack_event_receipts` 7d, `cached_results` by TTL) |
+| **Unbounded** | 6 | Tables that grow with traffic and have no automated reaper yet (`attachments`, `batch_jobs`, `execution_metrics`, `evaluation_runs`, `agent_mcp_grants`, `teams_threads`); monitor disk growth and plan capacity accordingly |
+
+## Health and readiness probes
+
+| Probe | Purpose | Behavior |
+| --- | --- | --- |
+| `GET /health` | Process liveness | Returns `200` while the process is alive and memory is within threshold. Never route traffic based on `/health` alone. |
+| `GET /ready` | Serving readiness | Verifies PostgreSQL connectivity, Redis ping (`< 1s` in production), startup prewarm checks, and verified Core + extension migration head receipts for configured tenants. Returns `503` if any check fails. |
+
+## Migrations, rollouts, and compatibility channels
+
+Follow this release rollout sequence:
+
+1. **Build and publish** a single immutable image (Core + any configured extensions).
+2. **Check migration compatibility:** Core migrations declare `backward_compatible`. Any release with `backward_compatible = False` or **any extension schema migration** requires **strict maintenance mode** (stop API and worker replicas, drain in-flight jobs, migrate, then start the new image).
+3. **Run tenant-aware migrations** from the new image:
+
+   ```bash
+   uv run python scripts/migrate_tenants.py
+   ```
+
+   Migrations commit one revision per transaction under `AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS` (default `5`s) and `AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS` (default `1800`s). A lock timeout rolls back only that revision; never stamp past a failure.
+4. **Promote `worker` and `web` services** with explicit `WORKER_MODE`, prewarm high-traffic tenants via `PREWARM_TENANTS`, and verify `/health`, `/ready`, and an authenticated `GET /api/v1/agents`.
+
+### Release channels and compatibility
+
+AgentFlow Core follows PEP 440 with semantic-versioning intent across four channels (`docs/compatibility.md`):
+
+- **`X.Y.Z` (Stable):** Promoted after soak validation; recommended for production. Patch releases add no breaking changes or incompatible migrations.
+- **`X.Y.ZrcN` (Release candidate):** Rehearsed against upgrade paths from prior stable/rc releases; use in staging to qualify upgrades.
+- **`X.Y.Z.devN` / `X.Y.ZaN`:** Development and legacy alpha builds from `main`; require your own qualification.
+- **`X.Y.Z.devN+g<sha>`:** Branch preview builds; never deploy to production or shared databases.
+
+Migrations move strictly forward (revisions `0203` and later are one-way). Rollback on a compatible release redeploys the previous image against the forward schema; rollback on a migration-risky release requires a forward fix or restoring a pre-upgrade backup.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Observability" icon="activity" href="/guides/observability">
+    Configure telemetry backends, Datadog LLM Observability, and PostgreSQL query tracking.
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/guides/troubleshooting">
+    Diagnose startup failures, readiness errors, auth issues, and sandbox timeouts.
+  </Card>
+</CardGroup>

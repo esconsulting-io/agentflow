@@ -1,0 +1,107 @@
+---
+title: "Multi-Tenancy"
+description: "Isolate tenant data with database-per-tenant PostgreSQL and S3 buckets, configure tenant discovery and routing modes, size managed engine admission limits, and run secret cutovers."
+sidebarTitle: "Multi-Tenancy"
+keywords: ["multi-tenancy", "database-per-tenant", "TENANT_NAMES", "AGENTFLOW_TENANT_DISCOVERY_PROVIDER", "MAX_TENANT_DATABASE_INSTANCES", "DB_TENANT_ADMISSION_LIMIT", "AGENTFLOW_TENANT_ROUTING_MODE", "ENCRYPTION_KEY"]
+---
+
+## When you need this
+
+Use this guide when operating AgentFlow for multiple customers or business units. AgentFlow isolates every tenant into its own PostgreSQL database and dedicated S3 bucket so conversations, memory, knowledge bases, embeddings, tool assignments, custom toolkits, encrypted credentials, and spend ledgers never share physical tables or object buckets across tenants.
+
+## Isolation architecture
+
+```mermaid
+flowchart LR
+  Token["Verified bearer token<br/>tenant = acme"] --> API["AgentFlow API / Worker"]
+  API --> Registry["Managed Tenant Engine Registry<br/>Admission + LRU/TTL eviction"]
+  Registry --> DB[("PostgreSQL DB: acme<br/>Agents, KBs, PGVector, memory, ledger")]
+  API --> S3[("Tenant S3 bucket<br/>Attachments, KB files, toolkits")]
+  API --> Redis[("Redis<br/>Tenant-namespaced budgets, locks, caches")]
+```
+
+| Boundary | Isolation mechanism |
+| --- | --- |
+| **Database** | One PostgreSQL database per canonical tenant name (`1`-`63` lowercase ASCII letters, digits, hyphens, or underscores starting with a letter/digit) |
+| **Object storage** | Dedicated per-tenant S3 bucket for attachments, KB source objects, and imported SugarBun toolkit archives |
+| **Runtime caches** | Keyed strictly by validated canonical tenant identity (no shared `_default` cache namespace) |
+| **Secrets at rest** | Tenant LLM keys, MCP OAuth tokens/client secrets, Slack tokens, and callback secrets encrypted with AES-GCM (`ENCRYPTION_KEY`) bound to tenant and row identity |
+| **Redis state** | Budget keys, approval waiters, OAuth refresh locks, and rate-limit buckets namespaced per tenant |
+
+<Note>
+An API request binds only to an already-provisioned tenant database; it never creates physical databases or buckets on first request. Follow [Tenant Provisioning](/guides/tenant-provisioning) before admitting traffic for a new tenant.
+</Note>
+
+## Tenant discovery precedence
+
+Migrations, fleet readiness checks, general workers, and Slack workers resolve the active tenant roster using a strict precedence chain:
+
+1. **Explicit single-tenant target (`TENANT`):** Takes highest precedence for targeted provisioning and single-database migration runs.
+2. **Installation discovery provider (`AGENTFLOW_TENANT_DISCOVERY_PROVIDER=your_extension.tenants:discover`):** Trusted deployment callable returning the authoritative list of unique canonical tenant names. Mutually exclusive with `TENANT_NAMES` / `TENANT_DATABASES`. Refreshed every 60 seconds; if a refresh fails, workers pause new polling rather than falling back to catalog discovery or polling a decommissioned tenant.
+3. **Explicit static list (`TENANT_NAMES`):** Comma- or whitespace-separated tenant database names.
+4. **PostgreSQL cluster catalog discovery:** Reads registered business databases stamped with `[agentflow-catalog:v1]` metadata in `COMMENT ON DATABASE` (excluding system databases, `DB_HEALTHCHECK_DATABASE`, `AGENTFLOW_RETIRED_DATABASE_NAMES`, and `TENANT_DATABASES_EXCLUDE`).
+
+Configure `PREWARM_TENANTS` on API replicas to bootstrap high-priority tenants at startup and avoid first-request cold latency.
+
+## Tenant routing modes (`AGENTFLOW_TENANT_ROUTING_MODE`)
+
+`AGENTFLOW_TENANT_ROUTING_MODE` enforces how runtime code resolves the active tenant before database or cache I/O:
+
+| Mode | Behavior | When to use |
+| --- | --- | --- |
+| `configured` (default) | Uses the bound task `tenant_context` if present, otherwise falls back to standalone `TENANT` or the database name in `DATABASE_URL`. | Single-tenant local development and standalone CLI utilities. |
+| `context` | Requires an explicit task `tenant_context` binding on **every** database and cache operation (including warm credential cache hits). An unbound task fails before I/O even if `TENANT` or `DATABASE_URL` is set. | **Required for multi-tenant production API and worker fleets** (qualify all extension background entrypoints first). |
+
+In both modes, if an execution context, authenticated principal, and database tenant disagree, Core fails closed before opening a connection or reading a cached credential.
+
+## Managed tenant engine registry and admission limits
+
+With `DB_TENANT_REGISTRY_ENABLED=true` (the default), every API and worker process bounds its open tenant pools and protects PostgreSQL from connection storms:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `MAX_TENANT_DATABASE_INSTANCES` | `200` | Maximum cached tenant SQLAlchemy engines per process (LRU evicts idle unused engines when full). |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | `1` / `10` | Per-tenant SQLAlchemy pool slots (up to `11` physical checkouts per tenant). |
+| `DB_TENANT_ADMISSION_LIMIT` | `11` | Maximum concurrent managed session leases for one tenant (`min(DB_POOL_SIZE + DB_MAX_OVERFLOW, DB_PROCESS_ADMISSION_LIMIT)`). Must not exceed `DB_POOL_SIZE + DB_MAX_OVERFLOW`. |
+| `DB_PROCESS_ADMISSION_LIMIT` | `50` | Maximum concurrent managed session leases across all tenants in one process. |
+| `DB_TENANT_IDLE_EVICTION_ENABLED` | `true` | Reaps engines with zero active leases and zero checked-out connections. |
+| `DB_TENANT_IDLE_TTL_SECONDS` / `DB_TENANT_SWEEP_INTERVAL_SECONDS` | `900` / `60` | Idle time before disposal and sweep cadence. |
+| `DB_ADMISSION_TIMEOUT_SECONDS` / `DB_BUSY_RETRY_AFTER_SECONDS` | `1.0` / `1` | Wait before rejecting saturated traffic fast with HTTP `503` (`database_busy`) and `Retry-After: 1` instead of waiting 30 seconds on SQLAlchemy `QueuePool`. |
+| `DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS` | `20` | Graceful drain window for active leases on shutdown. |
+
+<Tip>
+Tenant admission gates are acquired **before** process admission gates so one noisy tenant cannot exhaust global permits. Retryable background evaluations are further capped at two-thirds of the tenant limit (7 of 11 under defaults) to reserve capacity for interactive chats.
+</Tip>
+
+At startup, each process logs `database.connection_footprint` with its exact worst-case connection count (`251` per process under defaults: `200` idle + `50` active + `1` readiness slot). Set `DB_MAX_CONNECTIONS_PER_PROCESS` to fail startup if a configuration change exceeds your PostgreSQL connection budget. See [Deployment](/guides/deployment#postgresql-connection-budget) for fleet sizing.
+
+## Machine tenant verification
+
+For machine-to-machine requests, the signed token's tenant claim (or `AGENTFLOW_AUTH_DEFAULT_TENANT`) is authoritative:
+
+- `x-agentflow-tenant` (optional) must exactly match the token's tenant.
+- `x-agentflow-user-id` (optional) must exactly match the token's `sub`.
+
+A service token issued for one tenant can never pivot to another tenant by altering request headers.
+
+## Secret binding, cutover, and recovery (`ENCRYPTION_KEY`)
+
+AgentFlow encrypts tenant provider keys, MCP OAuth tokens and client secrets, dynamic client registrations, pending OAuth flows, Slack tokens, and callback secrets with AES-GCM under `ENCRYPTION_KEY`. Since revision `0506_bind_mcp_llm_secrets`, ciphertext is authenticated with associated data binding the domain, canonical tenant name, and natural owner row identity, preventing ciphertext transplantation across tenants or rows.
+
+Operational invariants for `ENCRYPTION_KEY`:
+
+- **Keep tenant database names stable:** the tenant name participates in authenticated encryption associated data.
+- **Back up `ENCRYPTION_KEY` alongside encrypted database backups:** losing the key renders stored tenant secrets unreadable; never substitute a new key or stamp past a migration failure.
+- **Maintenance cutover rules:** migrations that re-encrypt bound ciphertext (such as `0506_bind_mcp_llm_secrets`) require stopping all API, worker, and OAuth callback readers/writers first, migrating every served tenant with the existing `ENCRYPTION_KEY`, and starting the new code only after all tenants upgrade.
+- **Per-tenant BYO keys:** manage tenant provider credentials at runtime through `POST /api/v1/llm/config`, `POST /api/v1/llm/config/test-key`, and `PUT /api/v1/llm/config/mode`.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Tenant Provisioning" icon="plus-circle" href="/guides/tenant-provisioning">
+    Run the provisioning CLI, inspect readiness receipts, and verify database and S3 setup.
+  </Card>
+  <Card title="Scopes & Access Control" icon="sitemap" href="/guides/scopes-and-access">
+    Add sub-tenant hierarchical isolation inside a single tenant database.
+  </Card>
+</CardGroup>

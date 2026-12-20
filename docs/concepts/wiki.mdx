@@ -1,0 +1,78 @@
+---
+title: "Wiki"
+description: "Use user-owned Markdown pages for living, synthesized knowledge"
+---
+
+> **What it is:** The Wiki is a user-owned tree of Markdown pages for living
+> knowledge—project notes, decisions, procedures, and research summaries that
+> an agent can read, search, and update over time.
+
+## Why use a Wiki?
+
+Use Wiki when knowledge is synthesized during work and is expected to evolve.
+It gives the user a navigable page structure instead of scattering related
+notes across many small memory rows.
+
+| Need | Use | Why |
+|---|---|---|
+| A short preference or durable fact | [Memory](/concepts/memory) | Memory rows are small and can be scoped to a user or agent. |
+| Shared source documents and evidence | [Knowledge base](/concepts/knowledge-bases) | KB ingestion and retrieval keep source material searchable and refreshable. |
+| Living notes owned by one user | Wiki | Markdown pages can be read, searched, edited, moved, and organized as a tree. |
+| A repeatable way of working | [Skill file](/concepts/skills) | Skills define workflow; they are not a storage area for changing project notes. |
+
+Do not use Wiki as the raw evidence layer: keep original files and external
+documents in attachments or a knowledge base. Do not use it for tenant-wide
+policy unless your deployment explicitly provides a shared publishing process;
+Wiki pages are owned by the authenticated user.
+
+## How the agent uses it
+
+When the built-in Wiki tools are available, an agent can:
+
+- load the home page, list a directory, or search page paths and content;
+- create or replace a complete Markdown page;
+- apply a narrow exact-text edit; and
+- move or delete a page after reading its current version.
+
+The runtime treats Wiki content as synthesized user context. The agent should
+read before updating an existing page, preserve useful content, and avoid
+writing secrets or unverified claims.
+
+## Conflict-safe updates
+
+Every page has an `updated_at` value. Updates, moves, and deletes use that value
+as an optimistic-concurrency token, so a stale agent cannot silently overwrite
+a newer edit. If a write conflicts, read the page again and decide how to
+reconcile the change.
+
+## Use the SDK
+
+Both SDKs expose `client.wiki` for reading the page tree, reading a page, and
+saving a page. The current typed SDK surfaces do not expose Wiki search; use
+the [Wiki search API operation](/api-reference/resources/wiki/search-wiki-endpoint)
+when you need server-side content search.
+
+<CodeGroup>
+```python Python
+pages = await client.wiki.pages(directory="projects")
+page = await client.wiki.get_page("projects/acme.md")
+updated = await client.wiki.save_page(
+    path=page.path,
+    content=page.content + "\n- Next review: Friday\n",
+    expected_updated_at=page.updated_at.isoformat(),
+)
+```
+
+```ts TypeScript
+const pages = await client.wiki.tree({ directory: "projects" });
+const page = await client.wiki.get_page("projects/acme.md");
+const updated = await client.wiki.save_page({
+  path: page.path,
+  content: `${page.content}\n- Next review: Friday\n`,
+  expected_updated_at: page.updated_at,
+});
+```
+</CodeGroup>
+
+See the [Wiki API operations](/api-reference/resources/wiki/list-wiki-tree-endpoint)
+for pagination, move, delete, and response contracts.

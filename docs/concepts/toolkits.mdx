@@ -1,0 +1,167 @@
+---
+title: "Toolkits"
+sidebarTitle: "Toolkits"
+description: "Package, validate, import, export, and uninstall multi-tool JavaScript and TypeScript modules in the SugarBun sandbox"
+keywords:
+  - toolkits
+  - SugarBun
+  - multi-tool module
+  - JSDoc
+  - validate toolkit
+  - import toolkit
+---
+
+A **toolkit** is a single JavaScript or TypeScript module that exports multiple related custom tools so you can validate, import, version, export, and uninstall them together as one unit.
+
+Use a toolkit instead of individual custom tools (`POST /api/v1/tools`) when several tools share helper functions, domain types, network allowlists, or integration clients. Every exported function in the module becomes a tenant catalog tool with `source="toolkit"`, and all of them execute inside AgentFlow's isolated [SugarBun sandbox](/concepts/sandbox-execution) (`sandbox_mode="sugarbun"`).
+
+- Use a **single custom tool** (`POST /api/v1/tools`) for a standalone function.
+- Use a **toolkit** (`POST /api/v1/toolkits/import`) for a cohesive multi-tool JS/TS module.
+- Use an **[MCP server](/concepts/mcp-servers)** when tools are hosted remotely over the Model Context Protocol.
+
+```mermaid
+flowchart LR
+    Code["JS/TS Module<br/>(multiple exported functions + JSDoc)"] --> Validate["Validate Toolkit<br/>POST /api/v1/toolkits/validate"]
+    Validate -->|"Schema & tag preview"| Import["Import Toolkit<br/>POST /api/v1/toolkits/import"]
+    Import --> Catalog["Tenant Tool Catalog<br/>(assignable to agents)"]
+    Catalog --> Export["Export Toolkit<br/>GET /api/v1/toolkits/{module_name}/export"]
+    Catalog --> Uninstall["Uninstall Toolkit<br/>DELETE /api/v1/toolkits/{module_name}"]
+```
+
+## Authoring a toolkit module
+
+Write a self-contained `.ts` or `.js` module (`.mjs` and `.cjs` are also accepted; `.tsx` is rejected) and export one named function per tool. AgentFlow inspects the module with SugarBun to infer parameter schemas and reads JSDoc annotations for descriptions, `@allowNet` hosts, `@integrationDependencies.<id>`, `@tags`, `@group`, `@icon`, `@timelineSource`, and `@requireApproval`.
+
+```ts
+import { integration } from "@agentflow/sandbox";
+
+function formatMoney(cents: number, currency: string): string {
+  return `${currency.toUpperCase()} ${(cents / 100).toFixed(2)}`;
+}
+
+/**
+ * Fetch an invoice summary by ID from the workspace billing API.
+ * @param {string} invoiceId Unique invoice identifier
+ * @integrationDependencies.custom_api_billing required
+ * @allowNet ["api.billing.example.com"]
+ * @group Billing
+ * @tags billing, invoices
+ */
+export async function get_invoice(invoiceId: string) {
+  const billing = integration.client("custom_api_billing");
+  const invoice = await billing.get<{ id: string; amount_cents: number; currency: string; status: string }>(
+    `/v1/invoices/${encodeURIComponent(invoiceId)}`,
+  );
+  return {
+    id: invoice.id,
+    status: invoice.status,
+    total: formatMoney(invoice.amount_cents, invoice.currency),
+  };
+}
+
+/**
+ * Issue a refund for an invoice. Requires human approval before running.
+ * @param {string} invoiceId Unique invoice identifier
+ * @param {string} reason Concise reason for the refund
+ * @integrationDependencies.custom_api_billing required
+ * @allowNet ["api.billing.example.com"]
+ * @group Billing
+ * @tags billing, refunds
+ * @requireApproval true
+ */
+export async function issue_refund(invoiceId: string, reason: string) {
+  const billing = integration.client("custom_api_billing");
+  return await billing.post(`/v1/invoices/${encodeURIComponent(invoiceId)}/refunds`, { reason });
+}
+```
+
+Key authoring rules:
+- **Module naming:** `module_name` must match `^[a-z][a-z0-9_-]{0,62}$` (for example `billing_ops`).
+- **Tool naming:** Every exported tool name must match `^[A-Za-z_][A-Za-z0-9_]{0,127}$` and must be unique within the module.
+- **No direct credentials:** Use `integration.client("<integration_id>")` from `@agentflow/sandbox` so authentication stays on the host side.
+- **Strict network allowlist:** List up to 10 bare public hostnames in one `@allowNet ["..."]` JSON array per tool. See [Sandbox Execution](/concepts/sandbox-execution#strict-fqdn-network-allowlist-rules) for validation rules.
+
+## Full REST lifecycle
+
+Toolkit management is tenant-admin scoped and operates through five endpoints:
+
+| Operation | Purpose |
+| --- | --- |
+| `POST /api/v1/toolkits/validate` | Parse and validate module source in SugarBun without importing or assigning any tools. Returns discovered tool contracts, inferred JSON schemas, and any parser errors. |
+| `POST /api/v1/toolkits/import` | Validate and persist the module's tools into the tenant catalog (`source="toolkit"`), optionally assigning them to `agent_id`. |
+| `GET /api/v1/toolkits` | List all installed toolkits in the tenant with their module metadata and exported tools. |
+| `GET /api/v1/toolkits/{module_name}/export` | Download the stored module source and metadata for backup, version control, or migration to another tenant. |
+| `DELETE /api/v1/toolkits/{module_name}` | Uninstall the toolkit and remove its toolkit-owned tools from the active catalog. |
+
+<Note>
+Toolkit validation and execution require the deployment's **SugarBun** sandbox runtime. If SugarBun is unavailable on the host, validation fails cleanly without mutating the catalog.
+</Note>
+
+### Step 1: Validate without side effects
+
+`POST /api/v1/toolkits/validate` requires `module_name` and `source` (and accepts an optional `filename`, such as `billing_ops.ts`, to select TypeScript or JavaScript parsing):
+
+```bash
+curl -X POST "https://api.example.com/api/v1/toolkits/validate" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "module_name": "billing_ops",
+    "filename": "billing_ops.ts",
+    "source": "/**\n * Add two numbers.\n * @param {number} a First value\n * @param {number} b Second value\n */\nexport function add_numbers(a: number, b: number) { return { sum: a + b }; }"
+  }'
+```
+
+### Step 2: Import into the tenant catalog
+
+`POST /api/v1/toolkits/import` accepts `module_name`, `source`, `agent_id`, optional `filename`, and optional `assign_to_agent` (defaults to attaching the imported tools to `agent_id`; set `assign_to_agent: false` to register them in the catalog without immediately assigning them):
+
+```bash
+curl -X POST "https://api.example.com/api/v1/toolkits/import" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "module_name": "billing_ops",
+    "filename": "billing_ops.ts",
+    "agent_id": "314c9222-262c-4110-822f-f81e34b7859f",
+    "assign_to_agent": true,
+    "source": "/**\n * Add two numbers.\n * @param {number} a First value\n * @param {number} b Second value\n */\nexport function add_numbers(a: number, b: number) { return { sum: a + b }; }"
+  }'
+```
+
+### Step 3: List, export, or uninstall
+
+```bash
+# List installed toolkits
+curl "https://api.example.com/api/v1/toolkits" \
+  -H "Authorization: Bearer ${TOKEN}"
+
+# Export module source for migration or version control
+curl "https://api.example.com/api/v1/toolkits/billing_ops/export" \
+  -H "Authorization: Bearer ${TOKEN}"
+
+# Uninstall toolkit and remove its catalog entries
+curl -X DELETE "https://api.example.com/api/v1/toolkits/billing_ops" \
+  -H "Authorization: Bearer ${TOKEN}"
+```
+
+<Warning>
+Use the REST contract above (`{source, module_name, filename?, agent_id?, assign_to_agent?}`) for toolkit validation and import. Check the [Toolkits API Reference](/api-reference/toolkits/validate-toolkit) for exact response schemas before wiring automated CI/CD uploads.
+</Warning>
+
+## Related concepts
+
+<CardGroup cols={2}>
+  <Card title="Sandbox Execution" icon="box" href="/concepts/sandbox-execution">
+    Complete JSDoc tag reference, worker pooling, and host-bridge security model.
+  </Card>
+  <Card title="Tools" icon="wrench" href="/concepts/tools">
+    Manage single custom tools, locked arguments, approvals, and concurrency.
+  </Card>
+  <Card title="Integrations" icon="link" href="/concepts/integrations">
+    Configure custom API integrations consumed via integration.client().
+  </Card>
+  <Card title="MCP Servers" icon="plug" href="/concepts/mcp-servers">
+    Connect remotely hosted tool servers instead of bundling JS/TS modules.
+  </Card>
+</CardGroup>

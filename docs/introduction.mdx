@@ -1,0 +1,220 @@
+---
+title: "Introduction"
+sidebarTitle: "Introduction"
+description: "What AgentFlow is, why production AI systems need a full orchestration harness, and how all AgentFlow capabilities fit together."
+keywords: ["AgentFlow", "multi-agent", "AI orchestration", "FastAPI", "RAG", "MCP", "SugarBun", "Pyodide", "Agent Lab"]
+---
+
+# What is AgentFlow?
+
+**AgentFlow is a self-hosted, extensible platform for building, running, testing, and operating production AI agents.**
+
+If you have ever called an LLM API directly, you already know how easy it is to build a demo: send a prompt, print the text, done. Turning that demo into software a real organization can trust is a completely different problem. A production agent needs live access to company documents and tools, safe boundaries around risky actions, durable conversation state that survives browser disconnects, strict isolation between customer organizations, cost caps that fail closed, and repeatable tests to prove that a prompt or model change actually made answers better.
+
+AgentFlow is that entire operational harness. You run it on your own infrastructure (Docker, Kubernetes, ECS, or local development machines), connect your choice of model providers, configure agents through the web app or REST API, and extend the backend in Python when you need domain-specific workflows.
+
+<Info>
+**Four terms you will see throughout these docs:**
+- **Tenant**: An isolated organization boundary backed by its own PostgreSQL database.
+- **Workspace**: The signed-in environment where a tenant's users, agents, data, and settings live.
+- **Root agent**: The main entry-point agent (commonly `MainAgent`) that receives user requests and either answers directly or delegates to specialists.
+- **Sub-agent**: A specialist agent assigned under a parent agent with its own instructions, model settings, tools, knowledge bases, and guardrails.
+</Info>
+
+## Why a prompt wrapper is not enough
+
+| Challenge | Prototype script | AgentFlow production harness |
+|---|---|---|
+| **Knowledge and context** | Paste text into one giant prompt | Hybrid PGVector knowledge bases, typed `@` mentions, attachments, user memory, personal wiki, and layered prompt blocks |
+| **Actions and safety** | Let the model call functions directly | Per-agent tool assignments, human-in-the-loop approvals, prompt and response guardrails, and sandboxed code execution |
+| **Reliability** | Lose state if the client disconnects | Durable execution tree, Redis-backed stream recovery, transactional persistence outbox, and cooperative cancellation |
+| **Multi-tenancy and cost** | Shared tables and best-effort logging | Database-per-tenant PostgreSQL, hierarchical scopes, per-tenant S3 buckets, and fail-closed Redis budget admission |
+| **Quality over time** | Eyeball a few manual chats | Agent Lab side-by-side comparisons, durable product evaluations, scoring receipts, and human judge calibration |
+| **Customization** | Fork and maintain the whole codebase | Typed `AgentFlowExtension` packages with isolated database migrations, scoped settings, and custom A2MDX artifacts |
+
+## How AgentFlow works at a glance
+
+Every request flows through five distinct layers, whether it comes from the Vue 3 web app, Slack, Microsoft Teams, the CLI, an SDK, or your own application backend.
+
+```mermaid
+flowchart TB
+  subgraph Clients["1. Clients and Channels"]
+    Web["Vue 3 Web App"]
+    SDK["CLI, Python & TypeScript SDKs"]
+    Channels["Slack, Microsoft Teams & MCP Clients"]
+  end
+
+  subgraph Edge["2. API, Auth & Tenant Routing"]
+    API["FastAPI (/api/v1/*) + SSE Streaming"]
+    Auth["OIDC / JWKS, Static Keys, Runtime Sessions"]
+    Tenant["Database-per-Tenant Resolution"]
+  end
+
+  subgraph Engine["3. Orchestration Engine"]
+    Root["Root Agent + Prompt Builder"]
+    Spec["Specialist Sub-Agents & Model Council"]
+    Control["Guardrails, Approvals, Goals & Cancellation"]
+  end
+
+  subgraph Caps["4. Capabilities"]
+    Models["6 LLM Providers (84 Chat Models)"]
+    Tools["Tools, MCP Servers & Integrations"]
+    Sandbox["SugarBun JS & Pyodide Python Sandboxes"]
+    Context["PGVector KBs, Memory, Wiki & A2MDX Artifacts"]
+  end
+
+  subgraph Data["5. Data and Operations"]
+    PG["PostgreSQL (Database per Tenant) + S3"]
+    Redis["Redis (Fail-Closed Budgets, Rate Limits, Streams)"]
+    Workers["Outbox, Batch, Eval & Goal Workers"]
+  end
+
+  Clients --> Edge --> Engine --> Caps --> Data
+```
+
+When a user sends a message:
+
+1. **Authenticate and isolate**: FastAPI verifies the caller's token (or local dev bypass), resolves the tenant database, and checks runtime scopes.
+2. **Assemble trusted context**: Prompt Builder composes ordered prompt blocks alongside assigned knowledge-base evidence, resolved mentions, attachments, memory, and wiki context.
+3. **Orchestrate and enforce**: The root agent answers directly or delegates to assigned sub-agents and tools. Guardrails inspect inputs and candidate outputs; sensitive tools pause for human approval; untrusted code runs inside SugarBun or Pyodide sandboxes.
+4. **Stream and persist durably**: Sequenced SSE events stream text, progress updates, tool calls, and interactive A2MDX artifacts to the client while a transactional outbox and Redis event journal preserve every step for reconnects and audits.
+
+## Everything is composable
+
+Agents, tools, prompt blocks, skills, knowledge bases, artifacts, and guardrails are independent catalog items. Assigning a resource to an agent makes it visible; removing the assignment takes it away without rewriting code.
+
+<Tabs>
+  <Tab title="REST (curl)">
+```bash
+BASE=http://localhost:8001
+AGENT_ID=$(curl -s "$BASE/api/v1/agents" | jq -r '.[] | select(.name == "MainAgent") | .id')
+
+curl -N -X POST "$BASE/api/v1/agents/$AGENT_ID/chat" \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "Summarize our onboarding checklist in three bullets.", "message_id": "intro-1"}'
+```
+  </Tab>
+  <Tab title="Python SDK">
+```python
+import uuid
+from agentflow import Client
+from agentflow.generated.models import BaseAgentRequest
+
+with Client(base_url="http://localhost:8001") as client:
+    chat = client.protocols.agent_execution.chat_with_agent_api_v1_agents__agent_id__chat_post
+    with chat.open(
+        agent_id=agent_id,
+        body=BaseAgentRequest(
+            message="Summarize our onboarding checklist in three bullets.",
+            message_id=str(uuid.uuid4()),
+        ),
+    ) as stream:
+        for event in stream:
+            print(event.data.root)
+```
+  </Tab>
+  <Tab title="TypeScript SDK">
+```typescript
+import {
+  authenticatedFetch,
+  createClient,
+  DevBypass,
+  streamChatWithAgentApiV1AgentsAgentIdChatPost,
+} from "@es-agentflow/sdk";
+
+const client = createClient({
+  baseUrl: "http://localhost:8001",
+  fetch: authenticatedFetch(new DevBypass()),
+});
+
+for await (const event of streamChatWithAgentApiV1AgentsAgentIdChatPost({
+  client,
+  path: { agent_id: agentId },
+  body: {
+    message: "Summarize our onboarding checklist in three bullets.",
+    message_id: crypto.randomUUID(),
+    stream: true,
+  },
+})) {
+  console.log(event);
+}
+```
+  </Tab>
+</Tabs>
+
+## Complete capability map
+
+<CardGroup cols={3}>
+  <Card title="Agents & Sub-Agents" icon="users-gear" href="/concepts/agents">
+    Delegation-first orchestration with independent models, prompts, and capability assignments per specialist.
+  </Card>
+  <Card title="Model Council & Decisions" icon="scale-balanced" href="/concepts/model-council-and-decisions">
+    Multi-model synthesis and structured decision evaluation across 6 providers and 84 cataloged chat models.
+  </Card>
+  <Card title="Sandboxed Execution" icon="terminal" href="/concepts/sandbox-execution">
+    Isolated SugarBun workers for custom JS/TS tools and Pyodide Python data analysis with zero host access.
+  </Card>
+  <Card title="A2MDX Artifacts" icon="file-lines" href="/concepts/artifacts">
+    Interactive reports, IronCalc spreadsheets, charts, maps, podcasts, and custom tenant-rendered deliverables.
+  </Card>
+  <Card title="Knowledge Bases (RAG)" icon="book-open" href="/concepts/knowledge-bases">
+    PGVector hybrid semantic and keyword search, URL crawling, document uploads, and citation locators.
+  </Card>
+  <Card title="Goals & Long-Running Work" icon="clock" href="/concepts/goals-and-async">
+    Multi-step goals with evidence-backed criteria, durable timers, external event waits, and background sub-agents.
+  </Card>
+  <Card title="Memory & Wiki" icon="brain" href="/concepts/memory">
+    Core and archival user memory with sleep-time distillation, plus versioned personal Wiki notes.
+  </Card>
+  <Card title="MCP Client & Server" icon="plug" href="/concepts/mcp-servers">
+    Connect external MCP servers with per-user OAuth or static credentials, and expose AgentFlow over MCP.
+  </Card>
+  <Card title="Slack & Microsoft Teams" icon="comments" href="/guides/slack-runtime">
+    Multi-bot Slack apps and Teams bots with user account linking, thread continuity, and interactive approvals.
+  </Card>
+  <Card title="Guardrails & Approvals" icon="shield-check" href="/concepts/guardrails">
+    Prompt and response policy enforcement alongside human-in-the-loop confirmation gates for sensitive tools.
+  </Card>
+  <Card title="Agent Lab & Evals" icon="flask" href="/guides/agent-lab">
+    Side-by-side candidate comparisons, repeated consistency trials, durable eval runs, and human judge calibration.
+  </Card>
+  <Card title="Extensions & Scopes" icon="puzzle-piece" href="/guides/extending-agentflow">
+    Package custom agents, tools, routes, settings, scopes, and isolated Postgres migrations without forking Core.
+  </Card>
+  <Card title="Standalone Vue 3 Web App" icon="browser" href="/getting-started/web-app">
+    Full workspace UI for Chat, Authoring, Agent Lab, Configuration, and Context, deployable on Cloudflare or Docker.
+  </Card>
+  <Card title="CLI, SDKs & REST API" icon="code" href="/sdk/overview">
+    OpenAPI-backed REST + SSE contract, `@es-agentflow/cli`, TypeScript SDK, and sync/async Python SDK.
+  </Card>
+  <Card title="Multi-Tenancy & Budgets" icon="database" href="/guides/multi-tenancy">
+    Database-per-tenant isolation, per-tenant S3 buckets, code-owned pricing, and fail-closed Redis spend caps.
+  </Card>
+</CardGroup>
+
+## Deploy anywhere, own everything
+
+AgentFlow ships as a self-contained system you run in your own cloud or on your own hardware. You control the model providers, the databases, the encryption keys, the network perimeter, and the extension packages. Core installs, tests, and deploys without the web app or Node, while the web app deploys independently as a Cloudflare Worker or container image.
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Launch the full stack locally with `make up`, run Docker Compose, or connect to an existing deployment.
+  </Card>
+  <Card title="Use Cases" icon="lightbulb" href="/use-cases">
+    Explore seven production architectures built on AgentFlow Core primitives.
+  </Card>
+  <Card title="Hello World (No Code)" icon="message" href="/getting-started/hello-world">
+    Open a workspace in the web app, send your first chat, and add agents and knowledge bases step by step.
+  </Card>
+  <Card title="System Architecture" icon="sitemap" href="/architecture">
+    Trace every layer from HTTP request and auth through orchestration, sandboxes, outbox persistence, and workers.
+  </Card>
+  <Card title="Choose Your Path" icon="compass" href="/choose-your-path">
+    Jump straight to the shortest guide for your role (user, admin, builder, engineer, operator, or AI agent).
+  </Card>
+  <Card title="AI Agents Guide" icon="robot" href="/ai-agents-guide">
+    Machine-readable docs, canonical contracts, strict Core vs Extension boundaries, and quick reference for coding agents.
+  </Card>
+</CardGroup>

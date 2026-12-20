@@ -1,0 +1,70 @@
+---
+title: "Security and Limitations"
+description: "Understand AgentFlow's encryption, diagnostic redaction, SSRF protection, SugarBun and Pyodide sandboxes, tenant and DDL isolation, fail-closed defaults, and platform bounds."
+sidebarTitle: "Security & Limitations"
+keywords: ["security", "SugarBun", "Pyodide", "SSRF", "allowNet", "ENCRYPTION_KEY", "redaction", "attachments", "fail-closed"]
+---
+
+## When you need this
+
+Use this reference when reviewing AgentFlow for a security assessment, designing extension trust boundaries, configuring custom JavaScript/TypeScript tools or Python analysis, or sizing attachment and document workloads.
+
+## Authentication and authorization boundaries
+
+- **Single-verifier JWT authentication:** Every bearer token routes to exactly one verifier by `iss` or configured provider with no fallback between verifiers. Never treat caller-supplied `x-agentflow-tenant` or `x-agentflow-user-id` headers as identity; they are confirmation assertions only.
+- **Explicit route authorization:** Core has no silent global allow-all middleware. Every Core route and extension router (`af.routes.add`) declares `get_current_principal` / `get_current_user` dependencies; unauthenticated extension routes fail startup unless explicitly listed in `public_routes` with a documented justification.
+- **Resource assignment ceiling:** Per-run tool, skill, artifact, and KB filters can only narrow an agent's durable assignments; a request can never grant itself an unassigned capability.
+- **Fail-closed defaults:**
+  - Production startup fails without configured user/M2M auth (unless `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED=false`), without `WORKER_MODE`, or when `DEV_AUTH_BYPASS=true`.
+  - Outbound LLM calls fail closed (`503`) if Redis is unavailable or if a model lacks a reviewed rate card.
+  - Multi-tenant deployments running `AGENTFLOW_TENANT_ROUTING_MODE=context` reject any unbound database or cache call before I/O.
+
+## Encryption at rest and diagnostic redaction
+
+- **Tenant secret encryption (`ENCRYPTION_KEY`):** All tenant secrets (BYO LLM API keys, external integration keys, MCP OAuth client secrets/tokens/flows, Slack credentials, toolkit secrets, and callback signing secrets) are encrypted with AES-GCM using a 64-hex-character `ENCRYPTION_KEY`. Since revision `0506_bind_mcp_llm_secrets`, MCP and LLM ciphertexts are bound with associated data incorporating the domain, canonical tenant name, and natural owner row identity, preventing cross-tenant or cross-row ciphertext replay.
+- **Diagnostic redaction:** Tool errors, startup readiness failures, and externally visible diagnostics pass through `redact_text` and `redact_value` (`framework.extensions.api.diagnostics`), stripping bearer tokens, API keys, and nested secret fields while preserving LLM token telemetry keys.
+
+## SugarBun JavaScript/TypeScript and Pyodide sandboxes
+
+Custom tenant tools and toolkits execute exclusively in **SugarBun** (`sandbox_mode="sugarbun"`). Saved Python `function_code` tools are retired; Python analysis runs in isolated **Pyodide** workers.
+
+| Sandbox | Isolation & resource controls | Network & credential policy |
+| --- | --- | --- |
+| **SugarBun JS/TS tools** (`sandbox_mode="sugarbun"`) | Each invocation runs in a fresh JavaScript context on a warm worker keyed by `(tenant, bundle_hash)`. Caps: `SANDBOX_MAX_WORKERS=20`, `SANDBOX_MAX_WORKERS_PER_TOOLKIT=4`, `SANDBOX_WORKER_MEMORY_MB=128`, `SANDBOX_MAX_BODY_MB=1` (1 MiB HTTP body), `SANDBOX_MAX_RESULT_BYTES=1048576` (1 MiB result), `SANDBOX_WORKER_IDLE_TTL_SECONDS=300`. Only `@agentflow/sandbox` bare imports allowed; `require()` and `.tsx` are refused. Timeouts kill the worker (`TIMEOUT`); guest errors return only the first line without stack traces (`SECURE_EXECUTION_ERROR`). | **Zero direct network, env, file, or certificate grants.** `fetch` routes through host `http.request`, enforcing the tool's JSDoc `@allowNet` FQDN allowlist (**max 10 hosts** per tool), resolving DNS to public IP addresses only (SSRF guard), refusing redirects, and applying the eval egress guard. `integration.client(id)` injects saved keys on the host side only on the verified HTTPS origin and redacts echoed credentials. |
+| **Pyodide (`python_analysis`, `python_stats`)** | Single-use stateful SugarBun worker discarded after each run (with up to one pre-warmed spare per tenant). Caps: `SANDBOX_MAX_PYTHON_WORKERS=2`, `SANDBOX_PYTHON_MEMORY_LIMIT_MB=1024` (killed at cap + 608 MiB), `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS=60`. | **Zero network grants** and **read-only access** strictly to sha256-verified vendored assets in `AGENTFLOW_PYODIDE_DIR` (`/opt/agentflow/pyodide`). |
+| **Native document/PDF/image parsers** | Fresh child processes inheriting no provider credentials or dotenv settings. Caps: `DOCUMENT_PARSER_CPU_SECONDS=60`, `DOCUMENT_PARSER_WALL_SECONDS=120`, `DOCUMENT_PARSER_MEMORY_MB=1024`, `DOCUMENT_PARSER_CONCURRENCY=2`, 64 MiB JSON / 128 MiB binary transfer caps, ZIP archive limits (1,000 members, 100 MiB/member, 500 MiB uncompressed). | No direct network access; fetched web pages pass through the host's SSRF-safe fetcher before parsing. |
+
+<Note>
+Without a delegated Linux cgroup (`SUGARBUN_CGROUP`), such as on ECS Fargate, SugarBun enforces memory limits via a supervisor watchdog (reported by `/ready` as `memory_limit: "watchdog"` vs. `"cgroup"`). Verify any release image with `uv run python scripts/check_sandbox.py`.
+</Note>
+
+## SSRF protection and public-fetch policies
+
+All host-side outbound URL fetching (web readers, OIDC discovery, MCP/OAuth endpoints, webhook callbacks, and SugarBun `http.request`) validates target hosts and resolved IP addresses against private, loopback, link-local, and metadata address ranges, and re-validates every redirect hop (or refuses redirects outright on sensitive token/sandbox transports). Trusted extensions can attach per-domain user-agent and rate-limit hooks via `af.policies.public_fetch(...)`.
+
+## Database-per-tenant and extension DDL guard
+
+- **Physical tenant separation:** Each tenant owns its own PostgreSQL database and dedicated S3 bucket. Tenant provisioning and teardown are operator control-plane actions that reject infrastructure database names before opening connections.
+- **Private extension schemas & `PublicSchemaChangedError`:** Extension migrations run inside an isolated PostgreSQL schema (`<extension_schema>, public`). Core snapshots `pg_catalog` for `public` before each lineage and checks it after every extension revision inside the same transaction; any DDL modification to `public` raises `PublicSchemaChangedError` and rolls back immediately.
+
+## Attachment limits and platform bounds
+
+| Surface | Hard limit | Notes |
+| --- | --- | --- |
+| Uploaded file size | **100 MiB** per file | `MAX_ATTACHMENT_FILE_SIZE_BYTES`; chat-only member tenants default to **10 MiB** (`AGENTFLOW_CHAT_ONLY_MAX_UPLOAD_BYTES`) |
+| Files per upload / turn | **25 files** | `MAX_ATTACHMENT_FILE_COUNT`; chat-only member tenants default to **200** stored attachments total (`AGENTFLOW_CHAT_ONLY_MAX_UPLOADS`) |
+| Inline attachment context | **50,000 tokens** per file | `MAX_ATTACHMENT_CONTEXT_TOKENS` |
+| Vision image size | **20 MiB** | `MAX_IMAGE_SIZE` for model vision APIs |
+| Sandbox `@allowNet` hosts | **10 FQDNs** per tool | Exact public hostnames only |
+| Entity context refs per turn | **25 refs** / 8s timeout | Resolved via `@entity_resolver` |
+| Dynamic prompt block builder | **2s** per block / **8s** combined | Caching up to `3600` seconds |
+| Artifact summary size | **8 KiB** | Larger summaries collapse to title-only stubs on replay |
+| Tool function code / args / schema | **50,000 chars / bytes** | Validated at tool creation and invocation |
+| SSE active connections | **200** replica / **200** fleet / **50** tenant / **10** user | Configurable via `MAX_SSE_CONNECTIONS_*` |
+
+## Known runtime limitations
+
+- **Side effects are at-least-once across external APIs:** Treat tool execution, artifact actions, and provider integrations as side-effecting. Use `side_effects="once"`, human [Approval Workflows](/guides/approval-workflows), and idempotency keys where supported.
+- **Hidden envelopes vs. visible conversation parts:** `request_context`, `turn_context`, `system_reminders`, and `system_events` are runtime model inputs with separate lifetimes; client UIs should render visible conversation parts rather than displaying hidden envelopes as user text.
+- **Background guardrails:** Guardrails configured in background mode record audit verdicts asynchronously without blocking or rewriting the streamed response.
+- **Asynchronous operations:** KB ingestion, batch jobs, and long-running background tools return durable IDs; persist the ID and poll/stream until terminal status.

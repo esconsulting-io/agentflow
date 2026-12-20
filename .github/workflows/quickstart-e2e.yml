@@ -40,7 +40,6 @@ jobs:
         with:
           non-code: |
             docs/*
-            docs-site/*
             .cursor/*
             web/*
 

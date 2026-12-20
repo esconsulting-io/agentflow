@@ -1,0 +1,243 @@
+---
+title: "Tools"
+sidebarTitle: "Tools"
+description: "Author, assign, sandbox, lock, cache, and govern model-callable tools across built-in, extension, SugarBun JS/TS, MCP, and custom API integrations"
+keywords:
+  - tools
+  - SugarBun
+  - argument locks
+  - tool caching
+  - tool concurrency
+  - replay safety
+  - tool draft previews
+---
+
+A **tool** is a structured action an agent can invoke during a turn: running a calculation, querying a knowledge base, analyzing a dataset in Python, calling an external REST API, or interacting with a connected MCP server.
+
+In AgentFlow, tools are first-class catalog entries stored per tenant. Every tool has two identifiers:
+- `tool.id`: the canonical UUID used for durable catalog management and agent assignments.
+- `tool.name`: the model-facing callable name sent in LLM tool schemas.
+
+The catalog classifies each tool's `source` (wire `kind`) as one of four origins: `system` (bundled Core and extension Python tools), `custom` (single-file tenant JavaScript/TypeScript tools), `toolkit` (multi-tool JS/TS bundles), or `mcp_server` (tools imported from an MCP server).
+
+```mermaid
+flowchart LR
+    subgraph Authoring["Four Tool Authoring Paths"]
+        P1["1. Built-in Core Tools<br/>(source: system)"]
+        P2["2. Extension Python @tool<br/>(framework.extensions.api.tools)"]
+        P3["3. Tenant Custom JS/TS & Toolkits<br/>(SugarBun sandbox)"]
+        P4["4. External MCP & Custom APIs<br/>(MCP servers & Integrations)"]
+    end
+    P1 --> Catalog["Tenant Tool Catalog<br/>(/api/v1/tools)"]
+    P2 --> Catalog
+    P3 --> Catalog
+    P4 --> Catalog
+    Catalog --> Assign["Agent Assignments<br/>(locked args, approvals, availability)"]
+    Assign --> Runtime["Runtime Execution<br/>(concurrency, replay safety, result bounding)"]
+```
+
+## Four authoring paths
+
+Choose the authoring path that matches who owns the tool and where it should run:
+
+| Path | Language & Runtime | Persistence & Ownership | Best for |
+| --- | --- | --- | --- |
+| **1. Built-in Core tools** | Python (bundled in AgentFlow Core) | Synced automatically at tenant bootstrap (`source="system"`) | Standard workspace capabilities: web research, Python data analysis, KB search, wiki, memory, files, goals, and artifact editing. |
+| **2. Extension Python `@tool`** | Python in your `AgentFlowExtension` package | Auto-discovered at startup (`source="system"`) | Trusted internal capabilities that need direct access to `ToolRuntimeContext`, typed Pydantic models, workspace connections, or custom result summarizers. |
+| **3. Tenant custom JS/TS tools & toolkits** | JavaScript / TypeScript in the **SugarBun** sandbox (`sandbox_mode="sugarbun"`) | Persisted in the tenant catalog (`source="custom"` or `"toolkit"`) | Customer-authored or AI-authored tools that must run safely in isolation with strict host allowlists and zero direct credential exposure. |
+| **4. External MCP & Custom API integrations** | Remote MCP server or declarative HTTP operations | Imported into the tenant catalog (`source="mcp_server"` or integration-backed) | Connecting third-party SaaS platforms or internal microservices without writing custom execution code. See [MCP Servers](/concepts/mcp-servers) and [Integrations](/concepts/integrations). |
+
+<Note>
+Custom JavaScript/TypeScript tools and toolkits execute exclusively in the **SugarBun** sandbox (`sandbox_mode="sugarbun"`). Persisted customer Python `function_code` is not supported; use an extension `@tool` for server-side Python tools or `python_analysis` for sandboxed Pyodide data analysis. See [Sandbox Execution](/concepts/sandbox-execution) for full runtime guarantees.
+</Note>
+
+### Authoring an extension Python tool
+
+Extension packages import `@tool`, `ToolRuntimeContext`, and related helpers exclusively from `framework.extensions.api.tools`:
+
+```python
+from typing import Annotated
+from pydantic import Field
+from framework.extensions.api.tools import ToolRuntimeContext, tool
+
+
+@tool(
+    name="calculate_margin",
+    label="Calculate Margin",
+    description="Compute gross margin percentage from revenue and cost.",
+    tags=["finance", "math"],
+    group="Utilities",
+    icon="calculator",
+    auth=None,
+    supports_async=False,
+    cache="never",
+    parallel_safe=True,
+    side_effects="none",
+)
+async def calculate_margin(
+    revenue: Annotated[float, Field(gt=0, description="Total revenue amount.")],
+    cost: Annotated[float, Field(ge=0, description="Direct cost amount.")],
+    *,
+    runtime: ToolRuntimeContext,
+) -> dict[str, float]:
+    margin = (revenue - cost) / revenue
+    return {"gross_profit": revenue - cost, "margin_percent": round(margin * 100, 2)}
+```
+
+Key `@tool` contract rules:
+- Functions may not accept `**kwargs`.
+- Declare a keyword-only `runtime: ToolRuntimeContext` only when the tool needs runtime identity, conversation scope, or workspace connections.
+- Tools that mutate state declare `operation="write"` and `targets=(...)`; tools that send data outside the workspace declare `operation="egress"`.
+- A tool that emits an artifact type or relies on a playbook declares `required_artifacts=(...)` or `required_skills=(...)` so the resource dependency graph automatically exposes them together.
+
+### Creating a tenant custom JS/TS tool
+
+Create a persisted custom tool through `POST /api/v1/tools` (or validate first without saving via `POST /api/v1/tools/validate`). SugarBun inspects the exported function signature and JSDoc annotations to infer `args_schema`, `param_names`, `network_allowlist`, and `integration_dependencies`.
+
+<Tabs>
+  <Tab title="REST (curl)">
+```bash
+curl -X POST "https://api.example.com/api/v1/tools" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "calculate_roi",
+    "description": "Calculate return on investment from cost and return.",
+    "function_code": "/**\n * Calculate return on investment.\n * @param {number} investment Initial investment amount\n * @param {number} returns Total returned amount\n */\nexport function calculate_roi(investment, returns) {\n  if (investment <= 0) throw new Error(\"investment must be positive\");\n  return { roi_percent: Number((((returns - investment) / investment) * 100).toFixed(2)) };\n}",
+    "approval_required": false,
+    "agent_ids": ["314c9222-262c-4110-822f-f81e34b7859f"]
+  }'
+```
+  </Tab>
+  <Tab title="Python SDK">
+```python
+tool = await client.agents.tools.create(
+    agent_id,
+    name="calculate_roi",
+    description="Calculate return on investment.",
+    function_code="""
+/**
+ * Calculate return on investment.
+ * @param {number} investment Initial investment amount
+ * @param {number} returns Total returned amount
+ */
+export function calculate_roi(investment, returns) {
+  return { roi_percent: ((returns - investment) / investment) * 100 };
+}
+""",
+    require_approval=False,
+)
+```
+  </Tab>
+</Tabs>
+
+<Tip>
+When several custom JS/TS tools belong together in one module, package them as a [Toolkit](/concepts/toolkits) instead of creating separate single-export tools.
+</Tip>
+
+## Built-in Core tool categories
+
+AgentFlow Core bundles standard tools organized by domain. Assignments are managed per agent, and capability-required tools (such as `retrieval` when a knowledge base is assigned, or `load_skill` when a skill is assigned) are converged automatically by the dependency graph.
+
+| Category | Representative tools | What they do |
+| --- | --- | --- |
+| **Basic & files** | `calculator`, `write_file`, `edit_file`, `view_file`, `save_as_file` | Exact arithmetic, workspace file authoring, and exportable file creation (`saved_file` artifacts). |
+| **Data & Python analysis** | `python_analysis`, `python_stats`, forecast tools | Execute isolated Python 3.14 (Pyodide with `numpy` and `pandas`) over cached `cr_` datasets and produce `python_execution_result` artifacts. |
+| **Research & web** | `search_web`, `get_url_context`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript` | Web search through the tenant's configured provider, full-page reading, and YouTube discovery and transcript lookup. |
+| **Knowledge & wiki** | `retrieval`, `read_kb_document`, `load_wiki`, `write_wiki`, `edit_wiki`, `move_wiki`, `delete_wiki` | Hybrid RAG search across assigned knowledge bases, full source-document reading, and structured workspace wiki maintenance. |
+| **Memory & conversations** | `save_memory`, `recall_memory`, `forget_memory`, `read_conversation`, `search_current_conversation`, `search_past_conversations` | Core and archival memory operations plus bounded conversation history lookup. |
+| **Artifacts & UI** | `load_artifact_spec`, `read_artifact`, `update_artifact`, `interact_artifact`, `generate_image`, `planning` | Progressive artifact schema loading, optimistic-concurrency edits, live view manipulation, image generation, and multi-step plans. |
+| **Skills & catalog authoring** | `load_skill`, `read_resource`, `create_resource`, `update_resource`, `delete_resource`, `read_settings`, `edit_settings`, `suggest_integrations` | On-demand playbook loading and administrator catalog authoring (assigned to `ResourceAuthorAgent`). |
+| **Coordination & goals** | `ask_question`, `message_agent`, `get_agent_progress`, `stop_agent`, `wait_for_event`, `start_goal`, `checkpoint_goal`, `complete_goal`, `reopen_goal`, `delay`, `wait_until`, `wait_for_any` | User clarification, background sub-agent lifecycle control, and durable goal orchestration. |
+| **Decisions, MCP & settings** | `evaluate_decisions`, `list_models`, `read_budget_status`, `list_mcp_resources`, `read_mcp_resource` | Structured multi-criteria decision evaluation, model discovery, budget inspection, and MCP resource reading. |
+
+## Argument locks and system-value bindings
+
+Tenant administrators can pin specific arguments on a tool so the model cannot see or tamper with them.
+
+- **Locked arguments (`PATCH /api/v1/tools/{tool_id}`):** Store fixed values in `configuration["locked_arguments"]`. Locked parameters are removed from the JSON schema sent to the model, rejected if supplied anyway, and injected automatically before validation when the tool runs.
+- **System-value bindings (`GET /api/v1/tool-system-values`):** Bind a tool argument to a trusted server-resolved value (such as tenant or user identity attributes) instead of asking the model to supply it.
+- **Framework-filled defaults:** Typed optional model, reasoning-effort, or council-model parameters are automatically populated from workspace policy when omitted, and recorded alongside the tool call for full audit transparency.
+
+## Result caching and automatic context bounding
+
+Tools return their natural structured output without manually truncating data to fit a model's context window. AgentFlow handles large payloads through two complementary mechanisms:
+
+1. **Automatic result bounding:** Right before each LLM request, AgentFlow fits every tool and sub-agent result (native, custom, or MCP) to 10% of the active model's context window. If a result exceeds that budget, the model receives a `tool_result_truncated_preview` envelope listing the trimmed paths and a retrieval handle, and can page or search the complete stored value using `get_cached_result`.
+2. **Explicit result caching (`@tool(cache=...)`):** Tools opt into caching with `cache="never"` (default for retrieval/cache reads), `"threshold"`, or `"always"`, paired with a registered domain summarizer. Cached payloads receive a `cr_` cache ID that both clients (`GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}` and `/items`) and `python_analysis` can consume directly.
+
+## Concurrency, side-effect safety, and replay guarantees
+
+AgentFlow enforces strict fleet-wide execution guarantees across code-defined, custom, and MCP tools.
+
+### Concurrency admission
+
+Tool execution acquires a permit after argument validation and approval. One permit covers the full coroutine or stream lifecycle, coordinated across replicas via Redis (or an in-process pool when `REDIS_URL` is unset):
+
+| Environment variable | Default | Scope |
+| --- | --- | --- |
+| `TOOL_ROOT_CONCURRENCY_LIMIT` | `10` | Concurrent tool operations sharing one tenant and root call ID |
+| `TOOL_TENANT_CONCURRENCY_LIMIT` | `40` | Total concurrent tool operations across one tenant |
+| `TOOL_CONCURRENCY_WAIT_SECONDS` | `30` | Maximum admission wait before returning retryable `TOOL_CAPACITY_UNAVAILABLE` |
+
+### `parallel_safe` and `concurrency`
+
+- **`parallel_safe=False` (default):** All undeclared, custom JS/TS, and imported MCP tools run exclusively within their root call so mutations cannot race or lose updates. Only reviewed read-only tools (such as `calculator`, `retrieval`, and `read_kb_document`) declare `@tool(parallel_safe=True)` to overlap with other parallel-safe reads in the same batch.
+- **`concurrency="bounded"` (default) vs. `concurrency="coordination"`:** Ordinary tools hold a bounded capacity permit. Coordination tools (`get_agent_progress`, `stop_agent`, `message_agent`, `ask_question`, `wait_for_event`) declare `concurrency="coordination"` so they can observe or cancel a busy child without waiting on a saturated tool slot.
+
+### Replay safety (`side_effects`)
+
+Every logical tool call receives a deterministic `runtime.execution.idempotency_key` derived from tenant, conversation, and call ID. Code-defined tools declare their replay policy explicitly via `@tool(side_effects=...)`:
+
+| `side_effects` policy | Behavior on retry or worker recovery |
+| --- | --- |
+| `unclassified` (default) | Normal execution; a reclaimed background tool job refuses automatic replay as outcome unknown (`TOOL_OPERATION_OUTCOME_UNKNOWN`). |
+| `none` | Reviewed to have zero business or paid side effects; safe to replay automatically. |
+| `idempotent` | Owns a durable provider or operation ID with conflict checks; safe to replay under that contract. |
+| `once` | Commits an immutable durable dispatch receipt before entering the tool body. If a worker crashes mid-flight, re-entry is refused so the caller reconciles external state before starting a new action. |
+
+## Running, filtering, and approving tools
+
+### Direct execution and per-run filtering
+
+- **Filter per run:** Pass `selected_tools` on `POST /api/v1/agents/{agent_id}/chat` (`null` for all assigned tools, `[]` for none, or an explicit list of visible tool names).
+- **Direct execution:** Run an assigned tool without an LLM turn via `POST /api/v1/agents/{agent_id}/tools/{tool_id}/run` (requires `arguments`; `conversation_id`, `message_id`, and `idempotency_key` are optional).
+
+```python
+from agentflow.events import ToolCallCompleted
+
+async for event in client.agents.tools.stream(
+    agent_id,
+    "calculator",
+    arguments={"number1": 19, "number2": 47, "operator": "*"},
+):
+    if isinstance(event, ToolCallCompleted):
+        print(event.result)
+```
+
+### Approval policies and assignment overrides
+
+Tools can require human approval globally (`approval_required=true` on the tool) or per agent assignment (`PUT /api/v1/agents/{agent_id}/tools/{tool_id}`). Inspect approval metrics with `GET /api/v1/tools/{tool_id}/stats`. See [Human-in-the-Loop Approvals](/concepts/approvals) for the full approval lifecycle.
+
+## Draft previews and version history
+
+Before saving a custom tool draft to the live catalog, administrators can inspect its declared permissions and run sample JSON arguments in a network-free SugarBun sandbox via `POST /api/v1/tools/drafts/{draft_id}/preview` (default 5-second timeout, 10-second maximum). Once saved, every edit to an authored custom tool records an immutable snapshot accessible through `GET /api/v1/tools/{tool_id}/versions` with compare and restore support.
+
+See [Sandbox Execution](/concepts/sandbox-execution) for SugarBun isolation details and [Versioning and Portability](/concepts/versioning-and-portability) for draft previews and definition history.
+
+## Related concepts
+
+<CardGroup cols={2}>
+  <Card title="Sandbox Execution" icon="box" href="/concepts/sandbox-execution">
+    Deep dive into SugarBun JS/TS and Pyodide Python 3.14 sandboxes.
+  </Card>
+  <Card title="Toolkits" icon="toolbox" href="/concepts/toolkits">
+    Bundle, validate, and import multi-tool JS/TS modules.
+  </Card>
+  <Card title="MCP Servers" icon="plug" href="/concepts/mcp-servers">
+    Connect remote Model Context Protocol servers and import tools.
+  </Card>
+  <Card title="Approvals" icon="shield-check" href="/concepts/approvals">
+    Gate sensitive tool executions with human-in-the-loop review.
+  </Card>
+</CardGroup>

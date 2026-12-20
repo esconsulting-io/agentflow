@@ -1,0 +1,244 @@
+---
+title: "Integrations"
+description: "Connect personal OAuth accounts, tenant-level workspace API keys, and custom HTTP APIs to your AgentFlow agents"
+sidebarTitle: "Integrations"
+keywords: ["integrations", "connections", "oauth", "api keys", "custom api", "github", "google drive", "notion", "suggest_integrations"]
+---
+
+Agents are only as useful as the systems they can reach. In AgentFlow, external connections are organized into **three distinct layers** (plus remote [MCP Servers](/concepts/mcp-servers) for protocol-native third-party tool servers). Understanding which layer fits your credential owner prevents permission leaks and setup confusion.
+
+| Layer | Who owns credentials | Primary API surface | Best used for |
+| --- | --- | --- | --- |
+| **1. Personal Connected Accounts** | Each signed-in human member (OAuth 2.0) | `/api/v1/connections/*` | Read-only access to each person's own GitHub, Google Drive, or Notion data |
+| **2. Workspace Integrations** | Tenant administrator (or platform fallback) | `/api/v1/integrations/*` | Shared API keys, OAuth client credentials, or managed native provider integrations |
+| **3. Custom HTTP API Integrations** | Tenant administrator | `/api/v1/integrations` (`kind="custom_api"`) | Wrapping internal or third-party REST APIs as reviewed agent tools without writing sandbox code |
+| **Remote MCP Servers** | User (OAuth 2.1) or Tenant (static headers) | `/api/v1/mcp-servers/*` | Connecting third-party [Model Context Protocol](/concepts/mcp-servers) servers |
+
+```mermaid
+flowchart TD
+  Agent["AgentFlow Agent"]
+  Agent --> Conn["Personal Connected Accounts\n(Per-user OAuth 2.0:\nGitHub, Google Drive, Notion)"]
+  Agent --> WS["Workspace Integrations\n(12 built-in tenant manifests\n+ extension manifests)"]
+  Agent --> Custom["Custom HTTP API Integrations\n(Tenant-defined REST operations\nprojected into tools)"]
+  Agent --> MCP["Remote MCP Servers\n(Streamable HTTP + OAuth 2.1)"]
+```
+
+---
+
+## 1. Personal Connected Accounts
+
+Personal connected accounts let each workspace member connect their own third-party account via OAuth 2.0 Authorization Code flow. Tools run strictly with the calling user's own token; one member's token is never shared with another member or with an unattended background job.
+
+### Bundled connection providers
+
+Deployments opt in to bundled providers by listing their IDs in `AGENTFLOW_CONNECTION_PROVIDERS` (for example `google_drive,github,notion`). Unset or empty offers none.
+
+| Provider ID | Display name | Capability | Auth model | Tools unlocked |
+| --- | --- | --- | --- | --- |
+| `github` | GitHub | `repos.read` | Platform GitHub App (read-only Metadata, Contents, Issues, Pull requests) | `list_github_repositories`, `search_github_issues`, `get_github_issue`, `get_github_pull_request`, `search_github_code`, `read_github_file` |
+| `google_drive` | Google Drive | `drive.files.read` | Platform Google OAuth client (`drive.file` non-restricted scope) + Google Picker | `search_google_drive_files`, `read_google_drive_file` |
+| `notion` | Notion | `content.read` | Platform public Notion integration (Read content only; member selects pages) | `search_notion`, `read_notion_page`, `query_notion_database` |
+
+<Note>
+**How Google Drive file selection works:** Because AgentFlow uses the non-restricted `drive.file` scope, agents can read only the specific files a member chooses in the Google Picker. Your frontend fetches `picker_client_id`, `picker_app_id`, and `picker_developer_key` from `GET /api/v1/connections/providers` (`public_settings`) and opens the Picker with a short-lived browser token from Google Identity Services; the stored connection token never reaches the browser.
+</Note>
+
+### OAuth flow and account lifecycle
+
+The personal connection OAuth flow uses the same secure callback-handoff pattern as MCP OAuth: the unauthenticated callback never persists a grant, and completion requires the same signed-in human member who started the flow.
+
+<Steps>
+  <Step title="Discover enabled providers and agent requirements">
+    Call `GET /api/v1/connections/providers` to list enabled providers and their public UI settings, and call `GET /api/v1/connections/availability?agent_id={agent_id}` to check whether the signed-in member's default account satisfies every capability an agent's tools require (`not_connected`, `needs_reauth`, `missing_capabilities`, `disabled`, or `provider_disabled`).
+  </Step>
+  <Step title="Start the OAuth flow">
+    ```bash
+    curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/connections/oauth-flows" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "provider_id": "github",
+        "capabilities": ["repos.read"],
+        "completion_url": "https://app.example.com/connections/complete"
+      }'
+    ```
+    The `completion_url` origin must appear in `CONNECTIONS_OAUTH_COMPLETION_ORIGINS`. The response returns `authorization_url`, `flow_id`, and `expires_at`.
+  </Step>
+  <Step title="Redirect and complete as the initiating member">
+    Open `authorization_url`. After consent, the provider redirects to `GET /api/v1/connections/oauth/callback`, which hands the authorization code back to `completion_url` via `postMessage` (`type: "agentflow:connection-oauth-callback"`) or URL fragment. Your signed-in app then completes the flow:
+
+    ```bash
+    curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/connections/oauth-flows/$FLOW_ID/complete" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{"code": "<provider-authorization-code>"}'
+    ```
+  </Step>
+  <Step title="Monitor attention alerts and disconnect">
+    - `GET /api/v1/connections` lists the caller's connected accounts, status (`active`, `needs_reauth`, `revoked`, `disabled`, `provider_disabled`), granted capabilities, and allowed actions (`reconnect`, `disconnect`).
+    - `GET /api/v1/connections/attention` returns connections requiring re-authentication (`needs_reauth`) alongside integration attention items.
+    - `DELETE /api/v1/connections/{connection_id}` deletes the stored token and attempts provider-side revocation where supported (`revocation`: `revoked`, `not_supported`, `not_attempted`, or `failed`). Google supports RFC 7009 revocation; GitHub and Notion require the user to remove the app in provider settings if desired.
+  </Step>
+</Steps>
+
+### Personal Connections deployment environment variables
+
+| Environment variable | Purpose |
+| --- | --- |
+| `AGENTFLOW_CONNECTION_PROVIDERS` | Comma-separated bundled provider IDs to enable (for example `google_drive,github,notion`) |
+| `CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL` | Public HTTPS callback URL registered with providers (`/api/v1/connections/oauth/callback`) |
+| `CONNECTIONS_OAUTH_COMPLETION_ORIGINS` | Comma-separated app origins allowed to receive OAuth callback codes |
+| `CONNECTIONS_OAUTH_STATE_SIGNING_SECRET` | Dedicated HMAC secret for connection OAuth state |
+| `CONNECTIONS_GITHUB_CLIENT_ID`, `CONNECTIONS_GITHUB_CLIENT_SECRET` | Platform GitHub App OAuth credentials |
+| `CONNECTIONS_GOOGLE_DRIVE_CLIENT_ID`, `CONNECTIONS_GOOGLE_DRIVE_CLIENT_SECRET` | Platform Google OAuth web client credentials |
+| `CONNECTIONS_GOOGLE_DRIVE_PICKER_APP_ID`, `CONNECTIONS_GOOGLE_DRIVE_PICKER_DEVELOPER_KEY` | Non-secret Google Cloud project number and browser Picker API key |
+| `CONNECTIONS_NOTION_CLIENT_ID`, `CONNECTIONS_NOTION_CLIENT_SECRET` | Platform public Notion integration OAuth credentials |
+
+---
+
+## 2. Workspace Integrations
+
+Workspace integrations store tenant-scoped credentials for shared third-party services and native framework capabilities. Every workspace integration route under `/api/v1/integrations` requires a **tenant-admin** principal.
+
+### Built-in first-party integration manifests
+
+AgentFlow Core ships **12 built-in workspace integration manifests**. Extensions can register additional manifests through the public Extension API.
+
+| Integration ID | Display name | Domain | Auth scheme | Credential mode | Platform fallback env var(s) |
+| --- | --- | --- | --- | --- | --- |
+| `newsapi` | NewsAPI | News search | `api_key` | `external_api_key` | `NEWSAPI_API_KEY` |
+| `opencorporates` | OpenCorporates | Company registry | `api_key` | `external_api_key` | `OPENCORPORATES_API_KEY` |
+| `alpaca` | Alpaca Markets | Trading | `api_key` (`api_key_id`, `secret_key`) | `external_api_key` | `ALPACA_API_KEY_ID`, `ALPACA_SECRET_KEY` |
+| `perplexity` | Perplexity | Web search | `bearer_token` | `external_api_key` | `PERPLEXITY_API_KEY` |
+| `exa` | Exa | Web search | `api_key` | `external_api_key` | `EXA_API_KEY` |
+| `parallel` | Parallel | Web search | `api_key` | `external_api_key` | `PARALLEL_API_KEY` |
+| `reddit` | Reddit | Social discussions | `oauth_client_credentials` (`client_id`, `client_secret`, optional `user_agent`) | `external_api_key` | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` |
+| `slack_agent` | Slack | Communications | `oauth_authorization_code` | `managed_oauth_installation` | Managed via [Slack Runtime](/guides/slack-runtime) |
+| `technologychecker` | TechnologyChecker | Technographics | `bearer_token` | `external_api_key` | `TECHNOLOGYCHECKER_API_KEY` |
+| `theirstack` | TheirStack | Job postings | `bearer_token` | `external_api_key` | `THEIRSTACK_API_KEY` |
+| `x_bearer_token` | X Bearer Token | Social mentions | `bearer_token` | `external_api_key` | `X_BEARER_TOKEN`, `TWITTER_BEARER_TOKEN` |
+| `youtube` | YouTube Data API | Video search and details | `api_key` | `external_api_key` | `GOOGLE_API_KEY` |
+
+### Credential modes and lifecycle
+
+Each integration manifest declares a `credential_mode` that governs which HTTP operations are allowed:
+
+| `credential_mode` | Supported endpoints and behavior |
+| --- | --- |
+| `external_api_key` | Save tenant overrides with `PUT /api/v1/integrations/{integration_id}`, probe live credentials with `POST /api/v1/integrations/{integration_id}/test`, and remove the tenant override with `DELETE /api/v1/integrations/{integration_id}`. Calling `install` is rejected. |
+| `managed_key_pair` | Call `POST /api/v1/integrations/{integration_id}/install` to converge built-in tools and agents backed by deployment-managed credentials. Generic credential payloads are rejected. |
+| `managed_oauth_installation` | Managed through provider-specific admin and OAuth APIs (such as `/api/v1/admin/slack/*` for `slack_agent`). Generic save, install, and delete operations are rejected. |
+
+### Encrypted storage, fallback precedence, and live probes
+
+- **Write-only secrets:** Credentials are encrypted at rest using `ENCRYPTION_KEY`. Read responses (`GET /api/v1/integrations`, `GET /api/v1/integrations/{integration_id}`) never return plaintext secrets; they expose `configured`, `source` (`tenant`, `platform`, `managed_secret`, `default`, `shared`, or `none`), per-field `last_four`, `unlocks_tools`, and `availability`.
+- **Tenant override vs. platform fallback:** Saving credentials replaces the full required field set for that tenant (`source: "tenant"`). Removing them (`DELETE /api/v1/integrations/{integration_id}`) soft-deletes the tenant override; if a deployment-level environment variable is set, the integration falls back to `source: "platform"`.
+- **Live connection probes:** `POST /api/v1/integrations/{integration_id}/test` runs the provider's cheapest authenticated probe and persists `last_tested_at` and `last_test_error` when the tenant has a stored record.
+
+```bash
+# 1. List available integrations and inspect status (never returns plaintext secrets)
+curl -sS "$AGENTFLOW_ENDPOINT/api/v1/integrations" \
+  -H "Authorization: Bearer $TOKEN"
+
+# 2. Save encrypted workspace credentials for the Exa integration
+curl -sS -X PUT "$AGENTFLOW_ENDPOINT/api/v1/integrations/exa" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"credentials": {"api_key": "'"$EXA_API_KEY"'"}}'
+
+# 3. Run the live connection probe
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/integrations/exa/test" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+---
+
+## 3. Custom HTTP API Integrations
+
+When your team needs agents to call an internal microservice or a third-party REST API that is not in the first-party catalog or available as an MCP server, tenant administrators can define a **Custom HTTP API Integration**. AgentFlow projects each reviewed HTTP operation directly into a typed agent tool and assigns it through standard agent tool rails, without writing custom sandbox JavaScript.
+
+### Supported authentication types
+
+| `auth_type` | Required configuration | How credentials are sent |
+| --- | --- | --- |
+| `api_key` | `auth_header_name` + `api_key` | Sends the encrypted secret in the specified request header (for example `X-API-Key`) |
+| `bearer` | `api_key` | Sends `Authorization: Bearer <secret>` |
+| `api_key_query` | `auth_query_param` + `api_key` | Appends the encrypted secret as the specified query parameter |
+| `none` | None | Sends unauthenticated requests |
+
+### Create, test, and update a custom HTTP API
+
+1. **Create the integration and project operations** with `POST /api/v1/integrations`. You can define up to **100 operations** (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`), each with up to 100 path/query parameters and an optional JSON Schema `request_body_schema`, and assign the projected tools immediately to `agent_ids`:
+
+```bash
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/integrations" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "slug": "inventory_api",
+    "display_name": "Inventory API",
+    "description": "Internal warehouse inventory lookup service.",
+    "base_url": "https://inventory.internal.example.com",
+    "auth_type": "bearer",
+    "api_key": "<secret-token>",
+    "test_method": "GET",
+    "test_path": "/health",
+    "operations": [
+      {
+        "key": "get_sku_stock",
+        "description": "Check current stock count for a SKU.",
+        "method": "GET",
+        "path": "/v1/skus/{sku}",
+        "parameters": [
+          {
+            "name": "sku",
+            "location": "path",
+            "required": true,
+            "schema": {"type": "string"}
+          }
+        ]
+      }
+    ],
+    "agent_ids": ["<agent-uuid>"]
+  }'
+```
+
+2. **Run a live connection test** against `test_method` (`GET` or `HEAD`) and `test_path`:
+
+```bash
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/integrations/$INTEGRATION_ID/test" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+3. **Update metadata or replace operations safely with optimistic locking:** Every custom API integration maintains an integer `revision`. Both metadata updates (`PATCH /api/v1/integrations/{integration_id}`) and full operation replacements (`PUT /api/v1/integrations/{integration_id}/operations`) require `expected_revision` so concurrent edits never overwrite each other silently. To rotate only the stored API key, send `PUT /api/v1/integrations/{integration_id}` with `{"credentials": {"api_key": "<new-key>"}}`.
+
+---
+
+## In-Chat Integration Suggestions (`suggest_integrations`)
+
+Agents do not have to fail silently when a user asks for data from an unconnected service. AgentFlow builds a per-agent **integration directory** combining:
+
+- Enabled personal **Connections** providers (`github`, `google_drive`, `notion`),
+- Approved installable **MCP catalog** entries, and
+- Available **custom MCP servers** (whose topic can be tagged via `PATCH /api/v1/mcp-servers/{server_id}/directory`).
+
+When a service exists in both Connections and the MCP catalog (such as Notion), Connections takes precedence for suggestions while both installation paths remain available in Settings.
+
+### How suggestion action cards work
+
+1. **Tool invocation:** During a turn, the agent calls `suggest_integrations` with 1 to 3 exact directory IDs and a generic topic. AgentFlow persists the request and emits an `integration_action` event rendered as an inline action card.
+2. **Anti-spam limits:** A transaction lock enforces at most **one card per root turn** and **one proactive card per conversation**, suppressing repeated offers of the same state per member. In unattended runs, AgentFlow records attention evidence and returns a Settings instruction instead of an interactive card.
+3. **Interactive card lifecycle:** Clients resolve live assignment, role, and account states with `GET /api/v1/agents/{agent_id}/integrations/states` or `POST /api/v1/agents/{agent_id}/integration-actions/states`, and drive card buttons through:
+   - `POST /api/v1/agents/{agent_id}/integrations/{entry_id}:add` (add an installed integration to the agent),
+   - `POST /api/v1/agents/{agent_id}/integrations/{entry_id}:retry` (retry after attention),
+   - `POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/complete` (complete an entry after OAuth),
+   - `POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/actions/retry`,
+   - `POST /api/v1/integration-actions/{request_id}/dismiss` (owner-only dismissal), and
+   - `POST /api/v1/integration-actions/{request_id}/stop`.
+
+## Related documentation
+
+- [MCP Servers](/concepts/mcp-servers) for external MCP servers and exposing agents over MCP
+- [Slack Runtime](/guides/slack-runtime) for configuring multi-bot Slack workspace apps
+- [Microsoft Teams](/guides/microsoft-teams) for Azure Bot registration and Teams channel threads
+- [SDK: Integrations](/sdk/integrations) and [Integrations API reference](/api-reference/integrations/list-integrations)

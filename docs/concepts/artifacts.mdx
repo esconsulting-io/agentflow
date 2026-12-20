@@ -1,0 +1,217 @@
+---
+title: "Artifacts"
+sidebarTitle: "Artifacts"
+description: "Structured, interactive, versioned, and exportable outputs including built-in visuals, spreadsheets, maps, podcasts, A2MDX custom artifacts, button calls, and live view controls"
+keywords:
+  - artifacts
+  - A2MDX
+  - custom artifacts
+  - spreadsheet
+  - IronCalc
+  - map
+  - html_canvas
+  - motion_html_canvas
+  - podcast_episode
+  - interact_artifact
+  - artifact calls
+---
+
+An **artifact** is a structured, durable output that an agent produces during a conversation, such as a cited report, a live formula spreadsheet, an interactive map, an HTML canvas, a podcast episode, or a custom tenant-defined dashboard. Instead of dumping everything into plain markdown text, artifacts give users and client apps a typed object they can inspect, filter, edit, approve, manipulate live, and export.
+
+Every artifact belongs to a conversation and consists of two parts:
+- **Content:** The typed JSON payload rendered inline in the chat or inside a dedicated side panel.
+- **State:** Lifecycle metadata such as `stream_status`, status labels, approval status, or timestamps.
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Agent
+    participant API as AgentFlow API
+    participant UI as Client UI
+
+    User->>Agent: Ask for a report, spreadsheet, map, or custom view
+    Agent->>API: Emit typed artifact payload (or tool-owned artifact)
+    API->>API: Validate schema, run content preparer, persist artifact + summary event
+    API-->>UI: Stream artifact lifecycle events
+    UI->>API: GET /api/v1/artifacts/{artifact_id}
+    User->>UI: Review, edit content, trigger button call, or export
+    UI->>API: PATCH content/state, POST action/call-agent, or GET download
+    API->>API: Persist revision + durable system event
+    Agent->>API: Observe updated artifact state on next turn
+```
+
+## Built-in Core artifact families
+
+Always treat `GET /api/v1/artifact-types` as the authoritative catalog for a deployment. AgentFlow Core ships with four main families of built-in artifact types:
+
+### Documents & editorial
+
+| Artifact type | What it renders | Key capabilities |
+| --- | --- | --- |
+| `report` | Standalone structured report or briefing with sections, citations, tables, and charts | Side-panel reading, revision-checked agent updates, exportable formats |
+| `magazine` | Rich editorial layout for longform visual stories and digests | Multi-section visual presentation with imagery and callouts |
+
+### Interactive canvases & media
+
+| Artifact type | What it renders | Key capabilities |
+| --- | --- | --- |
+| `html_canvas` | Self-contained responsive HTML/CSS/SVG visual rendered inline in a sandboxed iframe | Validated against the HTML sandbox contract; native chart slots; exportable as `.html` |
+| `motion_html_canvas` | Timed, frame-based animated HTML deck (`16:9`, `1:1`, or `9:16`) | Built-in play, pause, and scrub player runtime; server recomputes `duration_seconds` and `frame_count`; exportable as `.html` |
+| `podcast_episode` | Two-host AI podcast with speaker-attributed transcript and stitched MP3 audio | Powered by xAI TTS with 5 built-in voices (`eve`, `ara`, `rex`, `sal`, `leo`) plus 8-char custom voice IDs; up to 64 script segments / 24,000 total chars; preview voices via `GET /api/v1/artifacts/podcast-episode/voices`, `GET /api/v1/artifacts/podcast-episode/voices/{voice_id}/preview`, and regenerate audio via `POST /api/v1/artifacts/{artifact_id}/podcast-episode/regenerate` |
+| `generated_image` | AI-generated image from `generate_image` | Inline preview, visual inspection, and downloadable image file |
+| `youtube_video` | Embedded YouTube video reference with metadata | Returned alongside YouTube search and transcript workflows |
+
+### Data, analytics & visuals
+
+| Artifact type | What it renders | Key capabilities |
+| --- | --- | --- |
+| `spreadsheet` | Multi-sheet authored workbook evaluated server-side by the **IronCalc** formula engine | Supports Excel-style formulas (`SUM`, `SUMIFS`, `XLOOKUP`, `INDEX/MATCH`, `LET`, `SEQUENCE`, `FILTER`, `SORT`, `IFERROR`, finance/date/text functions), spilled arrays, formula inspection, and formula-preserving **XLSX** or single-sheet **CSV** downloads (`sheet_name` required for multi-sheet CSV). Bounds: up to **16 sheets**, **1,000 rows** and **50 columns** per sheet, **5,000 supplied cells** per sheet, **20,000 total cells**, 2 MB payload cap, 15s calculation timeout. |
+| `map` | Layered geographic map (`schema_version: 2`) with named datasets, registered boundaries or coordinates, layers, filters, and detail cards | Supports live camera, fitting, point selection, and visual inspection through `interact_artifact` without mutating saved content |
+| `chart` | Structured data visualization (bar, line, area, scatter, donut, etc.) | Supports visual inspection and interactive tooltips |
+| `table` | Paginated, sortable, searchable structured data table | Handles large tabular outputs cleanly |
+| `warehouse_query_result` | Tool-owned SQL / warehouse query result table | Linked to cached dataset IDs (`cr_`) for downstream `python_analysis` or export |
+| `kpi_card`, `metric`, `sparkline`, `timeline`, `word_cloud`, `quiz` | Focused inline visual widgets for metrics, trends, chronological events, term frequency, and interactive quizzes | Lightweight inline presentation inside chat turns |
+
+### Tool & authoring outputs
+
+| Artifact type | What it renders |
+| --- | --- |
+| `python_execution_result` | Persisted code, `stdout`, JSON `result`, dataset summary, and error trace from every `python_analysis` run |
+| `saved_file` | Downloadable file produced by `save_as_file` (HTML, XLSX, CSV, Markdown, PDF, etc.) |
+| `draft_plan` | Multi-step user-visible plan maintained by the `planning` tool |
+| `evaluation_results` | Structured candidate comparison table emitted during evaluation and `EvalImproverAgent` runs |
+| `model_council` | Multi-model debate transcript and synthesis from the Model Council tool |
+| Resource draft artifacts | `draft_agent`, `draft_tool`, `draft_skill`, `draft_artifact_renderer`, `draft_guardrail`, and `draft_knowledge_base` (used for AI-assisted resource review and saving) |
+
+---
+
+## Custom Artifacts with A2MDX
+
+Tenants (and extensions) can define custom reusable artifact types using **A2MDX**, a strict declarative UI grammar that separates the **layout template** (owned by the catalog) from the **runtime JSON data** (emitted by the agent per instance).
+
+### Structure and contract limits
+
+An A2MDX definition contains two fields:
+1. `mdx`: `{ "catalog_id": "basic", "source": "..." }` containing one `@surface <id> catalog=basic` directive and one `@root` component tree.
+2. `example_data`: representative JSON matching the exact keys and types the agent must emit at runtime.
+
+```text
+@surface incident-brief catalog=basic
+
+@root
+<Column id="root">
+  <Banner id="severity-banner" tone="warning">{{/severity_summary}}</Banner>
+  <Grid id="kpis" columns="3">
+    <MetricTile id="m-affected" label="Affected Services" value="{{/affected_count}}" />
+    <MetricTile id="m-owner" label="Incident Lead" value="{{/owner}}" />
+    <MetricTile id="m-status" label="Status" value="{{/status}}" />
+  </Grid>
+  <Table id="events" data="{{/timeline}}" searchable="true" />
+</Column>
+```
+
+Strict A2MDX contract guarantees:
+- **60 declarative components** in the `basic` catalog across layout (`Column`, `Row`, `Grid`, `Card`, `Tabs`, `Tab`, `Accordion`, `Divider`, `Slot`), text & status (`Text`, `Markdown`, `CodeBlock`, `Badge`, `Pill`, `Banner`, `Status`, `InlineState`, `Tooltip`, `Empty`, `Icon`, `Link`, `Field`, `Ticket`, `Threshold`, `Progress`), charts (`BarChart`, `LineChart`, `DonutChart`, `ScatterChart`, `BubbleChart`, `BeeswarmChart`, `HeatmapChart`, `WaterfallChart`), data & views (`Table`, `List`, `Kanban`, `Calendar`, `Map`, `Timeline`, `Diagram`, `Steps`, `Step`, `Metric`, `MetricTile`), inputs & forms (`Form`, `Input`, `TextInput`, `TextArea`, `Checkbox`, `Toggle`, `RadioGroup`, `Dropdown`, `SegmentedControl`, `Filter`, `Button`), and media (`Image`, `Video`, `Audio`, `Document`, `File`).
+- **Size and depth limits:** Maximum **65,536 bytes** for `mdx.source`, maximum **65,536 bytes** for `example_data` / runtime data, maximum **128 components**, and maximum nesting depth of **32**.
+- **Exact key binding:** Slash-prefixed paths like `{{/owner}}` resolve directly against the data object. Runtime artifact payloads contain only data (never repeating `mdx` or `example_data`) and must match the declared root keys and JSON types.
+- **Packaged extension views:** Code-owned artifact types in an `AgentFlowExtension` can ship `VIEW.a2mdx` and `EXAMPLE.json` right beside `ARTIFACT.py` to reuse the exact same renderer.
+
+### Interactive Artifact Calls (buttons invoking API or agent actions)
+
+Inside an A2MDX definition, a `<Button>` can invoke an authenticated backend POST endpoint or trigger an agent follow-up turn and write the returned JSON directly into a bound path on the same artifact:
+
+```xml
+<Button
+  id="refresh-analysis"
+  label="Run Deep Analysis"
+  call="/artifacts/{artifact_id}/call-agent"
+  input="{{/analysis_request}}"
+  result="{{/analysis_markdown}}"
+/>
+<Markdown id="analysis-output">{{/analysis_markdown}}</Markdown>
+```
+
+Security and concurrency guarantees:
+- The server resolves the **saved** button definition from the catalog; clients cannot substitute the `call` path, `input` binding, or `result` target.
+- `POST /api/v1/artifacts/{artifact_id}/call-agent` routes through the durable artifact action and follow-up pipeline using `eventId` for idempotency and `expectedUpdatedAt` / `definitionHash` for optimistic concurrency (`409` on conflict).
+- Buttons inside a `<Form>` reuse validated form inputs and automatically suppress any duplicate implicit submit button.
+
+---
+
+## Live View Controls (`interact_artifact`)
+
+Agents can inspect and manipulate an already-open artifact in the user's browser **without modifying its saved content or revision** using the `interact_artifact` tool and the `/api/v1/artifact-views` viewer protocol.
+
+Supported operations include:
+- **`map.set_view`:** Pan/zoom to latitude, longitude, zoom level, and optional basemap (`light`, `streets`, `overview`).
+- **`map.fit_locations`:** Fit the map viewport to a set of locations.
+- **`map.select_point`:** Select a stable marker ID and open its detail panel.
+- **`artifact.inspect`:** Capture the currently rendered PNG export (for maps, charts, or images) as a bounded `source=artifact_image` attachment (at most 2 distinct images per user turn, up to 5 MB each) so a vision-capable model can inspect the exact pixels for the current request only.
+
+The client registers mounted views via `POST /api/v1/artifact-views`, refreshes them on panel updates with `PATCH /api/v1/artifact-views`, and posts single-use command receipts to `POST /api/v1/artifact-views/{command_id}/respond` (25-second timeout; user interaction automatically supersedes pending agent view commands).
+
+---
+
+## Optimistic edits, actions, and exports
+
+### Agent-side editing loop
+
+When an agent edits an existing artifact (such as updating a `report`, revising an `html_canvas`, or modifying cells in a `spreadsheet`), it uses two revision-checked tools:
+1. `read_artifact`: Reads the current content (or specific JSON pointers) and returns its `content_hash` plus any mounted `view_components`.
+2. `update_artifact`: Applies JSON-pointer patches or content replacements guarded by the observed `content_hash`. If anything changed concurrently, or if validation / formula calculation fails, the previous snapshot stays intact untouched.
+
+### REST API reference
+
+| Operation | Purpose |
+| --- | --- |
+| `GET /api/v1/artifact-types` | List registered artifact types and render metadata |
+| `POST /api/v1/artifact-types` | Create a custom A2MDX artifact type |
+| `POST /api/v1/artifact-types/from-draft` | Save an authored `draft_artifact_renderer` into the catalog |
+| `GET /api/v1/artifact-types/{artifact_type_id}` | Read one artifact type and its teaching prompt |
+| `PATCH /api/v1/artifact-types/{artifact_type_id}` | Update custom artifact type metadata or toggle `available` |
+| `DELETE /api/v1/artifact-types/{artifact_type_id}` | Delete a tenant-created artifact type |
+| `GET /api/v1/artifact-types/{artifact_type_id}/export` | Export a portable custom artifact type definition |
+| `PUT /api/v1/agents/{agent_id}/artifact-types/{artifact_type_id}` | Assign an artifact type to an agent |
+| `GET /api/v1/artifacts` | List artifacts across accessible conversations |
+| `GET /api/v1/conversations/{conversation_id}/artifacts` | List artifacts in one conversation |
+| `GET /api/v1/artifacts/{artifact_id}` | Retrieve an artifact's content, state, and revision |
+| `PATCH /api/v1/artifacts/{artifact_id}/content` | Edit artifact content with optimistic concurrency (`expectedVersion`) |
+| `PATCH /api/v1/artifacts/{artifact_id}/state` | Update artifact lifecycle state |
+| `POST /api/v1/artifacts/{artifact_id}/action` | Record an idempotent declared artifact action (`actionName`, `eventId`, `summary`) |
+| `POST /api/v1/artifacts/{artifact_id}/call-agent` | Invoke an agent follow-up bound to an A2MDX call button |
+| `GET /api/v1/artifacts/{artifact_id}/download` | Export an artifact in a supported `format` (and optional `sheet_name` for multi-sheet CSV spreadsheets) |
+
+### Authoring a code-defined artifact type in an extension
+
+In an `AgentFlowExtension`, import `@artifact` and action types exclusively from `framework.extensions.api.artifacts` (and `register_cached_tool` from `framework.extensions.api.tools`):
+
+```python
+from framework.extensions.api.artifacts import StateAction, artifact
+from framework.extensions.api.tools import register_cached_tool
+
+
+@artifact(
+    name="review_report",
+    label="Review Report",
+    icon="document_text",
+    display_mode="panel",
+    description="A structured review report with cited findings.",
+    actions={
+        "viewed": StateAction(timestamp_key="viewed_at"),
+        "approved": StateAction(timestamp_key="approved_at"),
+    },
+    export_formats=("markdown", "html"),
+    default_export_format="markdown",
+)
+def summarize(content: dict) -> dict:
+    return {
+        "title": content.get("title", "Review Report"),
+        "section_count": len(content.get("sections", [])),
+        "citation_count": len(content.get("citations", [])),
+    }
+
+
+register_cached_tool(tool_name="build_review_report", summarizer=summarize)
+```
+
+See [Versioning and Portability](/concepts/versioning-and-portability) for custom artifact type revision history and AI-assisted artifact authoring.

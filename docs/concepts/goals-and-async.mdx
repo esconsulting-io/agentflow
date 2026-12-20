@@ -1,0 +1,193 @@
+---
+title: "Goals and Async Execution"
+sidebarTitle: "Goals & Async"
+description: "Long-running conversation goals with verifiable criteria, background sub-agent delegation with external event waits, and HMAC-signed run completion callbacks"
+keywords:
+  - goals
+  - async execution
+  - continuations
+  - wait_for_event
+  - delegation events
+  - callback_url
+  - webhooks
+---
+
+Ordinary chat is synchronous: a user sends a message, waits a few seconds for tools to run, and reads a reply. Real business work rarely finishes in one turn. An agent may need to wait two hours for a vendor reply, pause until a human reviews a draft artifact, delegate a multi-minute research job to a background sub-agent, or notify an external backend when a headless run finishes.
+
+AgentFlow separates these long-running patterns into three clean primitives:
+
+1. **Conversation Goals**: A durable control plane on top of a conversation that tracks an objective, verifiable success criteria, a working journal, and durable waits across hours or days.
+2. **Background Delegation and External Event Waits**: Detached sub-agent or tool execution that can park on an external event (`wait_for_event`) and wake cleanly when an outside system delivers a payload.
+3. **Async Run Completion Callbacks**: Fire-and-forget non-streaming runs that return HTTP `202` and deliver an HMAC-signed webhook via PostgreSQL's durable outbox when the run reaches a terminal state.
+
+<Tip>
+Notice the distinction between three records with different lifetimes: a **goal** tracks *what the user wants achieved*, a **background job** tracks *one unit of worker execution*, and a **root turn** holds the short-lived PostgreSQL lease to *write a response into a conversation*.
+</Tip>
+
+## 1. Conversation Goals
+
+A regular multi-turn chat only remembers past messages. A **Conversation Goal** adds explicit state management so the agent (and the user) can inspect progress, enforce completion evidence, pause or resume work, and wake automatically on timers or events.
+
+### Goal lifecycle states
+
+Every goal moves through strict, versioned transitions enforced in PostgreSQL (`expected_version` optimistic concurrency):
+
+```mermaid
+stateDiagram-v2
+    [*] --> in_progress: create goal
+    in_progress --> waiting: wait or ask_user
+    in_progress --> blocked: block
+    waiting --> in_progress: timer, event, or user reply
+    blocked --> in_progress: unblock or resume
+    in_progress --> paused: pause
+    waiting --> paused: pause
+    blocked --> paused: pause
+    paused --> in_progress: resume
+    in_progress --> completed: complete with evidence
+    waiting --> completed: complete with evidence
+    in_progress --> cancelled: cancel
+    waiting --> cancelled: cancel
+    blocked --> cancelled: cancel
+    paused --> cancelled: cancel
+    completed --> [*]
+    cancelled --> [*]
+```
+
+| Status | Group | Meaning |
+|---|---|---|
+| `in_progress` | Active | The agent is actively executing turns toward the objective |
+| `waiting` | Active | The goal is parked on a timer, external event, user reply, or system recheck |
+| `blocked` | Active | Progress cannot continue without intervention or an unblocking event |
+| `paused` | Open (inactive) | Explicitly paused by a user or operator; must be resumed before further checkpoints |
+| `completed` | Terminal | All criteria are `satisfied` or `skipped` with completion-grade evidence |
+| `cancelled` | Terminal | Permanently stopped; terminal goals reject further checkpoints (unless reopened) |
+
+Every goal state mutation commits its model-facing `goal_transition` transcript event in the **same PostgreSQL transaction** as the goal state, criteria, and continuation rows. If transcript persistence fails, the entire state change rolls back.
+
+### Criteria and completion-grade evidence
+
+A goal carries an `objective` (up to **4,000 characters**) and up to **50 success criteria** (each with a `title` up to 500 characters and status `pending`, `in_progress`, `satisfied`, `failed`, or `skipped`).
+
+AgentFlow refuses to mark a goal `completed` unless:
+
+1. At least one criterion is defined (agents cannot declare victory on an empty checklist).
+2. Every criterion reaches `satisfied` or `skipped`.
+3. Every `satisfied` or `failed` criterion update, and every `complete` checkpoint, includes **completion-grade evidence** (up to 20 evidence records per criterion update or checkpoint), each pointing to a concrete `source_id`, `summary`, and one of six `source_type` values:
+
+| `source_type` | When to use it |
+|---|---|
+| `conversation_part` | Evidence directly observed in a persisted conversation part |
+| `tool_result` | Output returned by an executed tool call |
+| `workflow_event` | A durable event emitted by an external workflow or continuation |
+| `external_system` | Verified state read from an external API or integration |
+| `user_confirmation` | Explicit confirmation provided by the user |
+| `system_check` | Automated platform verification or reconciliation check |
+
+### Working journal
+
+Goals include a persistent **working journal** (up to **8,000 characters**) where the agent records intermediate findings, open hypotheses, and next steps across turns and waits. Unlike ephemeral chain-of-thought, the working journal survives compaction and wake cycles so the agent resumes with exact context.
+
+### Checkpoint outcomes and attention markers
+
+At the end of a goal turn, the agent records a typed checkpoint with one of six outcomes:
+
+| Checkpoint outcome | Resulting goal status | Requires `status_message`? | Notes |
+|---|---|---|---|
+| `continue` | `in_progress` | No | Keep working or schedule the next step |
+| `ask_user` | `waiting` | Yes | Pause for human input; optionally sets an `attention_marker_kind` (`needs_approval`, `needs_reply`, or `needs_review`) |
+| `wait` | `waiting` | Yes | Park on a durable continuation (timer, event, or recheck) |
+| `block` | `blocked` | Yes | Surface an obstacle that stops autonomous progress |
+| `complete` | `completed` | No | Requires all criteria satisfied/skipped plus completion-grade evidence |
+| `cancel` | `cancelled` | Yes | Close the goal without completing it |
+
+### Wait primitives and durable continuations
+
+Instead of holding an open HTTP connection or spinning in a loop, a waiting goal creates a **durable continuation** (`status`: `active`, `completed`, `cancelled`, `failed`) backed by PostgreSQL timers and batch workers:
+
+| Wait primitive | `wait_kind` | How it works |
+|---|---|---|
+| **`delay`** | `delay` | Commits the continuation, timer job, waiting checkpoint, and transcript event in one PostgreSQL transaction; wakes after the specified delay |
+| **`wait_until`** | `wait_until` | Commits atomically and wakes at a specific UTC timestamp (`expected_fire_at`) |
+| **`wait_for_any`** | `wait_for_any` | Waits for the first of multiple branches (timers, dates, or external workflow events); timer-only sets commit atomically, while qualifying external workflow providers use a durable `goal_wait_setup` job |
+| **`wait_for_artifact_response`** | Artifact continuation | Parks the goal until a user approves, edits, or acts on a presented draft artifact (enforced for supervised outbound actions) |
+| **System recheck** | `system_recheck` | Automatic fallback continuation committed when a goal turn ends without an explicit next step, paired with the per-minute `goal_reconciliation` scheduled sweep |
+
+When a continuation fires, the tenant batch worker runs one of the shared internal-wake jobs (`goal_start_follow_up`, `goal_continuation_follow_up`, `goal_progress_follow_up`, `goal_check_now`, `artifact_action_follow_up`, `goal_progress_after_artifact_action`, or `question_answer_follow_up`) under a renewable 90-second lease and acquires the conversation's root-turn lease before generating a hidden turn. Foreground human chat always wins priority over background goal wakes.
+
+## 2. Background sub-agent delegation and delegation events
+
+When a parent agent delegates heavy or multi-step work to a sub-agent in non-blocking mode (`blocking=False`), AgentFlow enqueues a `sub_agent_async` (or `tool_async`) job on the tenant batch worker.
+
+- Each reclaimed background sub-agent reloads only its own scoped transcript under a new processing claim, preserves its persisted model-round budget, and never silently replays an uncertain tool call.
+- When the background child finishes or sends a parent message, the outbox schedules a durable follow-up wake (`background_completion_follow_up` or `child_message_wake`) whose receipt stays in `unconsumed_receipt_seqs` until a root turn consumes it successfully.
+
+### Parking on external events with `wait_for_event`
+
+A delegated sub-agent can call `wait_for_event(binding_id=..., timeout_seconds=...)` to park cleanly while waiting for an external system (such as a webhook, CI job, or third-party approval service) to report back:
+
+- **`timeout_seconds`**: Strict integer from **`1` to `86400`** (1 second to 24 hours).
+- While parked, the worker releases its execution slot and saves the exact model-round budget and invocation binding in PostgreSQL.
+- When the event arrives (or the deadline expires), the worker resumes that exact delegated invocation.
+
+### External delegation event API
+
+External orchestrators and webhooks interact with parked delegations through three strict endpoints:
+
+| Endpoint | Purpose | Request fields |
+|---|---|---|
+| `POST /api/v1/delegation-events/deliver` | Deliver one immutable external event to a parked delegation target | `delivery_id`, `event`, `target` (`binding_id`, `task_id`, `type`) |
+| `POST /api/v1/delegation-events/inspect` | Inspect a saved delegation target's current status without arming, dispatching, or resuming it | `binding_id`, `task_id`, `type` |
+| `POST /api/v1/delegation-events/cancel` | Cancel the owned delegated invocation (including retained completed or failed targets) | `binding_id`, `task_id`, `type` |
+
+```bash
+curl -X POST "https://api.example.com/api/v1/delegation-events/deliver" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "delivery_id": "evt_01JXYZ987654321",
+    "target": {
+      "type": "sub_agent",
+      "task_id": "task_abc123",
+      "binding_id": "bind_456def"
+    },
+    "event": {
+      "status": "approved",
+      "reference": "PO-2026-104"
+    }
+  }'
+```
+
+<Note>
+Acceptance of `POST /api/v1/delegation-events/deliver` confirms that the immutable delivery was persisted; it does not mean the resumed sub-agent has already finished its next turn. Reuse the same `delivery_id` for idempotent retries.
+</Note>
+
+## 3. Async run completion callbacks
+
+When your backend triggers a non-streaming agent run (`"stream": false`) and does not want to hold an HTTP connection open or poll continuously, register a completion callback on `POST /api/v1/agents/{agent_id}/chat`:
+
+```bash
+curl -X POST "https://api.example.com/api/v1/agents/$AGENT_ID/chat" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "Generate the monthly operations digest.",
+    "message_id": "msg_2026_04_ops_digest",
+    "stream": false,
+    "callback_url": "https://webhooks.example.com/agentflow/runs",
+    "callback_secret": "replace-with-at-least-32-random-characters"
+  }'
+```
+
+### Durability and `202 Accepted` contract
+
+1. **HTTP `202` means committed in PostgreSQL.** AgentFlow creates the conversation run and persists the encrypted `callback_secret` (authenticated against `run_id`) in `conversation_run_callbacks` *before* returning `202` and before starting execution. If registration fails, the API returns `503` rather than falling back to in-memory delivery.
+2. **Atomic outbox enqueue.** When the run transitions to `completed`, `failed`, or `cancelled` (including via orphan takeover or the bulk orphan reaper), a PostgreSQL trigger atomically inserts a `deliver_run_callback` job into `persistence_outbox` inside the same transaction.
+3. **At-least-once signed delivery.** Delivery workers POST the canonical JSON payload (identifiers and terminal status, without conversation body text) with an HMAC signature computed using your `callback_secret`. Retries send the exact same signed bytes.
+4. **Receiver best practices:**
+   - Use a public HTTPS endpoint (private/loopback targets and unsafe redirects are rejected) and a secret of at least 32 characters.
+   - Verify the HMAC signature over the raw request body using constant-time comparison before parsing.
+   - Deduplicate deliveries by `run_id`, then fetch the final conversation or run details with `GET /api/v1/conversations/{conversation_id}/runs/{run_id}` (or the timeline endpoint).
+
+<Warning>
+Never treat a callback notification as proof of authorization or read sensitive content directly from an unverified webhook body. Always verify the HMAC signature and read authoritative run outputs through the authenticated AgentFlow API.
+</Warning>

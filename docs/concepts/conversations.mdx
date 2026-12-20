@@ -1,0 +1,219 @@
+---
+title: "Conversations"
+sidebarTitle: "Conversations"
+description: "Durable multi-turn threads with origin tracking, reconnectable streams, turn retry and regeneration, sharing grants, topics, compression, and context-usage inspection"
+keywords:
+  - conversations
+  - timeline
+  - origin_type
+  - retry
+  - regenerate
+  - compare
+  - compression
+  - context usage
+  - grants
+  - topics
+---
+
+A **conversation** is the durable container for every multi-turn interaction between a user (or system) and an agent. Think of it as an append-only notebook stored in PostgreSQL: it holds visible messages, tool and sub-agent execution trees, artifacts, attention markers, feedback, run records, and stream-recovery checkpoints so clients can refresh, disconnect, or switch devices without losing state.
+
+Only one **root turn** owns write authority for a conversation at a time, enforced by a renewable 60-second PostgreSQL lease. While a foreground turn is running, a competing foreground chat request returns `409` (`turn_in_flight`), and background wakes defer automatically until the foreground turn settles.
+
+```mermaid
+flowchart TB
+  Client["Client / SDK / Channel"] -->|"POST /api/v1/agents/{agent_id}/chat"| Admit["Admit User Turn<br/>(Stable message_id + Run Record)"]
+  Admit --> Lease["Acquire Root-Turn Lease<br/>(Single Active Writer)"]
+  Lease --> Run["Run Agent & Tools<br/>(Persist Parts, Artifacts, Markers)"]
+  Run --> Watch["Durable Stream / Read Models<br/>(messages, timeline, stream, runs)"]
+  Run --> Callback["Optional Async Callback<br/>(HMAC-Signed Outbox Delivery)"]
+```
+
+## Creating and continuing a conversation
+
+<CodeGroup>
+```python Python
+agent_id = (await client.agents.by_name("MainAgent")).id
+conversation = await client.conversations.create(agent_id=agent_id)
+
+first = await conversation.send("Show me this quarter's support ticket trends")
+second = await conversation.send("Break that down by product area")
+```
+
+```bash cURL
+curl -X POST "https://api.example.com/api/v1/conversations" \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+</CodeGroup>
+
+The REST create call (`POST /api/v1/conversations`) may omit every field; `agent_id` defaults to the deployment's default agent when configured. You can also omit `conversation_id` on `POST /api/v1/agents/{agent_id}/chat` to let AgentFlow create a conversation on the first turn and return its ID in stream lifecycle events. Supplying a non-existent `conversation_id` returns `404`.
+
+### Stable `message_id` semantics
+
+Every chat submission carries a client-owned `message_id`:
+
+- Generate a **new `message_id`** for each distinct user action.
+- Reuse the **same `message_id`** only when retrying that exact logical submission after a network timeout or disconnect.
+
+## Read models and durable watches
+
+| Surface | Purpose |
+|---|---|
+| `GET /api/v1/conversations` | Paginated conversation list (`total`, `limit`, `offset`, `has_more`) |
+| `GET /api/v1/conversations/counts` | Inbox and attention counts filtered by origin type |
+| `GET /api/v1/conversations/search` | Full-text search across accessible conversations |
+| `GET /api/v1/conversations/{conversation_id}` | Single conversation metadata (`PATCH` updates title/metadata; `DELETE` cancels and removes it) |
+| `GET /api/v1/conversations/{conversation_id}/messages` | Flat user/assistant message history |
+| `GET /api/v1/conversations/{conversation_id}/timeline` | UI-ready execution tree with tool calls, sub-agents, artifacts, and lifecycle details |
+| `GET /api/v1/conversations/{conversation_id}/stream` | Durable snapshot and reconnect stream (`conversation_snapshot`, `conversation_update`, `conversation_stream_complete`) |
+| `GET /api/v1/conversations/{conversation_id}/runs` | List execution runs on this conversation |
+| `GET /api/v1/conversations/{conversation_id}/runs/{run_id}` | Inspect one run's status and metadata (`GET /api/v1/conversations/{conversation_id}/runs/{run_id}/events` replays its run journal) |
+
+```python
+last_event_id = None
+
+async for event in client.conversations.watch(
+    conversation.id,
+    last_event_id=last_event_id,
+):
+    last_event_id = event.sse_id
+    render(event.content)
+```
+
+Reconnect by sending the latest SSE `id` in `Last-Event-ID`. Each `conversation_snapshot` is authoritative even if a Redis run journal has expired (`410`).
+
+## Origin types
+
+Every conversation records how it started in `origin_type` (immutable after creation). List, search, and count endpoints accept comma-separated `origin_type` and `exclude_origin_type` filters.
+
+| `origin_type` | Started by |
+|---|---|
+| `user_chat` | A person chatting directly with an agent |
+| `embedded_chat` | An embedded chat widget or surface |
+| `workflow_chat` | A workflow node (openable and continuable by the delegated user) |
+| `slack_thread` | A Slack thread |
+| `teams_thread` | A Microsoft Teams thread |
+| `agent_lab` | An Agent Lab session |
+| `experiment` | An evaluation or experiment run |
+| `system_chat` | A platform background job |
+| `agent_chat` | A headless agent run started by a scheduler or service |
+| `direct_tool_chat` | A direct tool execution |
+| `direct_sub_agent_chat` | A direct sub-agent execution |
+
+### Headless origins
+
+`system_chat` and `agent_chat` are headless origins with no live human waiting on the other end. At runtime, both:
+
+- Run non-interactively (in-turn human prompts are not offered).
+- Skip automatic conversation title generation.
+- Skip automatic memory writes for machine-authored kickoff messages.
+- Stay excluded from automatic conversation recall and past-conversation search so background runs never leak into a user's later chat.
+
+When both `origin_type` and `exclude_origin_type` are omitted, list and count endpoints exclude `experiment` by default. Passing `exclude_origin_type` overrides that default, so a user-facing inbox that hides headless runs and experiments passes all three:
+
+```http
+GET /api/v1/conversations?exclude_origin_type=agent_chat,system_chat,experiment
+GET /api/v1/conversations/counts?exclude_origin_type=agent_chat,system_chat,experiment
+```
+
+## Failed-turn retry, regeneration, and compare variants
+
+### Retrying a failed turn
+
+When a turn fails due to a transient error or interruption, retry it without re-sending the original user payload or creating a duplicate user message:
+
+```bash
+curl -X POST "https://api.example.com/api/v1/conversations/$CONVERSATION_ID/turns/$MESSAGE_ID/retry" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"stream": true, "verbose": false}'
+```
+
+`POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry` accepts **only delivery options** (`stream`, `verbose`). AgentFlow reconstructs the original agent and exact accepted execution fields on the server from the turn's audit receipt, rechecks current access, tool policies, and funding, preserves the original user part and failed run, and admits one new run.
+
+- Completed, superseded, non-owned, or uncertain-effect turns are refused.
+- Unanswered read-only tools marked `tool_replay_policy="none"` can be safely retired and re-attempted; unclassified or side-effecting tools with uncertain outcomes still require reconciliation.
+- Historical receipts lacking an accepted field-set record return `409` with `X-AgentFlow-Error-Code: turn_recovery_required`.
+
+### Regenerating a turn
+
+To generate a fresh assistant response for an existing user turn, call `POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate` with a new `message_id` and optional `delivery` settings. Regeneration revokes the previous response scope in the same transaction so late writes from an older attempt cannot collide.
+
+### Selecting a compare variant
+
+When a turn produces parallel response variants (up to 4 registered response roots including the primary), call `POST /api/v1/conversations/{conversation_id}/compare/select` with `{"root_call_id": "<winning-root-call-id>"}`. Selecting a winner atomically revokes the sibling variants without cancelling the winner's shared root lease.
+
+## Async run completion callbacks
+
+For fire-and-forget non-streaming chats (`"stream": false`), pass `callback_url` and `callback_secret` on `POST /api/v1/agents/{agent_id}/chat`. AgentFlow commits the run and encrypts the destination secret in PostgreSQL before returning HTTP `202`, then delivers an HMAC-signed terminal webhook (`completed`, `failed`, or `cancelled`) through the durable persistence outbox. See [Goals and Async Execution](/concepts/goals-and-async#async-run-completion-callbacks) for the full durability and signature-verification contract.
+
+## Sharing and access grants
+
+By default, a conversation belongs to its creator. Owners and authorized managers can share access with specific principals via conversation grants:
+
+- `GET /api/v1/conversations/{conversation_id}/grants` - List active grants on a conversation
+- `PUT /api/v1/conversations/{conversation_id}/grants` - Grant or update access (`grantee_type`, `grantee_id`, `access_level`)
+- `DELETE /api/v1/conversations/{conversation_id}/grants/{grant_id}` - Revoke a grant
+
+## Attention markers
+
+Conversations track items that need a person's attention (such as pending approvals, replies, or reviews):
+
+- `GET /api/v1/conversations/{conversation_id}/markers` - List conversation markers
+- `POST /api/v1/conversations/{conversation_id}/markers/{marker_id}/resolve` - Resolve a specific marker
+- `POST /api/v1/conversations/{conversation_id}/attention/dismiss` - Dismiss attention markers by backend IDs:
+
+```json
+{ "marker_ids": ["<marker-id>"] }
+```
+
+The response returns the updated `markers` list. Do not send legacy `dismissed_attention_item_keys`.
+
+## Conversation topics and analytics
+
+AgentFlow can classify conversations into tenant-defined topics for reporting and filtering (using the `conversation_topics` helper model):
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/conversation-topics` | List configured topic catalog entries |
+| `POST /api/v1/conversation-topics/catalog` | Add a topic to the catalog (`PUT /api/v1/conversation-topics/catalog/{topic_id}` updates it) |
+| `PUT /api/v1/conversation-topics/settings` | Configure automatic topic classification settings |
+| `POST /api/v1/conversation-topics/assignments` | Assign or update topics on a conversation |
+| `GET /api/v1/conversation-topics/analytics` | Retrieve topic volume and trend analytics |
+
+## Conversation-local compaction and compression
+
+Long conversations can approach the active model's context window. AgentFlow manages context length through two complementary layers:
+
+1. **[Hydration Retention](/concepts/hydration-retention)** replaces stale, large tool results with compact re-fetch stubs in prompt-cache-aware batches without summarizing conversation prose.
+2. **Conversation-local compaction** summarizes older turns into a durable checkpoint while keeping recent turns and unconsumed system receipts verbatim. Compaction runs automatically at turn boundaries and before outbound context-window overflow, and can also be triggered explicitly via `POST /api/v1/agents/{agent_id}/conversations/{conversation_id}/compress`.
+
+Compaction is scoped strictly to one conversation and is separate from cross-conversation [Memory](/concepts/memory).
+
+## 10-category context-usage inspection
+
+Every assistant turn records a compact token summary broken down into **10 canonical context categories**. For Agent Lab candidate conversations (or ordinary runs started with `debug: true`), authorized callers can inspect the exact per-item breakdown (with private items redacted) via `GET /api/v1/conversations/{conversation_id}/context-usage/{call_id}`:
+
+| Category ID | Label | What it measures |
+|---|---|---|
+| `instructions` | System instructions | Core agent instructions and base system prompt |
+| `prompt_blocks` | Prompt blocks | Composed prompt builder blocks |
+| `session_context` | Session context | Session-scoped identity and workspace context |
+| `request_context` | Request context | Per-request parameters, timezone, and runtime bindings |
+| `turn_context` | Turn context | Turn-specific state such as active goals or reminders |
+| `system_reminders` | System reminders | Injected framework guidance and policy reminders |
+| `system_events` | System events | Durable system events replayed into history |
+| `knowledge_files` | Knowledge & files | Automatic KB retrieval chunks and inlined attachments |
+| `tools` | Tools | Tool and sub-agent JSON schemas exposed to the model |
+| `conversation` | Conversation | User messages, assistant turns, reasoning, and tool results |
+
+## Searching current and past conversations
+
+Agents have three built-in, evictable tools for recalling conversation history across turns without keeping everything in the prompt:
+
+- **`search_current_conversation`**: Full-text search across earlier parts of the active conversation (even parts that were compacted out of working memory).
+- **`search_past_conversations`**: Full-text search across the user's prior accessible conversations (automatically excluding headless `system_chat` and `agent_chat` runs so background jobs never leak into user chats).
+- **`read_conversation`**: Paginated read of messages and parts from a specific authorized conversation.
+
+See [SDK: Conversations](/sdk/conversations) for Python and TypeScript client usage.

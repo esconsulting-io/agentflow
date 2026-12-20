@@ -1,0 +1,291 @@
+---
+title: "Integration Recipes"
+sidebarTitle: "Recipes"
+description: "Workflow-oriented REST patterns for multi-turn chat, stream recovery, failed-turn retry, durable callbacks, agent MCP servers, approvals, knowledge bases, and guardrails"
+keywords: ["recipes", "chat", "streaming", "retry", "callbacks", "hmac", "mcp", "approvals", "knowledge bases", "guardrails"]
+---
+
+# Integration recipes
+
+Use these recipes when you know the outcome you want and need to see which AgentFlow REST operations belong together. Each recipe names the durable identifier to persist, the state transition to wait for, and the reference page for the full schema.
+
+<Warning>
+These examples assume an existing deployment, a bearer token (or a local server with `DEV_AUTH_BYPASS=true`), and a provisioned agent ID. Root-agent provisioning and tenant bootstrap belong to onboarding or the deployment control plane.
+</Warning>
+
+## First turn to second turn
+
+Use this sequence for a durable multi-turn conversation.
+
+<Steps>
+  <Step title="Discover the canonical agent ID">
+    ```bash
+    curl -sS \
+      -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+      https://customer-agentflow-endpoint.example.com/api/v1/agents
+    ```
+
+    Keep the returned `id`. Do not pass a display name or invent an identifier.
+  </Step>
+  <Step title="Submit the first turn">
+    Omit `conversation_id` to start a new thread. Always provide a fresh client-generated `message_id` for a new user submission.
+
+    ```bash
+    curl -N -X POST \
+      -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+      -H "Content-Type: application/json" \
+      https://customer-agentflow-endpoint.example.com/api/v1/agents/<agent-id>/chat \
+      -d '{
+        "message": "Summarize the open support issues.",
+        "message_id": "msg_001",
+        "stream": true
+      }'
+    ```
+  </Step>
+  <Step title="Persist the conversation ID">
+    Read `conversation_id` from `stream_accepted` or `stream_run_started`. Persist it together with the latest SSE `id`, `run_id`, and `root_call_id`.
+  </Step>
+  <Step title="Submit the follow-up turn">
+    Reuse the `conversation_id` and generate a new `message_id` for the next user message.
+
+    ```bash
+    curl -N -X POST \
+      -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+      -H "Content-Type: application/json" \
+      https://customer-agentflow-endpoint.example.com/api/v1/agents/<agent-id>/chat \
+      -d '{
+        "conversation_id": "<conversation-id>",
+        "message": "Now group them by owner.",
+        "message_id": "msg_002",
+        "stream": true
+      }'
+    ```
+  </Step>
+</Steps>
+
+Call `POST /api/v1/conversations` first when you need to create and title a durable thread before sending its first turn. Adding a message record is not the same as running an agent; the chat or turn endpoint executes the agent. See [Conversations](/concepts/conversations).
+
+## Recover a dropped stream
+
+The live chat stream is a subscriber. It does not own the run, and closing the HTTP connection does not cancel execution on the server.
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant L as Live chat stream
+  participant D as Durable conversation stream
+
+  C->>L: POST /api/v1/agents/{agent_id}/chat
+  L-->>C: stream_accepted + conversation_id
+  L-->>C: events with SSE id
+  L--xC: network disconnect
+  C->>D: GET /api/v1/conversations/{conversation_id}/stream<br/>Last-Event-ID
+  D-->>C: latest conversation_snapshot
+  D-->>C: conversation_update events
+  D-->>C: conversation_stream_complete
+```
+
+1. Save `conversation_id` as soon as it arrives.
+2. Save the most recent SSE `id` and execution identifiers.
+3. Reconnect to `GET /api/v1/conversations/{conversation_id}/stream` with `Last-Event-ID`.
+4. Rebuild UI state from the latest snapshot, then apply incremental updates.
+5. Call `POST /api/v1/runs/{run_id}/cancel` only when the user explicitly asks to stop the run.
+
+Do not invent a second `message_id` because the network dropped. Reuse the original `message_id` only when replaying the same logical submission. See [Streaming](/concepts/streaming).
+
+## Retry a failed conversation turn
+
+When a turn fails and you want to rerun it without duplicating the user message or re-sending execution inputs, call the dedicated failed-turn retry endpoint:
+
+```bash
+curl -N -X POST \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  https://customer-agentflow-endpoint.example.com/api/v1/conversations/<conversation-id>/turns/<message-id>/retry \
+  -d '{
+    "stream": true,
+    "verbose": false
+  }'
+```
+
+Key contract guarantees:
+
+- The request body accepts only delivery options (`stream` and `verbose`). The server resolves the original agent and restores the accepted execution inputs from the stored request receipt.
+- The original user part and failed run remain immutable while one new successor run is admitted. Competing concurrent retries are fenced so only one active successor can run.
+- Current agent access, configuration, resource policy, and funding rules are rechecked before execution starts. The caller must retain conversation write access and be the original turn actor (or a machine caller with `agentflow:agent:chat`).
+- Completed, superseded, non-owned, and uncertain-effect turns are refused.
+- Historical receipts recorded before explicit field-set tracking return `409` with `X-AgentFlow-Error-Code: turn_recovery_required`. Surface the refusal instead of silently starting a brand-new turn; clients that retained the original request payload can still use explicit retry on `POST /api/v1/agents/{agent_id}/chat`.
+
+See [Retry failed conversation turn](/api-reference/resources/agents/retry-failed-conversation-turn) for the full operation schema.
+
+## Run asynchronously with durable completion callbacks
+
+For background or webhook-driven integrations, submit a non-streaming chat turn with `callback_url` and `callback_secret` (at least 32 characters, provided together):
+
+```bash
+curl -i -X POST \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  https://customer-agentflow-endpoint.example.com/api/v1/agents/<agent-id>/chat \
+  -d '{
+    "message": "Generate the weekly operational summary.",
+    "message_id": "msg_async_001",
+    "stream": false,
+    "callback_url": "https://hooks.example.com/agentflow/run-complete",
+    "callback_secret": "replace-with-a-32-plus-char-random-secret"
+  }'
+```
+
+How durable callback delivery works:
+
+1. **Admission (`202 Accepted`)**: AgentFlow returns `202` only after the run row exists and the encrypted callback destination commits in PostgreSQL. If registration fails, the API returns `503` without an in-memory fallback.
+2. **Signed terminal notification**: When the run reaches a terminal status (`completed`, `failed`, or `cancelled`), the persistence outbox POSTs canonical sorted JSON (containing identifiers and status only, never conversation content) to `callback_url`:
+
+   ```json
+   {"conversation_id":"conv_123","message_id":"msg_async_001","run_id":"run_456","run_status":"completed"}
+   ```
+
+3. **Verify `X-AgentFlow-Signature`**: Every delivery includes `X-AgentFlow-Signature: sha256=<hex>` computed with HMAC-SHA256 over the exact raw request body bytes using your `callback_secret`:
+
+   ```python
+   import hashlib
+   import hmac
+
+   def verify_callback(raw_body: bytes, signature_header: str, secret: str) -> bool:
+       expected = "sha256=" + hmac.new(
+           secret.encode("utf-8"), raw_body, hashlib.sha256
+       ).hexdigest()
+       return hmac.compare_digest(expected, signature_header)
+   ```
+
+4. **Deduplicate and read the result**: Delivery is at least once (retries carry the same identifiers, status, and HMAC-signed canonical bytes). Deduplicate by `run_id`, return a `2xx` status without HTTP redirects (redirects and permanent `4xx` responses stop delivery), and read the finished output using your normal authenticated `GET /api/v1/conversations/{conversation_id}/messages` or `GET /api/v1/runs/{run_id}` call.
+
+## Expose an agent as an MCP server
+
+Any agent can be published as a remote Model Context Protocol (MCP) server so external MCP clients can inspect its prompt, skills, or knowledge bases, or ask the agent directly.
+
+<Steps>
+  <Step title="Configure and enable the agent's MCP exposure">
+    `PUT /api/v1/agents/{agent_id}/mcp-server` performs a full replacement of the exposure configuration. Choose one or more capabilities from `get_prompt`, `list_skills`, `get_skill`, `list_knowledgebases`, `search_knowledgebase`, `read_knowledgebase_document`, and `ask_agent`.
+
+    ```bash
+    curl -sS -X PUT \
+      -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+      -H "Content-Type: application/json" \
+      https://customer-agentflow-endpoint.example.com/api/v1/agents/<agent-id>/mcp-server \
+      -d '{
+        "enabled": true,
+        "server_name": "support-assistant",
+        "enabled_tools": [
+          "list_knowledgebases",
+          "search_knowledgebase",
+          "ask_agent"
+        ],
+        "instructions": "Use this server to search support documentation or ask the support agent."
+      }'
+    ```
+  </Step>
+  <Step title="Retrieve the MCP URL and client install snippets">
+    ```bash
+    curl -sS \
+      -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+      https://customer-agentflow-endpoint.example.com/api/v1/agents/<agent-id>/mcp-server
+    ```
+
+    The response returns `server_available`, the public MCP `url`, `available_tools`, and ready-to-paste `install` snippets for MCP clients.
+  </Step>
+  <Step title="Audit or revoke connected MCP apps">
+    List your active OAuth grants across agent MCP servers with `GET /api/v1/agent-mcp-connections`, revoke one grant with `DELETE /api/v1/agent-mcp-connections/{grant_id}`, or remove the server exposure completely with `DELETE /api/v1/agents/{agent_id}/mcp-server`.
+  </Step>
+</Steps>
+
+See [Put Agent MCP Server](/api-reference/mcp/put-agent-mcp-server) and [Get Agent MCP Server](/api-reference/mcp/get-agent-mcp-server) for the full contract.
+
+## Gate a tool with human approval
+
+Use human approval when a tool modifies external state, sends data, or performs a sensitive action.
+
+```mermaid
+flowchart LR
+  Run["Agent proposes tool call"] --> Event["approval_required"]
+  Event --> Decision{"Reviewer decision"}
+  Decision -->|approve| Execute["Execute original arguments"]
+  Decision -->|approve with edits| ExecuteEdited["Execute modified arguments"]
+  Decision -->|deny| Adjust["Return denial to agent"]
+  Decision -->|cancel or timeout| Stop["Persist terminal outcome"]
+  Execute --> Continue["Continue the run"]
+  ExecuteEdited --> Continue
+  Adjust --> Continue
+```
+
+1. Enable approval on the assigned tool.
+2. When `approval_required` arrives on the stream, persist its `approval_id` and proposed arguments.
+3. Respond with `approved`, `denied`, or `cancelled`.
+4. Include `modified_arguments` only when the reviewer intentionally edits the proposed input.
+5. Render the resulting tool and run outcome from the continuing stream.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  https://customer-agentflow-endpoint.example.com/api/v1/approvals/<approval-id>/respond \
+  -d '{
+    "status": "approved",
+    "reason": "Corrected recipient",
+    "modified_arguments": {
+      "recipient": "legal@acme.example"
+    }
+  }'
+```
+
+See [Approval workflows](/guides/approval-workflows) for configuration, timeouts, and bulk response details.
+
+## Ingest, wait, then bind a knowledge base
+
+Knowledge-base creation and refresh are asynchronous. A `202 Accepted` response means ingestion was queued, not that retrieval is ready.
+
+```mermaid
+flowchart LR
+  Submit["Create or refresh"] --> Op["Job / source status"]
+  Op --> Poll["Poll KB sources or status"]
+  Poll -->|queued / processing| Poll
+  Poll -->|failed| Retry{"Retry failed sources?"}
+  Retry -->|yes| Poll
+  Retry -->|no| Stop["Repair or inspect failure"]
+  Poll -->|completed| Verify["Verify KB summary or documents"]
+  Verify --> Bind["Bind to agent or select per run"]
+  Bind --> Search["Retrieve grounded context"]
+```
+
+1. Submit files (`POST /api/v1/knowledge-bases`) or a website URL (`POST /api/v1/knowledge-bases/from-url`).
+2. Poll `GET /api/v1/knowledge-bases/{knowledge_base_id}/sources` to track ingestion progress.
+3. Retry failed sources explicitly via `POST /api/v1/knowledge-bases/{knowledge_base_id}/sources/retry` instead of blindly re-creating the KB.
+4. Once ready, verify indexed documents via `GET /api/v1/knowledge-bases/{knowledge_base_id}/documents`.
+5. Bind the KB to an agent with `PUT /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}` or pass its ID in per-run `knowledge_bases`.
+
+See [Knowledge Bases](/concepts/knowledge-bases) and [List knowledge base sources](/api-reference/resources/knowledge-bases/list-knowledge-base-sources).
+
+## Apply guardrails to an agent
+
+Guardrails use two separate configuration layers: workspace/tenant policy and per-agent assignment.
+
+```mermaid
+flowchart LR
+  Policy["Tenant guardrail policy"] --> Assign["Assign to agent"]
+  Assign --> Prompt["Prompt boundary"]
+  Prompt -->|blocked| Replace["Persist replacement"]
+  Prompt -->|clear| Run["Run agent"]
+  Run --> Response["Response boundary"]
+  Response -->|clear| Publish["Publish"]
+  Response -->|reject with budget| Retry["Bounded retry"]
+  Retry --> Response
+  Response -->|reject after limit| ReplaceResponse["Do not publish candidate"]
+```
+
+1. List available guardrails from `GET /api/v1/guardrails`.
+2. Update policy, evaluator settings, cadence, and enabled state via `PATCH /api/v1/guardrails/{guardrail_id}`.
+3. Assign a guardrail to an agent via `PUT /api/v1/agents/{agent_id}/guardrails/{guardrail_id}` (or remove it with `DELETE`).
+4. Choose whether the guardrail runs on prompt or response boundaries and whether it blocks or audits in the background.
+5. Inspect run metadata when a prompt is replaced or a candidate response is rejected.
+
+See [Guardrails](/concepts/guardrails) for fail-closed prompt blocking, background audit behavior, and bounded response retries.

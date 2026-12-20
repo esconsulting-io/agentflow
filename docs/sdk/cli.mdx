@@ -1,0 +1,183 @@
+---
+title: "AgentFlow CLI"
+sidebarTitle: "CLI"
+description: "Install and use @es-agentflow/cli for profile login, agent runs, tool inspection, conversations, approvals, and interactive streaming chat"
+keywords: ["cli", "@es-agentflow/cli", "agentflow", "login", "profiles", "credentials.toml", "chat", "approvals"]
+---
+
+`@es-agentflow/cli` is the standalone command-line client built on `@es-agentflow/sdk`. Use it to authenticate against local or hosted AgentFlow deployments, save reusable profiles, run single-turn or interactive streaming chats, inspect agents and tools, manage conversations, and respond to pending approvals.
+
+## Installation
+
+Install the Core release globally from public npm using the `core` dist-tag (requires Node.js `^22.23.4 || ^24.22.1`):
+
+```bash
+npm install --global @es-agentflow/cli@core
+agentflow --version
+```
+
+<Note>
+Earlier releases of the legacy npm and Python SDKs also installed an executable named `agentflow`. To test the standalone CLI side-by-side without changing your global `PATH`, install `@es-agentflow/cli@core` in an empty directory and run `npm exec -- agentflow --version`. Existing projects can keep their `@useagentflow:registry` mapping for legacy GitHub Packages while installing `@es-agentflow/cli@core` from public npm.
+</Note>
+
+## Profiles and credential storage
+
+`agentflow login` stores named profiles in `~/.agentflow/credentials.toml`. Writes are atomic (written to a temporary file with mode `0600` and renamed into place) so credentials are never partially written or world-readable.
+
+Select a profile on any command with `-p <name>` / `--profile <name>`, or set `AGENTFLOW_PROFILE` in your environment. If neither is set, commands use the `default` profile.
+
+The same `~/.agentflow/credentials.toml` file can be loaded directly from Node.js scripts using `loadProfile(name)` in [`@es-agentflow/sdk`](/sdk/javascript#saved-cli-profiles-loadprofile-nodejs-only).
+
+## Authentication (`agentflow login`)
+
+Choose an authentication flow with `-m, --method <method>`:
+
+| Method | Use case | Identity provider flags |
+|---|---|---|
+| `device` (default) | Interactive user sign-in via OAuth2 Device Authorization Grant (`openid profile email offline_access`) | `--issuer <url>` discovers device and token endpoints via OIDC. Without discovery, pass both `--device-auth-url <url>` and `--token-url <url>`. |
+| `m2m` | Service-to-service calls via OAuth2 `client_credentials`. Prompts for client secret, tenant (`x-agentflow-tenant`), and acting user (`x-agentflow-user-id`). | `--issuer <url>` or `--token-url <url>` |
+| `bearer` | A bearer token you already hold, such as a locally signed JWT. Pass `--token-env <NAME>` to read it from an environment variable at runtime, or omit it to enter the token interactively. | None |
+| `dev` | A local AgentFlow Core server running with `DEV_AUTH_BYPASS=true` | None |
+
+Common login flags:
+
+- `-e, --endpoint <url>` (required): AgentFlow API base URL.
+- `-p, --profile <name>`: Profile name to write (defaults to `default`).
+- `--client-id <id>`: OAuth client ID (defaults to `AGENTFLOW_CLI_CLIENT_ID`).
+- `--audience <audience>`: API audience sent only when provided.
+- `--auth0-domain <domain>`: Deprecated alias for `--issuer https://<domain>/`. Existing profiles saved with `auth0_domain` continue to load with a deprecation warning.
+
+<CodeGroup>
+```bash OIDC device flow
+agentflow login \
+  --endpoint https://agentflow.example.com \
+  --issuer https://idp.example.com/realms/acme \
+  --client-id agentflow-cli \
+  --profile prod
+```
+
+```bash Local dev bypass
+agentflow login \
+  --endpoint http://localhost:8000 \
+  --method dev \
+  --profile local
+```
+
+```bash Static bearer from env var
+agentflow login \
+  --endpoint https://agentflow.example.com \
+  --method bearer \
+  --token-env AGENTFLOW_TOKEN \
+  --profile ci
+```
+
+```bash Machine-to-machine (M2M)
+agentflow login \
+  --endpoint https://agentflow.example.com \
+  --method m2m \
+  --issuer https://idp.example.com/realms/acme \
+  --client-id worker-client \
+  --profile worker
+```
+</CodeGroup>
+
+When a `user` profile token expires and `UserBearer` refreshes it on a `401` response, the CLI automatically persists the rotated `access_token` and `refresh_token` back into `~/.agentflow/credentials.toml`.
+
+## Identity and profile commands
+
+```bash
+# Show the active profile's endpoint, strategy, and principal metadata
+agentflow whoami --profile prod
+
+# List all saved profiles in a table
+agentflow profiles list
+
+# Print one profile as JSON with secret/token/api_key values masked as "***"
+agentflow profiles show prod
+
+# Remove a saved profile (pass -y / --yes to skip confirmation)
+agentflow logout --profile prod --yes
+```
+
+## Agents and tools
+
+```bash
+# List every agent in the tenant (name, id, description)
+agentflow agents list --profile local
+
+# Print full JSON configuration for one agent by UUID
+agentflow agents get <agent-uuid> --profile local
+
+# Run a single-turn prompt by agent name or UUID (streams by default)
+agentflow agents run MainAgent "Summarize the deployment health checks." --profile local
+
+# Buffer the response and print only the final text
+agentflow agents run MainAgent "Calculate 19 * 47." --no-stream --profile local
+
+# List tools registered on an agent (name, id, group, approval)
+agentflow tools list <agent-uuid> --profile local
+```
+
+During streaming runs, the CLI writes response text deltas directly to stdout (skipping reasoning deltas), prints `-> tool <name>(...)` and `-> sub-agent <name>` progress lines, and displays `approval required:` payloads if a tool pauses for approval.
+
+## Conversations
+
+```bash
+# List recent conversations (optionally filter by agent name/UUID and limit)
+agentflow conversations list --agent MainAgent --limit 20 --profile local
+
+# Print conversation metadata and full paginated message history
+agentflow conversations get <conversation-id> --profile local
+
+# Delete a conversation (pass -y / --yes to skip confirmation)
+agentflow conversations delete <conversation-id> --yes --profile local
+```
+
+## Approvals
+
+Inspect and resolve pending human-in-the-loop tool approvals right from the terminal:
+
+```bash
+# List pending approval requests (id, tool, conversation, created)
+agentflow approvals list --profile prod
+
+# Approve a pending tool call
+agentflow approvals respond <approval-id> --decide approve --reason "Verified parameters" --profile prod
+
+# Deny a pending tool call
+agentflow approvals respond <approval-id> --decide deny --reason "Not authorized for production" --profile prod
+```
+
+`--decide` accepts `approve` or `deny`.
+
+## Interactive streaming chat REPL
+
+Start a multi-turn streaming chat session against the default agent, a specific agent (by name or UUID), or an existing conversation:
+
+```bash
+# Start a new conversation with the default agent
+agentflow chat --profile local
+
+# Start a new conversation with a named agent or UUID
+agentflow chat MainAgent --profile local
+
+# Resume an existing conversation
+agentflow chat --conversation <conversation-id> --profile local
+```
+
+Type messages at the `you>` prompt; responses stream inline after `agent>` with tool, sub-agent, and approval events shown as they arrive. Press `Ctrl+D` or `Ctrl+C` to exit the REPL.
+
+## Developing the CLI from source
+
+From the AgentFlow repository root (Node 24.22.3):
+
+```bash
+make cli-setup
+make cli-run ARGS="--help"
+make cli-run ARGS="login --method dev --endpoint http://localhost:8000 --profile local"
+make cli-run ARGS="agents list --profile local"
+make cli-test        # Run CLI unit and loopback HTTP tests
+make cli-pack-test   # Pack SDK + CLI tarballs and verify clean installation
+```
+
+Because the root npm workspace links the local `@es-agentflow/sdk` package, API changes, SDK regeneration (`make sdk-gen`), and CLI updates can all be developed and verified on a single branch.

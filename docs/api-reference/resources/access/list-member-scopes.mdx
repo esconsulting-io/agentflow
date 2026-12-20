@@ -1,0 +1,16 @@
+---
+title: "List Member Scopes"
+description: "List visible roots or direct children for an authorized tenant."
+api: GET /api/v1/scopes
+---
+
+List visible roots or direct children for an authorized tenant.
+
+With a tenant directory, send x-agentflow-tenant or snc-tenant. Otherwise a direct human sign-in
+determines the tenant and any selection must match it. Supply parent_type and parent_id
+together for children. A truncated result contains only the first 500 options. Runtime exchange
+independently authorizes entry into the selected scope.
+
+Request contract: query parameters: `parent_type` optional, `parent_id` optional; header parameters: `x-agentflow-tenant` optional, `snc-tenant` optional.
+
+Success: `200` `MemberScopes`. Other documented outcomes: `400` `ApiErrorBody`, `401` `ApiErrorBody`, `403` `ApiErrorBody`, `422` `ApiErrorBody`, `501` `ApiErrorBody`, `503` `ApiErrorBody`.

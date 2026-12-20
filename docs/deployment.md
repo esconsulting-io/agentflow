@@ -57,7 +57,7 @@ Hosted deployments share the Core releases published from `main` by the Release 
    open http://localhost:8001/docs
    ```
 
-6. Send a first chat: see [First chat](../README.md#first-chat) in the README.
+6. Send a first chat: see [Send Your First Chat](../README.md#send-your-first-chat) in the README.
 
 Each tenant database owns its accounting. With a single bound tenant, `/ready`
 checks the Core and installed extension migration heads in that database. In a

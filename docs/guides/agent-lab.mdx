@@ -1,0 +1,233 @@
+---
+title: "Agent Lab"
+description: "Run side-by-side agent experiments, isolate tool side effects, measure variance with repeated trials, generate AI-assisted recommendations, and promote validated winners safely"
+sidebarTitle: "Agent Lab"
+keywords: ["agent lab", "experiments", "side-by-side", "repeated trials", "recommendations", "promote", "rollback", "EvalImproverAgent", "improve in lab"]
+---
+
+Changing an agent's model, reasoning effort, system prompt, skills, or toolset directly in production is risky: a tweak that fixes one prompt can quietly regress three others. **Agent Lab** is AgentFlow's side-by-side experimentation workbench where you test configuration hypotheses on real prompts with full provenance, validate winners against held-out question sets, and promote changes without disrupting live traffic.
+
+### Agent Lab vs. inline chat comparison
+
+AgentFlow intentionally separates quick answer selection from durable configuration experiments:
+
+| Surface | Scope | What it does | Can promote or edit an agent? |
+| --- | --- | --- | --- |
+| **Inline Compare responses** (in chat) | One chat turn on the same agent | Regenerates response variants (optionally varying model or sampling) so you pick one answer to keep in chat history | No |
+| **Agent Lab** | Dedicated experiment session | Compares up to 6 candidate configurations side-by-side with isolated tool behavior, AI analyst proposals, held-out evaluation runs, and reversible promotion | Yes (via explicit human approval) |
+
+Use **Test in Agent Lab** from any production chat message (or **Improve in Lab** from a completed evaluation attempt) to hand off the exact source message and observed response into a new Lab session without re-running or overwriting the original answer.
+
+```mermaid
+flowchart LR
+  Seed["Seed from Chat or Eval\n(Observed response preserved)"] --> Lab["Agent Lab Session\n(Up to 6 candidate lanes)"]
+  Lab --> Iso["Isolated or Live Tool Run\n+ Optional Analyst Proposals"]
+  Iso --> Eval["Held-Out Question-Set Validation\n(1-5 trials per question)"]
+  Eval --> Promote{"Promote Winner"}
+  Promote -- "Default" --> Fork["Fork New Saved Agent"]
+  Promote -- "Explicit Admin Choice" --> Update["Update Existing Source Agent\n(Reversible via Rollback)"]
+  Fork --> Check["Post-Promotion Check\n(Fingerprint-bound)"]
+  Update --> Check
+```
+
+---
+
+## Creating Sessions and Comparing Candidates
+
+An Agent Lab session holds a set of **candidate lanes** (up to **6 lanes** dispatched per prompt). Each lane starts from an eligible agent in `GET /api/v1/agent-lab/candidates` and can apply independent overrides for model, reasoning effort, sampling/runtime parameters, prompt blocks, skills, tools, artifact types, or knowledge bases.
+
+<Steps>
+  <Step title="Create a Lab session">
+    Create a session with `POST /api/v1/agent-lab/sessions` (or inspect a chat/eval handoff payload first via `GET /api/v1/agent-lab/seed`):
+
+    ```bash
+    curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/agent-lab/sessions" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "title": "Reasoning effort vs. prompt tightening",
+        "candidate_ids": ["<agent-uuid>", "<agent-uuid>"],
+        "tool_behavior": {"mode": "isolated"}
+      }'
+    ```
+
+    You can list sessions with `GET /api/v1/agent-lab/sessions` (or paginated `GET /api/v1/agent-lab/sessions/page`), inspect a session with `GET /api/v1/agent-lab/sessions/{session_id}`, or delete one with `DELETE /api/v1/agent-lab/sessions/{session_id}`.
+  </Step>
+
+  <Step title="Configure candidate lanes and overrides">
+    Add, replace, or remove lanes with `POST /api/v1/agent-lab/sessions/{session_id}/candidates`, `PATCH /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}`, and `DELETE /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}`.
+
+    Apply per-lane configuration changes (model, reasoning, temperature, prompt blocks, tools, skills, artifacts, or KBs) without modifying the saved agent using `PATCH /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}/overrides`.
+  </Step>
+
+  <Step title="Send a prompt across all lanes">
+    `POST /api/v1/agent-lab/sessions/{session_id}/messages` commits the prompt summary and up to 6 durable lane jobs atomically in one PostgreSQL transaction. Pass a canonical UUID `request_id` so retrying after an uncertain network response returns the accepted summary without creating duplicate runs:
+
+    ```bash
+    curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/agent-lab/sessions/$SESSION_ID/messages" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "message": "Summarize the top open blockers from this week and list recommended next steps.",
+        "request_id": "550e8400-e29b-41d4-a716-446655440000",
+        "tool_behavior": {"mode": "isolated"}
+      }'
+    ```
+
+    Inspect recorded messages and provenance receipts via `GET /api/v1/agent-lab/sessions/{session_id}/messages`. Each lane response exposes `system_prompt_provenance` (hashes and block revisions) and sampling receipts so you know exactly what each model received.
+  </Step>
+
+  <Step title="Mark, start, retry, or compare lane answers">
+    - **Human marking:** Record your preferred response with `PATCH /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}` (must reference the current `message_id`).
+    - **Start or retry a lane:** Start a pending lane with `POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/start` or retry a terminal lane with `POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/retry`, passing `{"expected_message_id": "..."}`. Retries always preserve that prompt's recorded `tool_behavior` policy.
+    - **Blinded advisory comparison:** Compare 2 to 6 completed lane answers with `POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/comparisons` (and read receipts via `GET /api/v1/agent-lab/sessions/{session_id}/comparisons`). The comparator evaluates both answer orders to guard against positional bias and makes no recommendation if the two orders disagree. This comparison is strictly advisory and does not authorize agent promotion.
+  </Step>
+</Steps>
+
+---
+
+## Recorded Tool Behavior and Mock Isolation
+
+Every Lab prompt records its accepted `tool_behavior` policy in both the message summary and each lane's dispatch fingerprint:
+
+| Mode | Default for | Behavior |
+| --- | --- | --- |
+| `isolated` | Source-seeded sessions (from chat or evals) | Allows live execution **only** for tools explicitly declaring `side_effects="none"`. Any effectful or write tool requires an explicit saved mock matching the tool ID and schema fingerprint; missing mocks fail with `TOOL_MOCK_REQUIRED` before approvals or side effects run. |
+| `live` | Blank sessions (unless switched to `isolated`) | Executes tools normally under the caller's permissions and approval policies, while still substituting any explicitly saved tool mocks. |
+
+<Note>
+Isolation is **effect control**, not a network sandbox: read-only tools (`side_effects="none"`) can still read live data and incur normal provider costs. Browse mockable tool contracts with `GET /api/v1/agent-lab/tool-mock-catalog` (or paginated `GET /api/v1/agent-lab/tool-mock-catalog/page`).
+</Note>
+
+---
+
+## Saving Real Chat Messages as Evaluation Dataset Questions
+
+The best evaluation datasets grow directly out of real failures and tricky production prompts. Tenant administrators can copy any completed Lab response or production chat turn directly into a saved evaluation question set:
+
+- **From Agent Lab:** `GET /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/dataset-question` (in the web app: **More response actions -> Add to question set**).
+- **From a normal conversation:** `GET /api/v1/conversations/{conversation_id}/parts/{part_id}/dataset-question` (in the web app: **More message actions -> Add to question set**).
+
+Both preparation endpoints extract the exact persisted user message, propose an editable reference answer (human judging guidance, never blindly treated as ground truth), and carry over the turn's recorded `tool_behavior.mode` (saved as `tool_effects_mode`) along with any recorded tool mocks. Saving writes to the question set via `PUT /api/v1/evals/question-sets/{question_set_id}/questions/{item_id}` with revision fencing and a source content fingerprint:
+
+- Prior conversation history, hidden inputs, credentials, and attachment bytes are **not** copied (add any standalone context you need during review).
+- Saving never invokes a tool or launches a paid evaluation.
+- If the source message was edited or your access was revoked before save, the transaction refuses the write rather than saving stale evidence.
+
+---
+
+## AI-Assisted Configuration Recommendations and Receipts
+
+When a candidate fails or underperforms in a seeded session, you can ask AgentFlow's built-in Lab analyst to inspect the final successful provider request, trace, and evaluation configuration and propose up to **2 concrete configuration changes**.
+
+```bash
+# Generate analyst recommendations (optional analyst_model_id pins a strict-JSON-schema model)
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/agent-lab/sessions/$SESSION_ID/recommendations" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### Proposal lifecycle and provenance
+
+1. **Inspect current panel and historical receipts:** Read active proposals with `GET /api/v1/agent-lab/sessions/{session_id}/recommendations`, or page through every past analyst run (keyset-paginated via `before_seq`, limit 1 to 50) without loading raw evidence blobs via `GET /api/v1/agent-lab/sessions/{session_id}/recommendation-receipts`.
+2. **Full provenance retained:** Every proposal captures the initiating user ID, actual analyst model and reasoning, prompt template version/hash (`prompts/static/agent_lab_analyst/PROMPT.md`), and the SHA-256 hash and byte count of the retained evidence snapshot.
+3. **Human review is mandatory:** Recommendations never auto-approve or auto-edit agents. You can:
+   - Edit a proposal's settings with `PATCH /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}` (retaining original analyst provenance and marking it edited),
+   - Approve a proposal with `POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/approve` (atomically creates the candidate lane and queues its run), or
+   - Reject it with `POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/reject`.
+
+---
+
+## Repeated Trials and Held-Out Question-Set Validation
+
+Single-prompt wins in a Lab lane can be noisy. Before promoting a configuration, validate it against a frozen evaluation question set with `POST /api/v1/agent-lab/sessions/{session_id}/evaluations`:
+
+```bash
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/agent-lab/sessions/$SESSION_ID/evaluations" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "candidate_ids": ["<lab-candidate-id>"],
+    "scope": "validation",
+    "validation_question_set_ids": ["<question-set-id>"],
+    "trials_per_question": 3,
+    "max_cost_usd": 5.0
+  }'
+```
+
+### How repeated trials work
+
+- **1 to 5 trials per question:** Set `trials_per_question` from `1` to `5` (default `1`). Every trial runs as a fresh question, candidate attempt, conversation, and judge attempt under the shared positive `max_cost_usd` budget.
+- **1,000-sample cap:** Total question/configuration samples (including the paired baseline) are capped at **1,000** per run; larger requests are rejected before any work is queued.
+- **Clean statistical semantics:**
+  - Retrying a failed sample replaces its latest evidence without artificially inflating the sample count.
+  - Each independent question contributes its mean pass rate across repetitions; repeating the same question never inflates the number of independent questions.
+  - Lab reports display the descriptive mean pass rate, a 95% Wilson range for sample outcomes, and a **paired two-sided binomial sign test** (comparing each distinct question's mean pass outcome against the paired baseline, excluding ties, Bonferroni-adjusted across compared configurations, and flagging significant improvement only below `p < 0.05`).
+  - Incomplete or incomparable runs (for example, mismatched judge contracts or missing verdicts) display no significance claim.
+
+---
+
+## Promoting a Winner, Post-Promotion Checks, and Rollback
+
+Once held-out validation completes with every answer judged under a consistent versioned judge contract, tenant administrators can promote the winning lane via `POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/promote`.
+
+### Two promotion modes
+
+1. **Fork a new saved agent (default):** Creates a brand-new agent carrying the validated model, reasoning, runtime overrides, prompt composition, and resource selections, while leaving the source agent and all live routing untouched.
+2. **Update the existing source agent (explicit admin choice):** Atomically applies the validated model/runtime settings, prompt composition/owned prompt updates, and tool/skill/artifact selection changes directly onto the source agent. Agent identity, routing, parent relationships, guardrails, knowledge bases, per-tool approval overrides, and credentials are preserved.
+
+### Post-promotion verification ("Check the saved agent")
+
+Promotion stores an immutable, content-free receipt binding the exact frozen validation questions, judge contract, and initial applied fingerprint. You can trigger an explicit post-promotion check (`POST /api/v1/agent-lab/sessions/{session_id}/created-agents/{agent_id}/evaluation`, read status via `GET /api/v1/agent-lab/sessions/{session_id}/created-agents/{agent_id}/evaluation`) with a positive `max_cost_usd`:
+
+- Replays the exact retained validation questions and judge contract against the actual saved or updated agent.
+- Displays source baseline, validated draft, and saved-agent scores side-by-side along with per-question improvements or regressions.
+- Refuses to run if the saved agent configuration or judge contract has drifted since promotion.
+
+### Source-change diff and reversible rollback
+
+When you update an existing source agent in place, AgentFlow records a durable `lab_source_change` receipt on that agent (which survives deletion of the Lab session):
+
+```bash
+# Inspect exact prior vs. applied settings and owned prompt definitions
+curl -sS "$AGENTFLOW_ENDPOINT/api/v1/agents/$AGENT_ID/lab-source-changes/$CHANGE_ID" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Roll back the applied change as a new revision
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/agents/$AGENT_ID/lab-source-changes/$CHANGE_ID/rollback" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"request_id": "660e8400-e29b-41d4-a716-446655440001"}'
+```
+
+Rollback writes a new settings revision restoring exactly what the change altered (settings, owned prompts, and tool/skill/artifact assignments with their original `system_default` or `user` provenance) while keeping anything a deployment added since. If a human edited the agent after the source change was applied, rollback is refused so manual edits are never clobbered.
+
+---
+
+## "Improve in Lab" and `EvalImproverAgent`
+
+AgentFlow offers two connected ways to turn evaluation failures into validated agent improvements:
+
+### 1. Guided "Improve in Lab" workflow
+
+From any completed evaluation attempt, open **Improve in Lab** (`POST /api/v1/evals/runs/{run_id}/attempts/{attempt_id}/lab`). AgentFlow:
+
+1. Preserves the failing attempt read-only as the observed baseline, copying the frozen multi-turn prompt, expected answers, required/forbidden tool constraints, saved tool mocks, and versioned judge contract.
+2. Lets the analyst propose up to 2 targeted configuration changes.
+3. Compares selected proposals on the failing question's full turn sequence, then validates the winner across the entire frozen question set before enabling **Promote to agent**.
+
+### 2. Autonomous investigation with `EvalImproverAgent`
+
+For multi-failure diagnosis across an entire evaluation run, authors can invoke **`EvalImproverAgent`** (a built-in sub-agent under `MainAgent` restricted to authors). Pass it an evaluation run ID and your optimization goal (for example, higher accuracy, lower cost, or lower latency):
+
+1. **Inspects full agent context:** Reads `GET /api/v1/agents/{agent_id}/context` (every prompt block, tool schema, skill, KB, artifact, and available model/reasoning option) plus the run report and failing conversations.
+2. **Hypothesizes general fixes:** Formulates general improvements without encoding question-specific answers or rubric text.
+3. **Tests wide in parallel:** Launches up to **8 parallel candidate hypotheses** against the current baseline under your approved USD cap (always requesting explicit approval before launching paid runs or acknowledging live tool side effects).
+4. **Confirms and recommends:** Validates the leading candidate with additional `trials_per_question` or the full question set, renders the `evaluation_results` artifact, and offers either reversible **in-place apply** or **new-agent creation** (requiring your explicit approval before applying).
+
+## Related documentation
+
+- [Evaluations](/guides/evaluations) for question sets, evaluation environments, durable runs, judge calibration, and CI safety gates
+- [Versioning and Portability](/concepts/versioning-and-portability) for agent definition history and revisions
+- [Agent Lab API reference](/api-reference/resources/agent-lab/list-agent-lab-sessions) for full request and response schemas
