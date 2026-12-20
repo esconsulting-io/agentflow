@@ -580,7 +580,7 @@ test("sdk/config.agents.edit.cancel", async ({ page, context }) => {
   api.setBeforeRequest(null);api.failures.clear();api.setWritesEnabled(true);
   const reading = mark(api);
   await cancelEditing(page);
-  await expect(page.locator("acorn-inline-alert")).toContainText("Your earlier save wasn’t applied.");
+  await expect(page.getByRole("main").locator("acorn-inline-alert")).toContainText("Your earlier save wasn’t applied.");
   await expect(descriptionBox(page)).toHaveValue("Authoritative saved description");
   expect(callsTo(api, call => call.method === "GET", reading).length).toBeGreaterThan(0);expectNoWrites(api, reading);
   await expectAgentReadState(page,true);
@@ -590,7 +590,7 @@ test("sdk/config.agents.edit.cancel", async ({ page, context }) => {
   await sectionSave(page).click();await expect(page.getByRole("main").getByRole("alert")).toBeVisible();
   api.failNth(`GET ${specialistConfig}`, 1, 503);
   await cancelEditing(page);
-  await expect(page.locator("acorn-inline-alert")).toContainText("Changes discarded. Your earlier save couldn’t be checked, so this agent was reloaded to show what is saved.");
+  await expect(page.getByRole("main").locator("acorn-inline-alert")).toContainText("Changes discarded. Your earlier save couldn’t be checked, so this agent was reloaded to show what is saved.");
   await expect(descriptionBox(page)).toHaveValue("Unchecked");await expect(nameBox(page)).toBeEditable();
 });
 
