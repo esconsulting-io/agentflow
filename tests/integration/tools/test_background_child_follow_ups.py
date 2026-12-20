@@ -137,7 +137,8 @@ async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(
 ) -> None:
     """Fails when a wake whose parent turn failed is dropped or marked done instead of requeued with its error,
     or when its message never reaches a later root turn."""
-    monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 0.001)
+    # A retry that starts replaces the saved error, so none is due until the error has been read.
+    monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 3600)
     retry_gate = asyncio.Event()
 
     async def script(call: ProviderCall) -> Any:
@@ -167,6 +168,10 @@ async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(
         assert job["status"] in {"queued", "processing"}
         assert job["error"] == (
             "Parent wake follow-up failed: ProviderRequestError: Anthropic rejected the request with HTTP 400"
+        )
+        await harness.execute(
+            "UPDATE batch_jobs SET run_after = now() WHERE metadata->>'operation' = :operation",
+            {"operation": CHILD_MESSAGE_WAKE_OPERATION},
         )
     finally:
         retry_gate.set()
