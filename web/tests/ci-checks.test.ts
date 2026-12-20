@@ -185,3 +185,19 @@ test('release cuts keep both smoke cases advisory while selected PRs fail on smo
   }
   assert.equal(stack.jobs['web-smoke'].env.WEB_SMOKE, "${{ inputs.profile || 'full' }}");
 });
+
+test('every deploy that calls Web CI grants the permissions its jobs ask for', () => {
+  const rank = (value?: string) => ['none', 'read', 'write'].indexOf(value ?? 'none');
+  const ci = workflow('web-ci');
+  for (const name of ['web-deploy-dev', 'web-deploy-chat']) {
+    const deploy = workflow(name);
+    const caller = deploy.jobs.ci;
+    assert.equal(caller.uses, './.github/workflows/web-ci.yml');
+    const granted = caller.permissions ?? deploy.permissions;
+    for (const [job, { permissions }] of Object.entries(ci.jobs) as [string, { permissions?: Record<string, string> }][]) {
+      for (const [scope, level] of Object.entries(permissions ?? ci.permissions) as [string, string][]) {
+        assert.ok(rank(granted[scope]) >= rank(level), `${name} must grant ${scope}: ${level} for ${job}, or GitHub refuses to start the run`);
+      }
+    }
+  }
+});
