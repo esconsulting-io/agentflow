@@ -328,8 +328,8 @@ restart application services. Tenant bootstrap does not require an Auth0
 Management API client or an AgentFlow machine token; Auth0 organization setup
 and membership remain separate identity-plane operations.
 
-`.github/workflows/provision-tenant.yml` runs the same command through a
-separate deployment workflow, for installations configured for it.
+This repository has no workflow for it. Run the command from the tooling that
+owns your infrastructure.
 
 ### Revision 0169 claim-fencing deployment
 
@@ -514,7 +514,6 @@ The deploy workflow and repo-local GitHub scripts are intentionally protected:
 
 - `.github/workflows/deploy.y*ml`
 - `.github/workflows/publish-image.yml`
-- `.github/workflows/provision-tenant.yml`
 - `.github/scripts/**/*`
 
 The active GitHub push ruleset `block-deploy-workflow-file-changes` rejects
