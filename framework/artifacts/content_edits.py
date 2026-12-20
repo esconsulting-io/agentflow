@@ -9,6 +9,7 @@ import jsonpatch
 from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, TypeAdapter
 
+from framework.artifacts.dataset_views import dataset_view_name
 from framework.artifacts.defaults import (
     artifact_read_only_content_keys,
     get_artifact_default,
@@ -115,6 +116,11 @@ def editable_artifact_content(name: str, content: dict[str, JsonValue]) -> dict[
     """Expose only the document the agent may edit; the owner retains managed fields."""
     managed = artifact_read_only_content_keys(name) if is_llm_authored_artifact_type(name) else ()
     editable = {key: value for key, value in content.items() if key not in managed}
+    if dataset_view_name(name, content) is not None:
+        # Inline rows belong to the author. Cached snapshots retain their source and forecast constraints.
+        dataset = editable.pop("dataset", None)
+        if isinstance(dataset, dict) and dataset.get("source") is None:
+            editable["rows"] = dataset["rows"]
     default = get_artifact_default(name)
     if default is not None and default.editable_content_view is not None:
         return default.editable_content_view.project(editable)

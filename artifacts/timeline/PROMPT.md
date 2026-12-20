@@ -2,9 +2,7 @@
 
 Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<timeline>...</timeline>`. Do not emit partial JSON or a raw HTML/Markdown substitute.
 
-```xml
 <timeline>{"items": [{"title": "Release", "date": "2026-11-06", "status": "completed"}]}</timeline>
-```
 
 Preserve supplied facts, units, labels and dates. Do not invent missing values, causal explanations, answers, coordinates or targets. Only the fields listed below are accepted. Rendering does not perform provider lookups.
 

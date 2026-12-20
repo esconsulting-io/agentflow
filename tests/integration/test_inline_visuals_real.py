@@ -154,6 +154,18 @@ async def test_inline_visuals_and_follow_up_edit(visual_chat, model):
     after = await ArtifactService.get_artifacts_by_conversation(cid)
     assert {a.id: a.content for a in after} == expected
 
+    await harness.stream(
+        agent_id,
+        "Correct only the line graph's final value to 1450. Leave the other visuals unchanged.",
+        conversation_id=cid,
+        model=model,
+    )
+    line = next(a for a in saved if a.content.get("kind") == "line")
+    last = expected[line.id]["dataset"]["rows"][-1]
+    last[next(key for key, value in last.items() if value == 1310)] = 1450
+    updated = await ArtifactService.get_artifacts_by_conversation(cid)
+    assert {a.id: a.content for a in updated} == expected
+
 
 @pytest.mark.parametrize("model", ["openai/gpt-5.4-mini", "openai/gpt-5.4"])
 @pytest.mark.parametrize("visual_chat", ["standalone"], indirect=True)

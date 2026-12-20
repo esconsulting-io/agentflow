@@ -154,7 +154,7 @@ async def load_artifact_spec(name: ArtifactType, full: bool = False) -> str:
     return (
         f"Format: {spec.label} (XML tag: {spec.name}).\n"
         f"{related}"
-        "Load each remaining format before replying. "
-        "Write each item once as raw XML in the final reply. "
-        "The app renders it directly without a file or image tool.\n\n" + body + await get_artifact_brand_guidance()
+        "Emit each item once as raw XML. The app renders it without a file or image tool.\n\n"
+        + body
+        + await get_artifact_brand_guidance()
     )

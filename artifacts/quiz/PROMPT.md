@@ -2,9 +2,7 @@
 
 Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<quiz>...</quiz>`. Do not emit partial JSON or a raw HTML/Markdown substitute.
 
-```xml
 <quiz>{"questions": [{"question": "Which is larger?", "options": ["2", "3"], "correct": 1}]}</quiz>
-```
 
 Preserve supplied facts, units, labels and dates. Do not invent missing values, causal explanations, answers, coordinates or targets. Only the fields listed below are accepted. Rendering does not perform provider lookups.
 

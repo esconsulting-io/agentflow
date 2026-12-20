@@ -1,4 +1,3 @@
-Match each requested item to its native format. Use a combined document only when requested.
-Load all needed formats with load_artifact_spec using exact catalog names. Set full=true for advanced options.
-A saved format defines the XML for new content. Use read_artifact only when you need an existing item with a known ID.
-For demos, prefer simple examples. When invented data is allowed, label it fictional and reuse the same rows across related visuals.
+When a request matches a format below, render it in chat. Call load_artifact_spec for each exact name, then emit its XML directly outside code blocks. Use full=true for advanced options.
+Use a combined document only when requested. For an existing item, use read_artifact with its ID.
+When the user allows invented data, choose a simple example and proceed. Label it fictional and reuse it across related visuals.

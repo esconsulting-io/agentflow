@@ -26,9 +26,9 @@ ArtifactId = Annotated[str, Field(min_length=5, max_length=132, pattern=ARTIFACT
     description=(
         "Read the saved content of an artifact in the current conversation, with its whole-content content_hash. "
         "Pass that content_hash to update_artifact as expected_content_hash; never invent a hash. "
-        "Use path (a JSON pointer, e.g. /content) to read only one field; content_hash still covers the whole "
-        "artifact. The root exposes editable content; use an explicit path to inspect saved read-only "
-        "calculation results. For view-only requests, view_components lists open components and their "
+        "The root exposes editable content. Use a JSON pointer path to inspect a saved field, including "
+        "read-only datasets (/dataset) or calculation results. The hash still covers the whole artifact. "
+        "For view-only requests, view_components lists open components and their "
         "interact_artifact operations. Never reconstruct unseen content from a summary."
     ),
     tags=["artifact", "retrieval"],

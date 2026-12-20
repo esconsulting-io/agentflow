@@ -160,7 +160,9 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
         "tool_name": "forecast_timeseries",
         "tool_call_id": "call_forecast",
     }
-    renamed = await author.prepare("chart", {"kind": "line", **presentation, "title": "Outlook"}, previous=saved)
+    editable = editable_artifact_content("chart", saved)
+    assert "dataset" not in editable and "rows" not in editable
+    renamed = await author.prepare("chart", {**editable, "title": "Outlook"}, previous=saved)
     assert renamed["dataset"] == saved["dataset"]
     assert renamed["title"] == "Outlook"
     resolver.assert_awaited_once_with("conv_owned", dataset.cache_id)
@@ -192,6 +194,15 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
     )
     assert replacement["dataset"]["rows"] == [{"period": "Nov", "value": 0}]
     assert replacement["dataset"]["source"] is None
+
+    editable = editable_artifact_content("chart", replacement)
+    assert "dataset" not in editable
+    assert editable["rows"] == [{"period": "Nov", "value": 0}]
+    corrected = await author.prepare(
+        "chart", {**editable, "rows": [{"period": "Nov", "value": 7}]}, previous=replacement
+    )
+    assert corrected["dataset"]["rows"] == [{"period": "Nov", "value": 7}]
+    assert corrected["dataset"]["source"] is None
 
     long_rows = [{"period": f"p{index:04}", "value": index} for index in range(2001)]
     long_source = replace(

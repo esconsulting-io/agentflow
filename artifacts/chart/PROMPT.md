@@ -3,17 +3,13 @@
 For a trend use line, for a comparison use bar. Change only `kind` to switch between them.
 Use one complete JSON object per chart. Include up to 2,000 rows in each chart unless using a cached dataset.
 
-```xml
 <chart>{"kind":"line","rows":[{"month":"Jan","units":12},{"month":"Feb","units":18}],"label_key":"month","series":[{"key":"units","label":"Units"}]}</chart>
-```
 
 Use the exact structure above for each simple chart. Keep series as an array. Choose a numeric measure and one row per distinct label.
 
 With cached data, use the exact conversation ref instead of rows. Attribute values are strings, with single quotes around JSON arrays.
 
-```xml
 <chart kind="line" ref="cr_0123456789ab" title="Revenue" label_key="period" series='[{"key":"revenue","label":"Revenue"}]' />
-```
 
 Use only fields for the chosen kind. Keep labels, dates, units and gaps. Never invent missing values, causes, coordinates or targets.
 For edits omit server-owned dataset and source. Replace data only with new rows or ref.
@@ -51,25 +47,19 @@ Use distinct columns for each key. Both require nonempty string `label_key` and 
 Waterfall: 1–30 uniquely named signed steps in order. Required finite `baseline`, `baseline_label` and `total_label` (1–40 characters).
 The server adds steps to baseline. Omit total. Optional `baseline_note`, `total_note` and nullable `detail_key` text (≤40 characters).
 
-```xml
 <chart kind="waterfall" ref="cr_0123456789ab" label_key="step" value_key="change" baseline="1200" baseline_label="Opening balance" total_label="Closing balance" value_format="currency" currency="USD" title="Balance changes" />
-```
 
 Beeswarm: up to 20 categories in first-seen order and 6,000 points (one per row). Keep all points.
 Optional `detail_key` for nullable hover text (≤80), `x_label` (≤60).
 With `color_key` (0–1 or null), include `color_low_label` and `color_high_label` (1–20 each), optionally `color_label` (≤40). Otherwise omit color fields.
 
-```xml
 <chart kind="beeswarm" ref="cr_0123456789ab" label_key="region" value_key="order_value" color_key="discount_share" color_low_label="No discount" color_high_label="Full discount" color_label="Discount" x_label="Order value" value_format="currency" currency="USD" title="Order values by region" />
-```
 
 ## Combo only
 
 Use categories and data arrays instead of rows or ref.
 
-```xml
 <chart>{"kind": "combo", "title": "Revenue and target", "categories": ["Jan", "Feb"], "series": [{"name": "Revenue", "type": "bar", "data": [10, 12]}, {"name": "Target", "type": "line", "data": [11, 11]}]}</chart>
-```
 
 Require title (1–120 characters), 1–100 unique nonempty category labels (≤120 each), 1–6 series with unique nonempty name (≤120), type bar|line|area and one finite number or null per category.
 All series share an axis and optional unit (≤24). Use regular intervals and percentages from 0 to 100. Optional stacked (default false) requires complete nonnegative bar series only. Limit 64 KiB.

@@ -2,9 +2,7 @@
 
 Create this inline artifact only when it is assigned to your agent. Emit one complete typed JSON object inside `<word_cloud>...</word_cloud>`. Do not emit partial JSON or a raw HTML/Markdown substitute.
 
-```xml
 <word_cloud>{"words": [{"text": "Reliable", "weight": 3}]}</word_cloud>
-```
 
 Preserve supplied facts, units, labels and dates. Do not invent missing values, causal explanations, answers, coordinates or targets. Only the fields listed below are accepted. Rendering does not perform provider lookups.
 

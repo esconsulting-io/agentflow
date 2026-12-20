@@ -2,9 +2,7 @@
 
 Use a metric for a single aggregate. Emit one JSON object inside the tag.
 
-```xml
 <metric>{"ref": "cr_RETURNED_CACHE_ID", "field": "revenue", "aggregate": "sum", "label": "Revenue"}</metric>
-```
 
 Use one source. Pass ref with the exact cr_… ID returned in this conversation, or rows with up to 2,000 objects. Prefer the returned ID over copying preview rows. Preserve dates, units and missing values. For period totals, use data covering exactly the requested period. If validation fails, correct the field or source without inventing data.
 

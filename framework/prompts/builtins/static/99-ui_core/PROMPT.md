@@ -8,6 +8,6 @@ Use a layout only when grouping helps the reader. Keep the individual items in r
 For visuals embedded in reports or custom artifacts, follow the parent specification.
 
 **Code and metadata**
-- Code goes in fenced blocks with an explicit language (`typescript`, `python`, `json`, `sql`, `bash`, …), or
+- Code examples go in fenced blocks with an explicit language (`typescript`, `python`, `json`, `sql`, `bash`, …), or
   `<code language="…">` inline. Use `<code>`/`<json>` only for real code or payloads.
 - No backticks around business metadata such as IDs, names, or tags.
