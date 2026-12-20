@@ -169,6 +169,17 @@ def load_configured_extensions(
     if not registering_report.get():
         provider_registry.validate_provider_selection(provider_selection)
         extension_contribution_registry.validate_readiness()
+        # Selection belongs to this composition. Repeated loads share the original registration reports.
+        result = ExtensionLoadResult(
+            result.loaded_extensions,
+            selected_providers={
+                "admin_auth": provider_selection.admin_auth_provider,
+                "runtime_auth": provider_selection.runtime_auth_provider,
+                "scope_directory": provider_selection.scope_directory_provider,
+                "scope_resolver": provider_selection.scope_resolver_provider,
+                "tenant_mapping": provider_selection.tenant_mapping_provider,
+            },
+        )
         if configured:
             registry.remember_configured_result(result)
     return result

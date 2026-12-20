@@ -1666,3 +1666,57 @@ def test_core_range_is_advisory(monkeypatch, caplog, tmp_path, installed, projec
         r.getMessage() for r in caplog.records if r.levelname == "WARNING" and "requires Core" in r.getMessage()
     ]
     assert warnings == ([f"Extension demo requires Core {requirement}, {warning}"] if warning else [])
+
+
+def test_provider_advice_follows_selection_per_extension(monkeypatch):
+    from framework.plugins.defaults import (
+        EmptyScopeDirectoryProvider,
+        NoopAuthProvider,
+        NoopScopeResolver,
+        NoopTenantMappingProvider,
+    )
+
+    providers = PluginRegistry()
+    registry = ExtensionRegistry()
+    module = ModuleType("provider_advice")
+
+    class Directory(EmptyScopeDirectoryProvider):
+        scope_levels = (ScopeLevel("place", "Place"),)
+
+    def register():
+        providers.register_provider("admin_auth", "staff", NoopAuthProvider())
+        providers.register_provider("admin_auth", "backup", NoopAuthProvider())
+        providers.register_provider("runtime_auth", "chat", NoopAuthProvider())
+        providers.register_provider("scope_directory", "places", Directory())
+        providers.register_provider("scope_resolver", "paths", NoopScopeResolver())
+        providers.register_provider("tenant_mapping", "tenants", NoopTenantMappingProvider())
+
+    module.extension = AgentFlowExtension(id="providers", version="1.0.0", register=register)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    def compose(selection):
+        return load_configured_extensions(
+            module_names=[module.__name__], provider_selection=selection, registry=registry, provider_registry=providers
+        )
+
+    inactive = compose(PluginProviderSelection())
+    active = compose(
+        PluginProviderSelection(
+            admin_auth_provider="backup",
+            runtime_auth_provider="chat",
+            scope_directory_provider="places",
+            scope_resolver_provider="paths",
+            tenant_mapping_provider="tenants",
+        )
+    )
+    assert "Warning:" not in next(active.summaries())[0]
+    summary, unused = next(inactive.summaries())
+    assert not unused
+    assert [line.split("Set ")[1].split()[0] for line in summary.splitlines() if "Warning:" in line] == [
+        "AGENTFLOW_ADMIN_AUTH_PROVIDER=backup",
+        "AGENTFLOW_ADMIN_AUTH_PROVIDER=staff",
+        "AGENTFLOW_RUNTIME_AUTH_PROVIDER=chat",
+        "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER=places",
+        "AGENTFLOW_SCOPE_RESOLVER_PROVIDER=paths",
+        "AGENTFLOW_TENANT_MAPPING_PROVIDER=tenants",
+    ]

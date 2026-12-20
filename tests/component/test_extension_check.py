@@ -54,6 +54,13 @@ extension = AgentFlowExtension(
     assert "Replaced: skill 'deep-research' by the earlier framework skill" in result.stdout
     assert "Warning: Extension alternate requires Core >=9999," in result.stdout
     assert "Not used:" not in result.stdout
+    assert (
+        result.stdout.count(
+            "Warning: scope_resolver provider 'declared' is inactive. "
+            "Set AGENTFLOW_SCOPE_RESOLVER_PROVIDER=declared to select it."
+        )
+        == 1
+    )
 
 
 def test_unused_declarations_fail_without_exposing_settings(tmp_path: Path) -> None:
