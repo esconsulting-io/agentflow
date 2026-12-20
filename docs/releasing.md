@@ -147,7 +147,7 @@ Published as [`docs/compatibility.md`](compatibility.md). In short:
   already detect breaking changes on PRs).
 - **Extension contract:** while Core is `0.x`, only `framework.extensions` is supported, and a minor may break the
   rest. `EXTENSION_API_VERSION` bumps on any breaking change to it. 1.0 requires a declared extension surface
-  (audit finding E-1) and the `agentflow.` package namespace (E-2).
+  (audit finding E-1) and the `agentflow_core` import name (E-2, decision D9).
 - **Migrations:** supported upgrades are from the previous two minors and every version a known consumer pins.
   Downgrades are refused. The runtime's readiness check accepts a newer schema so that rollback stays possible;
   rollback means redeploying the previous image on the new schema, which the rehearsal checks (stage 3).
@@ -458,6 +458,7 @@ Pause or resume the daily rc with the repository variable `DAILY_RC_ENABLED`, an
 | D6 | ES dev auto-deploy from `main` | **Decided 2026-12-02:** remove the dispatch; Honeycomb does not need it | It cannot succeed under agentflow-infra's composition rule | — |
 | D7 | Private pre-releases | Private GitHub Releases on the same line | One line, no second branch | Confirm |
 | D8 | Xplor migration owner | Not needed while Xplor stays frozen on the mirror | Only an upgrade off `0271` needs someone with Xplor environment access | Revisit if Xplor ever upgrades Core |
+| D9 | Import name of Core's Python code | **Decided 2026-12-20 (Tobi):** move `framework`, `app`, `config` and the other top-level packages under `agentflow_core` before the first public release | Nobody outside imports Core yet, so it is cheapest now. Today's general names can clash with a user's own code, and the Python SDK already uses `agentflow` | The ES and Syncly extensions are updated while both names work |
 
 ## 7. Open questions
 
