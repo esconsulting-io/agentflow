@@ -121,6 +121,7 @@ def test_setup_exposes_every_public_registration_function_with_its_signature():
         "register_tool_runtime_policy": af.tools.runtime_policy,
         "register_api_router": af.routes.add,
         "register_admin_auth_provider": af.auth.admin_provider,
+        "register_machine_auth_provider": af.auth.machine_provider,
         "register_runtime_auth_provider": af.auth.runtime_provider,
         "register_request_user_profile_provider": af.auth.request_user_profile,
         "register_scope_directory_provider": af.scopes.directory,

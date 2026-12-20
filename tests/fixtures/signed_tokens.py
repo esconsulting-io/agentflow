@@ -81,6 +81,21 @@ def legacy_auth0(monkeypatch: pytest.MonkeyPatch) -> Iterator[LegacyAuth0Issuer]
     yield issuer
 
 
+@pytest.fixture
+def fetched_jwks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Serve the signing JWKS from any URL and record which URLs were fetched."""
+    fetched: list[str] = []
+    jwks = signing_jwks()
+
+    async def fetch_jwks(url: str) -> dict:
+        fetched.append(url)
+        return jwks
+
+    monkeypatch.setattr(auth_trust, "fetch_jwks", fetch_jwks)
+    monkeypatch.setattr(jwks_clients, "by_key", {})
+    return fetched
+
+
 RUNTIME_SESSION_TEST_SECRET = "runtime-session-test-secret"
 
 

@@ -43,7 +43,7 @@ Start with the [README](../README.md): it gets a local stack running and sends a
 - [Troubleshooting](troubleshooting.md): common startup, migration, auth, and streaming failures.
 - [Authentication](authentication.md): trusted OIDC/JWKS issuers, tenants, custom claims and migrating from
   `AUTH0_*`.
-- [Admin authentication providers](admin-auth-providers.md).
+- [Admin and machine authentication providers](admin-auth-providers.md).
 - [Chat-only members](chat-only-members.md): limit a tenant's members to chatting, for a shared or public login.
 - [Packaging and releases](releasing.md).
 - [System KB operations](system-kb-operations.md).

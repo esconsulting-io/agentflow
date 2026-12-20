@@ -9,7 +9,12 @@ from framework.plugins import (
     ScopePath,
     ScopeRef,
 )
-from framework.plugins.registry import PluginProviderNotFoundError, PluginProviderSelection, PluginRegistry
+from framework.plugins.registry import (
+    InvalidPluginProviderError,
+    PluginProviderNotFoundError,
+    PluginProviderSelection,
+    PluginRegistry,
+)
 
 
 async def test_default_providers_keep_tenant_only_behavior_available():
@@ -18,6 +23,7 @@ async def test_default_providers_keep_tenant_only_behavior_available():
 
     assert {kind: tuple(providers) for kind, providers in registry.snapshot().items()} == {
         "admin_auth": ("default",),
+        "machine_auth": ("default",),
         "runtime_auth": ("default",),
         "scope_directory": ("default",),
         "scope_resolver": ("default",),
@@ -28,6 +34,7 @@ async def test_default_providers_keep_tenant_only_behavior_available():
     scope = ScopeRef(provider="agentflow", scope_type="tenant", scope_id="tenant_a")
 
     assert await registry.get_admin_auth_provider("default").authenticate(token=None) is None
+    assert await registry.get_machine_auth_provider("default").authenticate(token="external-token") is None
     assert await registry.get_runtime_auth_provider("default").authenticate(token="external-token") is None
     assert await registry.get_scope_directory_provider("default").list_scope_options(principal=principal) == ()
     assert await registry.get_scope_resolver("default").resolve_scope_path(principal=principal, scope=scope) is None
@@ -52,15 +59,82 @@ def test_registry_rejects_duplicate_provider_ids():
         registry.register_provider("runtime_auth", "default", RuntimeProvider())
 
 
-def test_missing_configured_provider_error_lists_available_defaults():
+@pytest.mark.parametrize("kind", ["machine_auth", "runtime_auth"])
+def test_missing_configured_provider_error_lists_available_defaults(kind):
     registry = PluginRegistry()
 
     with pytest.raises(PluginProviderNotFoundError) as exc_info:
-        registry.validate_provider_selection(PluginProviderSelection(runtime_auth_provider="noop"))
+        registry.validate_provider_selection(PluginProviderSelection(**{f"{kind}_provider": "noop"}))
 
     assert str(exc_info.value) == (
-        "Configured runtime_auth provider 'noop' is not registered. Available runtime_auth providers: default."
+        f"Configured {kind} provider 'noop' is not registered. Available {kind} providers: default."
     )
+
+
+class _AuthProvider:
+    async def authenticate(self, *, token, headers=None, metadata=None):
+        return None
+
+
+def _matching_provider(supports) -> _AuthProvider:
+    provider = _AuthProvider()
+    provider.supports = supports
+    return provider
+
+
+def _supports(*, token, unverified_claims):
+    return unverified_claims is None
+
+
+def _supports_without_claims(token):
+    return token == "machine"
+
+
+async def _async_supports(*, token, unverified_claims):
+    return True
+
+
+class _AsyncCallable:
+    async def __call__(self, *, token, unverified_claims):
+        return True
+
+
+@pytest.mark.parametrize(
+    "supports, message",
+    [
+        (_async_supports, "must be synchronous"),
+        (_AsyncCallable(), "must be synchronous"),
+        (None, "must be a method"),
+        (True, "must be a method"),
+        (_supports_without_claims, "must accept the keyword arguments token and unverified_claims"),
+    ],
+    ids=["async-def", "async-call", "none", "bool", "other-arguments"],
+)
+def test_a_machine_provider_whose_supports_could_never_answer_is_refused_at_registration(supports, message):
+    registry = PluginRegistry()
+
+    with pytest.raises(InvalidPluginProviderError, match=f"'acme-machines': supports {message}"):
+        registry.register_provider("machine_auth", "acme-machines", _matching_provider(supports))
+
+
+@pytest.mark.protected_behavior("two-custom-auth-providers-need-supports")
+def test_custom_admin_and_machine_providers_need_supports_to_tell_their_tokens_apart():
+    registry = PluginRegistry()
+    registry.register_provider("admin_auth", "acme-sso", _AuthProvider())
+    registry.register_provider("machine_auth", "plain", _AuthProvider())
+    registry.register_provider("machine_auth", "matching", _matching_provider(_supports))
+
+    with pytest.raises(InvalidPluginProviderError) as error:
+        registry.validate_provider_selection(
+            PluginProviderSelection(admin_auth_provider="acme-sso", machine_auth_provider="plain")
+        )
+
+    assert "AGENTFLOW_ADMIN_AUTH_PROVIDER='acme-sso'" in str(error.value)
+    assert "AGENTFLOW_MACHINE_AUTH_PROVIDER='plain'" in str(error.value)
+    registry.validate_provider_selection(
+        PluginProviderSelection(admin_auth_provider="acme-sso", machine_auth_provider="matching")
+    )
+    registry.validate_provider_selection(PluginProviderSelection(machine_auth_provider="plain"))
 
 
 def test_scope_path_contract_rejects_mixed_providers():

@@ -669,6 +669,8 @@ AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED = _env_bool("AGENTFLOW_BUNDLED_CONTENT_P
 # Provider id that selects the built-in provider (no external behaviour) for every plugin kind.
 DEFAULT_PROVIDER_ID = "default"
 AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
+# Extension provider that verifies direct machine tokens; "default" keeps the built-in M2M trust lists.
+AGENTFLOW_MACHINE_AUTH_PROVIDER = os.getenv("AGENTFLOW_MACHINE_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_LEGACY_M2M_AUTH_ENABLED = _env_bool("AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", default=True)
 AGENTFLOW_RUNTIME_AUTH_PROVIDER = os.getenv("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_DIRECTORY_PROVIDER = os.getenv("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "default").strip() or "default"
@@ -859,6 +861,13 @@ class Settings(AuthSettings):
         default=AGENTFLOW_ADMIN_AUTH_PROVIDER,
         description="Extension provider for administrator authentication; default selects the builtin provider.",
     )
+    AGENTFLOW_MACHINE_AUTH_PROVIDER: str = Field(
+        default=AGENTFLOW_MACHINE_AUTH_PROVIDER,
+        description=(
+            "Extension provider for direct machine tokens (docs/admin-auth-providers.md); default selects the built-in "
+            "trusted M2M issuers, and any other provider cannot be combined with them."
+        ),
+    )
     AGENTFLOW_RUNTIME_AUTH_PROVIDER: str = Field(
         default=AGENTFLOW_RUNTIME_AUTH_PROVIDER,
         description="Extension provider for runtime authentication; default selects the builtin provider.",
@@ -939,6 +948,7 @@ class Settings(AuthSettings):
 
     @field_validator(
         "AGENTFLOW_ADMIN_AUTH_PROVIDER",
+        "AGENTFLOW_MACHINE_AUTH_PROVIDER",
         "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
         "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",
         "AGENTFLOW_SCOPE_RESOLVER_PROVIDER",
@@ -1864,7 +1874,8 @@ def _validate_production_security_config() -> None:
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
     # User auth: a custom admin provider, a trusted user issuer list or a complete static-key issuer. Machine auth: a
-    # trusted M2M issuer list while legacy M2M auth is on. The deprecated AUTH0_* lists still count.
+    # trusted M2M issuer list while legacy M2M auth is on and no custom machine provider replaces it. The deprecated
+    # AUTH0_* lists still count.
     required: dict[str, object] = {"ENCRYPTION_KEY": settings.ENCRYPTION_KEY}
     if settings.AGENTFLOW_ADMIN_AUTH_PROVIDER == DEFAULT_PROVIDER_ID:
         required[
@@ -1875,7 +1886,7 @@ def _validate_production_security_config() -> None:
             or settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
             or static_key_issuer(settings)
         )
-    if settings.AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
+    if settings.AGENTFLOW_LEGACY_M2M_AUTH_ENABLED and settings.AGENTFLOW_MACHINE_AUTH_PROVIDER == DEFAULT_PROVIDER_ID:
         required["AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS (or the deprecated AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES)"] = (
             settings.AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS or settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES
         )

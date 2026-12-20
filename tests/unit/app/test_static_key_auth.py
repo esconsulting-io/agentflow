@@ -27,13 +27,11 @@ from app.middleware.auth import (
     dependencies as auth_dependencies,
     startup as auth_startup,
     tenant as auth_tenant,
-    trust as auth_trust,
 )
 from config.auth_static import StaticKeyConfiguration
 import config.settings as config_settings
 from config.settings import Settings
 from framework.execution.runtime_session_tokens import RUNTIME_LOCAL_SESSION_SECRET
-from framework.security.jwks_clients import jwks_clients
 from framework.security.redaction import redact_text
 from tests.fixtures.signed_tokens import LegacyAuth0Issuer, signing_jwks
 
@@ -69,19 +67,6 @@ def _values(**values: str | None) -> dict[str, str | SecretStr | None]:
         name: SecretStr(value) if value is not None and name.endswith(("_SECRET", "_KEY")) else value
         for name, value in fields.items()
     }
-
-
-@pytest.fixture
-def fetched_jwks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    fetched: list[str] = []
-
-    async def fetch_jwks(url: str) -> dict:
-        fetched.append(url)
-        return signing_jwks()
-
-    monkeypatch.setattr(auth_trust, "fetch_jwks", fetch_jwks)
-    monkeypatch.setattr(jwks_clients, "by_key", {})
-    return fetched
 
 
 @pytest.fixture

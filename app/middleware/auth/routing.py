@@ -10,6 +10,7 @@ import jwt
 from app.api_errors import ApiError
 from app.auth_failures import auth_rejection
 from app.middleware.auth.headers import TENANT_HEADER, _optional_identity_header_value, _selected_scope_from_headers
+from app.middleware.auth.machine_provider import machine_provider_owns_token, verify_machine_provider_token
 from app.middleware.auth.static_keys import verify_static_key_token
 from app.middleware.auth.tenant import (
     _configured_tenant_mapping_provider_id,
@@ -24,6 +25,7 @@ from app.middleware.auth.trust import (
 )
 from app.middleware.auth.verifiers import (
     _custom_admin_auth_enabled,
+    _custom_machine_auth_enabled,
     _matches_configured_runtime_session_issuer,
     _verify_auth_service_token,
     _verify_machine_token,
@@ -40,7 +42,8 @@ from framework.plugins.registry import PluginProviderNotFoundError, plugin_regis
 logger = get_logger()
 
 
-TokenKind = Literal["auth_service", "runtime", "machine", "user", "admin_provider"]
+# "machine" is a built-in M2M token and "machine_provider" one an extension verified: only the first has an M2M entry.
+TokenKind = Literal["auth_service", "runtime", "machine", "user", "admin_provider", "machine_provider"]
 
 _VERIFIED_TOKEN_STATE = "_verified_token"
 _VERIFIED_TOKEN_KIND_STATE = "_verified_token_kind"
@@ -154,6 +157,9 @@ async def verify_token_for_request(
     client-credentials shape, or the issuer's M2M ``machine_when`` rule, routes a
     token to the machine verifier. The selected verifier checks the signature,
     audience and credential class.
+
+    A custom machine provider replaces the built-in machine verifier and decides
+    first which of the remaining tokens it owns, whatever the ``purpose``.
     """
     legacy_user_only = purpose == "user" and not _custom_admin_auth_enabled()
     cached = _cached_verified_token(request, token)
@@ -170,6 +176,9 @@ async def verify_token_for_request(
     elif static := claimed_static_key_issuer(unverified_claims):
         claims = verify_static_key_token(token, static)
         kind = "user"
+    elif _custom_machine_auth_enabled() and machine_provider_owns_token(token, unverified_claims):
+        claims = await verify_machine_provider_token(request, token)
+        kind = "machine_provider"
     elif not legacy_user_only and isinstance(unverified_claims, dict) and is_machine_credential(unverified_claims):
         claims = await _verify_machine_token(token)
         kind = "machine"

@@ -1741,9 +1741,14 @@ def test_provider_advice_follows_selection_per_extension(monkeypatch):
     class Directory(EmptyScopeDirectoryProvider):
         scope_levels = (ScopeLevel("place", "Place"),)
 
+    class MachineAuthProvider(NoopAuthProvider):
+        def supports(self, *, token, unverified_claims):
+            return False
+
     def register():
         providers.register_provider("admin_auth", "staff", NoopAuthProvider())
         providers.register_provider("admin_auth", "backup", NoopAuthProvider())
+        providers.register_provider("machine_auth", "services", MachineAuthProvider())
         providers.register_provider("runtime_auth", "chat", NoopAuthProvider())
         providers.register_provider("scope_directory", "places", Directory())
         providers.register_provider("scope_resolver", "paths", NoopScopeResolver())
@@ -1761,6 +1766,7 @@ def test_provider_advice_follows_selection_per_extension(monkeypatch):
     active = compose(
         PluginProviderSelection(
             admin_auth_provider="backup",
+            machine_auth_provider="services",
             runtime_auth_provider="chat",
             scope_directory_provider="places",
             scope_resolver_provider="paths",
@@ -1773,6 +1779,7 @@ def test_provider_advice_follows_selection_per_extension(monkeypatch):
     assert [line.split("Set ")[1].split()[0] for line in summary.splitlines() if "Warning:" in line] == [
         "AGENTFLOW_ADMIN_AUTH_PROVIDER=backup",
         "AGENTFLOW_ADMIN_AUTH_PROVIDER=staff",
+        "AGENTFLOW_MACHINE_AUTH_PROVIDER=services",
         "AGENTFLOW_RUNTIME_AUTH_PROVIDER=chat",
         "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER=places",
         "AGENTFLOW_SCOPE_RESOLVER_PROVIDER=paths",

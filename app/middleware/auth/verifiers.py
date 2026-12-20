@@ -83,7 +83,9 @@ async def _verify_token_against_trust_entries(
 ) -> dict:
     if principal_label == "user" and _custom_admin_auth_enabled():
         raise ApiError(401, ErrorCode.LEGACY_USER_AUTH_DISABLED, "Direct legacy user authentication is disabled.")
-    if principal_label == "machine" and not settings.AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
+    if principal_label == "machine" and (
+        not settings.AGENTFLOW_LEGACY_M2M_AUTH_ENABLED or _custom_machine_auth_enabled()
+    ):
         raise ApiError(401, ErrorCode.LEGACY_MACHINE_AUTH_DISABLED, "Direct legacy machine authentication is disabled.")
     if not trust_entries:
         raise ApiError(
@@ -228,13 +230,21 @@ async def _verify_machine_token(token: str) -> dict:
     if entry is None or not machine_when_matches(entry.machine_when, claims):
         raise ApiError(403, ErrorCode.MACHINE_TOKEN_REQUIRED, MACHINE_TOKEN_CLASSIFICATION_DETAIL)
 
+    require_machine_scope(_extract_token_scopes(claims))
+    return claims
+
+
+def require_machine_scope(token_scopes: Sequence[str]) -> None:
+    """Enforce ``AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE``, which also holds the deprecated AUTH0_* value, when it is set."""
     required_scope = (settings.AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE or "").strip()
-    token_scopes = _extract_token_scopes(claims)
     if required_scope and required_scope not in token_scopes:
         raise ApiError(
             403, ErrorCode.MACHINE_SCOPE_REQUIRED, f"Machine token is missing required scope: {required_scope}"
         )
-    return claims
+
+
+def machine_verification_unavailable() -> ApiError:
+    return ApiError(503, *_VERIFICATION_UNAVAILABLE["machine"])
 
 
 async def _verify_user_token(token: str) -> dict:
@@ -273,3 +283,7 @@ async def _verify_user_token(token: str) -> dict:
 
 def _custom_admin_auth_enabled() -> bool:
     return not is_builtin_provider(settings.AGENTFLOW_ADMIN_AUTH_PROVIDER)
+
+
+def _custom_machine_auth_enabled() -> bool:
+    return not is_builtin_provider(settings.AGENTFLOW_MACHINE_AUTH_PROVIDER)

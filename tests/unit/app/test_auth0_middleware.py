@@ -414,6 +414,7 @@ async def test_verify_machine_token_uses_audiences_bound_to_matching_issuer(monk
         {"sub": "svc-client@clients", "gty": "client_credentials"},
         {"sub": "svc-client@clients"},
         {"sub": "svc-client", "gty": "client_credentials"},
+        {"sub": "svc-client", "gty": ["refresh_token", "client-credentials"]},
     ],
 )
 def test_machine_token_payload_accepts_auth_service_client_credentials_shape(payload):

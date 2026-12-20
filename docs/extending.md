@@ -197,6 +197,12 @@ content and deployment. For a working directory with user-specific access, try t
 
 [Package a view with sample data](extension-reference.md#ship-an-artifact-view) for validation and preview.
 
+### Machine authentication
+
+[Verify service tokens yourself](admin-auth-providers.md#machine-authentication-providers) with a provider registered as
+`af.auth.machine_provider` and selected by `AGENTFLOW_MACHINE_AUTH_PROVIDER`. If users and machines share an issuer, the
+provider must define `supports`, or a machine can be accepted as a user.
+
 ### Scope access policy
 
 [Check access to conversations and personal data](extension-reference.md#scope-access-policy) on the server.

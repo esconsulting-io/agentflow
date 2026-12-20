@@ -19,6 +19,7 @@ from app.middleware.auth.headers import (
     _require_unpadded_identity_header,
     read_identity_header,
 )
+from app.middleware.auth.machine_provider import build_machine_provider_principal, machine_provider_ref
 from app.middleware.auth.principals import (
     AUTH_SERVICE_PROVIDER,
     _auth_service_principal_type,
@@ -127,7 +128,7 @@ async def _get_current_user(
 
     token = credentials.credentials
     kind, claims = await verify_token_for_request(request, token, purpose="user")
-    if kind == "machine":
+    if kind in ("machine", "machine_provider"):
         raise ApiError(403, ErrorCode.MACHINE_TOKEN_FORBIDDEN, MACHINE_TOKEN_ON_USER_PATH_DETAIL)
     if kind == "auth_service":
         return await _build_auth_service_principal(claims, allow_machine=False)
@@ -215,12 +216,14 @@ async def _principal_from_verified(
         return await _build_runtime_session_principal(claims)
     if kind == "machine":
         return await _get_machine_principal(request, token, claims=claims)
+    if kind == "machine_provider":
+        return await build_machine_provider_principal(request, claims)
 
     return await build_user_principal(claims, raw_token=token, request=request)
 
 
 def _tenant_from_verified_claims(kind: TokenKind, claims: dict) -> str | None:
-    if kind == "admin_provider":
+    if kind in ("admin_provider", "machine_provider"):
         return AuthPrincipal.model_validate(claims).tenant_name
     if kind == "auth_service":
         return _extract_auth_service_claim(claims, "tenant")
@@ -253,6 +256,8 @@ def cached_rate_limit_subject(request: Request, token: str) -> str | None:
         return PrincipalRef(
             provider=identity.provider, issuer=identity.issuer, subject=identity.subject, kind="human"
         ).user_id
+    if kind == "machine_provider":
+        return machine_provider_ref(AuthPrincipal.model_validate(claims)).user_id
     subject = claims.get("sub")
     if not isinstance(subject, str) or not subject or subject != subject.strip():
         return None

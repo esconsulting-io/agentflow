@@ -26,6 +26,7 @@ from starlette.requests import Request
 from app.middleware.auth import (
     claims as auth_claims,
     dependencies as auth_dependencies,
+    principals as auth_principals,
     routing as auth_routing,
     startup as auth_startup,
     tenant as auth_tenant,
@@ -34,7 +35,6 @@ from app.middleware.auth import (
 from config.auth_settings import IssuerOverlap, resolve_claim_names
 import config.settings as config_settings
 from config.settings import Settings
-from framework.security.jwks_clients import jwks_clients
 from framework.security.oidc_discovery import OidcDiscoveryCache
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.signed_tokens import LegacyAuth0Issuer, signing_jwks
@@ -49,22 +49,6 @@ TENANT_PREFIX = f"{auth_claims.CLAIM_KEY_PREFIX}tenant"
 
 def _entry(**fields) -> dict:
     return {"issuer": ISSUER, "audiences": [AUDIENCE], "provider": "keycloak", **fields}
-
-
-@pytest.fixture
-def fetched_jwks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Serve the signing JWKS from any URL and record which URLs were fetched."""
-    fetched: list[str] = []
-    jwks = signing_jwks()
-
-    async def fetch_jwks(url: str) -> dict:
-        fetched.append(url)
-        return jwks
-
-    monkeypatch.setattr(auth_trust, "fetch_jwks", fetch_jwks)
-    monkeypatch.setattr(jwks_clients, "by_key", {})
-    monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda _tenant: None)
-    return fetched
 
 
 def _trust(
@@ -87,6 +71,7 @@ def _trust(
     }
     for name, value in values.items():
         monkeypatch.setattr(config_settings.settings, name, value)
+    monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda _tenant: None)
 
 
 def _discovery(monkeypatch: pytest.MonkeyPatch, document: object) -> list[str]:
@@ -320,6 +305,20 @@ async def test_the_default_tenant_applies_to_machine_tokens_and_the_pre_auth_loo
     assert await auth_dependencies.verified_tenant_from_token(_request(), token) == "tenant-good"
 
 
+@pytest.mark.parametrize(
+    "tenant_claim", [None, ["tenant"], ["agentflow", "tenant"], ["org", "agentflow", "tenant"]], ids=repr
+)
+async def test_an_agent_mcp_users_tenant_is_placed_where_the_configured_claim_path_reads_it(monkeypatch, tenant_claim):
+    _trust(monkeypatch, user=[_entry()], tenant_claim=tenant_claim)
+    claims = {"iss": ISSUER, "sub": "user-1", "org": {"plan": "pro"}}
+
+    auth_claims.place_tenant_claim(claims, "tenant-good", auth_claims.tenant_claim_path(None))
+    principal = await auth_principals.build_user_principal(claims, raw_token="")
+
+    assert principal.tenant_name == "tenant-good"
+    assert claims["org"]["plan"] == "pro"
+
+
 # --- machine credentials ----------------------------------------------------------------------------------------------
 
 _SHARED_ISSUER_TRUST = {
@@ -353,6 +352,18 @@ async def test_a_machine_token_is_refused_on_a_user_only_endpoint(fetched_jwks, 
         await auth_dependencies.get_current_user(_request(), _bearer(machine_token))
 
     assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize("grant_type", ["client-credentials", ["client-credentials"]], ids=["string", "list"])
+async def test_a_client_credentials_token_from_a_user_issuer_is_never_a_user(fetched_jwks, monkeypatch, grant_type):
+    _trust(monkeypatch, user=[_entry()], tenant_claim=["tenant"])
+    token = SIGNER.token({"sub": "svc-1", "gty": grant_type, "tenant": "tenant-good"})
+
+    with pytest.raises(HTTPException) as error:
+        await auth_dependencies.get_current_user(_request(), _bearer(token))
+
+    assert error.value.status_code == 403
+    assert error.value.detail == "Bearer token is a client-credentials machine token."
 
 
 async def test_every_token_from_an_m2m_only_issuer_is_a_machine_credential(fetched_jwks, monkeypatch):

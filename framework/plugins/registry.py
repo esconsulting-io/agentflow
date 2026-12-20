@@ -15,6 +15,7 @@ from framework.content_sources.registry import ExtensionReport, registering_repo
 from framework.plugins.contracts import (
     AuthProvider,
     ConversationScopePolicy,
+    MachineTokenMatcher,
     PersonalScopePolicy,
     ResourceDecisionStrategy,
     ScopeDirectoryProvider,
@@ -29,11 +30,14 @@ from framework.plugins.defaults import (
 )
 from framework.plugins.scope_levels import validate_scope_levels
 
-ProviderKind = Literal["admin_auth", "runtime_auth", "scope_directory", "scope_resolver", "tenant_mapping"]
+ProviderKind = Literal[
+    "admin_auth", "machine_auth", "runtime_auth", "scope_directory", "scope_resolver", "tenant_mapping"
+]
 
 _PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
 _PROVIDER_PROTOCOLS: dict[ProviderKind, type[Any]] = {
     "admin_auth": AuthProvider,
+    "machine_auth": AuthProvider,
     "runtime_auth": AuthProvider,
     "scope_directory": ScopeDirectoryProvider,
     "scope_resolver": ScopeResolver,
@@ -59,6 +63,32 @@ def _report_provider(report: ExtensionReport, kind: str, provider_id: str, provi
     # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: provider exceptions may contain private settings
     except Exception as exc:  # noqa: BLE001 - tolerate arbitrary provider properties
         report.unused.add(f"{owner} declarations are unreadable ({type(exc).__name__}). Check provider methods.")
+
+
+def machine_token_matcher(provider: AuthProvider) -> MachineTokenMatcher | None:
+    """Return the machine provider as a token matcher, or ``None`` when it does not define ``supports``."""
+    return cast(MachineTokenMatcher, provider) if hasattr(provider, "supports") else None
+
+
+def _validate_machine_token_matcher(provider_id: str, provider: AuthProvider) -> None:
+    """Refuse a ``supports`` that could never return a bool: every request would fail with 503 instead."""
+    matcher = machine_token_matcher(provider)
+    if matcher is None:
+        return
+    supports = matcher.supports
+    if not callable(supports):
+        raise InvalidPluginProviderError(f"machine_auth provider {provider_id!r}: supports must be a method")
+    if inspect.iscoroutinefunction(supports) or inspect.iscoroutinefunction(type(supports).__call__):
+        raise InvalidPluginProviderError(
+            f"machine_auth provider {provider_id!r}: supports must be synchronous, not async def"
+        )
+    try:
+        inspect.signature(supports).bind(token="", unverified_claims=None)
+    except (TypeError, ValueError) as exc:
+        raise InvalidPluginProviderError(
+            f"machine_auth provider {provider_id!r}: supports must accept the keyword arguments token and "
+            "unverified_claims"
+        ) from exc
 
 
 def is_builtin_provider(provider_id: str) -> bool:
@@ -97,6 +127,7 @@ class PluginProviderSelection:
     """Configured provider ids used to validate startup wiring."""
 
     admin_auth_provider: str = DEFAULT_PROVIDER_ID
+    machine_auth_provider: str = DEFAULT_PROVIDER_ID
     runtime_auth_provider: str = DEFAULT_PROVIDER_ID
     scope_directory_provider: str = DEFAULT_PROVIDER_ID
     scope_resolver_provider: str = DEFAULT_PROVIDER_ID
@@ -121,6 +152,7 @@ class PluginRegistry:
     def __init__(self) -> None:
         self._providers: dict[ProviderKind, dict[str, Any]] = {
             "admin_auth": {},
+            "machine_auth": {},
             "runtime_auth": {},
             "scope_directory": {},
             "scope_resolver": {},
@@ -129,6 +161,7 @@ class PluginRegistry:
         self._lock = threading.RLock()
         auth_provider = NoopAuthProvider()
         self.register_provider("admin_auth", DEFAULT_PROVIDER_ID, auth_provider)
+        self.register_provider("machine_auth", DEFAULT_PROVIDER_ID, auth_provider)
         self.register_provider("runtime_auth", DEFAULT_PROVIDER_ID, auth_provider)
         self.register_provider("scope_directory", DEFAULT_PROVIDER_ID, EmptyScopeDirectoryProvider())
         self.register_provider("scope_resolver", DEFAULT_PROVIDER_ID, NoopScopeResolver())
@@ -147,6 +180,8 @@ class PluginRegistry:
         report = registering_report.get()
         if kind == "scope_directory":
             validate_scope_levels(provider_id, provider, report=report)
+        elif kind == "machine_auth":
+            _validate_machine_token_matcher(provider_id, cast(AuthProvider, provider))
 
         with self._lock:
             providers = self._providers[kind]
@@ -170,6 +205,17 @@ class PluginRegistry:
 
     def validate_provider_selection(self, selection: PluginProviderSelection) -> None:
         self.get_admin_auth_provider(selection.admin_auth_provider)
+        machine_auth_provider = self.get_machine_auth_provider(selection.machine_auth_provider)
+        if (
+            not is_builtin_provider(selection.admin_auth_provider)
+            and not is_builtin_provider(selection.machine_auth_provider)
+            and machine_token_matcher(machine_auth_provider) is None
+        ):
+            raise InvalidPluginProviderError(
+                f"AGENTFLOW_ADMIN_AUTH_PROVIDER={selection.admin_auth_provider!r} and "
+                f"AGENTFLOW_MACHINE_AUTH_PROVIDER={selection.machine_auth_provider!r} are both extension providers, so "
+                "the machine provider must define supports() to say which tokens are its own."
+            )
         self.get_runtime_auth_provider(selection.runtime_auth_provider)
         self.get_scope_directory_provider(selection.scope_directory_provider)
         self.get_scope_resolver(selection.scope_resolver_provider)
@@ -177,6 +223,9 @@ class PluginRegistry:
 
     def get_admin_auth_provider(self, provider_id: str) -> AuthProvider:
         return cast(AuthProvider, self.get_provider("admin_auth", provider_id))
+
+    def get_machine_auth_provider(self, provider_id: str) -> AuthProvider:
+        return cast(AuthProvider, self.get_provider("machine_auth", provider_id))
 
     def get_runtime_auth_provider(self, provider_id: str) -> AuthProvider:
         return cast(AuthProvider, self.get_provider("runtime_auth", provider_id))
@@ -241,6 +290,10 @@ def register_admin_auth_provider(provider_id: str, provider: AuthProvider) -> No
     plugin_registry.register_provider("admin_auth", provider_id, provider)
 
 
+def register_machine_auth_provider(provider_id: str, provider: AuthProvider) -> None:
+    plugin_registry.register_provider("machine_auth", provider_id, provider)
+
+
 def register_runtime_auth_provider(provider_id: str, provider: AuthProvider) -> None:
     plugin_registry.register_provider("runtime_auth", provider_id, provider)
 
@@ -268,8 +321,10 @@ __all__ = [
     "PluginRegistryError",
     "ProviderKind",
     "is_builtin_provider",
+    "machine_token_matcher",
     "plugin_registry",
     "register_admin_auth_provider",
+    "register_machine_auth_provider",
     "register_runtime_auth_provider",
     "register_scope_directory_provider",
     "register_scope_resolver",

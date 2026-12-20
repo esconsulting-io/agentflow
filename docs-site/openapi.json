@@ -104464,7 +104464,7 @@
     },
     {
       "code": "machine_actor_forbidden",
-      "description": "An auth service machine token declares a user actor.",
+      "description": "A machine credential that may act only as itself names a user actor.",
       "owner": "auth",
       "transitional": false
     },

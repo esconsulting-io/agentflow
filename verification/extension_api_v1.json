@@ -455,6 +455,13 @@
     "client_id:keyword_only?"
    ]
   },
+  "framework.extensions.MachineTokenMatcher": {
+   "kind": "class",
+   "params": [
+    "args:var_positional?",
+    "kwargs:var_keyword?"
+   ]
+  },
   "framework.extensions.ManagedScope": {
    "kind": "class",
    "params": [
@@ -1118,6 +1125,13 @@
    "params": [
     "probe_id:positional_or_keyword",
     "probe:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.register_machine_auth_provider": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "provider:positional_or_keyword"
    ]
   },
   "framework.extensions.register_native_integration_provisioner": {
@@ -3079,6 +3093,13 @@
    ]
   },
   "framework.extensions.AgentFlowAPI.auth.admin_provider": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.auth.machine_provider": {
    "kind": "callable",
    "params": [
     "provider_id:positional_or_keyword",

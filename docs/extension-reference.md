@@ -51,6 +51,7 @@ All paths in the right column are relative to `framework.extensions`.
 | `af.tools.runtime_policy` | `register_tool_runtime_policy` |
 | `af.routes.add` | `register_api_router` |
 | `af.auth.admin_provider` | `register_admin_auth_provider` |
+| `af.auth.machine_provider` | `register_machine_auth_provider` |
 | `af.auth.runtime_provider` | `register_runtime_auth_provider` |
 | `af.auth.request_user_profile` | `register_request_user_profile_provider` |
 | `af.scopes.directory` | `register_scope_directory_provider` |
@@ -89,8 +90,8 @@ All paths in the right column are relative to `framework.extensions`.
 
 ## Supported Python imports
 
-Use `framework.extensions` for installation descriptors and registrations, including the admin/runtime auth, scope
-directory, scope resolver and tenant mapping providers and their contracts (`AuthProvider`, `AuthPrincipal`,
+Use `framework.extensions` for installation descriptors and registrations, including the admin/machine/runtime auth,
+scope directory, scope resolver and tenant mapping providers and their contracts (`AuthProvider`, `AuthPrincipal`,
 `ScopeRef`, `ScopePath`, `ScopeOption`, `TenantMapping`). `framework.plugins` is the host's provider registry and is
 not a public import root, so an exceptions-file entry for it is stale once a package imports these names from
 `framework.extensions`. The authoring API groups the contracts used in extension code by capability.
@@ -1092,7 +1093,7 @@ Supported extension capabilities are:
 | Agents and sub-agents | decorators plus `AgentFactory.register_implementation` in `register()` |
 | Resource assignment and access policy | `register_resource_policy` in `register()` |
 | Tools | `@tool` modules imported by `register()` |
-| Admin/runtime auth, scope directory/resolution, tenant mapping | `register_admin_auth_provider`, `register_runtime_auth_provider`, `register_scope_directory_provider`, `register_scope_resolver` and `register_tenant_mapping_provider` with the `AuthProvider`, `AuthPrincipal`, `ScopeRef`, `ScopePath`, `ScopeLevel`, `ScopeOption` and `TenantMapping` contracts, all in `framework.extensions` |
+| Admin/machine/runtime auth, scope directory/resolution, tenant mapping | `register_admin_auth_provider`, `register_machine_auth_provider` (optionally with `MachineTokenMatcher`), `register_runtime_auth_provider`, `register_scope_directory_provider`, `register_scope_resolver` and `register_tenant_mapping_provider` with the `AuthProvider`, `AuthPrincipal`, `ScopeRef`, `ScopePath`, `ScopeLevel`, `ScopeOption` and `TenantMapping` contracts, all in `framework.extensions` |
 | Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
 | Bindings for an existing core integration | `register_integration_manifest_bindings(...)` in `framework.extensions` |
 | Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
@@ -1851,7 +1852,7 @@ on success, error or timeout. Reuse the result for several assertions.
   `result.warnings` for version and provider warnings, unused declarations and replacements. A failed check raises `ExtensionCheckError`.
 
 Use `providers={"scope_directory": "places"}` to select a provider for this check. The other keys
-are `scope_resolver`, `tenant_mapping`, `admin_auth` and `runtime_auth`. No provider is selected
+are `scope_resolver`, `tenant_mapping`, `admin_auth`, `machine_auth` and `runtime_auth`. No provider is selected
 automatically from the extension's declarations.
 
 **Run only trusted extensions.** The child runs the extension's own code and is not a sandbox.

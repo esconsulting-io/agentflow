@@ -6,7 +6,8 @@ AgentFlow verifies a bearer token on every authenticated request. Each token goe
 |---|---|---|
 | User and machine tokens from your identity provider | Built-in OIDC/JWKS verifier | `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` ([trusted issuers](#trusted-issuers)) |
 | User tokens your own backend signs with a fixed key | Built-in static-key verifier | `AGENTFLOW_AUTH_STATIC_*` ([static signing keys](#static-signing-keys)) |
-| User tokens checked by an extension | Admin authentication provider | `AGENTFLOW_ADMIN_AUTH_PROVIDER` ([admin authentication providers](admin-auth-providers.md)) |
+| User tokens checked by an extension | Admin authentication provider | `AGENTFLOW_ADMIN_AUTH_PROVIDER` ([admin providers](admin-auth-providers.md#admin-providers)) |
+| Machine tokens checked by an extension | Machine authentication provider | `AGENTFLOW_MACHINE_AUTH_PROVIDER` ([machine providers](admin-auth-providers.md#machine-authentication-providers)) |
 | Runtime session tokens issued by AgentFlow | Runtime session verifier | `AGENTFLOW_RUNTIME_SESSION_*` |
 | Agent MCP access tokens issued by AgentFlow | Agent MCP server | `AGENT_MCP_*` ([Agent MCP sign-in](#agent-mcp-sign-in)) |
 | AgentFlow Auth broker tokens (deprecated) | Broker verifier | `AUTH_SERVICE_*` |
@@ -77,7 +78,7 @@ credentials:
 | `machine_when` | Machine credentials |
 |---|---|
 | `"all"` | Every token from the issuer. The default for an issuer that is not also a trusted user issuer. |
-| `"auth0_client_credentials"` | Tokens with `gty` `client-credentials` or a `sub` ending in `@clients` (Auth0 client-credentials grants). |
+| `"auth0_client_credentials"` | Tokens whose `gty` is, or lists, `client-credentials`, or whose `sub` ends in `@clients` (Auth0 client-credentials grants). |
 | `{"claim": "azp", "in": ["reporting-service"]}` | Tokens whose string claim is one of the listed values. |
 
 An issuer in both lists must set `machine_when`, and `"all"` is not allowed there because it would treat the issuer's
@@ -88,6 +89,10 @@ endpoint refuses them whichever issuer signed them.
 |---|---|---|
 | `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE` | unset | A scope every accepted machine token must carry. |
 | `AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE` | `agentflow:delegate` | The extra scope a machine token needs when it carries signed `actor_user_id`, `actor_issuer` and `actor_provider` claims to act for a user. |
+
+To verify machine tokens in an extension instead, select a
+[machine authentication provider](admin-auth-providers.md#machine-authentication-providers). It replaces the M2M list: the
+two cannot be configured together.
 
 ## Static signing keys
 
@@ -354,6 +359,9 @@ The API refuses to start when:
 - a static secret equals `AGENTFLOW_RUNTIME_SESSION_SECRET` or `AGENT_MCP_TOKEN_SECRET`;
 - `AGENTFLOW_AUTH_STATIC_ISSUER` also belongs to any other verifier, including the deprecated `AUTH0_*` lists;
 - `AGENTFLOW_AUTH_STATIC_*` is set together with an admin authentication provider (`AGENTFLOW_ADMIN_AUTH_PROVIDER`);
+- a machine authentication provider (`AGENTFLOW_MACHINE_AUTH_PROVIDER`) is selected together with trusted M2M issuers;
+- custom admin and machine authentication providers are both selected, and the machine provider does not define
+  `supports`;
 - `AGENT_MCP_SERVER_ENABLED` is `true` and a required [agent MCP sign-in](#agent-mcp-sign-in) setting is missing or
   invalid;
 - `AGENT_MCP_SERVER_ENABLED` is `true`, no admin authentication provider is selected, and `AGENT_MCP_OIDC_ISSUER` is
@@ -361,7 +369,8 @@ The API refuses to start when:
   when `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` is set, or when `AGENTFLOW_AUTH_STATIC_*` is set without the deprecated
   `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES`;
 - a production-like environment has no trusted user issuers (unless it has a static-key issuer or an admin
-  authentication provider), or no trusted M2M issuers while `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` is `true`.
+  authentication provider), or no trusted M2M issuers while `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` is `true` (unless it
+  has a machine authentication provider).
 
 ## Examples
 

@@ -74,6 +74,10 @@ class _Auth:
         return extensions.register_admin_auth_provider
 
     @property
+    def machine_provider(self):
+        return extensions.register_machine_auth_provider
+
+    @property
     def runtime_provider(self):
         return extensions.register_runtime_auth_provider
 

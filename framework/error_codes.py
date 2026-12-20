@@ -1503,7 +1503,7 @@ class ErrorCode(StrEnum):
     ISSUER_CONFIG_INVALID = (auto(), "auth", "The trusted issuer and audience settings are invalid.")
     LEGACY_MACHINE_AUTH_DISABLED = (auto(), "auth", "Direct legacy machine sign-in is disabled.")
     LEGACY_USER_AUTH_DISABLED = (auto(), "auth", "Direct legacy user sign-in is disabled.")
-    MACHINE_ACTOR_FORBIDDEN = (auto(), "auth", "An auth service machine token declares a user actor.")
+    MACHINE_ACTOR_FORBIDDEN = (auto(), "auth", "A machine credential that may act only as itself names a user actor.")
     MACHINE_PAYLOAD_INVALID = (auto(), "auth", "The machine token payload is invalid.")
     MACHINE_REEXCHANGE_REQUIRED = (auto(), "auth", "Machine sessions require a new exchange.")
     MACHINE_SCOPE_REQUIRED = (auto(), "auth", "The machine token lacks a required scope.")

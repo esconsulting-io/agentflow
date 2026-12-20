@@ -9,7 +9,7 @@ from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, S
 
 
 class NoopAuthProvider:
-    """Built-in admin and runtime auth provider that authenticates no external token."""
+    """Built-in admin, machine and runtime auth provider that authenticates no external token."""
 
     async def authenticate(
         self,

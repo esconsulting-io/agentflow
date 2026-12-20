@@ -15,6 +15,7 @@ EXTENSION_CONSUMED = (
     _.catalog_exposure,
     _.content_with_call_result,
     _.get_effective_tools_for_agent,
+    _.machine_provider,
     _.manifest_bindings,
     _.native_provisioner,
     _.placeholder_provider,

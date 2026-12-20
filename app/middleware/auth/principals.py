@@ -164,6 +164,28 @@ async def _bind_principal_with_budget_identity(
     return _bind_authenticated_principal(principal.model_copy(update={"runtime_budget_context": budget_context}))
 
 
+def require_machine_subject_header(request: Request, subject: str) -> None:
+    """The user-id header attests the verified service identity; it never selects an on-behalf-of user."""
+    declared_user_header = read_identity_header(request, USER_ID_HEADER)
+    if declared_user_header is not None and _require_unpadded_identity_header(declared_user_header) != subject:
+        raise ApiError(
+            403,
+            ErrorCode.MACHINE_SUBJECT_MISMATCH,
+            f"{declared_user_header.sent_as} header must match the authenticated machine subject.",
+        )
+
+
+def require_machine_tenant_header(request: Request, token_tenant: str) -> None:
+    """The tenant header, when sent, must equal the verified machine tenant exactly."""
+    tenant_header = read_identity_header(request, TENANT_HEADER)
+    if tenant_header is not None and token_tenant != _require_unpadded_identity_header(tenant_header):
+        raise ApiError(
+            403,
+            ErrorCode.MACHINE_TENANT_MISMATCH,
+            f"Machine token tenant claim does not match {tenant_header.sent_as} header.",
+        )
+
+
 async def _get_machine_principal(request: Request, token: str, claims: dict | None = None) -> AuthenticatedPrincipal:
     claims = claims or await _verify_machine_token(token)
 
@@ -171,16 +193,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
         claims.get("sub"),
         invalid_detail="Invalid machine token: missing authenticated service subject.",
     )
-    declared_user_header = read_identity_header(request, USER_ID_HEADER)
-    if declared_user_header is not None:
-        declared_user_id = _require_unpadded_identity_header(declared_user_header)
-        # The user-id header attests the verified service identity; it never selects an on-behalf-of user.
-        if declared_user_id != user_id:
-            raise ApiError(
-                403,
-                ErrorCode.MACHINE_SUBJECT_MISMATCH,
-                f"{declared_user_header.sent_as} header must match the authenticated machine subject.",
-            )
+    require_machine_subject_header(request, user_id)
     trusted = m2m_trusted_issuers()
     entry = trusted.entry_for(claims.get("iss"))
     token_tenant = configured_token_tenant(
@@ -191,13 +204,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
     )
     if not token_tenant:
         raise ApiError(403, ErrorCode.TOKEN_TENANT_MISSING, "Machine token is missing required tenant claim.")
-    tenant_header = read_identity_header(request, TENANT_HEADER)
-    if tenant_header is not None and token_tenant != _require_unpadded_identity_header(tenant_header):
-        raise ApiError(
-            403,
-            ErrorCode.MACHINE_TENANT_MISMATCH,
-            f"Machine token tenant claim does not match {tenant_header.sent_as} header.",
-        )
+    require_machine_tenant_header(request, token_tenant)
     credential_identity = credential_principal_ref(claims=claims, trusted=trusted, subject=user_id, kind="service")
     actor_claims = {
         "actor_user_id": _extract_delegated_actor_claim(claims, "actor_user_id"),

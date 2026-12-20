@@ -408,6 +408,7 @@ class _AuthConfiguration(StaticKeyConfiguration, Protocol):
     AUTH_SERVICE_ISSUER: str | None
     AGENTFLOW_RUNTIME_SESSION_ISSUER: str | None
     AGENTFLOW_ADMIN_AUTH_PROVIDER: str
+    AGENTFLOW_MACHINE_AUTH_PROVIDER: str
     AGENT_MCP_PUBLIC_BASE_URL: str | None
     AGENT_MCP_SERVER_ENABLED: bool
     AGENT_MCP_OIDC_ISSUER: str | None
@@ -501,6 +502,21 @@ def _check_agent_mcp_login_issuer(
         )
 
 
+def _reject_m2m_trust_with_a_custom_machine_provider(configuration: _AuthConfiguration) -> None:
+    """A custom machine provider replaces the built-in M2M trust; a list it would silently ignore fails startup."""
+    if configuration.AGENTFLOW_MACHINE_AUTH_PROVIDER == "default":
+        return
+    for setting, value in (
+        (M2M_ISSUERS_SETTING, configuration.AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS),
+        ("AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", configuration.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES),
+    ):
+        if value:
+            raise RuntimeError(
+                f"{setting} and AGENTFLOW_MACHINE_AUTH_PROVIDER={configuration.AGENTFLOW_MACHINE_AUTH_PROVIDER!r} both "
+                "verify machine tokens: set only one of them"
+            )
+
+
 def validate_auth_configuration(
     configuration: _AuthConfiguration, *, local_development: bool, production_like: bool
 ) -> tuple[IssuerOverlap, ...]:
@@ -509,7 +525,9 @@ def validate_auth_configuration(
     Each issuer belongs to one verifier family. The same issuer may appear in the user and M2M lists (with
     machine_when). An overlap involving AGENTFLOW_AUTH_* fails; one involving only a deprecated AUTH0_* list warns,
     because deployments that predate the rule list their broker issuer there. The static-key issuer overlaps nothing.
+    A custom machine provider cannot be combined with either M2M list.
     """
+    _reject_m2m_trust_with_a_custom_machine_provider(configuration)
     user_keys = user_issuer_keys(configuration, local_development=local_development, production_like=production_like)
     lists: list[tuple[str, frozenset[str], bool]] = [
         (USER_ISSUERS_SETTING, user_keys, True)

@@ -170,6 +170,7 @@ def load_configured_extensions(
         if provider_selection is None:
             provider_selection = PluginProviderSelection(
                 admin_auth_provider=config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER,
+                machine_auth_provider=config_settings.AGENTFLOW_MACHINE_AUTH_PROVIDER,
                 runtime_auth_provider=config_settings.AGENTFLOW_RUNTIME_AUTH_PROVIDER,
                 scope_directory_provider=config_settings.AGENTFLOW_SCOPE_DIRECTORY_PROVIDER,
                 scope_resolver_provider=config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER,
@@ -188,6 +189,7 @@ def load_configured_extensions(
             result.loaded_extensions,
             selected_providers={
                 "admin_auth": provider_selection.admin_auth_provider,
+                "machine_auth": provider_selection.machine_auth_provider,
                 "runtime_auth": provider_selection.runtime_auth_provider,
                 "scope_directory": provider_selection.scope_directory_provider,
                 "scope_resolver": provider_selection.scope_resolver_provider,

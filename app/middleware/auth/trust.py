@@ -315,10 +315,17 @@ def _get_jwks_client_for_url(jwks_url: str) -> AsyncJwksCache:
     return cached
 
 
+_CLIENT_CREDENTIALS_GRANTS = frozenset({"client-credentials", "client_credentials"})
+
+
 def _is_machine_token_payload(payload: dict) -> bool:
-    grant_type = str(payload.get("gty") or "").strip().lower()
+    """Whether a payload has the Auth0 client-credentials shape. ``gty`` is one grant type or a list of them."""
+    raw_grants = payload.get("gty")
+    grants = raw_grants if isinstance(raw_grants, list) else [raw_grants]
     subject = str(payload.get("sub") or "").strip().lower()
-    return grant_type in {"client-credentials", "client_credentials"} or subject.endswith("@clients")
+    return subject.endswith("@clients") or any(
+        isinstance(grant, str) and grant.strip().lower() in _CLIENT_CREDENTIALS_GRANTS for grant in grants
+    )
 
 
 def _verified_issuer(claims: dict, *, fallback: str | None = None, detail: str) -> str:

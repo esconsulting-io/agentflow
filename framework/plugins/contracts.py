@@ -262,6 +262,23 @@ AdminAuthProvider = AuthProvider
 RuntimeAuthProvider = AuthProvider
 
 
+class MachineTokenMatcher(Protocol):
+    """Optional capability of a machine auth provider: say which bearer tokens are its own.
+
+    AgentFlow sends each token to exactly one verifier and asks this before anything is verified. Define it whenever
+    users and machines share an issuer: without it, a token from a trusted user issuer goes to the user verifier.
+    """
+
+    def supports(self, *, token: str, unverified_claims: Mapping[str, Any] | None) -> bool:
+        """Return whether this provider must verify ``token``.
+
+        The claims are unverified, read-only, and ``None`` for a token that is not a JWT. The method is synchronous
+        and runs on every request, so it must not do I/O. Raising, or returning anything but a bool, fails the
+        request with 503.
+        """
+        ...
+
+
 class TenantAccess(_StrictContractModel):
     """One verified sign-in's tenant-bound identity and navigation role."""
 
@@ -368,6 +385,7 @@ __all__ = [
     "AdminAuthProvider",
     "AuthPrincipal",
     "AuthProvider",
+    "MachineTokenMatcher",
     "PluginProviderUnavailableError",
     "ConversationScopePolicy",
     "PersonalScopePolicy",

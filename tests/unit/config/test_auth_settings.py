@@ -408,6 +408,7 @@ def _configuration(**values) -> SimpleNamespace:
         "AGENTFLOW_AUTH_TENANT_CLAIM": None,
         **dict.fromkeys(STATIC_KEY_FIELDS),
         "AGENTFLOW_ADMIN_AUTH_PROVIDER": "default",
+        "AGENTFLOW_MACHINE_AUTH_PROVIDER": "default",
         "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": None,
         "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES": None,
         "AUTH_SERVICE_ISSUER": None,
@@ -543,6 +544,32 @@ def test_an_invalid_tenant_claim_fails_startup_validation():
         _validate(_configuration(AGENTFLOW_AUTH_TENANT_CLAIM="tenant"))
 
 
+@pytest.mark.protected_behavior("machine-provider-conflicts-with-built-in-m2m-trust")
+@pytest.mark.parametrize(
+    "setting, value",
+    [
+        (M2M_ISSUERS_SETTING, json.dumps([_entry()])),
+        ("AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", f"{ISSUER}|agentflow-api"),
+    ],
+)
+def test_a_custom_machine_provider_and_a_built_in_m2m_list_fail_naming_both(setting, value):
+    with pytest.raises(RuntimeError) as error:
+        _validate(_configuration(**{setting: value}, AGENTFLOW_MACHINE_AUTH_PROVIDER="acme-machines"))
+
+    assert setting in str(error.value)
+    assert "AGENTFLOW_MACHINE_AUTH_PROVIDER='acme-machines'" in str(error.value)
+
+
+def test_a_custom_machine_provider_works_next_to_user_trust_and_an_empty_m2m_list():
+    configuration = _configuration(
+        AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS=json.dumps([_entry()]),
+        AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS="",
+        AGENTFLOW_MACHINE_AUTH_PROVIDER="acme-machines",
+    )
+
+    assert _validate(configuration) == ()
+
+
 # --- production guard -------------------------------------------------------------------------------------------------
 
 
@@ -552,6 +579,7 @@ def _production(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings_module.settings, "LOCAL_DEVELOPMENT", False)
     monkeypatch.setattr(settings_module.settings, "ENCRYPTION_KEY", "configured")
     monkeypatch.setattr(settings_module.settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_MACHINE_AUTH_PROVIDER", "default")
     monkeypatch.setattr(settings_module.settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", True)
     monkeypatch.setattr(settings_module.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", None)
     monkeypatch.setattr(settings_module.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", None)
@@ -580,6 +608,20 @@ def test_production_without_trusted_issuers_names_the_generic_settings():
     assert "AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS (or the deprecated AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES)" in str(
         error.value
     )
+
+
+@pytest.mark.usefixtures("_production")
+def test_production_needs_no_m2m_list_with_a_custom_machine_provider_but_still_needs_user_trust(monkeypatch):
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_MACHINE_AUTH_PROVIDER", "acme-machines")
+
+    with pytest.raises(RuntimeError) as error:
+        settings_module._validate_production_security_config()
+
+    assert "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS" in str(error.value)
+    assert "AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS" not in str(error.value)
+
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS", json.dumps([_entry()]))
+    settings_module._validate_production_security_config()
 
 
 @pytest.mark.usefixtures("_production")

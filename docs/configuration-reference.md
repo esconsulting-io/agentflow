@@ -45,6 +45,7 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Enable successor turns for durable foreground approvals. |
 | `AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Enable foreground step recovery after interrupted execution. |
 | `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | Enable the configured legacy machine-to-machine authentication provider. |
+| `AGENTFLOW_MACHINE_AUTH_PROVIDER` | str | `'default'` |  | Extension provider for direct machine tokens (docs/admin-auth-providers.md); default selects the built-in trusted M2M issuers, and any other provider cannot be combined with them. |
 | `AGENTFLOW_MAX_REQUEST_BODY_BYTES` | int | `109051904` |  | Maximum accepted HTTP request body size in bytes (default 104 MiB); larger requests get 413, and 0 disables the limit. |
 | `AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS` | int | `5` |  | PostgreSQL lock_timeout in seconds for Alembic migrations; a blocked migration fails and can resume once the conflict drains. |
 | `AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS` | int | `1800` |  | PostgreSQL statement_timeout in seconds per migration SQL statement; 0 disables it, for reviewed maintenance windows only. |

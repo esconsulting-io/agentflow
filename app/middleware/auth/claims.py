@@ -283,5 +283,7 @@ def place_tenant_claim(claims: dict, tenant: str, path: tuple[str, ...] | None) 
     target = claims
     for key in path[:-1]:
         nested = target.get(key)
-        target = target[key] = dict(nested) if isinstance(nested, dict) else {}
+        copied = dict(nested) if isinstance(nested, dict) else {}
+        target[key] = copied
+        target = copied
     target[path[-1]] = tenant
