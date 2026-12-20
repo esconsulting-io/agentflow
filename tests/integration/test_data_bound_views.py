@@ -75,6 +75,7 @@ from framework.tools.result_cache import get_result_cache
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.tools.tool_service import ToolService
 from framework.utils import pdf_pages
+from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.principal_ref import PrincipalRef
 from framework.utils.service_registry import ServiceRegistry
@@ -321,6 +322,8 @@ async def data_view_harness(processing_tenant: str):
             dataset=dataset,
             client=client,
         )
+    # Finish turn writes before deleting conversations and rolling back the shared connection.
+    await drain_background_tasks()
     shared_endpoint.set_agent_registry(previous_registry)
     set_tenant_context(os.environ["TENANT"])
     for conversation_id in created:
@@ -3685,8 +3688,9 @@ async def test_artifacts_saved_before_a_rejected_one_are_named_as_kept_and_not_w
     (result,) = validation_results(data_view_harness.llm.requests[-2])
     persisted = await agent_text(conversation_id)
     (kept,) = await saved_views(persisted)
-    expected = f"Already saved and visible: {kept.artifact_type} ({kept.id}). Only correct the rejected item."
-    assert expected in result["content"]
+    expected = f"Already saved and visible: {kept.artifact_type} ({kept.id})."
+    # A rejection interrupts generation. The saved inventory must leave later requests open.
+    assert expected in result["content"].splitlines()
     ((_, body),) = quoted_rejections(result["content"])
     assert body == bad_chart(latest_cache_id(data_view_harness.llm.requests[-1])).split("\n")[1]
     assert not [event for event in events if event.get("type") == "error"]

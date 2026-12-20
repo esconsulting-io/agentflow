@@ -1618,9 +1618,7 @@ class _ChatTurn:
                 for match in ARTIFACT_MARKER_TAG_PATTERN.finditer(self.preserved_artifact_markers)
             ]
             if kept_artifacts:
-                self.turn_generation_feedback += (
-                    "\nAlready saved and visible: " + ", ".join(kept_artifacts) + ". Only correct the rejected item."
-                )
+                self.turn_generation_feedback += "\nAlready saved and visible: " + ", ".join(kept_artifacts) + "."
             validation_event = build_system_event(
                 kind=SystemEventKind.ARTIFACT_VALIDATION,
                 trigger_display="Artifact validation failed",
