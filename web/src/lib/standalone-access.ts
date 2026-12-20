@@ -1,3 +1,5 @@
+import type { ScopeOption as AdminScopeOption } from "./responses/resources/admin_scopes.ts";
+import { createManagement } from "./scope-management.ts";
 import { createClient, exchangeRuntimeAuthApiV1AuthRuntimeExchangePost } from "@es-agentflow/sdk";
 
 export const standaloneProvider = "standalone";
@@ -94,6 +96,7 @@ export function managementFields(provider: import("./responses/resources/admin_s
 export const legacyCopy = {
   choose: "Choose a division or team to see its available agents.",
   empty: "You don’t have any assigned divisions or teams.",
+  memory: "Choose a verified product or scope to open your saved memories.",
   wiki: "Use Switch product and scope to select a product or scope for your personal Wiki.",
   switch: "Switch product and scope",
   entry: "Choose a product or scope to open the workspace.",
@@ -208,6 +211,12 @@ export const scopesPath = "/configuration/scopes";
 export type AssignableScope = "division" | "team";
 export interface ScopeGrant { subject: string; scope_type: AssignableScope; scope_id: string }
 
+export function legacyGrantSource(path: Pick<AdminScopeOption, "ref" | "display_name" | "label">[], grants: ScopeGrant[]) {
+  const parent = path.slice(0, -1).reverse().find(item => grants.some(grant =>
+    grant.scope_type === item.ref.scope_type && grant.scope_id === item.ref.scope_id));
+  return parent?.display_name || parent?.label;
+}
+
 export class ScopeAdminError extends Error {
   readonly status: number;
 
@@ -237,6 +246,7 @@ export function createScopeAdmin(
   }
 
   return {
+    management: createManagement(send, tenant),
     async createScope(level: string, name: string, parents: ScopeRef[], signal: AbortSignal) {
       if (level !== legacyIds[parents.length]) throw new Error("Unsupported scope.");
       if (!parents.length) return request("/products", signal, "POST", { display_name: name });

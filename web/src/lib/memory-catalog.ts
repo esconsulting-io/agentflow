@@ -1,3 +1,4 @@
+import { legacyCopy } from "./standalone-access.ts";
 export interface SavedMemory {id:string;kind:'core'|'archival';content:string;scope:'user'|'agent';agent_id:string|null;source_conversation_id:string|null;valid_until:string|null;created_at:string;updated_at:string}
 export interface MemoryFilter {scope:'user'|'all';kind:'core'|'archival'|null}
 export interface MemoryPage {memories:SavedMemory[];total:number;offset:number;limit:number;nextOffset:number|null}
@@ -8,7 +9,7 @@ export interface MemoryDeletionView {phase:'idle'|'confirming'|'deleting'|'uncer
 export class MemoryDeleteError extends Error {kind:'not-started'|'rejected'|'uncertain';constructor(kind:MemoryDeleteError['kind']){super(kind==='not-started'?'The deletion could not start. Reload the current memory before deciding again.':kind==='rejected'?'The deletion was rejected. Reload this memory before deciding again.':'The deletion outcome is unconfirmed. Check the current memory before deciding again.');this.kind=kind;}}
 export interface MemoryCatalogRepository {key:string;list(filter:MemoryFilter,offset:number,signal:AbortSignal):Promise<MemoryPage>;read(id:string,signal:AbortSignal):Promise<SavedMemory|null>;create?(draft:MemoryCreationDraft,signal:AbortSignal):Promise<MemoryCreationResult>;remove?(before:SavedMemory,signal:AbortSignal):Promise<MemoryDeleteResult>;retire():void}
 export interface MemoryDetailView {id:string;record:SavedMemory|null;state:'loading'|'ready'|'missing'|'error';message:string}
-export class MemoryCatalogSessionError extends Error {kind:'session'|'shared'|'scope-required';constructor(kind:MemoryCatalogSessionError['kind']='session'){super(kind==='scope-required'?'Choose a verified product or scope to open your saved memories.':kind==='shared'?'This workspace uses shared settings. Personal memory controls are unavailable.':'Your session ended. Return to your workspace to load your saved memories.');this.kind=kind;}}
+export class MemoryCatalogSessionError extends Error {kind:'session'|'shared'|'scope-required';constructor(kind:MemoryCatalogSessionError['kind']='session',legacy=false){super(kind==='scope-required'?(legacy?legacyCopy.memory:'Choose a verified scope to open your saved memories.'):kind==='shared'?'This workspace uses shared settings. Personal memory controls are unavailable.':'Your session ended. Return to your workspace to load your saved memories.');this.kind=kind;}}
 const record=(v:unknown):v is Record<string,unknown>=>Boolean(v)&&typeof v==='object'&&!Array.isArray(v);
 function timestamp(value:unknown):value is string{
  if(typeof value!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)?$/.test(value)||!Number.isFinite(Date.parse(value))||Number(value.slice(0,4))<1)return false;

@@ -5459,6 +5459,8 @@ export const routedViews = {
           modes: {
             root: { name: 'Add root scope', facts: { parent: 'tenant' } },
             child: { name: 'Add child scope', facts: { parent: 'selected' } },
+            rename: { name: 'Rename a scope', facts: { concurrency: 'revision' } },
+            verify: { name: 'Check a scope after an uncertain write', facts: { retries: 'manual-after-read' } },
           },
         },
         'scope-directory': {
@@ -5466,7 +5468,8 @@ export const routedViews = {
           facts: { options: 'server' },
           modes: {
             read: { name: 'Browse scopes', facts: { task: 'browse' } },
-            access: { name: 'Manage scope access', facts: { task: 'change-access' } },
+            access: { name: 'Manage scope access', facts: { task: 'change-access', permissions: 'by-level' } },
+            lookup: { name: 'Check direct and inherited access', facts: { source: 'server', input: 'sign-in-id' } },
           },
         },
       },

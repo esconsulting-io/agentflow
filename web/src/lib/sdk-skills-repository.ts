@@ -157,7 +157,7 @@ export function createSdkSkillsRepository(options:SdkSkillsOptions):SdkSkillsRep
  function applyPolicy<T extends Pick<SkillsRecord,'id'|'name'|'available'>>(rawEffective:unknown,rows:T[]):T[]{
   if(!context.path)return rows;const target=skillsAvailabilityTarget(context);
   const effective=skillsAvailabilityPolicy(rawEffective,target);
-  return applySkillsAvailability(rows,effective,target).map(row=>{const decisions=effective.resource_decisions.filter(value=>value.resource_type==='skill'&&(value.resource_id===row.id||value.resource_id===row.name)&&value.enabled!==null);if(decisions.length>1)throw Error('Conflicting Skills availability decisions.');return decisions[0]?{...row,available:decisions[0].enabled!}:row;});
+  return applySkillsAvailability(rows,effective,target,context.provider.levels).map(row=>{const decisions=effective.resource_decisions.filter(value=>value.resource_type==='skill'&&(value.resource_id===row.id||value.resource_id===row.name)&&value.enabled!==null);if(decisions.length>1)throw Error('Conflicting Skills availability decisions.');return decisions[0]?{...row,available:decisions[0].enabled!}:row;});
  }
  async function policy<T extends Pick<SkillsRecord,'id'|'name'|'available'>>(op:Operation,rows:T[]):Promise<T[]>{
   if(!context.path)return rows;const target=skillsAvailabilityTarget(context);

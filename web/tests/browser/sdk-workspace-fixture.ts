@@ -19,7 +19,7 @@ export async function connect(context: BrowserContext, page: Page, query = "prov
   const api = sdkApiFixture();prepare?.(api);
   await context.route("**/api/agentflow/api/v1/**", async route => {
     const request = route.request();
-    if (/^\/api\/agentflow\/api\/v1\/(tenants|scopes)$/.test(new URL(request.url()).pathname)) {
+    if (/^\/api\/agentflow\/api\/v1\/(tenants|scopes|admin\/scopes\/management)$/.test(new URL(request.url()).pathname)) {
       return route.fulfill({ status: 404, json: {detail: "Not Found"} });
     }
     const response = await api.fetcher(request.url(), { method: request.method(), headers: request.headers(), body: request.postDataBuffer() as BodyInit | null });

@@ -22,13 +22,13 @@ export function skillsAvailabilityPolicy(raw:unknown,target:SkillsAvailabilityTa
  if(value.resource_bindings.some(binding=>binding.resource_type==='skill'&&!target.path.some(ref=>sameRef(ref,binding))))throw new Error('Availability binding is outside the authorized path.');
  return value;
 }
-export function applySkillsAvailability<T extends Pick<SkillsRecord,'id'|'name'|'available'>>(records:T[],policy:EffectiveConfig,target:SkillsAvailabilityTarget):T[] {
+export function applySkillsAvailability<T extends Pick<SkillsRecord,'id'|'name'|'available'>>(records:T[],policy:EffectiveConfig,target:SkillsAvailabilityTarget,levels:readonly {id:string;label:string}[]=[]):T[] {
  return records.map(record=>{
   let available=record.available,label='Tenant default',tone:'neutral'|'info'|'warning'='neutral',scopeDetail='';
   for(const binding of policy.resource_bindings){
    if(binding.resource_type.trim().toLowerCase()!=='skill'||binding.resource_id!==record.id&&binding.resource_id!==record.name)continue;
    const enabled=bindingEnabled(binding);if(enabled===null)continue;available=enabled;
-   label=binding.scope_type==='product'?'Product override':binding.scope_type==='hq'?'HQ Account override':binding.scope_type==='account'?'Account override':binding.scope_type==='department'?'Department override':`${binding.scope_type} override`;
+   label=binding.scope_type==='product'?'Product override':binding.scope_type==='hq'?'HQ Account override':binding.scope_type==='account'?'Account override':binding.scope_type==='department'?'Department override':`${levels.find(level=>level.id===binding.scope_type)?.label??binding.scope_type} override`;
    tone=binding.scope_type===target.scope_type&&binding.scope_id===target.scope_id?'info':'warning';scopeDetail=`${binding.scope_type}:${binding.scope_id}`;
   }
   return{...record,available,scopeLabel:target.path.length?label:undefined,scopeTone:tone,scopeDetail};

@@ -1,3 +1,4 @@
+import { legacyHierarchy } from "./standalone-access.ts";
 import { hasSessionAuthorization } from "./local-session.ts";
 import {
  createMemoryEndpointApiV1MemoriesPost, deleteMemoryEndpointApiV1MemoriesMemoryIdDelete,
@@ -33,7 +34,7 @@ export function createSdkMemoryCatalogRepository(options:{client:WorkspaceSessio
    if(response.status===401||response.status===403){
     const body:unknown=response.status===403?await response.json().catch(()=>null):null;
     const required=new URL(req.url).pathname.includes('/api/v1/memories')&&body&&typeof body==='object'&&'detail'in body&&body.detail==='A verified selected scope is required for personal Wiki and Memory.';
-    retire(new MemoryCatalogSessionError(required?'scope-required':'session'));throw retirementError;
+    retire(new MemoryCatalogSessionError(required?'scope-required':'session',legacyHierarchy(context.provider)));throw retirementError;
    }
    if(!response.ok)throw readResponseError('The memory request failed.',response);
    return response;

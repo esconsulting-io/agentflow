@@ -252,3 +252,94 @@ test("a denied scope directory cannot expose mutation controls", async ({ page, 
   await expect(page.getByRole("button", { name: "Add product" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Grant access" })).toHaveCount(0);
 });
+
+test("management uses level permissions, checks uncertain writes and displays only reported inheritance", async ({ page, context }) => {
+  const parent = { provider: "standalone", scope_type: "region", scope_id: productId };
+  const leaf = { provider: "standalone", scope_type: "plant", scope_id: "lyon" };
+  const path = [parent, leaf];
+  let writes = 0, reads = 0;
+  await page.route("**/api/v1/admin/scopes/management**", async route => {
+    const request = route.request();
+    if (request.method() === "GET") return route.fulfill({ json: {
+      provider_id: parent.provider, operations: ["create", "rename", "list_grants", "grant", "revoke"],
+      by_level: {region: ["create", "rename"], plant: ["list_grants", "grant", "revoke"]},
+    }});
+    const body = request.postDataJSON();
+    if (request.url().endsWith("/rename")) {
+      expect(body).toEqual({ path:[parent], name:"New region", revision:7 });
+      return route.fulfill({ status:409, json:{code:"scope_management_conflict"} });
+    }
+    expect(body).toEqual({path, subject:"ana"});
+    if (request.url().endsWith("/list")) {
+      reads++;
+      return route.fulfill({json:{...body, tenant_name:"northwind", direct:reads>1,
+        inherited_from:reads>1 ? [parent] : [], truncated:reads>1}});
+    }
+    expect(request.url()).toContain("/grants/grant");
+    writes++;
+    const [status,code] = [[403,"scope_management_denied"],[503,"scope_write_not_started"],[502,"scope_write_unconfirmed"]][writes-1];
+    return route.fulfill({status:Number(status),json:{code,details:{operation_id:"op-12"}}});
+  });
+  await connect(context,page,"",api=>{
+    const level=api.scopeProviders[0].levels[0];
+    api.scopeProviders[0].levels=[
+      {...level,id:"region",label:"Region",can_create:true,can_grant:false},
+      {...level,id:"plant",label:"Plant",parent_level_id:"region",can_create:false,can_grant:true},
+    ];
+    const root={...api.scopeOptions[0],ref:parent,level_id:"region",label:"Europe",display_name:"Europe",metadata:{revision:7}};
+    api.scopeOptions.splice(0,1,root,{...root,id:"lyon",value:"lyon",ref:leaf,level_id:"plant",label:"Lyon",
+      display_name:"Lyon",parent_ref:parent,parent_value:root.value,parent_level_id:"region"});
+  },"/configuration/scopes");
+  const button=(name:string)=>page.getByRole("button",{name,exact:true});
+  await page.getByRole("combobox",{name:"Region"}).click();
+  await page.getByRole("option",{name:"Europe"}).click();
+  await expect(button("Add plant")).toHaveCount(0);
+  await button("Rename region").click();
+  const dialog=page.getByRole("dialog");
+  await dialog.getByRole("textbox").fill("New region");
+  await dialog.getByRole("button",{name:"Rename region"}).click();
+  await expect(dialog.getByRole("alert")).toContainText("scope changed");
+  await button("Check saved scopes").click();
+  await page.getByRole("combobox",{name:"Plant"}).click();
+  await page.getByRole("option",{name:"Lyon"}).click();
+  await page.getByRole("textbox",{name:"Sign-in ID"}).fill("ana");
+  await button("Check access").click();
+  await expect(page.getByText("No inherited access.")).toBeVisible();
+  for(const message of ["refused","not started","op-12"]){
+    await button("Grant access").click();
+    await expect(page.getByRole("alert")).toContainText(message);
+  }
+  await expect(button("Grant access")).toHaveCount(0);
+  await button("Check access").click();
+  await expect(button("Revoke access")).toBeVisible();
+  await expect(page.getByText("Access is inherited from Europe.")).toBeVisible();
+  await expect(page.getByText("Only some inherited assignments are shown.")).toBeVisible();
+  expect([reads,writes]).toEqual([2,3]);
+});
+
+for (const status of [200, 403, 503]) {
+  test(`legacy management on a current Core requires an empty declaration, HTTP ${status}`, async ({ page, context }) => {
+    const writes: string[] = [];
+    await page.route("**/api/v1/admin/scopes/management?*", route => route.fulfill({
+      status, json: { provider_id: "standalone", operations: [], by_level: {} },
+    }));
+    await page.route("**/api/v1/standalone/**", route => {
+      writes.push(route.request().method());
+      return route.fulfill({ json: {} });
+    });
+    await connect(context, page, "", api => {
+      const root = api.scopeProviders[0].levels[0];
+      api.scopeProviders[0].levels.push(
+        { ...root, id: "division", label: "Divisions", parent_level_id: "product" },
+        { ...root, id: "team", label: "Teams", parent_level_id: "division" },
+      );
+    }, "/configuration/scopes");
+    const add = page.getByRole("button", { name: "Add product" });
+    if (status === 200) await expect(add).toBeVisible();
+    else {
+      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(add).toHaveCount(0);
+    }
+    expect(writes).toEqual([]);
+  });
+}

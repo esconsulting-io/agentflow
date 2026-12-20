@@ -10909,6 +10909,20 @@
           "facts": {
             "parent": "selected"
           }
+        },
+        {
+          "id": "rename",
+          "name": "Rename a scope",
+          "facts": {
+            "concurrency": "revision"
+          }
+        },
+        {
+          "id": "verify",
+          "name": "Check a scope after an uncertain write",
+          "facts": {
+            "retries": "manual-after-read"
+          }
         }
       ],
       "declaredIn": "src/lib/routed-views.ts"
@@ -10936,7 +10950,16 @@
           "id": "access",
           "name": "Manage scope access",
           "facts": {
-            "task": "change-access"
+            "task": "change-access",
+            "permissions": "by-level"
+          }
+        },
+        {
+          "id": "lookup",
+          "name": "Check direct and inherited access",
+          "facts": {
+            "source": "server",
+            "input": "sign-in-id"
           }
         }
       ],
