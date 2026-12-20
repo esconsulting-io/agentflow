@@ -109,6 +109,11 @@ def describe(obj: Any) -> dict[str, Any]:
 
 def current_surface() -> dict[str, dict[str, Any]]:
     surface: dict[str, dict[str, Any]] = {}
+    # The test kit exposes its inspection operations on the returned object.
+    testing = importlib.import_module("framework.extensions.api.testing")
+    result = testing.ExtensionCheckResult
+    for target in (result.artifact_view, result.scope_levels, result.settings_section):
+        surface[f"{testing.__name__}.ExtensionCheckResult.{target.__name__}"] = describe(target)
     for name in public_modules():
         module = importlib.import_module(name)
         exported = getattr(module, "__all__", None)

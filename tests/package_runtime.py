@@ -7,6 +7,7 @@ from logging.config import dictConfig
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -16,6 +17,7 @@ import framework
 from framework.bootstrap.startup import get_application
 from framework.evals.dispatcher import _load_environment
 from framework.evals.environment_registry import eval_environment_registry
+from framework.extensions.api.testing import check_extension
 from framework.extensions.migrations import build_migration_plan
 from framework.skills.defaults import load_skill_defaults
 from framework.tools.sandbox.python_runner import python_runner_sources
@@ -52,6 +54,24 @@ async def verify(*, source: bool) -> None:
 
     assert "sugarbun.hostCall" in agentflow_sandbox_sdk_module_source(), "The sandbox SDK must ship with the wheel"
     assert all(path.is_file() for path in python_runner_sources()), "The Python runner must ship with the wheel"
+
+    if not source:
+        # Release and preview builds run a standalone copy of this script without the examples tree.
+        with TemporaryDirectory() as directory:
+            (Path(directory) / "wheel_probe.py").write_text("""
+from framework.extensions import AgentFlowExtension, SettingsField, SettingsSection, register_settings_section
+
+def register():
+    register_settings_section(SettingsSection("probe", "Probe", (SettingsField("title", "Title", "text"),)))
+
+extension = AgentFlowExtension("wheel-probe", "1.0.0", register=register)
+""")
+            sys.path.insert(0, directory)
+            try:
+                result = check_extension("wheel_probe")
+                assert result.settings_section("probe").fields[0].name == "title"
+            finally:
+                sys.path.pop(0)
 
     await get_application()
     from agents import AgentFactory

@@ -1682,6 +1682,46 @@ Removing the extension hides the form and retains the override and encrypted wor
 with the same extension ID, section and field names to use them again. Clear credentials before uninstalling
 if they should be deleted.
 
+## Test an extension without a database
+
+Import `check_extension` from `framework.extensions.api.testing`. Pass the same dotted descriptor module
+you would put in `AGENTFLOW_EXTENSION_MODULES`. The module and its dependencies must be importable in
+your Python environment. This works from a checkout or an installed Core wheel.
+
+```python
+from framework.extensions.api.testing import check_extension
+
+result = check_extension("hello_extension.extension")
+card = result.artifact_view("greeting_card")
+assert card.example_data["language"] == "French"
+```
+
+With the Hello package on your Python path, this runs the same offline composition and validation as
+`python -m framework.bootstrap.check_extensions`. Each call starts a fresh interpreter and discards it
+on success, error or timeout. Reuse the result for several assertions.
+
+- `result.scope_levels("places")` gives the ordered typed `ScopeLevel` declarations for a directory.
+  Only hierarchies declared entirely with `ScopeLevel` objects are returned. An empty tuple means there
+  is no typed hierarchy, including when levels are missing or declared as plain dictionaries.
+  This checks the hierarchy and rule flags. It does not exercise requests or authorize anyone.
+- `result.settings_section("greetings")` gives the registered schema and defaults. Persisted values
+  require a tenant database.
+- `result.artifact_view("greeting_card")` gives the validated `mdx_source` and `example_data`.
+  Use a browser to check the rendered layout.
+- Missing names raise `KeyError`. Read `result.summary` for the full startup report and
+  `result.warnings` for version and provider warnings, unused declarations and replacements. A failed check raises `ExtensionCheckError`.
+
+Use `providers={"scope_directory": "places"}` to select a provider for this check. The other keys
+are `scope_resolver`, `tenant_mapping`, `admin_auth` and `runtime_auth`. No provider is selected
+automatically from the extension's declarations.
+
+**Run only trusted extensions.** The child runs the extension's own code and is not a sandbox.
+It runs in a temporary directory, with Core's dotenv search disabled, the current Python import paths
+and only the Windows system directory variables inherited by default. Use `pass_env=("DEMO_REGION",)`
+to forward specific variables by name. No `DATABASE_URL` is needed. The timeout defaults to 90 seconds.
+Pass `timeout=180` for a slower environment. Keep registration and readiness checks independent of
+external services if you want the check to work offline.
+
 ## Verifying changes
 
 ```bash

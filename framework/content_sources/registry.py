@@ -28,19 +28,23 @@ class ExtensionReport:
     def duplicate(self, kind: str, name: str) -> None:
         self.unused.add(f"{kind} {name!r} already exists. Rename yours to use both.")
 
-    def summary(self, extension_id: str, version: str, selected: Mapping[str, str]) -> str:
-        counts = [f"{len(items)} {kind}{'s' if len(items) != 1 else ''}" for kind, items in sorted(self.added.items())]
-        lines = [f"Extension {extension_id} {version}", "  Added: " + (", ".join(counts) or "no counted contributions")]
+    def warnings(self, selected: Mapping[str, str]) -> Iterator[str]:
+        """Advisories shared by startup and offline checks. These never affect exit status."""
         if self.core_warning is not None:
-            lines.append(f"  Warning: {self.core_warning}")
+            yield self.core_warning
         providers = self.added.get("provider", set())
         for qualified in sorted(providers):
             kind, _, provider_id = qualified.partition("/")
             if kind in selected and f"{kind}/{selected[kind]}" not in providers:
-                lines.append(
-                    f"  Warning: {kind} provider '{provider_id}' is inactive. "
+                yield (
+                    f"{kind} provider '{provider_id}' is inactive. "
                     f"Set AGENTFLOW_{kind.upper()}_PROVIDER={provider_id} to select it."
                 )
+
+    def summary(self, extension_id: str, version: str, selected: Mapping[str, str]) -> str:
+        counts = [f"{len(items)} {kind}{'s' if len(items) != 1 else ''}" for kind, items in sorted(self.added.items())]
+        lines = [f"Extension {extension_id} {version}", "  Added: " + (", ".join(counts) or "no counted contributions")]
+        lines.extend(f"  Warning: {item}" for item in self.warnings(selected))
         lines.extend(f"  Replaced: {item}" for item in sorted(self.replaced))
         lines.extend(f"  Not used: {item}" for item in sorted(self.unused))
         return "\n".join(redact_text(line) for line in lines)
