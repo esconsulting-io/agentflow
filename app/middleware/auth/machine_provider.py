@@ -16,8 +16,11 @@ from app.api_errors import ApiError
 from app.middleware.auth.claims import _extract_delegated_actor_claim
 from app.middleware.auth.principals import (
     _bind_principal_with_budget_identity,
+    require_encodable_profile,
     require_machine_subject_header,
     require_machine_tenant_header,
+    validated_provider_principal,
+    verified_principal_ref,
 )
 from app.middleware.auth.tenant import _apply_tenant_context, _apply_tenant_service_tier_context
 from app.middleware.auth.trust import _is_machine_token_payload, user_trusted_issuers
@@ -40,6 +43,7 @@ from framework.utils.principal_ref import PrincipalRef
 logger = get_logger()
 
 _ACTOR_CLAIMS = ("actor_user_id", "actor_issuer", "actor_provider")
+_INVALID_IDENTITY = "Invalid machine token: the service identity is invalid."
 _INVALID_TENANT = "Machine principal has an invalid tenant."
 
 
@@ -105,46 +109,30 @@ async def verify_machine_provider_token(request: Request | None, token: str) -> 
     try:
         provider = plugin_registry.get_machine_auth_provider(settings.AGENTFLOW_MACHINE_AUTH_PROVIDER)
         result: object = await provider.authenticate(token=token, headers=dict(request.headers) if request else None)
-    except HTTPException:
-        raise
-    except jwt.InvalidTokenError as exc:
-        raise ApiError(401, ErrorCode.MACHINE_TOKEN_INVALID, "Invalid machine token") from exc
+    except HTTPException as exc:
+        raise exc from None  # The provider's own refusal, without a cause that can quote the token.
+    except jwt.InvalidTokenError:  # The provider's own text, which can quote the token, stays out of the chain.
+        raise ApiError(401, ErrorCode.MACHINE_TOKEN_INVALID, "Invalid machine token") from None
     # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token or its claims
     except Exception as exc:  # noqa: BLE001 - an extension may raise anything
         _log_provider_failure("authenticate", f"raised {type(exc).__name__}")
         raise machine_verification_unavailable() from None
     if result is None:
         raise ApiError(401, ErrorCode.MACHINE_TOKEN_INVALID, "Invalid machine token")
-    principal = _validated_principal(result)
+    principal = validated_provider_principal(result)
+    if principal is None:
+        _log_provider_failure("authenticate", f"returned {type(result).__name__}, not a valid AuthPrincipal")
+        raise machine_verification_unavailable()
     _require_machine_principal(principal)
     return principal.model_dump()
-
-
-def _validated_principal(result: object) -> AuthPrincipal:
-    """Validate the provider's result again: ``model_copy(update=...)`` skips the checks and a subclass adds fields."""
-    if isinstance(result, AuthPrincipal):
-        try:
-            return AuthPrincipal.model_validate(
-                result.model_dump(include=set(AuthPrincipal.model_fields), warnings=False)
-            )
-        # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token or its claims
-        except Exception:  # noqa: BLE001, S110 - a subclass's own dump may raise anything; logged and refused below
-            pass
-    _log_provider_failure("authenticate", f"returned {type(result).__name__}, not a valid AuthPrincipal")
-    raise machine_verification_unavailable()
 
 
 def _require_machine_principal(principal: AuthPrincipal) -> None:
     """Refuse a provider result that is not a machine acting as itself in one tenant."""
     if principal.principal_type not in ("machine", "service"):
         raise ApiError(403, ErrorCode.MACHINE_PRINCIPAL_REQUIRED, "A machine principal is required.")
-    try:
-        _ = machine_provider_ref(principal).user_id
-        _ = (principal.display_name or "").encode()
-    except ValueError as exc:  # An empty issuer, or text that has no UTF-8 encoding.
-        raise ApiError(
-            401, ErrorCode.PRINCIPAL_ID_INVALID, "Invalid machine token: the service identity is invalid."
-        ) from exc
+    machine_provider_ref(principal)
+    require_encodable_profile(principal.display_name, invalid_detail=_INVALID_IDENTITY)
     _require_tenant(principal)
     if any(
         principal.claims.get(name) is not None or _extract_delegated_actor_claim(principal.claims, name) is not None
@@ -171,7 +159,13 @@ def _require_tenant(principal: AuthPrincipal) -> str:
 
 def machine_provider_ref(principal: AuthPrincipal) -> PrincipalRef:
     """The service identity of a provider-verified machine, for the principal and its rate-limit bucket."""
-    return PrincipalRef(provider=principal.provider, issuer=principal.issuer, subject=principal.subject, kind="service")
+    return verified_principal_ref(
+        provider=principal.provider,
+        issuer=principal.issuer,
+        subject=principal.subject,
+        kind="service",
+        invalid_detail=_INVALID_IDENTITY,
+    )
 
 
 async def build_machine_provider_principal(request: Request, claims: dict) -> AuthenticatedPrincipal:

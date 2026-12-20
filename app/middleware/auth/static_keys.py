@@ -154,8 +154,8 @@ def verify_static_key_token(token: str, static: StaticKeyIssuer) -> dict:
         claims = _decode(token, static)
     except jwt.ExpiredSignatureError:
         raise ApiError(401, ErrorCode.USER_TOKEN_EXPIRED, "User token has expired") from None
-    except jwt.InvalidTokenError as exc:
-        raise ApiError(401, ErrorCode.USER_TOKEN_INVALID, "Invalid user token") from exc
+    except jwt.InvalidTokenError:
+        raise ApiError(401, ErrorCode.USER_TOKEN_INVALID, "Invalid user token") from None
     if str(claims.get("token_use") or "").strip() == RUNTIME_SESSION_TOKEN_USE:
         raise ApiError(401, ErrorCode.USER_TOKEN_INVALID, "Invalid user token")
     if is_machine_credential(claims):

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import HTTPException, Request, status
+from pydantic import ValidationError
 
 from app.api_errors import ApiError
 from app.middleware.auth.claims import (
@@ -37,7 +38,7 @@ from app.middleware.auth.trust import (
 from app.middleware.auth.verifiers import MACHINE_TOKEN_ON_USER_PATH_DETAIL, _verify_machine_token
 from config.settings import AUTH_CLAIM_KEY, settings
 from framework.budget import tenant_budget_context
-from framework.budget.contributed_context import attach_budget_guardrail_identity
+from framework.budget.contributed_context import attach_budget_actor, attach_budget_guardrail_identity
 from framework.context.tool_context import set_auth_principal
 from framework.database.connection import validate_tenant_name
 from framework.error_codes import ErrorCode
@@ -47,7 +48,7 @@ from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor,
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal
 from framework.utils.principal_ref import PrincipalRef
-from framework.utils.validation import is_exact_str
+from framework.utils.validation import is_exact_str, is_utf8_encodable
 
 logger = get_logger()
 
@@ -85,6 +86,49 @@ def _auth_service_principal_type(claims: dict) -> Literal["user", "machine"]:
 AUTH_SERVICE_PROVIDER = "agentflow-auth"
 
 
+_UNUSABLE_IDENTITY = "Invalid token: its identity is invalid."
+
+
+def verified_principal_ref(
+    *,
+    provider: str,
+    issuer: str,
+    subject: str,
+    kind: Literal["human", "service"],
+    invalid_detail: str = _UNUSABLE_IDENTITY,
+) -> PrincipalRef:
+    """The PrincipalRef of a verified identity, or 401 when it has no principal ID.
+
+    A signature does not make a claim usable: an issuer can be only slashes, and text can have no UTF-8 encoding.
+    """
+    try:
+        identity = PrincipalRef(provider=provider, issuer=issuer, subject=subject, kind=kind)
+        _ = identity.user_id
+    except ValueError:
+        raise ApiError(401, ErrorCode.PRINCIPAL_ID_INVALID, invalid_detail) from None
+    return identity
+
+
+def require_encodable_profile(*values: str | None, invalid_detail: str = _UNUSABLE_IDENTITY) -> None:
+    """Refuse a verified name or email without a UTF-8 encoding, which no response or database row could hold."""
+    if not all(is_utf8_encodable(value) for value in values if value is not None):
+        raise ApiError(401, ErrorCode.PRINCIPAL_ID_INVALID, invalid_detail)
+
+
+def validated_provider_principal(result: object) -> AuthPrincipal | None:
+    """An auth provider's result checked against the contract, or ``None`` when it is not a valid ``AuthPrincipal``.
+
+    An instance is checked too: ``model_copy(update=...)`` skips the checks and a subclass can add fields.
+    """
+    if not isinstance(result, AuthPrincipal):
+        return None
+    try:
+        return AuthPrincipal.model_validate(result.model_dump(include=set(AuthPrincipal.model_fields), warnings=False))
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token or its claims
+    except Exception:  # noqa: BLE001 - a subclass's own dump may raise anything; the caller logs and refuses the result
+        return None
+
+
 def _principal_ref(
     *,
     claims: dict,
@@ -93,7 +137,7 @@ def _principal_ref(
     kind: Literal["human", "service"],
     fallback_issuer: str | None = None,
 ) -> PrincipalRef:
-    return PrincipalRef(
+    return verified_principal_ref(
         provider=provider,
         issuer=_verified_issuer(claims, fallback=fallback_issuer, detail="Verified token is missing issuer."),
         subject=subject,
@@ -154,13 +198,17 @@ async def _bind_principal_with_budget_identity(
     Runtime-session credentials are excluded: their context is rehydrated from
     the signed snapshot with its identity already resolved, and re-deriving it
     per request would let a later identity change outrank the sealed one.
+
+    The budget context bounds the length of a principal ID, provider label and name. An identity over a bound gets 401.
     """
     if principal.runtime_budget_context is None:  # every caller seeds one; attaching to None raised AttributeError
         raise RuntimeError("An authenticated principal must carry a budget context before its identity binds")
-    budget_context = await attach_budget_guardrail_identity(
-        principal=to_plugin_auth_principal(principal),
-        context=principal.runtime_budget_context,
-    )
+    actor = to_plugin_auth_principal(principal)
+    try:
+        budget_context = attach_budget_actor(principal=actor, context=principal.runtime_budget_context)
+    except ValidationError:
+        raise ApiError(401, ErrorCode.PRINCIPAL_ID_INVALID, _UNUSABLE_IDENTITY) from None
+    budget_context = await attach_budget_guardrail_identity(principal=actor, context=budget_context)
     return _bind_authenticated_principal(principal.model_copy(update={"runtime_budget_context": budget_context}))
 
 
@@ -193,8 +241,10 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
         claims.get("sub"),
         invalid_detail="Invalid machine token: missing authenticated service subject.",
     )
-    require_machine_subject_header(request, user_id)
     trusted = m2m_trusted_issuers()
+    credential_identity = credential_principal_ref(claims=claims, trusted=trusted, subject=user_id, kind="service")
+    client_id = str(claims.get("azp") or claims.get("client_id") or "").strip() or None
+    require_machine_subject_header(request, user_id)
     entry = trusted.entry_for(claims.get("iss"))
     token_tenant = configured_token_tenant(
         claims,
@@ -205,7 +255,6 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
     if not token_tenant:
         raise ApiError(403, ErrorCode.TOKEN_TENANT_MISSING, "Machine token is missing required tenant claim.")
     require_machine_tenant_header(request, token_tenant)
-    credential_identity = credential_principal_ref(claims=claims, trusted=trusted, subject=user_id, kind="service")
     actor_claims = {
         "actor_user_id": _extract_delegated_actor_claim(claims, "actor_user_id"),
         "actor_issuer": _extract_delegated_actor_claim(claims, "actor_issuer"),
@@ -239,7 +288,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
             actor_claims["actor_provider"],
             invalid_detail="Invalid machine token: delegated actors require signed actor_provider.",
         )
-        effective_identity = PrincipalRef(
+        effective_identity = verified_principal_ref(
             provider=actor_provider,
             issuer=actor_issuer,
             subject=actor_subject,
@@ -253,9 +302,6 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
         invalid_detail="Machine token includes an invalid tenant claim.",
     )
 
-    client_id = str(claims.get("azp") or claims.get("client_id") or "").strip() or None
-    display_name = client_id or user_id
-
     await _apply_tenant_service_tier_context()
 
     return await _bind_principal_with_budget_identity(
@@ -265,7 +311,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
             delegated_actor=delegated_actor,
             email=None,
             tenant_name=tenant_name,
-            name=display_name,
+            name=client_id or user_id,
             auth0_client_id=client_id,
             token_scopes=tuple(_extract_token_scopes(claims)),
             token_use=parse_token_use(str(claims.get("token_use") or claims.get("gty") or "").strip()),
@@ -319,7 +365,7 @@ async def _build_auth_service_principal(
             claims.get("actor_provider"),
             invalid_detail="Invalid auth-service token: delegated actors require signed actor_provider.",
         )
-        effective_identity = PrincipalRef(
+        effective_identity = verified_principal_ref(
             provider=actor_provider,
             issuer=actor_issuer,
             subject=actor_subject,
@@ -339,6 +385,7 @@ async def _build_auth_service_principal(
     else:
         name = str(claims.get("name") or "").strip() or (client_id if principal_type == "machine" else None) or None
     email = str(claims.get("email") or "").strip() or None
+    require_encodable_profile(email, name)
     token_use = parse_token_use(_auth_service_token_use(claims))
 
     await _apply_tenant_service_tier_context()
@@ -389,6 +436,7 @@ async def build_user_principal(
     # These are the standard OIDC/Auth0 profile claim names. Provider-specific
     # application fields belong in an extension request-profile provider.
     name = verified_principal.display_name if verified_principal else extract_standard_profile_name(user_info)
+    require_encodable_profile(email, name)
 
     # Extract tenant from custom claims (matches core API), or the configured tenant claim and default tenant.
     claim_data = user_info.get(AUTH_CLAIM_KEY, {})

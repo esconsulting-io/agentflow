@@ -69,6 +69,11 @@ the token's `sub`. Conversations, budgets, grants and audit records are keyed by
 once. When you move an Auth0 issuer from the deprecated `AUTH0_*` lists, set `"provider": "auth0"` to keep every
 existing ID.
 
+A verified token whose identity cannot form a principal ID gets 401 `principal_id_invalid`, for users and services alike.
+That is an issuer of only slashes; an identity, name or email that has no UTF-8 encoding, such as the JSON string
+`"\ud800"`; a principal ID over 512 characters; a provider label over 128; or a name over 255. A
+machine's name is its client ID, or its `sub` when it has none. A tenant claim that is not a valid tenant name gets 403.
+
 ## Machine tokens
 
 Machine tokens are accepted while `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` is `true` (the default), from the issuers in

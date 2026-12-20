@@ -47,7 +47,7 @@ from framework.scoping.scoped_config_effective_service import (
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
-from framework.security.redaction import exception_log_data
+from framework.security.redaction import exception_log_data, exception_type_names
 from framework.utils.json_types import JsonObject
 from framework.utils.principal_ref import PrincipalRef
 from framework.utils.validation import is_exact_str
@@ -240,6 +240,80 @@ def runtime_effective_config_payload(effective_config: EffectiveScopedConfig | N
     )
 
 
+def _extension_failure(provider_id: str, exc: BaseException) -> dict[str, str]:
+    """Log data for a tenant mapper or scope resolver failure: never the error's text, which can quote a credential.
+
+    The principal these extensions receive comes from the runtime auth provider, which was handed the caller's token.
+    Without ``exc_info`` and raised ``from None``, no traceback or exception chain shows that text either.
+    """
+    return {"provider": provider_id, "error_type": exception_type_names(exc)}
+
+
+async def _resolve_scope_path(
+    *,
+    principal: AuthPrincipal,
+    asserted_scope: ScopePath | None,
+    scope: ScopeRef | None,
+    warnings: list[str],
+) -> ScopePath | None:
+    """Resolve and validate the runtime scope path, adding a warning when the scope resolver cannot."""
+    if scope is None:
+        return None
+    scope_path: ScopePath | None = None
+    try:
+        resolver = plugin_registry.get_scope_resolver(config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER)
+        candidate_scope_path = asserted_scope or await resolver.resolve_scope_path(
+            principal=principal,
+            scope=scope,
+        )
+        if candidate_scope_path is not None and isinstance(resolver, ValidatedScopePathResolver):
+            candidate_scope_path = await resolver.resolve_validated_scope_path(
+                principal=principal,
+                path=tuple(segment.ref for segment in candidate_scope_path.segments),
+            )
+        if candidate_scope_path is None:
+            warnings.append("scope_resolution_unavailable")
+        else:
+            scope_path = candidate_scope_path
+    except PluginProviderNotFoundError as exc:
+        warnings.append("scope_resolver_not_configured")
+        logger.warning(
+            "Runtime scope resolver is not configured",
+            event="runtime_session.scope_resolver.not_configured",
+            data=_extension_failure(config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER, exc),
+        )
+    except PluginProviderUnavailableError as exc:
+        logger.error(
+            "Runtime scope resolver is unavailable",
+            event="runtime_session.scope_resolver.unavailable",
+            data=_extension_failure(config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER, exc),
+            exc_info=False,  # error() would add the active traceback.
+        )
+        raise RuntimeSessionError(
+            status_code=503,
+            detail="Runtime scope resolution is temporarily unavailable.",
+        ) from None
+    except ValueError as exc:
+        logger.warning(
+            "Runtime scope validation failed",
+            event="runtime_session.scope.validation_failed",
+            data=_extension_failure(config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER, exc),
+        )
+        raise RuntimeSessionError(
+            status_code=400,
+            detail="Runtime scope path is invalid.",
+        ) from None
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote a credential
+    except Exception as exc:  # noqa: BLE001 - scoped requests still fail closed below
+        warnings.append("scope_resolution_failed")
+        logger.warning(
+            "Runtime scope resolution failed",
+            event="runtime_session.scope.resolve_failed",
+            data=_extension_failure(config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER, exc),
+        )
+    return scope_path
+
+
 async def resolve_runtime_context(
     *,
     principal: AuthPrincipal,
@@ -274,47 +348,48 @@ async def resolve_runtime_context(
             logger.error(
                 "Runtime tenant mapping provider is unavailable",
                 event="runtime_session.tenant_mapping.provider_missing",
-                data=exception_log_data(exc),
+                data=_extension_failure(config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER, exc),
+                exc_info=False,  # error() would add the active traceback.
             )
             raise RuntimeSessionError(
                 status_code=503,
                 detail="Runtime tenant mapping is temporarily unavailable.",
-            ) from exc
+            ) from None
         warnings.append("tenant_mapping_provider_not_configured")
         logger.warning(
             "Runtime tenant mapping provider is not configured",
             event="runtime_session.tenant_mapping.provider_not_configured",
-            data=exception_log_data(exc),
+            data=_extension_failure(config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER, exc),
         )
     except PluginProviderUnavailableError as exc:
         logger.error(
             "Runtime tenant mapping provider is unavailable",
-            exc_info=True,
             event="runtime_session.tenant_mapping.provider_unavailable",
-            data=exception_log_data(exc),
+            data=_extension_failure(config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER, exc),
+            exc_info=False,  # error() would add the active traceback.
         )
         raise RuntimeSessionError(
             status_code=503,
             detail="Runtime tenant mapping is temporarily unavailable.",
-        ) from exc
+        ) from None
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote a credential
     except Exception as exc:  # noqa: BLE001 - auth succeeded; tenant fallback remains useful when available
         if authoritative_scope is not None or mapping_failure_is_fatal:
             logger.error(
                 "Runtime tenant mapping failed without a safe fallback",
-                exc_info=True,
                 event="runtime_session.tenant_mapping_failed",
-                data=exception_log_data(exc),
+                data=_extension_failure(config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER, exc),
+                exc_info=False,  # error() would add the active traceback.
             )
             raise RuntimeSessionError(
                 status_code=503,
                 detail="Runtime tenant mapping is temporarily unavailable.",
-            ) from exc
+            ) from None
         warnings.append("tenant_mapping_failed")
         logger.warning(
             "Runtime tenant mapping failed, falling back when possible",
-            exc_info=True,
             event="runtime_session.tenant_mapping.fallback",
-            data=exception_log_data(exc),
+            data=_extension_failure(config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER, exc),
         )
 
     if (require_tenant_mapping or authoritative_scope is not None) and mapping is None:
@@ -337,60 +412,12 @@ async def resolve_runtime_context(
             detail="Runtime authentication resolved an invalid AgentFlow tenant.",
         ) from exc
 
-    scope_for_resolution = authoritative_scope or (mapping.scope if mapping is not None else None)
-    scope_path: ScopePath | None = None
-    if scope_for_resolution is not None:
-        try:
-            resolver = plugin_registry.get_scope_resolver(config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER)
-            candidate_scope_path = asserted_scope or await resolver.resolve_scope_path(
-                principal=principal,
-                scope=scope_for_resolution,
-            )
-            if candidate_scope_path is not None and isinstance(resolver, ValidatedScopePathResolver):
-                candidate_scope_path = await resolver.resolve_validated_scope_path(
-                    principal=principal,
-                    path=tuple(segment.ref for segment in candidate_scope_path.segments),
-                )
-            if candidate_scope_path is None:
-                warnings.append("scope_resolution_unavailable")
-            else:
-                scope_path = candidate_scope_path
-        except PluginProviderNotFoundError as exc:
-            warnings.append("scope_resolver_not_configured")
-            logger.warning(
-                "Runtime scope resolver is not configured",
-                event="runtime_session.scope_resolver.not_configured",
-                data=exception_log_data(exc),
-            )
-        except PluginProviderUnavailableError as exc:
-            logger.error(
-                "Runtime scope resolver is unavailable",
-                exc_info=True,
-                event="runtime_session.scope_resolver.unavailable",
-                data=exception_log_data(exc),
-            )
-            raise RuntimeSessionError(
-                status_code=503,
-                detail="Runtime scope resolution is temporarily unavailable.",
-            ) from exc
-        except ValueError as exc:
-            logger.warning(
-                "Runtime scope validation failed",
-                event="runtime_session.scope.validation_failed",
-                data=exception_log_data(exc),
-            )
-            raise RuntimeSessionError(
-                status_code=400,
-                detail="Runtime scope path is invalid.",
-            ) from exc
-        except Exception as exc:  # noqa: BLE001 - scoped requests still fail closed below
-            warnings.append("scope_resolution_failed")
-            logger.warning(
-                "Runtime scope resolution failed",
-                exc_info=True,
-                event="runtime_session.scope.resolve_failed",
-                data=exception_log_data(exc),
-            )
+    scope_path = await _resolve_scope_path(
+        principal=principal,
+        asserted_scope=asserted_scope,
+        scope=authoritative_scope or (mapping.scope if mapping is not None else None),
+        warnings=warnings,
+    )
 
     if authoritative_scope is not None and scope_path is None:
         raise RuntimeSessionError(
@@ -448,17 +475,20 @@ async def prepare_runtime_context(
                 )
                 if not isinstance(budget_context, BudgetContext):
                     raise ValueError("Missing runtime budget context")
+            # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote a credential
             except Exception as exc:  # noqa: BLE001 - extension failures are an admission-boundary outage
+                # The budget primary-context provider and guardrail-identity contributor both receive the principal.
+                # Neither has a configured ID, so the event and the exception types are what can be logged.
                 logger.error(
                     "Runtime budget context resolution failed",
-                    exc_info=True,
                     event="runtime_session.budget_context.resolve_failed",
-                    data=exception_log_data(exc),
+                    data={"error_type": exception_type_names(exc)},
+                    exc_info=False,  # error() would add the active traceback.
                 )
                 raise RuntimeSessionError(
                     status_code=503,
                     detail="Runtime budget context could not be resolved.",
-                ) from exc
+                ) from None
     except RuntimeSessionError:
         raise
     except Exception as exc:  # noqa: BLE001 - tenant acquisition is part of the resolution boundary

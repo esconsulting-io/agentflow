@@ -33,7 +33,7 @@ from framework.plugins.registry import PluginProviderNotFoundError, plugin_regis
 from framework.scoping.scoped_config_effective_service import (
     ScopedConfigEffectiveService,
 )
-from framework.security.redaction import exception_log_data, redact_text
+from framework.security.redaction import exception_type_names, redact_text
 from framework.utils.json_types import JsonObject
 
 logger = get_logger()
@@ -165,9 +165,17 @@ def _capabilities(scopes: tuple[str, ...]) -> dict[str, bool]:
     }
 
 
-def _http_unavailable_from_provider_error(exc: Exception) -> HTTPException:
+def _provider_failure(provider_id: str, exc: Exception) -> dict[str, str]:
+    """Log data that names the provider and the exception types, never the text: the provider was handed the token."""
+    return {"provider": provider_id, "error_type": exception_type_names(exc)}
+
+
+def _http_unavailable_from_provider_error(provider_id: str, exc: Exception) -> HTTPException:
     logger.error(
-        f"Runtime auth provider configuration failed: {exc}", event="runtime_auth.provider.config_failed", exc_info=exc
+        "Runtime auth provider configuration failed",
+        event="runtime_auth.provider.config_failed",
+        data=_provider_failure(provider_id, exc),
+        exc_info=False,  # error() would add the active traceback.
     )
     return ApiError(503, ErrorCode.RUNTIME_PROVIDER_UNAVAILABLE, "Runtime authentication provider is not available.")
 
@@ -202,34 +210,34 @@ async def _authenticate_runtime_principal(
             headers=_headers_dict(request.headers),
             metadata=metadata,
         )
-    except HTTPException:
-        raise
+    except HTTPException as exc:
+        raise exc from None  # The provider's own refusal, without a cause that can quote the token.
+    # Neither the logs nor the chains below keep the provider's error text: it can quote the token.
     except RuntimeError as exc:
         if _looks_like_provider_configuration_error(exc):
-            raise _http_unavailable_from_provider_error(exc) from exc
+            raise _http_unavailable_from_provider_error(provider_id, exc) from None
         logger.warning(
             "Runtime authentication failed",
             event="runtime_auth.authenticate.rejected",
-            data=exception_log_data(exc),
-            exc_info=True,
+            data=_provider_failure(provider_id, exc),
         )
         raise auth_rejection(
             exc,
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Runtime authentication failed.",
-        ) from exc
-    except Exception as exc:
+        ) from None
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token
+    except Exception as exc:  # noqa: BLE001 - an extension may raise anything
         logger.warning(
             "Runtime authentication failed",
             event="runtime_auth.authenticate.failed",
-            data=exception_log_data(exc),
-            exc_info=True,
+            data=_provider_failure(provider_id, exc),
         )
         raise auth_rejection(
             exc,
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Runtime authentication failed.",
-        ) from exc
+        ) from None
 
     if principal is None:
         raise ApiError(401, ErrorCode.RUNTIME_AUTH_FAILED, "Runtime authentication failed.")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -21,9 +23,11 @@ from app.mcp_server.oauth.upstream import (
     upstream_authorize_url,
 )
 from app.middleware.auth import principals as auth_principals, routing as auth_routing
+from app.middleware.auth.claims import CLAIM_KEY_PREFIX
 from config.settings import settings
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.utils.principal_ref import PrincipalRef
+from tests.fixtures.signed_tokens import LegacyAuth0Issuer
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import (
     AUTH0_ISSUER,
     BASE_URL,
@@ -184,6 +188,28 @@ async def test_credentials_are_never_resent_to_a_redirect_target(identity_provid
     assert identity_provider.urls == [OIDC_TOKEN_URL, OIDC_TOKEN_URL, OIDC_REVOCATION_URL]
 
 
+@pytest.mark.protected_behavior("agent-mcp-code-exchange-never-logs-the-response")
+@pytest.mark.parametrize(
+    ("error", "logged_error"),
+    [("invalid_grant", "invalid_grant"), ("code one-time-code was already used", ""), ("one-time-code", "")],
+    ids=["error-code", "free-text", "the-code"],
+)
+async def test_a_refused_code_exchange_logs_the_oauth_error_and_never_the_response(
+    identity_provider: IdentityProvider, caplog: pytest.LogCaptureFixture, error: str, logged_error: str
+) -> None:
+    body = {"error": error, "error_description": "code one-time-code", "access_token": "opaque-token"}
+    identity_provider.response = httpx.Response(400, json=body)
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(UpstreamLoginError):
+        await exchange_upstream_code(load_oauth_server_config(), "one-time-code")
+
+    (record,) = [r for r in caplog.records if getattr(r, "event", None) == "agent_mcp.oauth.upstream_exchange_failed"]
+    assert record.data == {"status": 400, "error": logged_error}
+    logged = "\n".join(str(r.__dict__) for r in caplog.records)
+    assert "one-time-code" not in logged
+    assert "opaque-token" not in logged
+
+
 # --- a refused refresh token ------------------------------------------------------------------------------------------
 
 
@@ -313,9 +339,13 @@ async def test_grant_subject_is_the_raw_subject_so_mcp_and_rest_share_one_identi
         _id_token(aud="another-client"),
         _id_token(sub="google-oauth2|someone-else"),
         "not-a-jwt",
+        # Broken Unicode has no UTF-8 encoding, so the consent page could not show it.
+        _id_token(email="pat\ud800@acme.test", name="Pat\ud800"),
+        # The grant stores the name, and no MCP request could sign in with one a principal may not hold.
+        _id_token(email=None, name="n" * 256),
     ],
 )
-async def test_profile_ignores_id_tokens_that_are_not_for_this_login(id_token: str | None) -> None:
+async def test_profile_ignores_id_tokens_that_are_not_for_this_login_or_cannot_be_used(id_token: str | None) -> None:
     user = await resolve_upstream_user(load_oauth_server_config(), UpstreamTokens("upstream-access-token", id_token))
 
     assert (user.subject, user.email, user.name) == (SUBJECT, None, None)
@@ -338,6 +368,21 @@ async def test_an_access_token_that_is_not_the_login_issuers_user_token_is_refus
 
     with pytest.raises(UpstreamLoginError) as error:
         await resolve_upstream_user(load_oauth_server_config(), UpstreamTokens("upstream-access-token", _id_token()))
+
+    assert error.value.retryable is False
+
+
+@pytest.mark.parametrize("subject", ["user\ud800", "s" * 400], ids=["broken-unicode", "too-long"])
+async def test_an_access_token_whose_subject_cannot_be_used_ends_the_login(
+    monkeypatch: pytest.MonkeyPatch, fetched_jwks: list[str], subject: str
+) -> None:
+    trusted = [{"issuer": OIDC_ISSUER, "audiences": ["api"], "provider": "oidc"}]
+    monkeypatch.setattr(settings, "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS", json.dumps(trusted))
+    claims = {"sub": subject, f"{CLAIM_KEY_PREFIX}tenant": TENANT}
+    access_token = LegacyAuth0Issuer(issuer=OIDC_ISSUER, audience="api").token(claims)
+
+    with pytest.raises(UpstreamLoginError, match="cannot be used to connect") as error:
+        await resolve_upstream_user(load_oauth_server_config(), UpstreamTokens(access_token, None))
 
     assert error.value.retryable is False
 

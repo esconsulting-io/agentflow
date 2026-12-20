@@ -70,10 +70,34 @@ setting: `AGENTFLOW_ADMIN_AUTH_PROVIDER`, `AGENTFLOW_MACHINE_AUTH_PROVIDER`, `AG
 ## Provider behaviour
 
 The enabled provider owns validation of user bearer credentials and returns an
-`AuthPrincipal`. Returning `None` or raising a PyJWT `InvalidTokenError` (including
-expired/signature/audience errors) rejects with 401. HTTP exceptions retain their
-status; unavailable providers and key-network failures return 503. There is no
-fallback from rejected provider user credentials to legacy user authentication.
+`AuthPrincipal`. There is no fallback from rejected provider user credentials to
+legacy user authentication.
+
+| Result of `authenticate` | Response |
+|---|---|
+| `AuthPrincipal` with `principal_type` `"user"` or `"admin"` | Signed in as that user |
+| `None`, or a PyJWT `InvalidTokenError` is raised (expired, signature and audience errors included) | 401 |
+| A FastAPI `HTTPException` is raised | Its own status |
+| Any other exception (an unavailable provider, a key-network failure), or a result that is not a valid `AuthPrincipal` | 503 |
+| `principal_type` `"machine"` or `"service"` | 403 |
+| A `provider`, `issuer` or `subject` that cannot form a principal ID, or broken Unicode in one of them, in `display_name` or in `email` | 401 |
+| A `provider` over 128 characters, a `display_name` over 255, or an identity whose [principal ID](authentication.md#principal-ids) is over 512 | 401 |
+| A `tenant_name` that is not a valid tenant name | 403 |
+| No `tenant_name`, and no tenant mapper, or one that returns `None`, another tenant or scope, or a result that is not a valid `TenantMapping` | 403 |
+| No `tenant_name`, and a tenant mapper that raises | 503 when it or its dependency is unavailable, its own status for a FastAPI `HTTPException`, otherwise 403 |
+
+AgentFlow checks the result again before using it, because `model_copy(update=...)` skips `AuthPrincipal`'s own checks.
+`AuthPrincipal` refuses empty, padded and non-string values by raising a `ValueError`. Catch it and return `None`,
+otherwise a bad credential gets 503, which tells the client to retry.
+
+When AgentFlow turns a failure into a 503, it logs `auth.admin_provider.failed` with the provider ID and the type of the
+exception (and of the exceptions it was raised from) or of the invalid result. It never logs the exception's text,
+because it can quote the token. The same holds for a runtime auth provider (`runtime_auth.authenticate.failed`,
+`runtime_auth.authenticate.rejected`, `runtime_auth.provider.config_failed`), and for a tenant mapper
+(`auth.tenant_mapping.failed`, `auth.tenant_override.*`, `runtime_session.tenant_mapping*`) and a scope resolver
+(`auth.scope_path.verification_failed`, `auth.runtime_scope.*`, `runtime_session.scope*`), whether they fail while a
+request is authenticated or while a runtime session is launched or refreshed. Log what you need to diagnose an outage
+inside the provider.
 
 Direct machine authentication is independent: `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED`
 defaults to true. Machine-shaped tokens still require the existing machine trust,
@@ -217,6 +241,7 @@ with 403.
 | `principal_type` `"user"` or `"admin"` | 403 |
 | `tenant_name` missing or not a valid tenant name | 403 |
 | A `provider`, `issuer` or `subject` that cannot form a principal ID, or broken Unicode in one of them or in `display_name` | 401 |
+| A `provider` over 128 characters, a `display_name` (or, without one, a `subject`) over 255, or an identity whose [principal ID](authentication.md#principal-ids) is over 512 | 401 |
 | `claims` that name an actor (`actor_user_id`, `actor_issuer` or `actor_provider`, plain or in AgentFlow's claim namespace) | 403 |
 | `scopes` without `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE`, when that is set | 403 |
 

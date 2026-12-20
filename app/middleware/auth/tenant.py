@@ -28,7 +28,7 @@ from framework.plugins.registry import (
     is_builtin_provider,
     plugin_registry,
 )
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_type_names, redact_text
 from framework.settings.tenant_config_service import get_tenant_service_tier
 from framework.utils.principal_ref import PrincipalRef
 
@@ -131,10 +131,16 @@ async def _tenant_mapping_scope(
         validated = await resolver.resolve_validated_scope_path(principal=principal, path=path)
         if tuple(segment.ref for segment in validated.segments) != path:
             raise ValueError("resolved ancestry does not match the requested path")
-    except PluginProviderNotFoundError as exc:
-        raise ApiError(503, ErrorCode.SCOPE_RESOLVER_UNAVAILABLE, "Scope resolver is unavailable.") from exc
-    except Exception as exc:
-        raise auth_rejection(exc, status_code=403, detail="Selected scope ancestry could not be verified.") from exc
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token
+    except Exception as exc:  # noqa: BLE001 - an extension may raise anything
+        logger.warning(
+            "Selected scope ancestry verification failed",
+            event="auth.scope_path.verification_failed",
+            data={"provider": selected_scope.provider, "failure": f"raised {exception_type_names(exc)}"},
+        )
+        if isinstance(exc, PluginProviderNotFoundError):
+            raise ApiError(503, ErrorCode.SCOPE_RESOLVER_UNAVAILABLE, "Scope resolver is unavailable.") from None
+        raise auth_rejection(exc, status_code=403, detail="Selected scope ancestry could not be verified.") from None
     return path[0]
 
 
@@ -144,6 +150,15 @@ def _configured_tenant_mapping_provider_id() -> str:
 
 def _tenant_override_mapping_enabled(provider_id: str) -> bool:
     return not is_builtin_provider(provider_id)
+
+
+def log_tenant_mapping_failure(provider_id: str, failure: str) -> None:
+    """Name the mapper and what went wrong, never the error's text: it can quote the token the mapper received."""
+    logger.warning(
+        f"Tenant mapping provider {provider_id} failed: resolve_tenant_mapping() {failure}",
+        event="auth.tenant_mapping.failed",
+        data={"provider": provider_id, "failure": failure},
+    )
 
 
 async def _resolve_verified_user_tenant_override(
@@ -205,23 +220,28 @@ async def _resolve_verified_user_tenant_override(
     try:
         provider = plugin_registry.get_tenant_mapping_provider(configured_provider_id)
         mapping = await provider.resolve_tenant_mapping(principal=plugin_principal, scope=mapping_scope)
+    # The mapper is an extension and receives the bearer token: its error text must reach neither a log nor the chain.
     except PluginProviderNotFoundError as exc:
         logger.warning(
-            f"Tenant mapping provider unavailable for scoped user tenant override: {redact_text(str(exc))}",
+            "Tenant mapping provider unavailable for scoped user tenant override",
             event="auth.tenant_override.provider_unavailable",
-            data={"error": redact_text(str(exc))},
+            data={"provider": configured_provider_id, "error_type": exception_type_names(exc)},
         )
-        raise ApiError(503, ErrorCode.TENANT_MAPPER_UNAVAILABLE, "Tenant mapping provider is unavailable.") from exc
-    except Exception as exc:
+        raise ApiError(503, ErrorCode.TENANT_MAPPER_UNAVAILABLE, "Tenant mapping provider is unavailable.") from None
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token
+    except Exception as exc:  # noqa: BLE001 - an extension may raise anything
         logger.warning(
-            f"Scoped user tenant override verification failed: {redact_text(str(exc))}",
-            exc_info=True,
+            "Scoped user tenant override verification failed",
             event="auth.tenant_override.verification_failed",
-            data={"error": redact_text(str(exc))},
+            data={"provider": configured_provider_id, "error_type": exception_type_names(exc)},
         )
-        raise auth_rejection(exc, status_code=403, detail="Requested tenant override could not be verified.") from exc
+        raise auth_rejection(exc, status_code=403, detail="Requested tenant override could not be verified.") from None
 
-    if mapping is None or mapping.tenant_name != requested_tenant:
+    if mapping is not None and not hasattr(mapping, "tenant_name"):
+        log_tenant_mapping_failure(
+            configured_provider_id, f"returned {type(mapping).__name__}, not a valid TenantMapping"
+        )
+    if getattr(mapping, "tenant_name", None) != requested_tenant:
         raise ApiError(
             403, ErrorCode.TENANT_OVERRIDE_DENIED, "Requested tenant override is not authorized for the selected scope."
         )

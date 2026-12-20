@@ -9,6 +9,7 @@ from pydantic import SecretStr
 import pytest
 from starlette.requests import Request
 
+from app.api_errors import ApiError
 from app.middleware.auth import (
     claims as auth_claims,
     dependencies as auth_dependencies,
@@ -17,6 +18,7 @@ from app.middleware.auth import (
     verifiers as auth_verifiers,
 )
 import config.settings as settings_module
+from framework.error_codes import ErrorCode
 from framework.plugins.contracts import AuthPrincipal
 from framework.plugins.registry import plugin_registry
 
@@ -76,6 +78,66 @@ async def test_rejection_has_no_legacy_fallback(configured, result, status):
             request(), HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
         )
     assert error.value.status_code == status
+
+
+@pytest.mark.protected_behavior("admin-provider-invalid-result-is-refused")
+@pytest.mark.parametrize(
+    "result, refusal",
+    [
+        (lambda admin: admin.model_dump(), (503, ErrorCode.ADMIN_PROVIDER_UNAVAILABLE)),
+        (lambda _admin: "person-1", (503, ErrorCode.ADMIN_PROVIDER_UNAVAILABLE)),
+        (lambda admin: admin.model_copy(update={"subject": " p "}), (503, ErrorCode.ADMIN_PROVIDER_UNAVAILABLE)),
+        (lambda admin: admin.model_copy(update={"scopes": None}), (503, ErrorCode.ADMIN_PROVIDER_UNAVAILABLE)),
+        (lambda admin: admin.model_copy(update={"issuer": "/"}), (401, ErrorCode.PRINCIPAL_ID_INVALID)),
+        (lambda admin: admin.model_copy(update={"subject": "p\ud800"}), (401, ErrorCode.PRINCIPAL_ID_INVALID)),
+        (lambda admin: admin.model_copy(update={"display_name": "p\ud800"}), (401, ErrorCode.PRINCIPAL_ID_INVALID)),
+        (lambda admin: admin.model_copy(update={"email": "p\ud800@x.test"}), (401, ErrorCode.PRINCIPAL_ID_INVALID)),
+    ],
+    ids=[
+        "dict",
+        "string",
+        "padded-subject",
+        "no-scopes",
+        "empty-issuer",
+        "broken-unicode-subject",
+        "broken-unicode-name",
+        "broken-unicode-email",
+    ],
+)
+@pytest.mark.parametrize("has_tenant", [True, False])
+async def test_an_invalid_provider_result_is_refused_before_anything_uses_it(
+    configured, monkeypatch, result, refusal, has_tenant
+):
+    mapper = AsyncMock()
+    monkeypatch.setattr(settings_module.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
+    monkeypatch.setattr(plugin_registry, "get_tenant_mapping_provider", lambda _name: mapper)
+    admin = configured.authenticate.return_value
+    if not has_tenant:
+        admin = admin.model_copy(update={"tenant_name": None})
+    configured.authenticate.return_value = result(admin)
+    req = request()
+
+    assert await auth_dependencies.verified_tenant_from_token(req, "opaque") is None
+    assert auth_dependencies.cached_rate_limit_subject(req, "opaque") is None
+    with pytest.raises(ApiError) as error:
+        await auth_dependencies.get_current_principal(
+            req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+        )
+
+    assert (error.value.status_code, error.value.code) == refusal
+    mapper.resolve_tenant_mapping.assert_not_awaited()
+
+
+@pytest.mark.parametrize("too_long", [{"provider": "p" * 129}, {"subject": "s" * 400}, {"display_name": "n" * 256}])
+async def test_a_provider_identity_longer_than_a_principal_may_hold_is_refused(configured, too_long):
+    configured.authenticate.return_value = configured.authenticate.return_value.model_copy(update=too_long)
+
+    with pytest.raises(ApiError) as error:
+        await auth_dependencies.get_current_principal(
+            request(), HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+        )
+
+    assert (error.value.status_code, error.value.code) == (401, ErrorCode.PRINCIPAL_ID_INVALID)
 
 
 @pytest.mark.protected_behavior("security-0133")
@@ -339,6 +401,55 @@ async def test_optional_tenant_mapping_must_match_requested_scope(configured, ma
     with pytest.raises(HTTPException) as error:
         await auth_routing.verify_token_for_request(req, "opaque")
     assert error.value.status_code == 403
+
+
+@pytest.mark.protected_behavior("tenant-mapper-invalid-result-is-refused")
+@pytest.mark.parametrize(
+    "result",
+    [
+        lambda mapping: mapping.model_dump(),
+        lambda _mapping: "product",
+        lambda mapping: mapping.model_copy(update={"tenant_name": None}),
+        lambda mapping: mapping.model_copy(update={"tenant_name": 7}),
+        lambda mapping: mapping.model_copy(update={"tenant_id": " padded "}),
+    ],
+    ids=["dict", "string", "no-tenant-name", "number-tenant-name", "padded-tenant-id"],
+)
+async def test_an_invalid_tenant_mapping_is_refused_and_names_the_mapper(configured, mapped_admin, caplog, result):
+    mapper, req = mapped_admin
+    mapper.resolve_tenant_mapping.return_value = result(mapper.resolve_tenant_mapping.return_value)
+
+    assert await auth_dependencies.verified_tenant_from_token(req, "opaque") is None
+    caplog.clear()
+    with pytest.raises(ApiError) as error:
+        await auth_dependencies.get_current_principal(
+            req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+        )
+
+    assert (error.value.status_code, error.value.code) == (403, ErrorCode.TENANT_MAPPING_INVALID)
+    (record,) = [record for record in caplog.records if getattr(record, "event", None) == "auth.tenant_mapping.failed"]
+    assert record.data["provider"] == "example"
+
+
+@pytest.mark.parametrize("result", [{"tenant_name": "product"}, "product"], ids=["dict", "string"])
+async def test_an_invalid_tenant_mapping_never_authorizes_a_tenant_override(configured, mapped_admin, caplog, result):
+    mapper, req = mapped_admin
+    configured.authenticate.return_value = configured.authenticate.return_value.model_copy(
+        update={"tenant_name": "control"}
+    )
+    mapper.resolve_tenant_mapping.return_value = result
+
+    with pytest.raises(ApiError) as error:
+        await auth_dependencies.get_current_principal(
+            req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque")
+        )
+
+    assert (error.value.status_code, error.value.code) == (403, ErrorCode.TENANT_OVERRIDE_DENIED)
+    (record,) = [record for record in caplog.records if getattr(record, "event", None) == "auth.tenant_mapping.failed"]
+    assert record.data == {
+        "provider": "example",
+        "failure": f"returned {type(result).__name__}, not a valid TenantMapping",
+    }
 
 
 @pytest.mark.protected_behavior("security-0129")

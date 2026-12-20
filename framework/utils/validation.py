@@ -105,6 +105,15 @@ def exact_str_or_none(value: object) -> str | None:
     return value if isinstance(value, str) and value and value == value.strip() else None
 
 
+def is_utf8_encodable(value: str) -> bool:
+    """Whether ``value`` has a UTF-8 encoding; a lone surrogate, which a JSON ``"\\ud800"`` decodes to, has none."""
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def require_exact_str(value: Any, field_name: str, *, max_chars: int | None = None) -> str:
     """Return ``value`` when it is a non-empty string without surrounding whitespace, or raise ``ValueError``.
 

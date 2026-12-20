@@ -11,11 +11,17 @@ from app.api_errors import ApiError
 from app.auth_failures import auth_rejection
 from app.middleware.auth.headers import TENANT_HEADER, _optional_identity_header_value, _selected_scope_from_headers
 from app.middleware.auth.machine_provider import machine_provider_owns_token, verify_machine_provider_token
+from app.middleware.auth.principals import (
+    require_encodable_profile,
+    validated_provider_principal,
+    verified_principal_ref,
+)
 from app.middleware.auth.static_keys import verify_static_key_token
 from app.middleware.auth.tenant import (
     _configured_tenant_mapping_provider_id,
     _tenant_mapping_scope,
     _tenant_override_mapping_enabled,
+    log_tenant_mapping_failure,
 )
 from app.middleware.auth.trust import (
     _matches_configured_auth_service_issuer,
@@ -38,9 +44,12 @@ from framework.error_codes import ErrorCode
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal, PluginProviderUnavailableError
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from framework.security.redaction import exception_type_names
+from framework.utils.principal_ref import PrincipalRef
 
 logger = get_logger()
 
+_INVALID_ADMIN_IDENTITY = "Invalid admin credentials: the user identity is invalid."
 
 # "machine" is a built-in M2M token and "machine_provider" one an extension verified: only the first has an M2M entry.
 TokenKind = Literal["auth_service", "runtime", "machine", "user", "admin_provider", "machine_provider"]
@@ -89,25 +98,48 @@ def _store_verified_token(request: Request | None, token: str, kind: TokenKind, 
 async def _verify_admin_provider(request: Request | None, token: str) -> dict:
     try:
         provider = plugin_registry.get_admin_auth_provider(settings.AGENTFLOW_ADMIN_AUTH_PROVIDER)
-        principal = await provider.authenticate(token=token, headers=dict(request.headers) if request else None)
-    except HTTPException:
-        raise
-    except jwt.InvalidTokenError as exc:
-        raise ApiError(401, ErrorCode.ADMIN_CREDENTIALS_INVALID, "Invalid or expired admin credentials.") from exc
-    except Exception as exc:
-        logger.warning(
-            "Configured admin authentication provider failed", exc_info=True, event="auth.admin_provider.failed"
-        )
-        raise ApiError(
-            503, ErrorCode.ADMIN_PROVIDER_UNAVAILABLE, "Admin authentication provider is unavailable."
-        ) from exc
-    if principal is None:
+        result: object = await provider.authenticate(token=token, headers=dict(request.headers) if request else None)
+    except HTTPException as exc:
+        raise exc from None  # The provider's own refusal, without a cause that can quote the token.
+    except jwt.InvalidTokenError:  # The provider's own text, which can quote the token, stays out of the chain.
+        raise ApiError(401, ErrorCode.ADMIN_CREDENTIALS_INVALID, "Invalid or expired admin credentials.") from None
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token or its claims
+    except Exception as exc:  # noqa: BLE001 - an extension may raise anything
+        raise _admin_provider_unavailable(f"raised {exception_type_names(exc)}") from None
+    if result is None:
         raise ApiError(401, ErrorCode.ADMIN_CREDENTIALS_INVALID, "Invalid admin credentials.")
+    principal = validated_provider_principal(result)
+    if principal is None:
+        raise _admin_provider_unavailable(f"returned {type(result).__name__}, not a valid AuthPrincipal")
     if principal.principal_type not in ("user", "admin"):
         raise ApiError(403, ErrorCode.USER_PRINCIPAL_REQUIRED, "A user principal is required.")
+    admin_provider_ref(principal)
+    require_encodable_profile(principal.display_name, principal.email, invalid_detail=_INVALID_ADMIN_IDENTITY)
     if not principal.tenant_name:
         principal = await _resolve_admin_provider_tenant(request, principal)
     return principal.model_dump()
+
+
+def _admin_provider_unavailable(failure: str) -> ApiError:
+    """Log the provider and what went wrong, never the error's text: it can quote the token or its claims."""
+    provider_id = settings.AGENTFLOW_ADMIN_AUTH_PROVIDER
+    logger.warning(
+        f"Admin auth provider {provider_id} failed: authenticate() {failure}",
+        event="auth.admin_provider.failed",
+        data={"provider": provider_id, "failure": failure},
+    )
+    return ApiError(503, ErrorCode.ADMIN_PROVIDER_UNAVAILABLE, "Admin authentication provider is unavailable.")
+
+
+def admin_provider_ref(principal: AuthPrincipal) -> PrincipalRef:
+    """The identity of a provider-verified user, for the principal and its rate-limit bucket."""
+    return verified_principal_ref(
+        provider=principal.provider,
+        issuer=principal.issuer,
+        subject=principal.subject,
+        kind="human",
+        invalid_detail=_INVALID_ADMIN_IDENTITY,
+    )
 
 
 async def _resolve_admin_provider_tenant(request: Request | None, principal: AuthPrincipal) -> AuthPrincipal:
@@ -125,22 +157,29 @@ async def _resolve_admin_provider_tenant(request: Request | None, principal: Aut
     try:
         provider = plugin_registry.get_tenant_mapping_provider(provider_id)
         mapping = await provider.resolve_tenant_mapping(principal=principal, scope=scope)
-    except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
-        raise ApiError(503, ErrorCode.TENANT_MAPPER_UNAVAILABLE, "Tenant mapping provider is unavailable.") from exc
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise auth_rejection(exc, status_code=403, detail="Admin tenant mapping could not be verified.") from exc
-    if mapping is None or mapping.provider != provider_id or (scope is not None and mapping.scope != scope):
-        raise ApiError(403, ErrorCode.ADMIN_TENANT_DENIED, "Admin tenant mapping is not authorized.")
+    except HTTPException as exc:
+        raise exc from None
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token
+    except Exception as exc:  # noqa: BLE001 - an extension may raise anything
+        log_tenant_mapping_failure(provider_id, f"raised {exception_type_names(exc)}")
+        if isinstance(exc, (PluginProviderNotFoundError, PluginProviderUnavailableError)):
+            raise ApiError(
+                503, ErrorCode.TENANT_MAPPER_UNAVAILABLE, "Tenant mapping provider is unavailable."
+            ) from None
+        raise auth_rejection(exc, status_code=403, detail="Admin tenant mapping could not be verified.") from None
     try:
+        if mapping is None or mapping.provider != provider_id or (scope is not None and mapping.scope != scope):
+            raise ApiError(403, ErrorCode.ADMIN_TENANT_DENIED, "Admin tenant mapping is not authorized.")
         tenant_name = validate_tenant_name(mapping.tenant_name)
-    except ValueError as exc:
-        raise ApiError(403, ErrorCode.TENANT_MAPPING_INVALID, "Admin tenant mapping is invalid.") from exc
+        tenant = {"tenant_name": tenant_name, "tenant_id": mapping.tenant_id or tenant_name}
+        mapped = AuthPrincipal.model_validate({**principal.model_dump(), **tenant})
+    except (AttributeError, TypeError, ValueError):  # A mapper can return anything.
+        log_tenant_mapping_failure(provider_id, f"returned {type(mapping).__name__}, not a valid TenantMapping")
+        raise ApiError(403, ErrorCode.TENANT_MAPPING_INVALID, "Admin tenant mapping is invalid.") from None
     requested_tenant = _optional_identity_header_value(request, TENANT_HEADER)
     if requested_tenant is not None and requested_tenant != tenant_name:
         raise ApiError(403, ErrorCode.TENANT_MAPPING_MISMATCH, "Requested tenant does not match the verified mapping.")
-    return principal.model_copy(update={"tenant_name": tenant_name, "tenant_id": mapping.tenant_id or tenant_name})
+    return mapped
 
 
 async def verify_token_for_request(

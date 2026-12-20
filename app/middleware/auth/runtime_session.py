@@ -7,7 +7,11 @@ import uuid
 
 from app.api_errors import ApiError
 from app.middleware.auth.claims import _extract_token_scopes
-from app.middleware.auth.principals import _bind_authenticated_principal, _require_authenticated_principal_id
+from app.middleware.auth.principals import (
+    _bind_authenticated_principal,
+    _require_authenticated_principal_id,
+    verified_principal_ref,
+)
 from app.middleware.auth.tenant import _apply_tenant_context, _apply_tenant_service_tier_context
 from config.settings import settings
 from framework.budget import BudgetContext
@@ -29,7 +33,7 @@ from framework.plugins.contracts import (
     ValidatedScopePathResolver,
 )
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_type_names, redact_text
 from framework.utils.principal_ref import PrincipalRef
 
 logger = get_logger()
@@ -129,30 +133,32 @@ async def _validate_runtime_snapshot_scope(
         validated = await resolver.resolve_validated_scope_path(principal=principal, path=refs)
         if tuple(segment.ref for segment in validated.segments) != refs:
             raise ValueError("scope hierarchy changed")
-    except ValueError as exc:
+    # The resolver is an extension: its error text can quote a credential, so neither a log nor the chain keeps it.
+    except ValueError:
         raise ApiError(
             401, ErrorCode.RUNTIME_SCOPE_INVALID, "Runtime session scope authority is stale or invalid."
-        ) from exc
+        ) from None
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
         logger.error(
-            f"Runtime scope authority provider is unavailable: {redact_text(str(exc))}",
-            exc_info=True,
+            "Runtime scope authority provider is unavailable",
             event="auth.runtime_scope.provider_unavailable",
-            data={"error": redact_text(str(exc))},
+            data={"provider": runtime_provider, "error_type": exception_type_names(exc)},
+            exc_info=False,
         )
         raise ApiError(
             503, ErrorCode.RUNTIME_SCOPE_UNAVAILABLE, "Runtime session scope verification is temporarily unavailable."
-        ) from exc
+        ) from None
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote a credential
     except Exception as exc:  # noqa: BLE001 - dependency outages are retryable, never authorization fallbacks
         logger.error(
-            f"Runtime scope authority verification failed: {redact_text(str(exc))}",
-            exc_info=True,
+            "Runtime scope authority verification failed",
             event="auth.runtime_scope.verification_failed",
-            data={"error": redact_text(str(exc))},
+            data={"provider": runtime_provider, "error_type": exception_type_names(exc)},
+            exc_info=False,
         )
         raise ApiError(
             503, ErrorCode.RUNTIME_SCOPE_UNAVAILABLE, "Runtime session scope verification is temporarily unavailable."
-        ) from exc
+        ) from None
 
 
 async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincipal:
@@ -320,7 +326,7 @@ def _runtime_session_identity(claims: dict) -> tuple[Literal["user", "machine"],
         claims.get("principal_subject"),
         invalid_detail="Invalid runtime session token: missing principal_subject.",
     )
-    identity = PrincipalRef(
+    identity = verified_principal_ref(
         provider=principal_provider,
         issuer=principal_issuer,
         subject=principal_subject,

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import re
 from typing import Final
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -40,6 +41,7 @@ from framework.observability.enhanced_logger import get_logger
 from framework.security.oidc_discovery import OidcDiscoveryError, check_discovered_url
 from framework.security.redaction import redact_text
 from framework.utils.http_client import create_http_client
+from framework.utils.validation import is_utf8_encodable, trimmed_str_or_none
 
 logger = get_logger()
 
@@ -54,6 +56,11 @@ _SIGN_IN_AGAIN_ERRORS: Final = frozenset(
 # with AgentFlow's own client, and Keycloak returns it for a wrong client secret, which must not cost every user their
 # stored sign-in.
 _AUTH0_SIGN_IN_AGAIN_ERRORS: Final = frozenset({"invalid_grant", "unauthorized_client", "access_denied"})
+
+# The longest name a principal may have (``BudgetSubject.display_name``).
+_MAX_NAME_LENGTH: Final = 255
+
+_OAUTH_ERROR_CODE: Final = re.compile(r"[a-z_]{1,64}")
 
 _SIGN_IN_UNAVAILABLE: Final = "Sign-in is temporarily unavailable. Please try again."
 
@@ -183,7 +190,7 @@ async def exchange_upstream_code(config: OAuthServerConfig, code: str) -> Upstre
         logger.warning(
             f"Upstream code exchange returned HTTP {response.status_code}",
             event="agent_mcp.oauth.upstream_exchange_failed",
-            data={"status": response.status_code, "body": redact_text(response.text, max_chars=512)},
+            data={"status": response.status_code, "error": redact_text(_oauth_error_code(response), max_chars=200)},
         )
         raise UpstreamLoginError("Sign-in could not be completed. Please try again.")
     try:
@@ -210,13 +217,17 @@ class UpstreamDelegationError(Exception):
         self.reconnect = reconnect
 
 
-def _refresh_error_code(response: httpx.Response) -> str:
+def _oauth_error_code(response: httpx.Response) -> str:
+    """The RFC 6749 §5.2 ``error`` code of a token-endpoint failure, or ``""``.
+
+    A provider can put free text there, and that text, like the rest of the body, can hold codes and tokens.
+    """
     try:
         body = response.json()
     except ValueError:
         return ""
     error = body.get("error") if isinstance(body, dict) else None
-    return error if isinstance(error, str) else ""
+    return error if isinstance(error, str) and _OAUTH_ERROR_CODE.fullmatch(error) else ""
 
 
 async def refresh_upstream_tokens(config: OAuthServerConfig, refresh_token: str) -> UpstreamTokens:
@@ -237,7 +248,7 @@ async def refresh_upstream_tokens(config: OAuthServerConfig, refresh_token: str)
         )
         raise UpstreamDelegationError("Sign-in is temporarily unavailable. Try again.", reconnect=False) from exc
     if response.status_code != 200:
-        error = _refresh_error_code(response)
+        error = _oauth_error_code(response)
         logger.warning(
             f"Upstream refresh returned HTTP {response.status_code}",
             event="agent_mcp.delegation.upstream_refresh_failed",
@@ -297,6 +308,12 @@ async def revoke_upstream_refresh_token(config: OAuthServerConfig, refresh_token
         )
 
 
+def _displayable(value: object) -> str | None:
+    """Profile text the consent page can show and a principal may hold, else ``None``: it is optional."""
+    text = trimmed_str_or_none(value)
+    return text if text is not None and len(text) <= _MAX_NAME_LENGTH and is_utf8_encodable(text) else None
+
+
 def _id_token_profile(login: UpstreamLogin, id_token: str | None, *, subject: str) -> tuple[str | None, str | None]:
     """Email and name from the ID token returned by the same back-channel exchange.
 
@@ -319,11 +336,7 @@ def _id_token_profile(login: UpstreamLogin, id_token: str | None, *, subject: st
         or claims.get("sub") != subject
     ):
         return None, None
-    email, name = claims.get("email"), claims.get("name")
-    return (
-        email.strip() if isinstance(email, str) and email.strip() else None,
-        name.strip() if isinstance(name, str) and name.strip() else None,
-    )
+    return _displayable(claims.get("email")), _displayable(claims.get("name"))
 
 
 async def resolve_upstream_user(config: OAuthServerConfig, tokens: UpstreamTokens) -> UpstreamUser:

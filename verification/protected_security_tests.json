@@ -585,5 +585,15 @@
   "two-custom-auth-providers-need-supports": "test_custom_admin_and_machine_providers_need_supports_to_tell_their_tokens_apart",
   "machine-provider-conflicts-with-built-in-m2m-trust": "test_a_custom_machine_provider_and_a_built_in_m2m_list_fail_naming_both",
   "machine-provider-failure-never-logs-the-token": "test_a_failed_verification_logs_the_provider_and_error_type_but_not_the_error_text",
-  "machine-provider-disables-built-in-m2m-verification": "test_the_built_in_machine_verifier_is_off_while_a_custom_machine_provider_is_selected"
+  "machine-provider-disables-built-in-m2m-verification": "test_the_built_in_machine_verifier_is_off_while_a_custom_machine_provider_is_selected",
+  "unencodable-identity-is-refused-on-every-built-in-path": "test_a_signed_token_whose_identity_cannot_be_used_is_refused",
+  "admin-provider-invalid-result-is-refused": "test_an_invalid_provider_result_is_refused_before_anything_uses_it",
+  "tenant-mapper-invalid-result-is-refused": "test_an_invalid_tenant_mapping_is_refused_and_names_the_mapper",
+  "admin-provider-failure-never-logs-the-token": "test_an_admin_provider_failure_logs_the_provider_and_error_type_but_not_its_text",
+  "tenant-mapper-failure-never-logs-the-token": "test_a_tenant_mapper_failure_logs_the_provider_and_error_type_but_not_its_text",
+  "token-verifier-failure-never-logs-the-token": "test_a_verifier_failure_logs_the_issuer_and_error_type_but_nothing_from_the_token",
+  "agent-mcp-code-exchange-never-logs-the-response": "test_a_refused_code_exchange_logs_the_oauth_error_and_never_the_response",
+  "runtime-auth-provider-failure-never-logs-the-token": "test_a_runtime_auth_provider_failure_logs_the_provider_and_error_type_but_not_its_text",
+  "runtime-session-extension-failure-never-logs-the-token": "test_a_runtime_session_extension_failure_logs_the_provider_and_error_type_but_not_its_text",
+  "runtime-session-budget-failure-never-logs-the-token": "test_a_runtime_session_budget_failure_logs_the_error_type_but_not_its_text"
 }

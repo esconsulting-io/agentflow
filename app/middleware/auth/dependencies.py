@@ -30,7 +30,12 @@ from app.middleware.auth.principals import (
     build_user_principal,
     credential_principal_ref,
 )
-from app.middleware.auth.routing import TokenKind, _cached_verified_token, verify_token_for_request
+from app.middleware.auth.routing import (
+    TokenKind,
+    _cached_verified_token,
+    admin_provider_ref,
+    verify_token_for_request,
+)
 from app.middleware.auth.runtime_session import _build_runtime_session_principal
 from app.middleware.auth.tenant import _apply_tenant_context, _apply_tenant_service_tier_context
 from app.middleware.auth.trust import m2m_trusted_issuers, user_principal_issuers
@@ -42,7 +47,7 @@ from framework.error_codes import ErrorCode
 from framework.identity.principal import DEFAULT_LOCAL_DEV_SUBJECT, AuthenticatedPrincipal, local_dev_principal_ref
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal
-from framework.utils.principal_ref import PrincipalRef
+from framework.utils.validation import is_utf8_encodable
 
 logger = get_logger()
 
@@ -250,12 +255,9 @@ def cached_rate_limit_subject(request: Request, token: str) -> str | None:
     if kind == "runtime":
         # The JWT sub identifies the session. Its signed user_id survives renewal.
         subject = claims.get("user_id")
-        return subject if isinstance(subject, str) and subject else None
+        return subject if isinstance(subject, str) and subject and is_utf8_encodable(subject) else None
     if kind == "admin_provider":
-        identity = AuthPrincipal.model_validate(claims)
-        return PrincipalRef(
-            provider=identity.provider, issuer=identity.issuer, subject=identity.subject, kind="human"
-        ).user_id
+        return admin_provider_ref(AuthPrincipal.model_validate(claims)).user_id
     if kind == "machine_provider":
         return machine_provider_ref(AuthPrincipal.model_validate(claims)).user_id
     subject = claims.get("sub")
@@ -290,7 +292,7 @@ async def verified_tenant_from_token(request: Request | None, token: str) -> str
     records the verified result on ``request.state`` so the downstream auth
     dependency can reuse it instead of re-verifying the identical token. Only
     returns a tenant when signature and expiry verification succeed; verification
-    failures and missing tenant claims return None so callers fall back to a
+    failures and missing or unencodable tenant claims return None so callers fall back to a
     non-spoofable identity instead of trusting attacker-controlled input. It
     performs no tenant-context binding and raises nothing.
     """
@@ -299,9 +301,11 @@ async def verified_tenant_from_token(request: Request | None, token: str) -> str
 
     try:
         kind, verified = await verify_token_for_request(request, token)
-        return _tenant_from_verified_claims(kind, verified)
+        tenant = _tenant_from_verified_claims(kind, verified)
     except HTTPException:
         return None
+    # Auth refuses such a tenant; the caller needs text it can hash.
+    return tenant if tenant is None or is_utf8_encodable(tenant) else None
 
 
 async def get_optional_user(

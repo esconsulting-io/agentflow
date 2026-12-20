@@ -240,6 +240,21 @@ def exception_log_data(exc: BaseException, *, max_chars: int = 500) -> dict[str,
     return {"error_type": type(exc).__name__, "error": redact_text(str(exc), max_chars=max_chars)}
 
 
+def exception_type_names(exc: BaseException) -> str:
+    """The type of ``exc`` and of what it was raised from, such as ``PyJWKClientConnectionError from ConnectTimeout``.
+
+    For failures whose text can quote a credential. Log it with ``exc_info=False``: a traceback prints that text too.
+    """
+    names: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        names.append(type(current).__name__)
+        seen.add(id(current))
+        current = current.__cause__
+    return " from ".join(names)
+
+
 def redact_value(
     value: Any,
     *,

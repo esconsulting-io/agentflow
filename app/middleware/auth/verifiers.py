@@ -11,6 +11,7 @@ import jwt
 from app.api_errors import ApiError
 from app.middleware.auth.claims import _extract_token_scopes
 from app.middleware.auth.trust import (
+    TrustedIssuers,
     _get_auth_service_trust_config,
     _get_jwks_client_for_url,
     _issuer_cache_key,
@@ -35,7 +36,7 @@ from framework.execution.runtime_session_tokens import (
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.registry import is_builtin_provider
 from framework.security.oidc_discovery import OidcDiscoveryError
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_type_names, redact_text
 
 logger = get_logger()
 
@@ -73,6 +74,25 @@ _VERIFICATION_UNAVAILABLE = {
     "machine": (ErrorCode.MACHINE_VERIFICATION_UNAVAILABLE, "Unable to verify machine token at this time."),
     "user": (ErrorCode.USER_VERIFICATION_UNAVAILABLE, "Unable to verify user token at this time."),
 }
+
+
+def _trusted_issuer(trusted: TrustedIssuers, token: str) -> str | None:
+    """The configured issuer that ``token`` names: the operator's own setting, never text from the token."""
+    entry = trusted.entry_for((_unverified_token_claims(token) or {}).get("iss"))
+    return entry.issuer if entry is not None else None
+
+
+def _log_verification_failure(label: str, event: str, issuer: str | None, exc: Exception) -> None:
+    """Name the issuer and the exception types, never the text: PyJWT quotes the ``kid`` the token's sender chose.
+
+    For the same reason a refusal raised for a PyJWT error drops it with ``from None``.
+    """
+    logger.error(
+        f"{label} token verification failed",
+        event=event,
+        data={"issuer": issuer, "error_type": exception_type_names(exc)},
+        exc_info=False,  # error() would add the active traceback.
+    )
 
 
 async def _verify_token_against_trust_entries(
@@ -159,17 +179,14 @@ async def _verify_auth_service_token(token: str, *, unverified_claims: dict | No
         raise
     except jwt.ExpiredSignatureError:
         raise ApiError(401, ErrorCode.AUTH_SERVICE_TOKEN_EXPIRED, "Auth-service token has expired") from None
-    except jwt.InvalidTokenError as exc:
-        raise ApiError(401, ErrorCode.AUTH_SERVICE_TOKEN_INVALID, "Invalid auth-service token") from exc
-    except Exception as exc:
-        logger.error(
-            f"Auth-service token verification failed: {redact_text(str(exc), max_chars=500)}",
-            event="auth.service_token.verification_failed",
-            data={"error": redact_text(str(exc), max_chars=500)},
-        )
+    except jwt.InvalidTokenError:
+        raise ApiError(401, ErrorCode.AUTH_SERVICE_TOKEN_INVALID, "Invalid auth-service token") from None
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token's header
+    except Exception as exc:  # noqa: BLE001 - whatever fails here, the token is unverified
+        _log_verification_failure("Auth-service", "auth.service_token.verification_failed", trust_config.issuer, exc)
         raise ApiError(
             503, ErrorCode.AUTH_SERVICE_VERIFICATION_UNAVAILABLE, "Unable to verify auth-service token at this time."
-        ) from exc
+        ) from None
 
     if not isinstance(verified_claims, dict):
         raise ApiError(401, ErrorCode.AUTH_SERVICE_PAYLOAD_INVALID, "Invalid auth-service token payload")
@@ -192,8 +209,8 @@ async def _verify_runtime_session_token(token: str, *, unverified_claims: dict |
         )
     except jwt.ExpiredSignatureError:
         raise ApiError(401, ErrorCode.RUNTIME_TOKEN_EXPIRED, "Runtime session token has expired") from None
-    except jwt.InvalidTokenError as exc:
-        raise ApiError(401, ErrorCode.RUNTIME_TOKEN_INVALID, "Invalid runtime session token") from exc
+    except jwt.InvalidTokenError:
+        raise ApiError(401, ErrorCode.RUNTIME_TOKEN_INVALID, "Invalid runtime session token") from None
 
     if not isinstance(verified_claims, dict):
         raise ApiError(401, ErrorCode.RUNTIME_PAYLOAD_INVALID, "Invalid runtime session token payload")
@@ -212,17 +229,16 @@ async def _verify_machine_token(token: str) -> dict:
         raise
     except jwt.ExpiredSignatureError:
         raise ApiError(401, ErrorCode.MACHINE_TOKEN_EXPIRED, "Machine token has expired") from None
-    except jwt.InvalidTokenError as exc:
-        raise ApiError(401, ErrorCode.MACHINE_TOKEN_INVALID, "Invalid machine token") from exc
-    except Exception as exc:
-        logger.error(
-            f"Machine token verification failed: {redact_text(str(exc), max_chars=500)}",
-            event="auth.machine_token.verification_failed",
-            data={"error": redact_text(str(exc), max_chars=500)},
+    except jwt.InvalidTokenError:
+        raise ApiError(401, ErrorCode.MACHINE_TOKEN_INVALID, "Invalid machine token") from None
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token's header
+    except Exception as exc:  # noqa: BLE001 - whatever fails here, the token is unverified
+        _log_verification_failure(
+            "Machine", "auth.machine_token.verification_failed", _trusted_issuer(trusted, token), exc
         )
         raise ApiError(
             503, ErrorCode.MACHINE_VERIFICATION_UNAVAILABLE, "Unable to verify machine token at this time."
-        ) from exc
+        ) from None
 
     if not isinstance(claims, dict):
         raise ApiError(401, ErrorCode.MACHINE_PAYLOAD_INVALID, "Invalid machine token payload")
@@ -248,31 +264,28 @@ def machine_verification_unavailable() -> ApiError:
 
 
 async def _verify_user_token(token: str) -> dict:
-    trust_entries = user_trusted_issuers().entries
-    if not trust_entries and static_key_trust() is not None:
+    trusted = user_trusted_issuers()
+    if not trusted.entries and static_key_trust() is not None:
         # The static-key issuer is the only trusted user issuer, and routing sends its tokens to its own verifier.
         raise ApiError(401, ErrorCode.TOKEN_ISSUER_INVALID, "Invalid user token")
     try:
         claims = await _verify_token_against_trust_entries(
             token,
-            trust_entries=trust_entries,
+            trust_entries=trusted.entries,
             principal_label="user",
         )
     except HTTPException:
         raise
     except jwt.ExpiredSignatureError:
         raise ApiError(401, ErrorCode.USER_TOKEN_EXPIRED, "User token has expired") from None
-    except jwt.InvalidTokenError as exc:
-        raise ApiError(401, ErrorCode.USER_TOKEN_INVALID, "Invalid user token") from exc
-    except Exception as exc:
-        logger.error(
-            f"User token verification failed: {redact_text(str(exc), max_chars=500)}",
-            event="auth.user_token.verification_failed",
-            data={"error": redact_text(str(exc), max_chars=500)},
-        )
+    except jwt.InvalidTokenError:
+        raise ApiError(401, ErrorCode.USER_TOKEN_INVALID, "Invalid user token") from None
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the error text can quote the token's header
+    except Exception as exc:  # noqa: BLE001 - whatever fails here, the token is unverified
+        _log_verification_failure("User", "auth.user_token.verification_failed", _trusted_issuer(trusted, token), exc)
         raise ApiError(
             503, ErrorCode.USER_VERIFICATION_UNAVAILABLE, "Unable to verify user token at this time."
-        ) from exc
+        ) from None
 
     if not isinstance(claims, dict):
         raise ApiError(401, ErrorCode.USER_PAYLOAD_INVALID, "Invalid user token payload")
