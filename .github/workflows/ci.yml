@@ -480,9 +480,9 @@ jobs:
       - name: Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_import_contracts.py
-      - name: The example extension imports Core only through the public API (LAYER-3 default-deny, the shipped checker)
+      - name: The example extensions import Core only through the public API (LAYER-3 default-deny, the shipped checker)
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        run: uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension
+        run: uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension examples/northwind_extension/northwind_extension
       - name: Dead-code candidates only shrink (ORG-3, vulture)
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_dead_code.py
@@ -650,8 +650,19 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # Core changes already run Northwind in the suite. For web-only diffs run just this test once.
+      - name: Detect web changes outside the full suite
+        id: web
+        if: matrix.shard == 1 && steps.diff.outputs.code == 'false'
+        env:
+          BASE: ${{ steps.diff.outputs.base }}
+        run: |
+          if ! git diff --quiet --no-renames "$BASE" HEAD -- web/; then
+            echo "northwind=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Start PostgreSQL and Redis
-        if: steps.diff.outputs.code != 'false'
+        if: steps.diff.outputs.code != 'false' || steps.web.outputs.northwind == 'true'
         # Containers started as steps rather than services, so PostgreSQL can take server flags: room for every
         # worker's pools, its data on tmpfs, and no durability work for databases dropped at the end of the run.
         # Tests open thousands of connections. One SCRAM iteration keeps password checks without the hashing cost; it
@@ -671,6 +682,28 @@ jobs:
           done
           docker logs postgres
           exit 1
+
+      - name: Set up Python for Northwind
+        if: steps.web.outputs.northwind == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv for Northwind
+        if: steps.web.outputs.northwind == 'true'
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Northwind on web changes
+        if: steps.web.outputs.northwind == 'true'
+        env:
+          DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
+        run: |
+          uv run --locked python -m framework.extensions.check_imports examples/northwind_extension/northwind_extension
+          uv run --locked python -m pytest -q tests/integration/test_northwind_extension.py --durations=3
 
       - uses: ./.github/actions/test-environment
         if: steps.diff.outputs.code != 'false'

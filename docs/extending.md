@@ -187,6 +187,11 @@ The `end` event's `content.result` is `Bonjour, Ada!`, produced by a `pick_greet
 `tests/integration/test_hello_extension_example.py` runs the catalog sync with this extension against a fresh
 tenant database and checks every assignment.
 
+## Walkthrough: Region and Plant
+
+The [Northwind example](../examples/northwind_extension/README.md) shows how to list Regions, authorize
+entry into a Plant and keep conversation reads and personal memory within the selected Plant.
+
 ## Adding an agent
 
 An agent is a class decorated with `@agent` (a root agent a user chats with) or `@sub_agent` (a worker that one or

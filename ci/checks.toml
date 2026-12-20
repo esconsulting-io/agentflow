@@ -16,6 +16,8 @@ quickstart = "quickstart / first chat without AWS"
 [fast."package-runtime.yml"]
 wheel = "wheel"
 
+[scope.web]
+include = ["web/*"]
 [scope.code]
 exclude = ["*.md", "docs/*", "docs-site/*", ".cursor/*", "web/*"]
 [scope.quickstart]
@@ -60,10 +62,10 @@ command = "uv run python scripts/check_import_contracts.py"
 name = "extension"
 workflow = "ci.yml"
 ci_job = "typecheck"
-ci_step = "The example extension imports Core only through the public API (LAYER-3 default-deny, the shipped checker)"
+ci_step = "The example extensions import Core only through the public API (LAYER-3 default-deny, the shipped checker)"
 scope = "code"
 services = "none"
-command = "uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension"
+command = "uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension examples/northwind_extension/northwind_extension"
 
 [[checks]]
 name = "dead-code"
@@ -1365,3 +1367,34 @@ workflow = "stack-e2e.yml"
 ci_job = "stack-e2e"
 ci_step = "Upload the Bugspray result"
 
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "Detect web changes outside the full suite"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "Set up Python for Northwind"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "Install uv for Northwind"
+
+[[checks]]
+name = "northwind-web"
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "Northwind on web changes"
+scope = "web"
+runner = "linux"
+services = "postgres+redis"
+mode = "changed"
+command = '''
+uv run --locked python -m framework.extensions.check_imports examples/northwind_extension/northwind_extension
+uv run --locked python -m pytest -q tests/integration/test_northwind_extension.py --durations=3
+'''
+[checks.env]
+DATABASE_URL = "postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres"
