@@ -809,13 +809,15 @@ Operational checks:
   worker (`sandbox/pyodide/runner.ts`); no other runtime is involved. Each
   run uses a single-use Python worker that has no network grant and may read only the vendored assets in
   `AGENTFLOW_PYODIDE_DIR` (default `/opt/agentflow/pyodide`, pinned with sha256 in
-  `sandbox/pyodide/assets.json` and provisioned by `scripts/fetch_pyodide_assets.py`);
+  `sandbox/pyodide/assets.json` and provisioned by `scripts/fetch_pyodide_assets.py`). The standard library and the
+  packages ship with their compiled bytecode (`scripts/build_pyodide_bytecode.py`; the upgrade steps are in
+  `sandbox/pyodide/packages/NOTICE.md`);
   the worker is discarded afterwards and one pre-warmed spare per tenant serves the
   next run. `SANDBOX_MAX_PYTHON_WORKERS` (default `2`) caps running workers plus spares
   per API replica, and `SANDBOX_PYTHON_MEMORY_LIMIT_MB` (default `1024`) caps each
   worker's WebAssembly memory; SugarBun kills a worker whose process passes that cap plus
-  512 MB. A worker gets `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS` (default `60`) to load
-  Pyodide: about 3 seconds on Linux, and over a minute on macOS, where JavaScriptCore
+  608 MB (1,632 MB by default). A worker gets `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS` (default `60`) to load
+  Pyodide: about 1.5 seconds on Linux, and over a minute on macOS, where JavaScriptCore
   interprets WebAssembly, so raise it for local macOS runs.
 - Validate the release image, not only a developer shell:
 

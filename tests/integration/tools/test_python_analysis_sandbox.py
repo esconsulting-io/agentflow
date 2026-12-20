@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import json
 import math
 import os
 from pathlib import Path
@@ -48,6 +49,8 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 from tests.fixtures.process_settings import configure_process_settings
 from tools.data import python_analysis as python_analysis_module
 from tools.data.python_analysis import python_analysis, python_stats
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 pytestmark = [
     pytest.mark.integration,
@@ -341,6 +344,42 @@ async def test_every_run_gets_a_fresh_interpreter_from_its_own_tenants_workers(s
     assert _spare_worker(sandbox_tenant.id) is replacement and replacement.is_running()
     other_spare = _spare_worker(other_tenant)
     assert other_spare is not None and other_spare is not replacement
+
+
+# Python compiles a module again, without an error, when it cannot use the bytecode beside the source. This reloads the
+# code of every module the runtime has loaded, with compiling refused.
+_LOAD_WITHOUT_COMPILING = """
+import importlib._bootstrap_external as external
+import importlib.util
+import sys
+import zipimport
+
+
+def refuse(*args, **kwargs):
+    raise RuntimeError("compiled from source")
+
+
+external.SourceLoader.source_to_code = refuse
+zipimport._compile_source = refuse
+loaded, compiled = [], []
+for spec in [getattr(module, "__spec__", None) for module in list(sys.modules.values())]:
+    if isinstance(getattr(spec, "loader", None), (external.SourceFileLoader, zipimport.zipimporter)):
+        try:
+            spec.loader.get_code(spec.name)
+            loaded.append(spec.name)
+        except RuntimeError:
+            compiled.append(spec.name)
+result = {"magic_number": importlib.util.MAGIC_NUMBER.hex(), "loaded": loaded, "compiled": compiled}
+"""
+
+
+async def test_the_runtime_loads_its_modules_from_the_shipped_bytecode(sandbox_tenant):
+    response = await python_analysis(code=_LOAD_WITHOUT_COMPILING, runtime=_runtime(sandbox_tenant))
+
+    manifest = json.loads((REPO_ROOT / "sandbox/pyodide/assets.json").read_text(encoding="utf-8"))
+    assert response["result"]["magic_number"] == manifest["bytecode"]["magic_number"]
+    assert response["result"]["compiled"] == []
+    assert {"json", "numpy", "pandas", "dateutil", "six"} <= set(response["result"]["loaded"])
 
 
 async def test_datasets_over_the_row_limit_are_rejected(sandbox_tenant, cache):

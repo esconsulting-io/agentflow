@@ -27,7 +27,7 @@ _POOL_LOCK = threading.Lock()
 _POOL: SandboxWorkerPool | None = None
 _WASM32_ADDRESS_SPACE_MB = 4096
 # SugarBun caps the whole worker process; the JavaScript heap and compiled code sit beside WebAssembly memory.
-_PROCESS_MEMORY_HEADROOM_MB = 512
+_PROCESS_MEMORY_HEADROOM_MB = 608
 _MAX_RESULT_BYTES = 32 * 1024 * 1024
 _MAX_STDERR_BYTES = 65536
 # SugarBun kills the worker at the call deadline; this only bounds a supervisor that stops answering.

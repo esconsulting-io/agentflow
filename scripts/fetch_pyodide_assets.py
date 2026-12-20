@@ -2,7 +2,8 @@
 
 Usage: ``python -I scripts/fetch_pyodide_assets.py <destination>``
 
-Runtime files are extracted from the Pyodide npm archive, which is downloaded. Package wheels are copied from
+Runtime files are extracted from the Pyodide npm archive, which is downloaded. The standard
+library and the package wheels, which hold precompiled bytecode (``scripts/build_pyodide_bytecode.py``), are copied from
 ``sandbox/pyodide/packages/``, which ships in the source tree and the Core wheel. Every byte is checked against the
 manifest's sha256 before it is written. An existing destination that already holds exactly the manifest's files with
 matching digests is left untouched; any other existing destination is an error. The script uses only the standard

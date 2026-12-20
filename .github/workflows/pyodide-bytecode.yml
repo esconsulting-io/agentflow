@@ -1,0 +1,43 @@
+name: Pyodide bytecode
+
+# Rebuilds the Pyodide archives from their upstream originals and fails if the committed ones differ. Python does not
+# compare the bytecode they hold with the source beside it, so this is what proves that the two match.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths: &paths
+      - "sandbox/pyodide/assets.json"
+      - "sandbox/pyodide/packages/**"
+      - "scripts/build_pyodide_bytecode.py"
+      - ".github/workflows/pyodide-bytecode.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  pyodide-bytecode:
+    name: Pyodide bytecode matches its source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          # The uv version decides which build of CPython it installs, and so the compression library.
+          version: "0.13.4"
+
+      - name: Rebuild the archives and compare
+        run: |
+          python_version="$(jq -er .bytecode.cpython_version sandbox/pyodide/assets.json)"
+          uv run --no-project --python "$python_version" python -I scripts/build_pyodide_bytecode.py --check

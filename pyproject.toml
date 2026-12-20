@@ -238,7 +238,7 @@ framework = ["**/*.yaml", "**/*.json", "**/*.md", "**/*.j2", "llm/catalog/PI_LIC
 migrations = ["**/*.py", "reconciled_history_manifest.json"]
 prompts = ["**/*.md", "**/*.py"]
 skills = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz"]
-sandbox = ["**/*.ts", "**/*.json", "sugarbun.ref", "pyodide/packages/*.whl", "pyodide/packages/NOTICE.md"]
+sandbox = ["**/*.ts", "**/*.json", "sugarbun.ref", "pyodide/packages/*.whl", "pyodide/packages/*.zip", "pyodide/packages/NOTICE.md", "pyodide/packages/PYTHON_LICENSE.txt"]
 
 [dependency-groups]
 dev = [

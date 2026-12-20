@@ -117,12 +117,12 @@ RUN --mount=type=cache,id=cargo-registry-${TARGETARCH},target=/opt/cargo/registr
     && /opt/maturin/bin/pip install --no-cache-dir "maturin>=1.7,<2" \
     && PATH="/opt/maturin/bin:$PATH" scripts/build-wheel.sh --out /build/wheels
 
-# Pinned Pyodide runtime plus the vendored numpy/pandas wheels for the Python
-# analysis sandbox; every file is checked against sandbox/pyodide/assets.json.
+# Pinned Pyodide runtime plus the vendored standard library and numpy/pandas wheels for
+# the Python analysis sandbox; every file is checked against sandbox/pyodide/assets.json.
 FROM base AS pyodide-assets
 
 COPY sandbox/pyodide/assets.json sandbox/pyodide/assets.json
-COPY sandbox/pyodide/packages/*.whl sandbox/pyodide/packages/
+COPY sandbox/pyodide/packages/*.whl sandbox/pyodide/packages/*.zip sandbox/pyodide/packages/
 COPY scripts/fetch_pyodide_assets.py scripts/fetch_pyodide_assets.py
 RUN python -I scripts/fetch_pyodide_assets.py /build/pyodide
 
