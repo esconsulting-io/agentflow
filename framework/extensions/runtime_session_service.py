@@ -484,11 +484,8 @@ def build_runtime_scoped_context(
     account_id = _account_id(principal, scope_path)
     return jsonable_encoder(
         {
-            "provider": (
-                scope_path.leaf.provider
-                if scope_path is not None and principal.principal_type in {"machine", "service"}
-                else principal.provider
-            ),
+            # The resolver owns the path. The nested principal keeps the sign-in provider.
+            "provider": scope_path.leaf.provider if scope_path is not None else principal.provider,
             "tenant": tenant_name,
             "accountId": account_id,
             "principal": _principal_payload(principal),

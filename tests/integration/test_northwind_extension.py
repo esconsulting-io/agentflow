@@ -9,9 +9,11 @@ from pydantic import SecretStr
 import pytest
 
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import conversations, member_access, memory, runtime_auth
+from app.endpoints import agents, conversations, member_access, memory, runtime_auth
 from config.settings import settings
 from examples.northwind_extension.northwind_extension import extension
+from framework.agent_catalog import shared_registry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import set_auth_principal
 from framework.conversation_management.conversation_service import ConversationService
 from framework.execution.runtime_partition import PersonalScopePartitionRequired
@@ -94,7 +96,12 @@ async def test_northwind(processing_tenant, northwind, monkeypatch):
             ]
 
         client.headers["authorization"] = "Bearer ana"
-        for token, scope, status in (("ana", austin[1], 401), ("ana", lyon[0], 400), ("foreign", lyon[1], 401)):
+        for token, scope, status in (
+            ("ana", {**lyon[1], "provider": "forged"}, 401),
+            ("ana", austin[1], 401),
+            ("ana", lyon[0], 400),
+            ("foreign", lyon[1], 401),
+        ):
             denied = await client.post("auth/runtime/exchange", json={"scope": scope, "token": token})
             assert denied.status_code == status, denied.text
 
@@ -140,3 +147,39 @@ async def test_northwind(processing_tenant, northwind, monkeypatch):
 
         foreign = await client.get("scopes", headers={"authorization": "Bearer foreign"})
         assert foreign.json()["items"] == []
+
+
+@pytest.mark.prepared_catalog("OPENAI_API_KEY")
+async def test_plant_session_keeps_sign_in_identity_across_refresh(processing_tenant, northwind, monkeypatch):
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    for module in (runtime_auth, agents, conversations):
+        app.include_router(module.router, prefix="/api/v1")
+
+    ana = northwind["ana"]
+    plant = ref("plant", "lyon")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test/api/v1/") as client:
+        entered = await client.post("auth/runtime/exchange", json={"token": "ana", "scope": plant})
+        assert entered.status_code == 200, entered.text
+        client.headers["authorization"] = f"Bearer {entered.json()['accessToken']}"
+        listed = await client.get("agents")
+        assert listed.status_code == 200, listed.text
+        assert entered.json()["scopedContext"]["provider"] == "northwind"
+        agent_id = next(row["id"] for row in listed.json() if row["name"] == "MainAgent")
+
+        refreshed = await client.post("auth/runtime/refresh")
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["sessionFamily"] == entered.json()["sessionFamily"]
+        client.headers["authorization"] = f"Bearer {refreshed.json()['accessToken']}"
+        created = await client.post("conversations", json={"agent_id": agent_id})
+        assert created.status_code == 200, created.text
+        saved = await ConversationService.get_conversation(created.json()["conversation"]["id"])
+        assert saved is not None and saved.owner_user_id == ana.user_id
+        assert saved.scope_partition_key == canonical_scope_partition(
+            processing_tenant, [ref("region", "europe"), plant]
+        )
+
+        monkeypatch.delitem(extension.GRANTS, (ana.identity.provider, ana.identity.issuer, ana.identity.subject))
+        denied = await client.get("agents")
+        assert denied.status_code == 401 and denied.json()["code"] == "runtime_scope_invalid"

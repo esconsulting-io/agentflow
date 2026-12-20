@@ -1882,7 +1882,9 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
 
 
 @pytest.mark.protected_behavior("security-0278")
-@pytest.mark.parametrize("damage", ["empty_path", "missing_detail", "missing_decisions", "invalid_decisions"])
+@pytest.mark.parametrize(
+    "damage", ["empty_path", "mixed_providers", "missing_detail", "missing_decisions", "invalid_decisions"]
+)
 async def test_scoped_snapshot_cannot_lose_policy_and_become_unscoped(configured_runtime, damage):
     app = _test_app(_FakeEffectiveConfigService())
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -1894,6 +1896,8 @@ async def test_scoped_snapshot_cannot_lose_policy_and_become_unscoped(configured
         ]
         if damage == "empty_path":
             runtime["scopePath"] = []
+        elif damage == "mixed_providers":
+            runtime["scopePath"][0]["provider"] = "forged"
         elif damage == "missing_detail":
             runtime.pop("effectiveConfigDetail")
         elif damage == "missing_decisions":
