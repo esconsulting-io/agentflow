@@ -40,6 +40,7 @@
 # E2E_OIDC_ISSUER boots Core bare instead, the way an installation with its own identity provider runs it: no dev
 # sign-in bypass and no extension, and users sign in with tokens from that issuer (web/tests/oidc). pytest's suite needs
 # the bypass, so only the web app's smoke test (web/tests/stack-smoke) uses this mode.
+# E2E_NORTHWIND=true adds a separate API with the Northwind fixture in this mode.
 # E2E_APP_PYTHON instead runs migrations, the catalog sync, the API and the
 # worker from an installed wheel: that interpreter's venv (`uv pip install -r
 # core-requirements.txt agentflow_backend-*.whl`), isolated (-I) and outside any
@@ -68,6 +69,9 @@ core_python() { # runs python in the harness environment; stdin is the script
 # The servers' ports stay bound from before they are written down until each server takes over its socket, so nothing
 # else on the host can claim one during the boot: scripts/reserve_ports.py binds them and re-runs this script.
 RESERVED=(E2E_PROVIDER E2E_API E2E_WORKER E2E_INTERNET)
+if [[ -n "$OIDC_ISSUER" && "${E2E_NORTHWIND:-}" == true ]]; then
+  RESERVED+=(E2E_NORTHWIND_API)
+fi
 if [[ "${1:-}" =~ ^(up|test)$ && "${E2E_PORTS_RESERVED_BY:-}" != "$$" ]]; then
   export E2E_PORTS_RESERVED_BY=$$ # exec keeps the pid; a nested run has its own and reserves its own ports
   exec python3 -I "$HARNESS_DIR/scripts/reserve_ports.py" "${RESERVED[@]}" -- \
@@ -355,11 +359,25 @@ EOF
   start api E2E_API env "${core_env[@]}" WORKER_MODE=web "${APP_CMD[@]}"
   app_command -m uvicorn main:app --fd "$E2E_WORKER_FD"
   start worker E2E_WORKER env "${core_env[@]}" WORKER_MODE=worker "${APP_CMD[@]}"
+  if [[ -n "${E2E_NORTHWIND_API_FD:-}" ]]; then
+    # One extra API shares the migrated tenant. The original API and worker stay extension-free.
+    app_command -m uvicorn main:app --fd "$E2E_NORTHWIND_API_FD"
+    start northwind E2E_NORTHWIND_API env "${core_env[@]}" WORKER_MODE=web \
+      AGENTFLOW_EXTENSION_MODULES=tests.fixtures.northwind_oidc \
+      AGENTFLOW_SCOPE_DIRECTORY_PROVIDER=northwind AGENTFLOW_SCOPE_RESOLVER_PROVIDER=northwind \
+      AGENTFLOW_TENANT_MAPPING_PROVIDER=northwind AGENTFLOW_RUNTIME_AUTH_PROVIDER=northwind \
+      RUNTIME_SCOPE_PARTITIONING_ENABLED=true RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED=true \
+      AGENTFLOW_RUNTIME_SESSION_SECRET="$(openssl rand -hex 32)" "${APP_CMD[@]}"
+    echo "E2E_NORTHWIND_URL=http://127.0.0.1:$E2E_NORTHWIND_API_PORT" >>"$STATE_DIR/env"
+  fi
   release_ports
 
   wait_for "the scripted provider" provider curl -fsS "http://127.0.0.1:$provider_port/health"
   wait_for "the core API /health" api curl -fsS "http://127.0.0.1:$api_port/health"
   wait_for "the core API /ready" api curl -fsS "http://127.0.0.1:$api_port/ready"
+  if [[ -n "${E2E_NORTHWIND_API_PORT:-}" ]]; then
+    wait_for "the Northwind API" northwind curl -fsS "http://127.0.0.1:$E2E_NORTHWIND_API_PORT/ready"
+  fi
   wait_for "the core worker /health" worker curl -fsS "http://127.0.0.1:$worker_port/health"
   wait_for "the worker to enroll the tenant budget funder" worker worker_enrolled
   echo "E2E_BOOT_SECONDS=$SECONDS" >>"$STATE_DIR/env"

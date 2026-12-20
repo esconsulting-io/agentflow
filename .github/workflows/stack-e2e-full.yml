@@ -1,6 +1,6 @@
 name: Stack E2E (full suite)
 run-name: >-
-  Stack E2E full ${{ inputs.commit }}${{ inputs.wheel_artifact != '' && ' (wheel)' || '' }}
+  Stack E2E ${{ inputs.profile || 'full' }} ${{ inputs.commit }}${{ inputs.wheel_artifact != '' && ' (wheel)' || '' }}
 
 # The complete stack E2E suite (tests/stack_e2e) against one commit, over HTTP,
 # on a disposable stack this runner boots (scripts/stack_e2e.sh): a fresh
@@ -17,7 +17,7 @@ run-name: >-
 #
 # Success means every test passed in every pass: no retries, no reruns.
 #
-# `web smoke` also builds web/Dockerfile and opens that container in a browser against bare Core
+# `web smoke` also builds web/Dockerfile and opens that container in a browser against bare Core and Northwind
 # (web/tests/stack-smoke). Core ships without web/, so for a caller (a release) its failure shows as a failed job, an
 # error and a summary, and leaves this workflow's result and outputs unchanged. Run by hand, its failure fails the run.
 
@@ -51,6 +51,11 @@ on:
         value: ${{ jobs.suite.outputs.summary_url }}
   workflow_dispatch:
     inputs:
+      profile:
+        description: Full suite, both web cases (web), or one web case for timing
+        type: choice
+        options: [full, web, bare, northwind]
+        default: full
       commit:
         description: Exact 40-hex commit to test
         type: string
@@ -66,6 +71,7 @@ permissions:
 
 jobs:
   suite:
+    if: ${{ !inputs.profile || inputs.profile == 'full' }}
     name: stack suite
     runs-on: ubicloud-standard-4
     timeout-minutes: 40
@@ -251,6 +257,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
+      WEB_SMOKE: ${{ inputs.profile || 'full' }}
       E2E_STATE_DIR: ${{ github.workspace }}/tests/stack_e2e/.stack-web
       E2E_POSTGRES_URL: postgresql://agentflow:agentflow@127.0.0.1:5432
       E2E_REDIS_URL: redis://127.0.0.1:6379/0
@@ -317,14 +324,14 @@ jobs:
           {
             echo "## Web smoke"
             if [ "$OUTCOME" = success ]; then
-              echo "✅ The web container works against bare Core. $result."
+              echo "✅ The web container works with the $WEB_SMOKE profile. $result."
             else
-              echo "❌ **The web container did not pass against bare Core.** $result. See the \`web smoke\` job."
+              echo "❌ **The web container did not pass with the $WEB_SMOKE profile.** $result. See the \`web smoke\` job."
               [ "$ADVISORY" != true ] || echo "This does not change the Core release: Core ships without \`web/\`."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$OUTCOME" != success ]; then
-            echo "::error title=Web smoke failed::The web container did not pass against bare Core. $result."
+            echo "::error title=Web smoke failed::The web container did not pass with the $WEB_SMOKE profile. $result."
           fi
 
       - name: Upload logs and browser traces

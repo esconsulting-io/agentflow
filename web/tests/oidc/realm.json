@@ -46,6 +46,16 @@
       "realmRoles": ["agentflow:admin"]
     },
     {
+      "id": "02053b9a-d0e4-47e2-9cf4-09276409a4ab",
+      "username": "ana",
+      "enabled": true,
+      "email": "ana@example.com",
+      "emailVerified": true,
+      "firstName": "Ana",
+      "lastName": "Member",
+      "credentials": [{ "type": "password", "value": "ana" }]
+    },
+    {
       "username": "member",
       "enabled": true,
       "email": "member@example.com",

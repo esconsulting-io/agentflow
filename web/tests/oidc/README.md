@@ -12,6 +12,7 @@ docker compose -f tests/oidc/compose.yml up -d --wait
 |---|---|---|
 | `admin` | `admin` | `agentflow:admin` |
 | `member` | `member` | none |
+| `ana` | `ana` | none (Lyon grant in the Northwind smoke only) |
 
 Start Core with `LOCAL_DEVELOPMENT=true`, `DEV_AUTH_BYPASS=false` and:
 
