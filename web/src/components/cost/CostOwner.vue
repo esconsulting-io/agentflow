@@ -5,7 +5,7 @@ import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
 import {AcornPageContent,AcornViewResult,type ViewResultValue} from '@esconsulting-io/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import {reportingDays} from '../../lib/cost';
-import type {CostRepository,CostRange,CostHost,CostSummary,CostCachingReport,CostBudget,CostEnforcement,CostReporting,CostPolicy,CostBudgetConfirmation,CostCapUpdate,CostUserConfirmation,CostUserBudget} from '../../lib/cost';
+import type {CostRepository,CostRange,CostHost,CostSummary,ScopedCachingResult,CostBudget,CostEnforcement,CostReporting,CostPolicy,CostBudgetConfirmation,CostCapUpdate,CostUserConfirmation,CostUserBudget} from '../../lib/cost';
 import {createCostRead} from '../../lib/cost-requests';
 import CostReportingPanel from './CostReporting.vue';
 import CostPartition from './CostPartition.vue';
@@ -43,7 +43,7 @@ function costTabFromLocation(): CostTab {
 }
 const range=ref<CostRange>('30d'),tab=ref<CostTab>(costTabFromLocation()),hasSummary=ref(false),reportingSettled=ref(false);
 const summary=createCostRead<CostSummary>(),budget=createCostRead<CostBudget>(),enforcement=createCostRead<CostEnforcement>(),reporting=createCostRead<CostReporting>(),monthlyReporting=createCostRead<CostReporting>(),policy=createCostRead<CostPolicy>(),template=createCostRead<CostTemplate>();
-const scopedCaching = createCostRead<CostCachingReport | null>();
+const scopedCaching = createCostRead<ScopedCachingResult>();
 const userBudgets = createCostRead<CostSummary>();
 let acceptedUserBudgetRevision = -1;
 const reads={summary,budget,enforcement,reporting,monthlyReporting,policy,template,scopedCaching};
@@ -71,12 +71,23 @@ const standaloneNested = computed(() => {
  const target = host.data.value?.target;
  return target?.provider === 'standalone' && target.subject_type !== 'tenant';
 });
-const scopedCachingActive = computed(() => tab.value === 'caching' && standaloneNested.value);
-const cachingRequiresTenant = computed(() => scopedCachingActive.value && (
- !props.repository.scopedCaching || scopedCaching.status.value === 'ready' && scopedCaching.data.value === null
-));
-const cachingReport = computed(() => standaloneNested.value ? scopedCaching.data.value : summary.data.value);
-const cachingStatus = computed(() => standaloneNested.value ? scopedCaching.status.value : summary.status.value);
+const cachingMode = computed(() => {
+ if (!props.repository.scopedCaching) return standaloneNested.value ? 'tenant-required' : 'summary';
+ const result = scopedCaching.data.value;
+ if (result && 'status' in result) return result.status;
+ if (scopedCaching.status.value === 'ready' && result === null) return 'not-recorded';
+ return 'scoped';
+});
+const scopedCachingActive = computed(() => tab.value === 'caching' && cachingMode.value !== 'summary');
+const displayedRange = computed(() => scopedCachingActive.value && range.value === 'mtd' ? '30d' : range.value);
+const cachingUnavailable = computed(() => scopedCachingActive.value &&
+ (cachingMode.value === 'tenant-required' || cachingMode.value === 'not-recorded'));
+const cachingReport = computed(() => {
+ if (cachingMode.value === 'summary') return summary.data.value;
+ const report = scopedCaching.data.value;
+ return report && 'caching' in report ? report : null;
+});
+const cachingStatus = computed(() => cachingMode.value === 'summary' ? summary.status.value : scopedCaching.status.value);
 const scopedLoading=computed(()=>host.data.value?.presentation==='scoped'&&(summary.status.value==='loading'&&!summary.data.value||budget.status.value==='loading'||!reportingSettled.value&&reporting.status.value==='loading'));
 const checkingHost=computed(()=>host.status.value==='idle'||host.status.value==='loading');
 const rangeLoading = computed(() => scopedCachingActive.value ? scopedCaching.status.value === 'loading'
@@ -84,11 +95,15 @@ const rangeLoading = computed(() => scopedCachingActive.value ? scopedCaching.st
 const rangeDisabled=computed(()=>!ready.value||(scopedCachingActive.value
  ? scopedCaching.status.value==='loading'&&scopedCaching.data.value===null
  : tab.value!=='caching'&&!reportingSettled.value&&scopedLoading.value||summary.status.value==='loading'&&!hasSummary.value));
+watch(scopedCaching.data, result => {
+ if (result && 'status' in result && result.status === 'summary' && summary.status.value !== 'loading' &&
+     (summary.status.value !== 'ready' || summary.data.value?.range !== range.value)) void loadSummary();
+});
 function loadCaching() {
- if (!standaloneNested.value) return loadSummary();
+ if (cachingMode.value === 'summary') return loadSummary();
  const repository = props.repository;
  if (ready.value && repository.scopedCaching) {
-  return scopedCaching.load(signal => repository.scopedCaching!(range.value, signal), { retainData: true });
+  return scopedCaching.load(signal => repository.scopedCaching!(displayedRange.value, signal), { retainData: true });
  }
 }
 const canEditCap=computed(()=>Boolean(ready.value&&!partitionUnresolved.value&&host.data.value&&budget.status.value==='ready'&&(!scopedCostOverride(host.data.value)||policy.status.value==='ready')&&canEditCostCap(host.data.value,budget.data.value,policy.data.value)));
@@ -209,7 +224,8 @@ async function load(){
  scopedCaching.unavailable();
  userBudgets.unavailable();acceptedUserBudgetRevision=-1;
  if(!ready.value)return;
- void loadSummary();
+ if (scopedCachingActive.value) summary.unavailable();
+ else void loadSummary();
  if(tab.value!=='caching'&&tab.value!=='budget'){reportingRange=range.value;void loadReporting();}
  void loadMonthlyReporting();
  void loadBudget();
@@ -220,7 +236,8 @@ async function load(){
 function changeRange(value:CostRange){
  if(rangeDisabled.value)return;
  range.value=value;
- void loadSummary();
+ if (scopedCachingActive.value) summary.unavailable();
+ else void loadSummary();
  if(tab.value!=='caching'){reportingRange=value;void loadReporting();}
 }
 const hostFailure = { state: 'error', heading: 'Couldn’t verify workspace access for Cost.', action: { label: 'Retry Cost workspace' } } satisfies ViewResultValue;
@@ -233,7 +250,9 @@ function changeTab(value: string | null) {
  window.history.replaceState(window.history.state, '', url);
 }
 watch([tab, ready], ([currentTab, isReady]) => {
- if (currentTab !== 'caching' && currentTab !== 'budget' && isReady && reportingRange !== range.value) {
+ if (currentTab === 'caching' || currentTab === 'budget' || !isReady) return;
+ if (props.repository.scopedCaching && (summary.status.value === 'unavailable' || summary.status.value === 'idle')) void loadSummary();
+ if (reportingRange !== range.value) {
   reportingRange = range.value;
   void loadReporting();
  }
@@ -252,16 +271,15 @@ watch([tab, ready, showUserBudgets, () => props.repository], ([currentTab, isRea
  if (currentTab === 'budget' && isReady && show) void loadUserBudgets(true);
  else if (!isReady || !show) userBudgets.unavailable();
 }, { immediate: true });
-watch([scopedCachingActive, range, ready, () => props.repository], ([isActive]) => {
- if (isActive && ready.value) void loadCaching();
- else if (!ready.value) scopedCaching.unavailable();
- else scopedCaching.abort();
+watch([tab, range, ready, () => props.repository], ([currentTab]) => {
+ if (currentTab !== 'caching' || !ready.value) scopedCaching.unavailable();
+ else if (scopedCachingActive.value) void loadCaching();
 }, { immediate: true });
 holdStartupWhile(() => checkingHost.value || tab.value !== 'caching' && Object.values(reads).some(read => read.status.value === 'loading'));
 </script>
 <template>
  <div class="cost-workspace"><AcornPageContent :value="{ title: 'Cost', headingId: 'agents-page-heading' }" :tabs="costTabs" :active-tab="tab" tabs-label="Cost sections" @tabs-change-request="changeTab($event.detail.value)">
-   <template v-if="(ready||checkingHost) && tab!=='budget' && !cachingRequiresTenant" #tab-controls><CostRangeControl :value="range" :disabled="rangeDisabled" :loading="rangeLoading" :scoped-caching="scopedCachingActive" @change="changeRange"/></template>
+   <template v-if="(ready||checkingHost) && tab!=='budget' && !cachingUnavailable" #tab-controls><CostRangeControl :value="displayedRange" :disabled="rangeDisabled" :loading="rangeLoading" :scoped-caching="scopedCachingActive" @change="changeRange"/></template>
    <template #default="{ tab: panel }">
     <div v-show="panel===tab||panel==='overview'&&ready&&host.data.value?.presentation==='scoped'" :class="panel==='overview'?'cost-overview-sections':undefined">
      <LoadingStatus v-if="checkingHost" message="Checking cost workspace…" />
@@ -285,7 +303,7 @@ holdStartupWhile(() => checkingHost.value || tab.value !== 'caching' && Object.v
        <CostAccountDefault v-if="showAccountDefault" :template="template.data.value" :status="template.status.value" :error="template.error.value" :can-edit="canEditTemplate" :mutation="templateMutation" :message="templateMessage" @save="saveTemplate" @check="checkTemplate" @reconcile="reconcileTemplate" @retry="loadTemplate"/>
        <CostBudgetUsers :host="host.data.value" :show="showUserBudgets" :rows="userBudgetRows" :status="userBudgets.status.value" :enforcement-status="enforcement.status.value" :repository="repository" :operation-for="userOperationFor" :prepare-user="prepareUser" @retry-user-budgets="loadUserBudgets()" @retry-enforcement="loadEnforcement" @save-user="saveUser" @check-user="checkUser"/>
       </template>
-      <CostCaching v-else-if="panel==='caching'" :summary="cachingReport" :status="cachingStatus" :range="range" :requires-tenant="cachingRequiresTenant" :scope-label="repository.cachingScopeLabel" @retry="loadCaching" />
+      <CostCaching v-else-if="panel==='caching'" :summary="cachingReport" :status="cachingStatus" :range="displayedRange" :mode="cachingMode" :scope-label="scopedCachingActive ? repository.cachingScopeLabel : undefined" @retry="loadCaching" />
       <CostBreakdown v-else-if="panel===tab" :host="host.data.value" :summary="scopedLoading?null:summary.data.value" :status="scopedLoading?'loading':summary.status.value" :error="summary.error.value" :show-user-budgets="showUserBudgets" :range="range" :repository="repository" :operation-for="userOperationFor" :prepare-user="prepareUser" @retry-summary="loadSummary">
       </CostBreakdown>
      </template>

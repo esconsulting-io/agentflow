@@ -13390,6 +13390,357 @@
         "title": "BulkApprovalResult",
         "type": "object"
       },
+      "CacheReportComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_hit_rate_change_pp": {
+            "title": "Cache Hit Rate Change Pp",
+            "type": "number"
+          },
+          "previous_since": {
+            "format": "date",
+            "title": "Previous Since",
+            "type": "string"
+          },
+          "previous_until": {
+            "format": "date",
+            "title": "Previous Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "previous_since",
+          "previous_until",
+          "cache_hit_rate_change_pp"
+        ],
+        "title": "CacheReportComparison",
+        "type": "object"
+      },
+      "CacheReportDay": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_write_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cache Write Tokens",
+            "type": "integer"
+          },
+          "cached_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cached Tokens",
+            "type": "integer"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "reasoning_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Reasoning Tokens",
+            "type": "integer"
+          },
+          "requests": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Requests",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date"
+        ],
+        "title": "CacheReportDay",
+        "type": "object"
+      },
+      "CacheReportDayModel": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_hit_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Hit Rate"
+          },
+          "cache_write_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cache Write Tokens",
+            "type": "integer"
+          },
+          "cached_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cached Tokens",
+            "type": "integer"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "cost_usd_exact": {
+            "title": "Cost Usd Exact",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "is_embedding": {
+            "const": false,
+            "default": false,
+            "title": "Is Embedding",
+            "type": "boolean"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "output_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "reasoning_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Reasoning Tokens",
+            "type": "integer"
+          },
+          "requests": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Requests",
+            "type": "integer"
+          },
+          "uncached_input_tokens": {
+            "minimum": 0.0,
+            "title": "Uncached Input Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "uncached_input_tokens",
+          "cache_hit_rate",
+          "cost_usd",
+          "cost_usd_exact",
+          "date"
+        ],
+        "title": "CacheReportDayModel",
+        "type": "object"
+      },
+      "CacheReportModel": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_hit_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Hit Rate"
+          },
+          "cache_write_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cache Write Tokens",
+            "type": "integer"
+          },
+          "cached_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cached Tokens",
+            "type": "integer"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "cost_usd_exact": {
+            "title": "Cost Usd Exact",
+            "type": "string"
+          },
+          "input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "is_embedding": {
+            "const": false,
+            "default": false,
+            "title": "Is Embedding",
+            "type": "boolean"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "output_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "reasoning_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Reasoning Tokens",
+            "type": "integer"
+          },
+          "requests": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Requests",
+            "type": "integer"
+          },
+          "uncached_input_tokens": {
+            "minimum": 0.0,
+            "title": "Uncached Input Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "uncached_input_tokens",
+          "cache_hit_rate",
+          "cost_usd",
+          "cost_usd_exact"
+        ],
+        "title": "CacheReportModel",
+        "type": "object"
+      },
+      "CacheReportTotals": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_write_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cache Write Tokens",
+            "type": "integer"
+          },
+          "cached_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cached Tokens",
+            "type": "integer"
+          },
+          "embedding_requests": {
+            "const": 0,
+            "default": 0,
+            "title": "Embedding Requests",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "reasoning_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Reasoning Tokens",
+            "type": "integer"
+          },
+          "requests": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Requests",
+            "type": "integer"
+          }
+        },
+        "title": "CacheReportTotals",
+        "type": "object"
+      },
+      "CacheUsageNotRecorded": {
+        "additionalProperties": false,
+        "properties": {
+          "covered_since": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covered Since"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/CacheUsageNotRecordedReason"
+          },
+          "status": {
+            "const": "not_recorded",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "covered_since"
+        ],
+        "title": "CacheUsageNotRecorded",
+        "type": "object"
+      },
+      "CacheUsageNotRecordedReason": {
+        "enum": [
+          "undeclared",
+          "future",
+          "incompatible"
+        ],
+        "title": "CacheUsageNotRecordedReason",
+        "type": "string"
+      },
       "CallCancellationResponse": {
         "properties": {
           "call_id": {
@@ -47276,6 +47627,91 @@
         "title": "ScopedBudgetPatchRequest",
         "type": "object"
       },
+      "ScopedCacheReport": {
+        "additionalProperties": false,
+        "properties": {
+          "by_day": {
+            "items": {
+              "$ref": "#/components/schemas/CacheReportDay"
+            },
+            "title": "By Day",
+            "type": "array"
+          },
+          "by_day_model": {
+            "items": {
+              "$ref": "#/components/schemas/CacheReportDayModel"
+            },
+            "title": "By Day Model",
+            "type": "array"
+          },
+          "by_model": {
+            "items": {
+              "$ref": "#/components/schemas/CacheReportModel"
+            },
+            "title": "By Model",
+            "type": "array"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CacheReportComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "coverage_limited": {
+            "title": "Coverage Limited",
+            "type": "boolean"
+          },
+          "covered_since": {
+            "format": "date",
+            "title": "Covered Since",
+            "type": "string"
+          },
+          "range": {
+            "enum": [
+              "7d",
+              "30d",
+              "90d",
+              "all"
+            ],
+            "title": "Range",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ScopeRef"
+          },
+          "since": {
+            "format": "date",
+            "title": "Since",
+            "type": "string"
+          },
+          "tenant_name": {
+            "title": "Tenant Name",
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/CacheReportTotals"
+          }
+        },
+        "required": [
+          "tenant_name",
+          "scope",
+          "range",
+          "covered_since",
+          "since",
+          "coverage_limited",
+          "totals",
+          "by_day",
+          "by_day_model",
+          "by_model",
+          "comparison"
+        ],
+        "title": "ScopedCacheReport",
+        "type": "object"
+      },
       "ScopedConfigOverrideGetResponse": {
         "additionalProperties": false,
         "properties": {
@@ -64622,6 +65058,69 @@
         "summary": "Set Workspace Access",
         "tags": [
           "admin-slack"
+        ]
+      }
+    },
+    "/api/v1/admin/usage/cache-reports": {
+      "get": {
+        "description": "Read one verified scope. Only undeclared coverage permits a legacy report lookup.",
+        "operationId": "get_scoped_cache_report_api_v1_admin_usage_cache_reports_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "30d",
+              "enum": [
+                "7d",
+                "30d",
+                "90d",
+                "all"
+              ],
+              "title": "Range",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ScopedCacheReport"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CacheUsageNotRecorded"
+                    }
+                  ],
+                  "title": "Response Get Scoped Cache Report Api V1 Admin Usage Cache Reports Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Scoped Cache Report",
+        "tags": [
+          "admin-usage"
         ]
       }
     },

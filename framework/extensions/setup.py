@@ -196,6 +196,10 @@ class _Budgets:
         return extensions.register_budget_policy_template_default
 
     @property
+    def scoped_cache_coverage(self):
+        return extensions.register_scoped_cache_coverage
+
+    @property
     def primary_context_provider(self):
         return extensions.register_budget_primary_context_provider
 

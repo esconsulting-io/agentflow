@@ -148,6 +148,7 @@ def test_setup_exposes_every_public_registration_function_with_its_signature():
         "register_budget_reporting_subject_label_provider": af.budgets.reporting_subject_label_provider,
         "register_scoped_budget_definition_validator": af.budgets.scoped_definition_validator,
         "register_scoped_budget_funding_resolver": af.budgets.scoped_funding_resolver,
+        "register_scoped_cache_coverage": af.budgets.scoped_cache_coverage,
         "register_readiness_check": af.lifecycle.readiness_check,
         "register_scheduled_job": af.lifecycle.scheduled_job,
         "register_shutdown_hook": af.lifecycle.shutdown_hook,

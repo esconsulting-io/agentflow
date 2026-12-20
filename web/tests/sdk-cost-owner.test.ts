@@ -99,3 +99,66 @@ test('Cost SDK raw validation refuses malformed policy, cross-user or malformed 
  wire.setTransform((path,value)=>path.endsWith('/users/query')?{users:[{...wire.api.users.get('cost-user-1'),user_id:'other-user'}]}:value);await assert.rejects(repository.userBudget('cost-user-1',signal()),/another user/);
  const controller=new AbortController();wire.setBefore(async()=>{controller.abort();});await assert.rejects(repository.budget(controller.signal));assert.equal(wire.calls.at(-1)!.signal?.aborted,true);
 });
+
+test('Scoped caching only consults the legacy report for absent Core routes or undeclared coverage', async () => {
+ const core = '/api/v1/admin/usage/cache-reports';
+ const legacy = '/api/v1/standalone/cache-reports';
+ const wire = sdkCostApi('N');
+ const path = wire.context.path!;
+ path.scope.scope_type = 'division';
+ path.path[0]!.scope_type = 'division';
+ path.segments[0]!.level_id = 'division';
+ wire.context.provider.levels[0]!.id = 'division';
+ wire.host.target!.subject_type = 'division';
+ const repository = createSdkCostOwnerRepository({
+  context: wire.context, host: wire.host, sessionKey: 'test', readHost: wire.readHost, run: wire.run,
+ });
+ const read = () => repository.scopedCaching!('7d', signal());
+ const calls = () => wire.calls.splice(0).map(call => call.path);
+ for (const status of [401, 403, 500, 503, 504]) {
+  wire.failures.set('GET ' + core, status);
+  await assert.rejects(read());
+  assert.deepEqual(calls(), [core]);
+ }
+ wire.failures.clear();
+ const empty = {
+  scope: path.scope, tenant_name: wire.host.tenantId, range: '7d', covered_since: '2026-04-12',
+  since: '2026-04-12', coverage_limited: true, comparison: null, by_day: [], by_day_model: [], by_model: [],
+  totals: { requests: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0, embedding_requests: 0 }
+ };
+ for (const reason of ['future', 'incompatible', 'undeclared']) {
+  wire.setTransform(url => url === core ? {status: 'not_recorded', reason, covered_since: reason === 'undeclared' ? null : '2026-04-12'} : empty);
+  const result = await read();
+  if (reason === 'undeclared') {
+   assert.ok(result && 'caching' in result && result.caching.empty);
+   assert.deepEqual(calls(), [core, legacy]);
+  } else {
+   assert.equal(result, null);
+   assert.deepEqual(calls(), [core]);
+  }
+ }
+ wire.setTransform(() => empty);
+ await read();
+ assert.deepEqual(calls(), [core]);
+ wire.failures.set('GET ' + core, 404);
+ await read();
+ assert.deepEqual(calls(), [core, legacy]);
+ wire.failures.set('GET ' + legacy, 404);
+ assert.deepEqual(await read(), { status: 'tenant-required' });
+ assert.deepEqual(calls(), [core, legacy]);
+});
+
+test('A scoped summary is only available as a fallback after absent or undeclared Core coverage', async () => {
+ const core = '/api/v1/admin/usage/cache-reports';
+ const { wire, repository } = setup('XI');
+ const read = () => repository.scopedCaching!('7d', signal());
+ for (const status of [401, 403, 500, 503, 504]) {
+  wire.failures.set('GET ' + core, status);
+  await assert.rejects(read());
+  assert.deepEqual(wire.calls.splice(0).map(call => call.path), [core]);
+ }
+ wire.failures.clear();
+ wire.setTransform(() => ({status: 'not_recorded', reason: 'incompatible', covered_since: '2026-04-12'}));
+ assert.equal(await read(), null);
+ assert.deepEqual(wire.calls.map(call => call.path), [core]);
+});

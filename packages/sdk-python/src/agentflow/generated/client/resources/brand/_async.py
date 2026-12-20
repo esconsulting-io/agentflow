@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_224, OPERATION_225, OPERATION_226, OPERATION_227
+from ..._operations import OPERATION_225, OPERATION_226, OPERATION_227, OPERATION_228
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -57,7 +57,7 @@ class AsyncBrandResource:
         """
         return (
             await self._core.execute(
-                OPERATION_224,
+                OPERATION_225,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -77,7 +77,7 @@ class AsyncBrandResource:
         """
         return (
             await self._core.execute(
-                OPERATION_225,
+                OPERATION_226,
                 (),
                 body=body,
                 media_type=media_type,
@@ -97,7 +97,7 @@ class AsyncBrandResource:
         """
         return (
             await self._core.execute(
-                OPERATION_226,
+                OPERATION_227,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -115,7 +115,7 @@ class AsyncBrandResource:
         """
         return (
             await self._core.execute(
-                OPERATION_227,
+                OPERATION_228,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -141,7 +141,7 @@ class AsyncBrandWithResponse:
         Call GET /api/v1/brand-profile.
         """
         return await self._core.execute(
-            OPERATION_224,
+            OPERATION_225,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -159,7 +159,7 @@ class AsyncBrandWithResponse:
         Call PUT /api/v1/brand-profile.
         """
         return await self._core.execute(
-            OPERATION_225,
+            OPERATION_226,
             (),
             body=body,
             media_type=media_type,
@@ -179,7 +179,7 @@ class AsyncBrandWithResponse:
         Call POST /api/v1/brand-profile/regenerate.
         """
         return await self._core.execute(
-            OPERATION_226,
+            OPERATION_227,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -195,7 +195,7 @@ class AsyncBrandWithResponse:
         Call POST /api/v1/brand-profile/reset.
         """
         return await self._core.execute(
-            OPERATION_227,
+            OPERATION_228,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -220,7 +220,7 @@ class AsyncBrandWithRawResponse:
         Call GET /api/v1/brand-profile.
         """
         return await self._core.execute_raw(
-            OPERATION_224,
+            OPERATION_225,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -238,7 +238,7 @@ class AsyncBrandWithRawResponse:
         Call PUT /api/v1/brand-profile.
         """
         return await self._core.execute_raw(
-            OPERATION_225,
+            OPERATION_226,
             (),
             body=body,
             media_type=media_type,
@@ -256,7 +256,7 @@ class AsyncBrandWithRawResponse:
         Call POST /api/v1/brand-profile/regenerate.
         """
         return await self._core.execute_raw(
-            OPERATION_226,
+            OPERATION_227,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -272,7 +272,7 @@ class AsyncBrandWithRawResponse:
         Call POST /api/v1/brand-profile/reset.
         """
         return await self._core.execute_raw(
-            OPERATION_227,
+            OPERATION_228,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -297,7 +297,7 @@ class AsyncBrandWithStreamingResponse:
         Call GET /api/v1/brand-profile.
         """
         return self._core.stream(
-            OPERATION_224,
+            OPERATION_225,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -315,7 +315,7 @@ class AsyncBrandWithStreamingResponse:
         Call PUT /api/v1/brand-profile.
         """
         return self._core.stream(
-            OPERATION_225,
+            OPERATION_226,
             (),
             body=body,
             media_type=media_type,
@@ -333,7 +333,7 @@ class AsyncBrandWithStreamingResponse:
         Call POST /api/v1/brand-profile/regenerate.
         """
         return self._core.stream(
-            OPERATION_226,
+            OPERATION_227,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -349,7 +349,7 @@ class AsyncBrandWithStreamingResponse:
         Call POST /api/v1/brand-profile/reset.
         """
         return self._core.stream(
-            OPERATION_227,
+            OPERATION_228,
             (),
             options=options,
             response_media_type=response_media_type,

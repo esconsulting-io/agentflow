@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         register_budget_reporting_subject_label_provider,
         register_scoped_budget_definition_validator,
         register_scoped_budget_funding_resolver,
+        register_scoped_cache_coverage,
     )
     from framework.evals.environments import (
         EvalEnvironmentArgumentPhase,
@@ -293,6 +294,7 @@ __all__ = [
     "register_budget_reporting_subject_label_provider",
     "register_scoped_budget_definition_validator",
     "register_scoped_budget_funding_resolver",
+    "register_scoped_cache_coverage",
     # Evaluation environments
     "EvalEnvironmentArgumentPhase",
     "EvalEnvironmentArgumentRequest",
@@ -418,6 +420,7 @@ _EXPORT_MODULES: dict[str, str] = {
             "register_budget_reporting_subject_label_provider",
             "register_scoped_budget_definition_validator",
             "register_scoped_budget_funding_resolver",
+            "register_scoped_cache_coverage",
         ],
         "framework.budget.contributions",
     ),

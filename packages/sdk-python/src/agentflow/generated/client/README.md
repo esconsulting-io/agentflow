@@ -982,6 +982,19 @@ def set_workspace_access_api_v1_admin_slack_workspaces__slack_team_id__access_pu
 ) -> SetWorkspaceAccessApiV1AdminSlackWorkspacesSlackTeamIdAccessPutResponse: ...
 ```
 
+### `client.admin_usage.get_scoped_cache_report_api_v1_admin_usage_cache_reports_get`
+
+`GET /api/v1/admin/usage/cache-reports`, operation reference `/paths/~1api~1v1~1admin~1usage~1cache-reports/get`
+
+```python
+def get_scoped_cache_report_api_v1_admin_usage_cache_reports_get(
+    *,
+    range: models.ApiV1AdminUsageCacheReportsGetQueryRangeParameter | UNSET = UNSET,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> GetScopedCacheReportApiV1AdminUsageCacheReportsGetResponse: ...
+```
+
 ### `client.admin_usage.get_usage_enforcement_reconciliation_api_v1_admin_usage_enforcement_reconciliation_get`
 
 `GET /api/v1/admin/usage/enforcement-reconciliation`, operation reference `/paths/~1api~1v1~1admin~1usage~1enforcement-reconciliation/get`
@@ -9091,6 +9104,21 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
     "operation": "admin_slack.set_workspace_access_api_v1_admin_slack_workspaces__slack_team_id__access_put",
     "method": "PUT",
     "path": "/api/v1/admin/slack/workspaces/{slack_team_id}/access",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "admin_usage.get_scoped_cache_report_api_v1_admin_usage_cache_reports_get",
+    "method": "GET",
+    "path": "/api/v1/admin/usage/cache-reports",
     "retry_safety": "method_default",
     "idempotency": null,
     "retry_after_ms_header": null,

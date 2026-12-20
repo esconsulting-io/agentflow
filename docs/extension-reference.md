@@ -73,6 +73,7 @@ All paths in the right column are relative to `framework.extensions`.
 | `af.policies.public_fetch` | `register_public_fetch_policy` |
 | `af.budgets.guardrail_identity_contributor` | `register_budget_guardrail_identity_contributor` |
 | `af.budgets.policy_template_default` | `register_budget_policy_template_default` |
+| `af.budgets.scoped_cache_coverage` | `register_scoped_cache_coverage` |
 | `af.budgets.primary_context_provider` | `register_budget_primary_context_provider` |
 | `af.budgets.reporting_entitlement_provider` | `register_budget_reporting_entitlement_provider` |
 | `af.budgets.reporting_subject_label_provider` | `register_budget_reporting_subject_label_provider` |
@@ -1249,6 +1250,74 @@ Each rule describes the level and **never grants permission to a person**. The s
 for the specific person and scope. If access is unclear, deny it. Omitted rules mean unstated (`None` in Python,
 `null` in JSON). Explicit `False` means the level does not support the action. In the example, regions cannot
 be entered and the provider says nothing about granting access to a region.
+
+### Recording usage by scope
+
+Registering a directory and resolver alone leaves the default tenant budget context's
+`reporting_lineage` empty. A per-scope caching report selects tenant-attributed usage
+whose recorded lineage contains the requested scope. Include every segment of the
+verified path so a request at a site also counts toward its parent area.
+
+Use the existing primary budget context provider. Build its `reporting_lineage` from the
+`scope_path` Core passes to the provider. For each segment, use its `ref.provider`,
+`ref.scope_type` and `ref.scope_id` as the lineage entry's `provider`, `subjectType` and
+`subjectId`. Keep the default tenant attribution subject. Leave unscoped calls unchanged.
+The provider must support read-only calls without a run and produce the same reporting
+ancestry and attribution for an administrator as for a member using that path.
+
+After verifying the recorded rows, **set the date to the first full UTC day after recording
+was switched on**. Choose a day covered for every tenant and level served by the provider.
+The declaration makes a statement about the past. It never enables recording or fills in old rows.
+
+With your existing `scoped_context` callback, choose one registration style.
+
+```python
+from datetime import date
+
+from framework.extensions import AgentFlowAPI
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.budgets.primary_context_provider(scoped_context)
+    af.budgets.scoped_cache_coverage("places", recorded_since=date(2026, 4, 12))
+```
+
+Or use the same declaration in `register()`.
+
+```python
+from datetime import date
+
+from framework.extensions import register_budget_primary_context_provider, register_scoped_cache_coverage
+
+
+def register() -> None:
+    register_budget_primary_context_provider(scoped_context)
+    register_scoped_cache_coverage("places", recorded_since=date(2026, 4, 12))
+```
+
+Declare each provider once, using its exact ID and a Python `date`. Strings and datetimes
+are rejected. Both the offline extension check and the test kit warn if the primary provider
+is missing.
+
+`GET /api/v1/admin/usage/cache-reports?range=30d` requires tenant admin permission and
+a verified selection using the usual scope headers. Directory capabilities for entering,
+creating or granting scopes do not grant report access. Core checks the **current** context
+for a matching lineage entry and tenant attribution. It cannot verify historical completeness.
+
+- A response with `status="not_recorded"` has no totals. Its reason is `undeclared`,
+  `future` or `incompatible` (missing ancestry or different attribution). Only an absent
+  route or undeclared coverage permits a legacy lookup.
+- When recording began within the range, `coverage_limited` is true and `since` gives
+  the first included UTC date. A covered period with no requests has zero totals.
+- Refreshing summaries return HTTP 503 with `usage_summary_refreshing`. Provider failures
+  and timeouts are errors. Retry the request without switching scopes or using tenant totals.
+
+Declaring coverage lets the web app show a per-scope caching report. If the Core route is
+absent or coverage is undeclared, the Caching tab keeps its previous data source. Standalone
+uses its legacy report where supported. Other providers use the Cost summary, including
+the **This month** range. The summary follows the extension's attribution and reporting
+entitlements. Without scope-specific attribution or restrictions, it can include the whole
+tenant, just as it does elsewhere on the Cost page.
 
 ### Optional scope management
 

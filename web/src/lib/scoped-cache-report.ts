@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 const count = z.number().int().nonnegative();
 const day = z.iso.date();
+const identifier = z.string().min(1).refine(value => value === value.trim());
 const counts = z.object({
   requests: count,
   input_tokens: count,
@@ -22,9 +23,9 @@ const model = counts.extend({
 export const scopedCacheReport = z.object({
   tenant_name: z.string().min(1),
   scope: z.object({
-    provider: z.literal("standalone"),
-    scope_type: z.enum(["product", "division"]),
-    scope_id: z.string().min(1)
+    provider: identifier,
+    scope_type: identifier,
+    scope_id: identifier
   }),
   range: z.enum(["7d", "30d", "90d", "mtd", "all"]),
   covered_since: day,
@@ -40,3 +41,8 @@ export const scopedCacheReport = z.object({
     cache_hit_rate_change_pp: z.number()
   }).nullable()
 });
+
+export const cacheNotRecorded = z.discriminatedUnion('reason', [
+  z.strictObject({ status: z.literal('not_recorded'), reason: z.literal('undeclared'), covered_since: z.null() }),
+  z.strictObject({ status: z.literal('not_recorded'), reason: z.enum(['future', 'incompatible']), covered_since: day })
+]);

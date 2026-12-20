@@ -10,18 +10,18 @@ import type { CostReadStatus } from '../../lib/cost-requests';
 import CostCachingChart from './CostCachingChart.vue';
 import CostCachingModels from './CostCachingModels.vue';
 
-const props = defineProps<{ summary: CostCachingReport | null; range: CostRange; status: CostReadStatus; requiresTenant: boolean; scopeLabel?: string }>();
+const props = defineProps<{ summary: CostCachingReport | null; range: CostRange; status: CostReadStatus; mode: 'scoped' | 'summary' | 'tenant-required' | 'not-recorded' | 'refreshing'; scopeLabel?: string }>();
 const emit = defineEmits<{ retry: [] }>();
 
 const report = ref<HTMLElement | null>(null);
 const heading = ref<HTMLElement | null>(null);
-watch([() => props.summary, () => props.status, () => props.requiresTenant], async () => {
+watch([() => props.summary, () => props.status, () => props.mode], async () => {
   if (!report.value?.contains(document.activeElement)) return;
   await nextTick();
   if (document.activeElement === document.body) heading.value?.focus();
 });
 
-const result = computed(() => props.requiresTenant ? null : props.summary?.caching);
+const result = computed(() => props.summary?.caching);
 const loading = computed(() => props.status === 'loading' || props.status === 'idle');
 const oldRange = computed(() => costRanges.find(range => range.value === props.summary?.range)?.label);
 const selectedRange = computed(() => costRanges.find(range => range.value === props.range)?.label);
@@ -38,9 +38,15 @@ const comparison = computed(() => {
   return `${changePointsFormat.format(points)} pp vs. previous period`;
 });
 const readResult = computed<ViewResultValue>(() => {
-  if (props.requiresTenant) return {
+  if (props.mode === 'tenant-required') return {
+    state: 'unavailable', heading: 'Choose Tenant level to view caching',
+  };
+  if (props.mode === 'not-recorded') return {
     state: 'unavailable',
-    heading: 'Choose Tenant level to view caching',
+    heading: 'Caching data wasn’t recorded for this scope and date range.',
+  };
+  if (props.mode === 'refreshing') return {
+    state: 'error', heading: 'Caching data is refreshing. Try again shortly.', action: { label: 'Retry caching data' }
   };
   if (props.status === 'error') return { state: 'error', heading: 'Couldn’t load caching data', action: { label: 'Retry caching data' } };
   if (!result.value) return loading.value
@@ -62,7 +68,7 @@ const readResult = computed<ViewResultValue>(() => {
       <AcornViewResult :value="readResult" @view-result-action-request="emit('retry')">
         <AcornStack v-if="result" gap="lg">
           <ReportEmptyState v-if="result.empty" variant="panel" role="status"
-            :value="{ heading: coverageStart ? `No LLM usage recorded from ${coverageStart} (UTC).` : 'No LLM usage recorded for this range.', headingLevel: 3 }" />
+            :value="{ heading: coverageStart ? `0 LLM requests from ${coverageStart} (UTC).` : props.summary?.coverage ? '0 LLM requests for this range.' : 'No LLM usage recorded for this range.', headingLevel: 3 }" />
           <template v-else>
             <AcornCard role="region" aria-label="Cache hit rate" :aria-busy="loading">
               <AcornStack gap="sm">

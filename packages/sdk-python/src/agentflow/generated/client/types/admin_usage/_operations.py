@@ -9,6 +9,11 @@ from typing import TypeAlias
 
 from agentflow.generated import models
 
+GetScopedCacheReportApiV1AdminUsageCacheReportsGetResponse: TypeAlias = (
+    models.ApiV1AdminUsageCacheReportsGetResponse
+)
+
+
 GetUsageEnforcementReconciliationApiV1AdminUsageEnforcementReconciliationGetResponse: (
     TypeAlias
 ) = models.UsageEnforcementDiagnosticsResponse

@@ -45,6 +45,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.llm import counter_redis
 from framework.llm.billing.pricing import compute_cost
 from framework.workers.outbox_handlers import _record_llm_usage
+from tests.fixtures.budget_contributions import restored_budget_contributions  # noqa: F401 - pytest fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.api.canonical_usage_columns import (
@@ -201,11 +202,168 @@ async def test_scoped_breakdown_limit_keeps_total_and_most_expensive_groups(auth
     assert costs == sorted(costs, reverse=True)
 
 
-async def test_cache_report_filters_each_bucket_and_comparison_by_recorded_scope(authed_client, monkeypatch):
+_CACHE_URL = "/api/v1/admin/usage/cache-reports?range=7d"
+
+
+@pytest.fixture
+def cache_directory(monkeypatch, app_dependency_overrides):
+    from app.endpoints import cache_reports
+    from app.middleware.auth import get_current_principal
+    from framework.budget.providers import tenant_budget_context
+    from framework.plugins.budget_context import BudgetLineageRef
+    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+    from framework.plugins.registry import plugin_registry
+
+    class Directory:
+        def select(self, provider, *levels):
+            configure_process_settings(monkeypatch, AGENTFLOW_SCOPE_RESOLVER_PROVIDER=provider)
+            segments = []
+            for level, key in levels:
+                ref = ScopeRef(provider=provider, scope_type=level, scope_id=key)
+                segments.append(
+                    ScopeOption(ref=ref, display_name=key, parent_ref=segments[-1].ref if segments else None)
+                )
+            self.path = ScopePath(segments=tuple(segments))
+            leaf = self.path.leaf
+            return {
+                "x-agentflow-scope-provider": provider,
+                "x-agentflow-scope-type": leaf.scope_type,
+                "x-agentflow-scope-id": leaf.scope_id,
+            }
+
+        async def resolve_scope_path(self, *, principal, scope):
+            return self.path if scope == self.path.leaf else None
+
+        async def context(self, *, principal, tenant_name, scope_path):
+            assert tenant_name == TENANT and scope_path == self.path
+            lineage = tuple(
+                BudgetLineageRef(provider=s.ref.provider, subjectType=s.ref.scope_type, subjectId=s.ref.scope_id)
+                for s in scope_path.segments
+            )
+            return tenant_budget_context(tenant_name).model_copy(update={"reporting_lineage": lineage})
+
+    directory = Directory()
+    monkeypatch.setattr(plugin_registry, "get_scope_resolver", lambda _provider: directory)
+    app_dependency_overrides[get_current_principal] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
+        email="admin@example.com",
+        tenant_name=TENANT,
+        token_scopes=["agentflow:admin"],
+    )
+    _freeze_usage_summary_clock(monkeypatch, datetime(2026, 9, 20, 12, 30, tzinfo=timezone.utc))
+    monkeypatch.setattr(cache_reports, "datetime", usage_endpoints.datetime)
+    return directory
+
+
+@pytest.mark.usefixtures("restored_budget_contributions")
+async def test_scoped_cache_recording_and_access_before_reads(cache_directory, authed_client, app_dependency_overrides):
+    from app.middleware.auth import get_current_principal
+    from framework.budget.providers import tenant_budget_context
+    from framework.extensions import register_budget_primary_context_provider, register_scoped_cache_coverage
+    from tests.fixtures.query_budget import measure_queries
+
+    db = await get_database()
+    headers = cache_directory.select("places", ("region", "west"))
+    now = usage_endpoints.datetime.now(timezone.utc)
+    async with authed_client as client:
+
+        async def read(expected, selected=headers):
+            with measure_queries(db.engine.sync_engine) as budget:
+                response = await client.get(_CACHE_URL, headers=selected)
+            assert response.status_code == expected, response.text
+            assert not budget.statements
+            assert response.headers["cache-control"] == "private, no-store"
+            return response.json()
+
+        assert await read(200) == {"status": "not_recorded", "reason": "undeclared", "covered_since": None}
+        register_scoped_cache_coverage("places", recorded_since=now.date())
+        missing = {"status": "not_recorded", "reason": "incompatible", "covered_since": now.date().isoformat()}
+        assert await read(200) == missing
+        calls = []
+
+        async def provider(**kwargs):
+            calls.append(kwargs["scope_path"])
+            context = await cache_directory.context(**kwargs)
+            if mode == "wrong":
+                return context.model_copy(
+                    update={"attribution_subject": tenant_budget_context("other").effective_attribution_subject}
+                )
+            if mode == "missing":
+                return context.model_copy(update={"reporting_lineage": ()})
+            if mode == "timeout":
+                raise TimeoutError
+            raise RuntimeError("private")
+
+        register_budget_primary_context_provider(provider)
+        for mode in ("missing", "wrong"):
+            assert await read(200) == missing, mode
+        mode = "error"
+        assert (await read(503))["code"] == "budget_scope_unavailable"
+        mode = "timeout"
+        assert (await read(504))["code"] == "cost_report_timeout"
+        await read(403, {})
+        await read(403, {**headers, "x-agentflow-scope-id": "other"})
+        await read(
+            403, {**headers, "x-agentflow-scope-path": '[{"provider":"places","scopeType":"region","scopeId":"other"}]'}
+        )
+        app_dependency_overrides[get_current_principal] = lambda: authenticated_principal_fixture(
+            user_id=canonical_test_user_id("member"), email="member@example.com", tenant_name=TENANT, token_scopes=[]
+        )
+        await read(403)
+        assert len(calls) == 4
+
+
+@pytest.mark.usefixtures("restored_budget_contributions")
+async def test_scoped_cache_coverage_and_zero(cache_directory, authed_client):
+    from framework.billing.usage_summary import refresh_usage_summary_hour
+    from framework.extensions import AgentFlowAPI
+    from tests.fixtures.query_budget import measure_queries
+
+    now = usage_endpoints.datetime.now(timezone.utc)
+    af = AgentFlowAPI()
+    af.budgets.primary_context_provider(cache_directory.context)
+    af.budgets.scoped_cache_coverage("later", recorded_since=(now + timedelta(days=1)).date())
+    af.budgets.scoped_cache_coverage("places", recorded_since=(now - timedelta(days=1)).date())
+    db = await get_database()
+    async with authed_client as client:
+        later = cache_directory.select("later", ("region", "west"))
+        response = await client.get(_CACHE_URL, headers=later)
+        assert response.json() == {"status": "not_recorded", "reason": "future", "covered_since": "2026-09-21"}
+        region = ("region", "west")
+        plant = ("plant", "lyon")
+        headers = cache_directory.select("places", region, plant)
+        context = await cache_directory.context(principal=None, tenant_name=TENANT, scope_path=cache_directory.path)
+        await _insert_event(created_at=now - timedelta(days=1), cached_tokens=17, budget_context=context)
+        response = await client.get(_CACHE_URL, headers=headers)
+        assert response.status_code == 503, response.text
+        assert response.json()["code"] == "usage_summary_refreshing"
+        assert response.headers["retry-after"] == "30"
+        await _prepare_closed_days()
+        async with db.async_session_factory() as session, session.begin():
+            await refresh_usage_summary_hour(session, tenant=TENANT, now=now)
+        for path, count in [((region,), 1), ((region, plant), 1), ((region, ("plant", "empty")), 0)]:
+            headers = cache_directory.select("places", *path)
+            with measure_queries(db.engine.sync_engine) as budget:
+                response = await client.get(_CACHE_URL, headers=headers)
+            assert response.status_code == 200, response.text
+            assert len(budget.statements) == 1
+            assert response.headers["cache-control"] == "private, no-store"
+            report = response.json()
+            assert report["totals"]["requests"] == count
+            assert report["totals"]["cached_tokens"] == 17 * count
+            assert report["coverage_limited"] and report["since"] == "2026-09-19"
+            assert [day["date"] for day in report["by_day"]] == ["2026-09-19", "2026-09-20"]
+
+
+@pytest.mark.usefixtures("restored_budget_contributions")
+async def test_cache_report_filters_each_bucket_and_comparison_by_recorded_scope(
+    authed_client, monkeypatch, cache_directory
+):
     from framework.billing.scoped_cache_report import load_scoped_cache_report
     from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable
     from framework.billing.usage_summary import refresh_usage_summary_hour
     from framework.budget.providers import tenant_budget_context
+    from framework.extensions import register_budget_primary_context_provider, register_scoped_cache_coverage
     from framework.plugins.budget_context import BudgetLineageRef
     from framework.plugins.contracts import ScopeRef
     from tests.fixtures.query_budget import measure_queries
@@ -270,6 +428,15 @@ async def test_cache_report_filters_each_bucket_and_comparison_by_recorded_scope
     start = now - timedelta(days=16)
     parent = await report(product, start)
     division = await report(first, start)
+    # Same loader arguments as the legacy extension route, against the same ledger and clock.
+    headers = cache_directory.select(
+        first.provider, (product.subject_type, product.subject_id), (first.subject_type, first.subject_id)
+    )
+    register_budget_primary_context_provider(cache_directory.context)
+    register_scoped_cache_coverage(first.provider, recorded_since=start.date())
+    async with authed_client as client:
+        response = await client.get(_CACHE_URL, headers=headers)
+    assert response.json() == division.model_dump(mode="json")
     assert (parent.totals.requests, parent.totals.input_tokens, parent.totals.cached_tokens) == (3, 800, 155)
     assert (division.totals.requests, division.totals.input_tokens, division.totals.cached_tokens) == (2, 300, 120)
     assert [day.input_tokens for day in division.by_day] == [0, 0, 0, 0, 0, 100, 200]

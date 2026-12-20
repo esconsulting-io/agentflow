@@ -12,14 +12,14 @@ from typing import Literal, overload
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_126,
-    OPERATION_128,
-    OPERATION_151,
-    OPERATION_161,
-    OPERATION_165,
-    OPERATION_297,
+    OPERATION_127,
+    OPERATION_129,
+    OPERATION_152,
+    OPERATION_162,
+    OPERATION_166,
     OPERATION_298,
     OPERATION_299,
+    OPERATION_300,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -104,7 +104,7 @@ class AgentExecutionResource:
         Call POST /api/v1/agents/{agent_id}/chat.
         """
         return self._core.execute(
-            OPERATION_126,
+            OPERATION_127,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -124,7 +124,7 @@ class AgentExecutionResource:
         Call POST /api/v1/agents/{agent_id}/conversations/{conversation_id}/compress.
         """
         return self._core.execute(
-            OPERATION_128,
+            OPERATION_129,
             (agent_id, conversation_id),
             options=options,
             response_media_type=response_media_type,
@@ -141,7 +141,7 @@ class AgentExecutionResource:
         Call POST /api/v1/agents/{agent_id}/prewarm.
         """
         return self._core.execute(
-            OPERATION_151,
+            OPERATION_152,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -196,7 +196,7 @@ class AgentExecutionResource:
         Call POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run.
         """
         return self._core.execute(
-            OPERATION_161,
+            OPERATION_162,
             (agent_id, sub_agent_id),
             body=body,
             media_type=media_type,
@@ -257,7 +257,7 @@ class AgentExecutionResource:
         Call POST /api/v1/agents/{agent_id}/tools/{tool_id}/run.
         """
         return self._core.execute(
-            OPERATION_165,
+            OPERATION_166,
             (agent_id, tool_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -310,7 +310,7 @@ class AgentExecutionResource:
         Call POST /api/v1/conversations/{conversation_id}/turns.
         """
         return self._core.execute(
-            OPERATION_297,
+            OPERATION_298,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -369,7 +369,7 @@ class AgentExecutionResource:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate.
         """
         return self._core.execute(
-            OPERATION_298,
+            OPERATION_299,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -426,7 +426,7 @@ class AgentExecutionResource:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry.
         """
         return self._core.execute(
-            OPERATION_299,
+            OPERATION_300,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -488,7 +488,7 @@ class AgentExecutionWithResponse:
         Call POST /api/v1/agents/{agent_id}/chat.
         """
         return self._core.execute(
-            OPERATION_126,
+            OPERATION_127,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -510,7 +510,7 @@ class AgentExecutionWithResponse:
         Call POST /api/v1/agents/{agent_id}/conversations/{conversation_id}/compress.
         """
         return self._core.execute(
-            OPERATION_128,
+            OPERATION_129,
             (agent_id, conversation_id),
             options=options,
             response_media_type=response_media_type,
@@ -527,7 +527,7 @@ class AgentExecutionWithResponse:
         Call POST /api/v1/agents/{agent_id}/prewarm.
         """
         return self._core.execute(
-            OPERATION_151,
+            OPERATION_152,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -582,7 +582,7 @@ class AgentExecutionWithResponse:
         Call POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run.
         """
         return self._core.execute(
-            OPERATION_161,
+            OPERATION_162,
             (agent_id, sub_agent_id),
             body=body,
             media_type=media_type,
@@ -643,7 +643,7 @@ class AgentExecutionWithResponse:
         Call POST /api/v1/agents/{agent_id}/tools/{tool_id}/run.
         """
         return self._core.execute(
-            OPERATION_165,
+            OPERATION_166,
             (agent_id, tool_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -700,7 +700,7 @@ class AgentExecutionWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns.
         """
         return self._core.execute(
-            OPERATION_297,
+            OPERATION_298,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -763,7 +763,7 @@ class AgentExecutionWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate.
         """
         return self._core.execute(
-            OPERATION_298,
+            OPERATION_299,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -826,7 +826,7 @@ class AgentExecutionWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry.
         """
         return self._core.execute(
-            OPERATION_299,
+            OPERATION_300,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -858,7 +858,7 @@ class AgentExecutionWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/chat.
         """
         return self._core.execute_raw(
-            OPERATION_126,
+            OPERATION_127,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -878,7 +878,7 @@ class AgentExecutionWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/conversations/{conversation_id}/compress.
         """
         return self._core.execute_raw(
-            OPERATION_128,
+            OPERATION_129,
             (agent_id, conversation_id),
             options=options,
             response_media_type=response_media_type,
@@ -895,7 +895,7 @@ class AgentExecutionWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/prewarm.
         """
         return self._core.execute_raw(
-            OPERATION_151,
+            OPERATION_152,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -917,7 +917,7 @@ class AgentExecutionWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run.
         """
         return self._core.execute_raw(
-            OPERATION_161,
+            OPERATION_162,
             (agent_id, sub_agent_id),
             body=body,
             media_type=media_type,
@@ -942,7 +942,7 @@ class AgentExecutionWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/tools/{tool_id}/run.
         """
         return self._core.execute_raw(
-            OPERATION_165,
+            OPERATION_166,
             (agent_id, tool_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -965,7 +965,7 @@ class AgentExecutionWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns.
         """
         return self._core.execute_raw(
-            OPERATION_297,
+            OPERATION_298,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -989,7 +989,7 @@ class AgentExecutionWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate.
         """
         return self._core.execute_raw(
-            OPERATION_298,
+            OPERATION_299,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -1013,7 +1013,7 @@ class AgentExecutionWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry.
         """
         return self._core.execute_raw(
-            OPERATION_299,
+            OPERATION_300,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -1045,7 +1045,7 @@ class AgentExecutionWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/chat.
         """
         return self._core.stream(
-            OPERATION_126,
+            OPERATION_127,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -1065,7 +1065,7 @@ class AgentExecutionWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/conversations/{conversation_id}/compress.
         """
         return self._core.stream(
-            OPERATION_128,
+            OPERATION_129,
             (agent_id, conversation_id),
             options=options,
             response_media_type=response_media_type,
@@ -1082,7 +1082,7 @@ class AgentExecutionWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/prewarm.
         """
         return self._core.stream(
-            OPERATION_151,
+            OPERATION_152,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1104,7 +1104,7 @@ class AgentExecutionWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run.
         """
         return self._core.stream(
-            OPERATION_161,
+            OPERATION_162,
             (agent_id, sub_agent_id),
             body=body,
             media_type=media_type,
@@ -1129,7 +1129,7 @@ class AgentExecutionWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/tools/{tool_id}/run.
         """
         return self._core.stream(
-            OPERATION_165,
+            OPERATION_166,
             (agent_id, tool_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1152,7 +1152,7 @@ class AgentExecutionWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns.
         """
         return self._core.stream(
-            OPERATION_297,
+            OPERATION_298,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1176,7 +1176,7 @@ class AgentExecutionWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate.
         """
         return self._core.stream(
-            OPERATION_298,
+            OPERATION_299,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -1200,7 +1200,7 @@ class AgentExecutionWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry.
         """
         return self._core.stream(
-            OPERATION_299,
+            OPERATION_300,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,

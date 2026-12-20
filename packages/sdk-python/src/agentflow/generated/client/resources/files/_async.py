@@ -9,7 +9,7 @@ from contextlib import AbstractAsyncContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_342
+from ..._operations import OPERATION_343
 from ..._runtime.client.client import AsyncClientCore
 from ...bodies import AsyncMultipartBody
 from ...options import RequestOptions
@@ -54,7 +54,7 @@ class AsyncFilesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_342,
+                OPERATION_343,
                 (),
                 body=body,
                 media_type=media_type,
@@ -84,7 +84,7 @@ class AsyncFilesWithResponse:
         Call POST /api/v1/files.
         """
         return await self._core.execute(
-            OPERATION_342,
+            OPERATION_343,
             (),
             body=body,
             media_type=media_type,
@@ -113,7 +113,7 @@ class AsyncFilesWithRawResponse:
         Call POST /api/v1/files.
         """
         return await self._core.execute_raw(
-            OPERATION_342,
+            OPERATION_343,
             (),
             body=body,
             media_type=media_type,
@@ -142,7 +142,7 @@ class AsyncFilesWithStreamingResponse:
         Call POST /api/v1/files.
         """
         return self._core.stream(
-            OPERATION_342,
+            OPERATION_343,
             (),
             body=body,
             media_type=media_type,

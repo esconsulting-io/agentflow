@@ -1,5 +1,6 @@
 {
   "exclude": [
+    {"pattern": "^/api/v1/admin/usage/cache-reports$", "reason": "Requires a verified directory scope. The unscoped development actor must receive 403. test_usage_summary.py covers refusal before usage reads and single-query scoped reports."},
     {"pattern": "^/api/v1/(tenants|scopes)$", "reason": "Pre-exchange discovery requires a bearer and an opted-in directory. The development actor must receive 401. test_runtime_auth.py covers discovery and bounded provider calls."},
     {"pattern": "^/(health|ready)?$", "reason": "No tenant work"},
     {"pattern": "^/internal/", "reason": "Machine-to-machine routes with their own credentials"},

@@ -10,12 +10,12 @@ from functools import cached_property
 from typing import Literal
 
 from ..._operations import (
-    OPERATION_120,
     OPERATION_121,
     OPERATION_122,
     OPERATION_123,
     OPERATION_124,
     OPERATION_125,
+    OPERATION_126,
 )
 from ..._runtime.client.client import ClientCore
 from ...bodies import MultipartBody
@@ -74,7 +74,7 @@ class AttachmentsResource:
         Call GET /api/v1/agents/{agent_id}/attachments.
         """
         return self._core.execute(
-            OPERATION_120,
+            OPERATION_121,
             (
                 agent_id,
                 conversation_id,
@@ -103,7 +103,7 @@ class AttachmentsResource:
         Call POST /api/v1/agents/{agent_id}/attachments.
         """
         return self._core.execute(
-            OPERATION_121,
+            OPERATION_122,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -123,7 +123,7 @@ class AttachmentsResource:
         Call DELETE /api/v1/agents/{agent_id}/attachments/{file_id}.
         """
         return self._core.execute(
-            OPERATION_122,
+            OPERATION_123,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -141,7 +141,7 @@ class AttachmentsResource:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}.
         """
         return self._core.execute(
-            OPERATION_123,
+            OPERATION_124,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -159,7 +159,7 @@ class AttachmentsResource:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}/content.
         """
         return self._core.execute(
-            OPERATION_124,
+            OPERATION_125,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -177,7 +177,7 @@ class AttachmentsResource:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}/download.
         """
         return self._core.execute(
-            OPERATION_125,
+            OPERATION_126,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -211,7 +211,7 @@ class AttachmentsWithResponse:
         Call GET /api/v1/agents/{agent_id}/attachments.
         """
         return self._core.execute(
-            OPERATION_120,
+            OPERATION_121,
             (
                 agent_id,
                 conversation_id,
@@ -240,7 +240,7 @@ class AttachmentsWithResponse:
         Call POST /api/v1/agents/{agent_id}/attachments.
         """
         return self._core.execute(
-            OPERATION_121,
+            OPERATION_122,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -262,7 +262,7 @@ class AttachmentsWithResponse:
         Call DELETE /api/v1/agents/{agent_id}/attachments/{file_id}.
         """
         return self._core.execute(
-            OPERATION_122,
+            OPERATION_123,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -280,7 +280,7 @@ class AttachmentsWithResponse:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}.
         """
         return self._core.execute(
-            OPERATION_123,
+            OPERATION_124,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -300,7 +300,7 @@ class AttachmentsWithResponse:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}/content.
         """
         return self._core.execute(
-            OPERATION_124,
+            OPERATION_125,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -320,7 +320,7 @@ class AttachmentsWithResponse:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}/download.
         """
         return self._core.execute(
-            OPERATION_125,
+            OPERATION_126,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -354,7 +354,7 @@ class AttachmentsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/attachments.
         """
         return self._core.execute_raw(
-            OPERATION_120,
+            OPERATION_121,
             (
                 agent_id,
                 conversation_id,
@@ -383,7 +383,7 @@ class AttachmentsWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/attachments.
         """
         return self._core.execute_raw(
-            OPERATION_121,
+            OPERATION_122,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -403,7 +403,7 @@ class AttachmentsWithRawResponse:
         Call DELETE /api/v1/agents/{agent_id}/attachments/{file_id}.
         """
         return self._core.execute_raw(
-            OPERATION_122,
+            OPERATION_123,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -421,7 +421,7 @@ class AttachmentsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}.
         """
         return self._core.execute_raw(
-            OPERATION_123,
+            OPERATION_124,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -439,7 +439,7 @@ class AttachmentsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}/content.
         """
         return self._core.execute_raw(
-            OPERATION_124,
+            OPERATION_125,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -457,7 +457,7 @@ class AttachmentsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}/download.
         """
         return self._core.execute_raw(
-            OPERATION_125,
+            OPERATION_126,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -491,7 +491,7 @@ class AttachmentsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/attachments.
         """
         return self._core.stream(
-            OPERATION_120,
+            OPERATION_121,
             (
                 agent_id,
                 conversation_id,
@@ -520,7 +520,7 @@ class AttachmentsWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/attachments.
         """
         return self._core.stream(
-            OPERATION_121,
+            OPERATION_122,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -540,7 +540,7 @@ class AttachmentsWithStreamingResponse:
         Call DELETE /api/v1/agents/{agent_id}/attachments/{file_id}.
         """
         return self._core.stream(
-            OPERATION_122,
+            OPERATION_123,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -558,7 +558,7 @@ class AttachmentsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}.
         """
         return self._core.stream(
-            OPERATION_123,
+            OPERATION_124,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -576,7 +576,7 @@ class AttachmentsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}/content.
         """
         return self._core.stream(
-            OPERATION_124,
+            OPERATION_125,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,
@@ -594,7 +594,7 @@ class AttachmentsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/attachments/{file_id}/download.
         """
         return self._core.stream(
-            OPERATION_125,
+            OPERATION_126,
             (agent_id, file_id),
             options=options,
             response_media_type=response_media_type,

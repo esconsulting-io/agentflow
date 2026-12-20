@@ -98,6 +98,7 @@ async def resolve_verified_scope_selection(
     *,
     scope_label: str,
     personal_scope_admin: bool | None = None,
+    strict_path: bool = False,
 ) -> tuple[str, ScopePath] | None:
     """Verify selected ancestry and tenant mapping after any personal scope policy check."""
 
@@ -157,11 +158,11 @@ async def resolve_verified_scope_selection(
                     path=tuple(segment.ref for segment in scope_path.segments),
                 )
         policy = ConversationScopePolicy if personal_scope_admin is None else PersonalScopePolicy
-        if isinstance(resolver, policy) and not isinstance(scope_path, ScopePath):
+        if (strict_path or isinstance(resolver, policy)) and not isinstance(scope_path, ScopePath):
             raise ValueError("Invalid selected path")
         if scope_path.leaf != scope:
             raise ValueError("selected scope did not resolve to the requested leaf")
-        if isinstance(resolver, policy):
+        if strict_path or isinstance(resolver, policy):
             refs = tuple(segment.ref for segment in scope_path.segments)
             if asserted_path and tuple(asserted_path) != refs:
                 raise ValueError("Selected ancestry changed")
@@ -189,6 +190,7 @@ async def resolve_admin_scope_selection(
     current_user: AuthenticatedPrincipal,
     *,
     scope_label: str = "Budget",
+    strict_path: bool = False,
     admin_detail: str = "Tenant admin permission required for budget settings.",
 ) -> tuple[str, ScopePath] | None:
     await require_tenant_admin_principal(current_user, detail=admin_detail)
@@ -196,6 +198,7 @@ async def resolve_admin_scope_selection(
         request,
         current_user,
         scope_label=scope_label,
+        strict_path=strict_path,
     )
 
 

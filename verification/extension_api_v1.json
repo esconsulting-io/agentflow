@@ -1212,6 +1212,13 @@
     "resolver:positional_or_keyword"
    ]
   },
+  "framework.extensions.register_scoped_cache_coverage": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "recorded_since:keyword_only"
+   ]
+  },
   "framework.extensions.register_settings_section": {
    "kind": "callable",
    "params": [
@@ -3120,6 +3127,13 @@
    "kind": "callable",
    "params": [
     "provider:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.budgets.scoped_cache_coverage": {
+   "kind": "callable",
+   "params": [
+    "provider_id:positional_or_keyword",
+    "recorded_since:keyword_only"
    ]
   },
   "framework.extensions.AgentFlowAPI.budgets.scoped_definition_validator": {

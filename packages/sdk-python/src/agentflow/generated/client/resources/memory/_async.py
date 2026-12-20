@@ -13,11 +13,11 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_441,
     OPERATION_442,
     OPERATION_443,
     OPERATION_444,
     OPERATION_445,
+    OPERATION_446,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -71,7 +71,7 @@ class AsyncMemoryResource:
         """
         return (
             await self._core.execute(
-                OPERATION_441,
+                OPERATION_442,
                 (scope, agent_id, kind, limit, offset, after),
                 options=options,
                 response_media_type=response_media_type,
@@ -91,7 +91,7 @@ class AsyncMemoryResource:
         """
         return (
             await self._core.execute(
-                OPERATION_442,
+                OPERATION_443,
                 (),
                 body=body,
                 media_type=media_type,
@@ -111,7 +111,7 @@ class AsyncMemoryResource:
         """
         return (
             await self._core.execute(
-                OPERATION_443,
+                OPERATION_444,
                 (memory_id,),
                 options=options,
             )
@@ -129,7 +129,7 @@ class AsyncMemoryResource:
         """
         return (
             await self._core.execute(
-                OPERATION_444,
+                OPERATION_445,
                 (memory_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -150,7 +150,7 @@ class AsyncMemoryResource:
         """
         return (
             await self._core.execute(
-                OPERATION_445,
+                OPERATION_446,
                 (memory_id,),
                 body=body,
                 media_type=media_type,
@@ -184,7 +184,7 @@ class AsyncMemoryWithResponse:
         Call GET /api/v1/memories.
         """
         return await self._core.execute(
-            OPERATION_441,
+            OPERATION_442,
             (scope, agent_id, kind, limit, offset, after),
             options=options,
             response_media_type=response_media_type,
@@ -202,7 +202,7 @@ class AsyncMemoryWithResponse:
         Call POST /api/v1/memories.
         """
         return await self._core.execute(
-            OPERATION_442,
+            OPERATION_443,
             (),
             body=body,
             media_type=media_type,
@@ -220,7 +220,7 @@ class AsyncMemoryWithResponse:
         Call DELETE /api/v1/memories/{memory_id}.
         """
         return await self._core.execute(
-            OPERATION_443,
+            OPERATION_444,
             (memory_id,),
             options=options,
         )
@@ -236,7 +236,7 @@ class AsyncMemoryWithResponse:
         Call GET /api/v1/memories/{memory_id}.
         """
         return await self._core.execute(
-            OPERATION_444,
+            OPERATION_445,
             (memory_id,),
             options=options,
             response_media_type=response_media_type,
@@ -255,7 +255,7 @@ class AsyncMemoryWithResponse:
         Call PATCH /api/v1/memories/{memory_id}.
         """
         return await self._core.execute(
-            OPERATION_445,
+            OPERATION_446,
             (memory_id,),
             body=body,
             media_type=media_type,
@@ -288,7 +288,7 @@ class AsyncMemoryWithRawResponse:
         Call GET /api/v1/memories.
         """
         return await self._core.execute_raw(
-            OPERATION_441,
+            OPERATION_442,
             (scope, agent_id, kind, limit, offset, after),
             options=options,
             response_media_type=response_media_type,
@@ -306,7 +306,7 @@ class AsyncMemoryWithRawResponse:
         Call POST /api/v1/memories.
         """
         return await self._core.execute_raw(
-            OPERATION_442,
+            OPERATION_443,
             (),
             body=body,
             media_type=media_type,
@@ -324,7 +324,7 @@ class AsyncMemoryWithRawResponse:
         Call DELETE /api/v1/memories/{memory_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_443,
+            OPERATION_444,
             (memory_id,),
             options=options,
         )
@@ -340,7 +340,7 @@ class AsyncMemoryWithRawResponse:
         Call GET /api/v1/memories/{memory_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_444,
+            OPERATION_445,
             (memory_id,),
             options=options,
             response_media_type=response_media_type,
@@ -359,7 +359,7 @@ class AsyncMemoryWithRawResponse:
         Call PATCH /api/v1/memories/{memory_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_445,
+            OPERATION_446,
             (memory_id,),
             body=body,
             media_type=media_type,
@@ -392,7 +392,7 @@ class AsyncMemoryWithStreamingResponse:
         Call GET /api/v1/memories.
         """
         return self._core.stream(
-            OPERATION_441,
+            OPERATION_442,
             (scope, agent_id, kind, limit, offset, after),
             options=options,
             response_media_type=response_media_type,
@@ -410,7 +410,7 @@ class AsyncMemoryWithStreamingResponse:
         Call POST /api/v1/memories.
         """
         return self._core.stream(
-            OPERATION_442,
+            OPERATION_443,
             (),
             body=body,
             media_type=media_type,
@@ -428,7 +428,7 @@ class AsyncMemoryWithStreamingResponse:
         Call DELETE /api/v1/memories/{memory_id}.
         """
         return self._core.stream(
-            OPERATION_443,
+            OPERATION_444,
             (memory_id,),
             options=options,
         )
@@ -444,7 +444,7 @@ class AsyncMemoryWithStreamingResponse:
         Call GET /api/v1/memories/{memory_id}.
         """
         return self._core.stream(
-            OPERATION_444,
+            OPERATION_445,
             (memory_id,),
             options=options,
             response_media_type=response_media_type,
@@ -463,7 +463,7 @@ class AsyncMemoryWithStreamingResponse:
         Call PATCH /api/v1/memories/{memory_id}.
         """
         return self._core.stream(
-            OPERATION_445,
+            OPERATION_446,
             (memory_id,),
             body=body,
             media_type=media_type,

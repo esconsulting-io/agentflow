@@ -6,6 +6,7 @@
 from ._operations import (
     ExportUsageEventsCsvApiV1AdminUsageEventsCsvGetResponse,
     GetPromptCompositionApiV1AdminUsagePromptCompositionGetResponse,
+    GetScopedCacheReportApiV1AdminUsageCacheReportsGetResponse,
     GetSkillUsageApiV1AdminUsageMetricsSkillsGetResponse,
     GetUsageEnforcementReconciliationApiV1AdminUsageEnforcementReconciliationGetResponse,
     GetUsageEventsApiV1AdminUsageEventsGetResponse,
@@ -20,6 +21,7 @@ from ._operations import (
 __all__ = [
     'ExportUsageEventsCsvApiV1AdminUsageEventsCsvGetResponse',
     'GetPromptCompositionApiV1AdminUsagePromptCompositionGetResponse',
+    'GetScopedCacheReportApiV1AdminUsageCacheReportsGetResponse',
     'GetSkillUsageApiV1AdminUsageMetricsSkillsGetResponse',
     'GetUsageEnforcementReconciliationApiV1AdminUsageEnforcementReconciliationGetResponse',
     'GetUsageEventsApiV1AdminUsageEventsGetResponse',

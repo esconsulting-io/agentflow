@@ -10,7 +10,7 @@ import {
  patchScopedBudgetOverrideApiV1AdminScopesOverridesBudgetPatch, putBudgetPolicyTemplateApiV1AdminBudgetTemplatesPolicyIdPut,
  updateUserBudgetApiV1AdminBudgetUsersPut,
 } from '@es-agentflow/sdk';
-import { scopedCacheReport } from './scoped-cache-report.ts';
+import { cacheNotRecorded, scopedCacheReport } from './scoped-cache-report.ts';
 import type {coreSession} from './core-session.ts';
 import {costContextKey,costObject,isCostRange,parseCostHost,parseCostReporting} from './cost.ts';
 import type {CostHost,CostRange,CostRepository,CostUserBudget} from './cost';
@@ -44,7 +44,8 @@ export function createSdkCostOwnerRepository(options:SdkCostOwnerOptions):CostRe
  const tenantRoot=owner.target?.provider===context.provider.provider_id&&owner.target?.subject_type==='tenant'&&owner.target.subject_id===owner.tenantId;
  const sameTarget=scope&&owner.target?.provider===scope.scope.provider&&owner.target?.subject_type===scope.scope.scope_type&&owner.target?.subject_id===scope.scope.scope_id;
  if(scope?(owner.presentation!=='scoped'||!sameTarget&&!(owner.pooledBudgets&&scope.scope.scope_type==='product'&&tenantRoot)):(owner.presentation==='package'?owner.target!=null:!tenantRoot))throw new Error('Cost host belongs to another scope.');
- const cacheScope = scope?.provider_id === 'standalone'
+ const cacheScope = scope?.scope;
+ const legacyCacheScope = scope?.provider_id === 'standalone'
   && (scope.scope.scope_type === 'product' || scope.scope.scope_type === 'division') ? scope.scope : null;
  const authority=costAuthorityKey(owner);
  const key=JSON.stringify(['sdk-cost-owner',options.sessionKey,costContextKey(context),authority]);
@@ -88,7 +89,33 @@ export function createSdkCostOwnerRepository(options:SdkCostOwnerOptions):CostRe
     if (!isCostRange(range)) throw new Error('Invalid Cost range.');
     try {
      return await run(signal, async ({ request }) => {
-      const report = scopedCacheReport.parse((await request().client.get({...request(),url:'/api/v1/standalone/cache-reports',query:{range}})).data);
+      const read = async (url: string) => (await request().client.get({...request(),url,query:{range}})).data;
+      let data: unknown;
+      let fallback = false;
+      try {
+       data = await read('/api/v1/admin/usage/cache-reports');
+       const unavailable = cacheNotRecorded.safeParse(data);
+       if (unavailable.success) {
+        if (unavailable.data.reason !== 'undeclared') return null;
+        fallback = true;
+       }
+      } catch (reason) {
+       if (!(reason instanceof AgentFlowError) || reason.status_code !== 404
+        || (reason.code !== null && reason.code !== 'not_found')) throw reason;
+       fallback = true;
+      }
+      if (fallback) {
+       if (cacheScope.provider !== 'standalone') return { status: 'summary' as const };
+       if (!legacyCacheScope) return { status: 'tenant-required' as const };
+       signal.throwIfAborted();
+       try {
+        data = await read('/api/v1/standalone/cache-reports');
+       } catch (reason) {
+        if (reason instanceof AgentFlowError && reason.status_code === 404) return { status: 'tenant-required' as const };
+        throw reason;
+       }
+      }
+      const report = scopedCacheReport.parse(data);
       if (report.tenant_name !== owner.tenantId || report.range !== range
        || report.scope.provider !== cacheScope.provider || report.scope.scope_type !== cacheScope.scope_type
        || report.scope.scope_id !== cacheScope.scope_id) {
@@ -109,7 +136,9 @@ export function createSdkCostOwnerRepository(options:SdkCostOwnerOptions):CostRe
       };
      });
     } catch (reason) {
-     if (reason instanceof AgentFlowError && reason.status_code === 404) return null;
+     if (reason instanceof AgentFlowError && reason.status_code === 503 && reason.code === 'usage_summary_refreshing') {
+      return { status: 'refreshing' as const };
+     }
      throw reason;
     }
    },

@@ -177,3 +177,23 @@ extension = AgentFlowExtension(id="view-pack", version="1.0.0", content_root=Pat
     assert "VIEW.a2mdx:5" in result.stderr
     assert "component 'Unknown'" in result.stderr
     assert "private-value" not in result.stdout + result.stderr
+
+
+def test_cache_coverage_warns_without_recording_provider(tmp_path, monkeypatch):
+    from framework.extensions.api.testing import check_extension
+
+    (tmp_path / "cache_dates.py").write_text("""
+from datetime import date
+from framework.extensions import AgentFlowExtension
+
+def setup(af):
+    af.budgets.scoped_cache_coverage("places", recorded_since=date(2026, 3, 1))
+
+extension = AgentFlowExtension(id="cache-dates", version="1.0.0", setup=setup)
+""")
+    warning = "Scoped cache coverage requires a primary budget context provider. Reports will be unavailable."
+    result = _check(tmp_path, "cache_dates")
+    assert result.returncode == 0, result.stderr
+    assert warning in result.stdout
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert check_extension("cache_dates").warnings == (warning,)

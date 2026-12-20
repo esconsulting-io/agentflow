@@ -1825,6 +1825,86 @@ class BulkApprovalResult(BaseModel):
     success: bool = Field(..., title='Success')
 
 
+class CacheReportComparison(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    cache_hit_rate_change_pp: float = Field(..., title='Cache Hit Rate Change Pp')
+    previous_since: date_aliased = Field(..., title='Previous Since')
+    previous_until: date_aliased = Field(..., title='Previous Until')
+
+
+class CacheReportDay(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    cache_write_tokens: conint(ge=0) | None = Field(0, title='Cache Write Tokens')
+    cached_tokens: conint(ge=0) | None = Field(0, title='Cached Tokens')
+    date: date_aliased = Field(..., title='Date')
+    input_tokens: conint(ge=0) | None = Field(0, title='Input Tokens')
+    output_tokens: conint(ge=0) | None = Field(0, title='Output Tokens')
+    reasoning_tokens: conint(ge=0) | None = Field(0, title='Reasoning Tokens')
+    requests: conint(ge=0) | None = Field(0, title='Requests')
+
+
+class CacheReportDayModel(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    cache_hit_rate: float | None = Field(..., title='Cache Hit Rate')
+    cache_write_tokens: conint(ge=0) | None = Field(0, title='Cache Write Tokens')
+    cached_tokens: conint(ge=0) | None = Field(0, title='Cached Tokens')
+    cost_usd: float = Field(..., title='Cost Usd')
+    cost_usd_exact: str = Field(..., title='Cost Usd Exact')
+    date: date_aliased = Field(..., title='Date')
+    input_tokens: conint(ge=0) | None = Field(0, title='Input Tokens')
+    is_embedding: Literal[False] = Field(False, title='Is Embedding')
+    model: str = Field(..., title='Model')
+    output_tokens: conint(ge=0) | None = Field(0, title='Output Tokens')
+    provider: str = Field(..., title='Provider')
+    reasoning_tokens: conint(ge=0) | None = Field(0, title='Reasoning Tokens')
+    requests: conint(ge=0) | None = Field(0, title='Requests')
+    uncached_input_tokens: conint(ge=0) = Field(..., title='Uncached Input Tokens')
+
+
+class CacheReportModel(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    cache_hit_rate: float | None = Field(..., title='Cache Hit Rate')
+    cache_write_tokens: conint(ge=0) | None = Field(0, title='Cache Write Tokens')
+    cached_tokens: conint(ge=0) | None = Field(0, title='Cached Tokens')
+    cost_usd: float = Field(..., title='Cost Usd')
+    cost_usd_exact: str = Field(..., title='Cost Usd Exact')
+    input_tokens: conint(ge=0) | None = Field(0, title='Input Tokens')
+    is_embedding: Literal[False] = Field(False, title='Is Embedding')
+    model: str = Field(..., title='Model')
+    output_tokens: conint(ge=0) | None = Field(0, title='Output Tokens')
+    provider: str = Field(..., title='Provider')
+    reasoning_tokens: conint(ge=0) | None = Field(0, title='Reasoning Tokens')
+    requests: conint(ge=0) | None = Field(0, title='Requests')
+    uncached_input_tokens: conint(ge=0) = Field(..., title='Uncached Input Tokens')
+
+
+class CacheReportTotals(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    cache_write_tokens: conint(ge=0) | None = Field(0, title='Cache Write Tokens')
+    cached_tokens: conint(ge=0) | None = Field(0, title='Cached Tokens')
+    embedding_requests: Literal[0] = Field(0, title='Embedding Requests')
+    input_tokens: conint(ge=0) | None = Field(0, title='Input Tokens')
+    output_tokens: conint(ge=0) | None = Field(0, title='Output Tokens')
+    reasoning_tokens: conint(ge=0) | None = Field(0, title='Reasoning Tokens')
+    requests: conint(ge=0) | None = Field(0, title='Requests')
+
+
+class CacheUsageNotRecordedReason(StrEnum):
+    undeclared = 'undeclared'
+    future = 'future'
+    incompatible = 'incompatible'
+
+
 class Status10Enum(StrEnum):
     cancellation_requested = 'cancellation_requested'
 
@@ -8092,6 +8172,23 @@ class ScopedBudgetPatchRequest(BaseModel):
     scope_type: str = Field(..., title='Scope Type')
 
 
+class ScopedCacheReport(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    by_day: list[CacheReportDay] = Field(..., title='By Day')
+    by_day_model: list[CacheReportDayModel] = Field(..., title='By Day Model')
+    by_model: list[CacheReportModel] = Field(..., title='By Model')
+    comparison: CacheReportComparison | None
+    coverage_limited: bool = Field(..., title='Coverage Limited')
+    covered_since: date_aliased = Field(..., title='Covered Since')
+    range: Range = Field(..., title='Range')
+    scope: ScopeRef
+    since: date_aliased = Field(..., title='Since')
+    tenant_name: str = Field(..., title='Tenant Name')
+    totals: CacheReportTotals
+
+
 class ScopedConfigOverrideRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -11357,6 +11454,13 @@ ApiV1AdminSlackWorkspacesSlackTeamIdAccessPutQueryBotIdParameter = TypeAliasType
     "ApiV1AdminSlackWorkspacesSlackTeamIdAccessPutQueryBotIdParameter",
     Annotated[UUID, Field(..., title='Bot Id')],
 )
+
+
+class ApiV1AdminUsageCacheReportsGetQueryRangeParameter(StrEnum):
+    field_7d = '7d'
+    field_30d = '30d'
+    field_90d = '90d'
+    all = 'all'
 
 
 ApiV1AdminUsageEnforcementReconciliationGetQueryLimitParameter = TypeAliasType(
@@ -19314,6 +19418,15 @@ class BulkApprovalReceipt(BaseModel):
     total_processed: int = Field(..., title='Total Processed')
 
 
+class CacheUsageNotRecorded(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    covered_since: date_aliased | None = Field(..., title='Covered Since')
+    reason: CacheUsageNotRecordedReason
+    status: Literal['not_recorded'] = Field(..., title='Status')
+
+
 class CandidateRepetitionSummary(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -22314,6 +22427,15 @@ class WikiPageVersionListResponse(BaseModel):
     entries: list[WikiPageVersionSummaryResponse] = Field(..., title='Entries')
     has_more: bool = Field(..., title='Has More')
     next_cursor: str | None = Field(..., title='Next Cursor')
+
+
+class ApiV1AdminUsageCacheReportsGetResponse(
+    RootModel[ScopedCacheReport | CacheUsageNotRecorded]
+):
+    root: ScopedCacheReport | CacheUsageNotRecorded = Field(
+        ...,
+        title='Response Get Scoped Cache Report Api V1 Admin Usage Cache Reports Get',
+    )
 
 
 class ApiV1AgentsGetResponse(RootModel[list[AgentSummary]]):

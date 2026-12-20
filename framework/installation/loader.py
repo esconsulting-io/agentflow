@@ -12,6 +12,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from config.settings import settings as config_settings
+from framework.budget.contributions import get_budget_primary_context_provider
 from framework.content_sources.discovery import _load_descriptors, _normalize_module_names
 from framework.content_sources.registry import (
     DuplicateExtensionError,
@@ -179,6 +180,9 @@ def load_configured_extensions(
     if not registering_report.get():
         provider_registry.validate_provider_selection(provider_selection)
         extension_contribution_registry.validate_readiness()
+        for loaded in result.loaded_extensions:
+            if loaded.report.added.get("scoped cache declaration"):
+                loaded.report.missing_cache_context = get_budget_primary_context_provider() is None
         # Selection belongs to this composition. Repeated loads share the original registration reports.
         result = ExtensionLoadResult(
             result.loaded_extensions,

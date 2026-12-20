@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_142
+from ..._operations import OPERATION_143
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
 from ...responses import RawResponse, Response
@@ -50,7 +50,7 @@ class ManifestsResource:
         Call GET /api/v1/agents/{agent_id}/manifest.
         """
         return self._core.execute(
-            OPERATION_142,
+            OPERATION_143,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -76,7 +76,7 @@ class ManifestsWithResponse:
         Call GET /api/v1/agents/{agent_id}/manifest.
         """
         return self._core.execute(
-            OPERATION_142,
+            OPERATION_143,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -102,7 +102,7 @@ class ManifestsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/manifest.
         """
         return self._core.execute_raw(
-            OPERATION_142,
+            OPERATION_143,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -128,7 +128,7 @@ class ManifestsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/manifest.
         """
         return self._core.stream(
-            OPERATION_142,
+            OPERATION_143,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,

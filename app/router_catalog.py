@@ -33,6 +33,7 @@ from app.endpoints.attachments import router as attachments_router, universal_ro
 from app.endpoints.batches import router as batches_router
 from app.endpoints.brand_profile import router as brand_profile_router
 from app.endpoints.budget import router as budget_router
+from app.endpoints.cache_reports import router as cache_reports_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.catalog_origins import router as catalog_origins_router
 from app.endpoints.connections import (
@@ -177,6 +178,7 @@ V1_ROUTERS = (
     tool_versions_router,
     artifact_type_versions_router,
     universal_attachments_router,
+    cache_reports_router,
     usage_router,
     wiki_router,
 )

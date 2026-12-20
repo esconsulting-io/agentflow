@@ -7043,6 +7043,232 @@ export type BulkApprovalResult = {
 };
 
 /**
+ * CacheReportComparison
+ */
+export type CacheReportComparison = {
+    /**
+     * Cache Hit Rate Change Pp
+     */
+    cache_hit_rate_change_pp: number;
+    /**
+     * Previous Since
+     */
+    previous_since: string;
+    /**
+     * Previous Until
+     */
+    previous_until: string;
+};
+
+/**
+ * CacheReportDay
+ */
+export type CacheReportDay = {
+    /**
+     * Cache Write Tokens
+     */
+    cache_write_tokens?: number;
+    /**
+     * Cached Tokens
+     */
+    cached_tokens?: number;
+    /**
+     * Date
+     */
+    date: string;
+    /**
+     * Input Tokens
+     */
+    input_tokens?: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens?: number;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens?: number;
+    /**
+     * Requests
+     */
+    requests?: number;
+};
+
+/**
+ * CacheReportDayModel
+ */
+export type CacheReportDayModel = {
+    /**
+     * Cache Hit Rate
+     */
+    cache_hit_rate: number | null;
+    /**
+     * Cache Write Tokens
+     */
+    cache_write_tokens?: number;
+    /**
+     * Cached Tokens
+     */
+    cached_tokens?: number;
+    /**
+     * Cost Usd
+     */
+    cost_usd: number;
+    /**
+     * Cost Usd Exact
+     */
+    cost_usd_exact: string;
+    /**
+     * Date
+     */
+    date: string;
+    /**
+     * Input Tokens
+     */
+    input_tokens?: number;
+    /**
+     * Is Embedding
+     */
+    is_embedding?: false;
+    /**
+     * Model
+     */
+    model: string;
+    /**
+     * Output Tokens
+     */
+    output_tokens?: number;
+    /**
+     * Provider
+     */
+    provider: string;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens?: number;
+    /**
+     * Requests
+     */
+    requests?: number;
+    /**
+     * Uncached Input Tokens
+     */
+    uncached_input_tokens: number;
+};
+
+/**
+ * CacheReportModel
+ */
+export type CacheReportModel = {
+    /**
+     * Cache Hit Rate
+     */
+    cache_hit_rate: number | null;
+    /**
+     * Cache Write Tokens
+     */
+    cache_write_tokens?: number;
+    /**
+     * Cached Tokens
+     */
+    cached_tokens?: number;
+    /**
+     * Cost Usd
+     */
+    cost_usd: number;
+    /**
+     * Cost Usd Exact
+     */
+    cost_usd_exact: string;
+    /**
+     * Input Tokens
+     */
+    input_tokens?: number;
+    /**
+     * Is Embedding
+     */
+    is_embedding?: false;
+    /**
+     * Model
+     */
+    model: string;
+    /**
+     * Output Tokens
+     */
+    output_tokens?: number;
+    /**
+     * Provider
+     */
+    provider: string;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens?: number;
+    /**
+     * Requests
+     */
+    requests?: number;
+    /**
+     * Uncached Input Tokens
+     */
+    uncached_input_tokens: number;
+};
+
+/**
+ * CacheReportTotals
+ */
+export type CacheReportTotals = {
+    /**
+     * Cache Write Tokens
+     */
+    cache_write_tokens?: number;
+    /**
+     * Cached Tokens
+     */
+    cached_tokens?: number;
+    /**
+     * Embedding Requests
+     */
+    embedding_requests?: 0;
+    /**
+     * Input Tokens
+     */
+    input_tokens?: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens?: number;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens?: number;
+    /**
+     * Requests
+     */
+    requests?: number;
+};
+
+/**
+ * CacheUsageNotRecorded
+ */
+export type CacheUsageNotRecorded = {
+    /**
+     * Covered Since
+     */
+    covered_since: string | null;
+    reason: CacheUsageNotRecordedReason;
+    /**
+     * Status
+     */
+    status: 'not_recorded';
+};
+
+/**
+ * CacheUsageNotRecordedReason
+ */
+export type CacheUsageNotRecordedReason = 'undeclared' | 'future' | 'incompatible';
+
+/**
  * CallCancellationResponse
  */
 export type CallCancellationResponse = {
@@ -24906,6 +25132,47 @@ export type ScopedBudgetPatchRequest = {
 };
 
 /**
+ * ScopedCacheReport
+ */
+export type ScopedCacheReport = {
+    /**
+     * By Day
+     */
+    by_day: Array<CacheReportDay>;
+    /**
+     * By Day Model
+     */
+    by_day_model: Array<CacheReportDayModel>;
+    /**
+     * By Model
+     */
+    by_model: Array<CacheReportModel>;
+    comparison: CacheReportComparison | null;
+    /**
+     * Coverage Limited
+     */
+    coverage_limited: boolean;
+    /**
+     * Covered Since
+     */
+    covered_since: string;
+    /**
+     * Range
+     */
+    range: '7d' | '30d' | '90d' | 'all';
+    scope: ScopeRef;
+    /**
+     * Since
+     */
+    since: string;
+    /**
+     * Tenant Name
+     */
+    tenant_name: string;
+    totals: CacheReportTotals;
+};
+
+/**
  * ScopedConfigOverrideGetResponse
  */
 export type ScopedConfigOverrideGetResponse = {
@@ -34822,6 +35089,38 @@ export type SetWorkspaceAccessApiV1AdminSlackWorkspacesSlackTeamIdAccessPutRespo
 };
 
 export type SetWorkspaceAccessApiV1AdminSlackWorkspacesSlackTeamIdAccessPutResponse = SetWorkspaceAccessApiV1AdminSlackWorkspacesSlackTeamIdAccessPutResponses[keyof SetWorkspaceAccessApiV1AdminSlackWorkspacesSlackTeamIdAccessPutResponses];
+
+export type GetScopedCacheReportApiV1AdminUsageCacheReportsGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Range
+         */
+        range?: '7d' | '30d' | '90d' | 'all';
+    };
+    url: '/api/v1/admin/usage/cache-reports';
+};
+
+export type GetScopedCacheReportApiV1AdminUsageCacheReportsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type GetScopedCacheReportApiV1AdminUsageCacheReportsGetError = GetScopedCacheReportApiV1AdminUsageCacheReportsGetErrors[keyof GetScopedCacheReportApiV1AdminUsageCacheReportsGetErrors];
+
+export type GetScopedCacheReportApiV1AdminUsageCacheReportsGetResponses = {
+    /**
+     * Response Get Scoped Cache Report Api V1 Admin Usage Cache Reports Get
+     *
+     * Successful Response
+     */
+    200: ScopedCacheReport | CacheUsageNotRecorded;
+};
+
+export type GetScopedCacheReportApiV1AdminUsageCacheReportsGetResponse = GetScopedCacheReportApiV1AdminUsageCacheReportsGetResponses[keyof GetScopedCacheReportApiV1AdminUsageCacheReportsGetResponses];
 
 export type GetUsageEnforcementReconciliationApiV1AdminUsageEnforcementReconciliationGetData = {
     body?: never;

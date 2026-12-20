@@ -13,12 +13,12 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_409,
     OPERATION_410,
     OPERATION_411,
     OPERATION_412,
     OPERATION_413,
     OPERATION_414,
+    OPERATION_415,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
@@ -68,7 +68,7 @@ class DecisionsResource:
         Call POST /api/v1/llm/decisions.
         """
         return self._core.execute(
-            OPERATION_409,
+            OPERATION_410,
             (),
             body=body,
             media_type=media_type,
@@ -87,7 +87,7 @@ class DecisionsResource:
         Call GET /api/v1/llm/decisions/requests/{request_id}.
         """
         return self._core.execute(
-            OPERATION_410,
+            OPERATION_411,
             (request_id,),
             options=options,
             response_media_type=response_media_type,
@@ -104,7 +104,7 @@ class DecisionsResource:
         Call POST /api/v1/llm/decisions/requests/{request_id}/cancel.
         """
         return self._core.execute(
-            OPERATION_411,
+            OPERATION_412,
             (request_id,),
             options=options,
             response_media_type=response_media_type,
@@ -121,7 +121,7 @@ class DecisionsResource:
         Call GET /api/v1/llm/decisions/{job_id}.
         """
         return self._core.execute(
-            OPERATION_412,
+            OPERATION_413,
             (job_id,),
             options=options,
             response_media_type=response_media_type,
@@ -138,7 +138,7 @@ class DecisionsResource:
         Call POST /api/v1/llm/decisions/{job_id}/cancel.
         """
         return self._core.execute(
-            OPERATION_413,
+            OPERATION_414,
             (job_id,),
             options=options,
             response_media_type=response_media_type,
@@ -157,7 +157,7 @@ class DecisionsResource:
         Call POST /api/v1/llm/decisions/{job_id}/retry.
         """
         return self._core.execute(
-            OPERATION_414,
+            OPERATION_415,
             (job_id,),
             body=body,
             media_type=media_type,
@@ -186,7 +186,7 @@ class DecisionsWithResponse:
         Call POST /api/v1/llm/decisions.
         """
         return self._core.execute(
-            OPERATION_409,
+            OPERATION_410,
             (),
             body=body,
             media_type=media_type,
@@ -205,7 +205,7 @@ class DecisionsWithResponse:
         Call GET /api/v1/llm/decisions/requests/{request_id}.
         """
         return self._core.execute(
-            OPERATION_410,
+            OPERATION_411,
             (request_id,),
             options=options,
             response_media_type=response_media_type,
@@ -224,7 +224,7 @@ class DecisionsWithResponse:
         Call POST /api/v1/llm/decisions/requests/{request_id}/cancel.
         """
         return self._core.execute(
-            OPERATION_411,
+            OPERATION_412,
             (request_id,),
             options=options,
             response_media_type=response_media_type,
@@ -241,7 +241,7 @@ class DecisionsWithResponse:
         Call GET /api/v1/llm/decisions/{job_id}.
         """
         return self._core.execute(
-            OPERATION_412,
+            OPERATION_413,
             (job_id,),
             options=options,
             response_media_type=response_media_type,
@@ -258,7 +258,7 @@ class DecisionsWithResponse:
         Call POST /api/v1/llm/decisions/{job_id}/cancel.
         """
         return self._core.execute(
-            OPERATION_413,
+            OPERATION_414,
             (job_id,),
             options=options,
             response_media_type=response_media_type,
@@ -277,7 +277,7 @@ class DecisionsWithResponse:
         Call POST /api/v1/llm/decisions/{job_id}/retry.
         """
         return self._core.execute(
-            OPERATION_414,
+            OPERATION_415,
             (job_id,),
             body=body,
             media_type=media_type,
@@ -306,7 +306,7 @@ class DecisionsWithRawResponse:
         Call POST /api/v1/llm/decisions.
         """
         return self._core.execute_raw(
-            OPERATION_409,
+            OPERATION_410,
             (),
             body=body,
             media_type=media_type,
@@ -325,7 +325,7 @@ class DecisionsWithRawResponse:
         Call GET /api/v1/llm/decisions/requests/{request_id}.
         """
         return self._core.execute_raw(
-            OPERATION_410,
+            OPERATION_411,
             (request_id,),
             options=options,
             response_media_type=response_media_type,
@@ -342,7 +342,7 @@ class DecisionsWithRawResponse:
         Call POST /api/v1/llm/decisions/requests/{request_id}/cancel.
         """
         return self._core.execute_raw(
-            OPERATION_411,
+            OPERATION_412,
             (request_id,),
             options=options,
             response_media_type=response_media_type,
@@ -359,7 +359,7 @@ class DecisionsWithRawResponse:
         Call GET /api/v1/llm/decisions/{job_id}.
         """
         return self._core.execute_raw(
-            OPERATION_412,
+            OPERATION_413,
             (job_id,),
             options=options,
             response_media_type=response_media_type,
@@ -376,7 +376,7 @@ class DecisionsWithRawResponse:
         Call POST /api/v1/llm/decisions/{job_id}/cancel.
         """
         return self._core.execute_raw(
-            OPERATION_413,
+            OPERATION_414,
             (job_id,),
             options=options,
             response_media_type=response_media_type,
@@ -395,7 +395,7 @@ class DecisionsWithRawResponse:
         Call POST /api/v1/llm/decisions/{job_id}/retry.
         """
         return self._core.execute_raw(
-            OPERATION_414,
+            OPERATION_415,
             (job_id,),
             body=body,
             media_type=media_type,
@@ -424,7 +424,7 @@ class DecisionsWithStreamingResponse:
         Call POST /api/v1/llm/decisions.
         """
         return self._core.stream(
-            OPERATION_409,
+            OPERATION_410,
             (),
             body=body,
             media_type=media_type,
@@ -443,7 +443,7 @@ class DecisionsWithStreamingResponse:
         Call GET /api/v1/llm/decisions/requests/{request_id}.
         """
         return self._core.stream(
-            OPERATION_410,
+            OPERATION_411,
             (request_id,),
             options=options,
             response_media_type=response_media_type,
@@ -460,7 +460,7 @@ class DecisionsWithStreamingResponse:
         Call POST /api/v1/llm/decisions/requests/{request_id}/cancel.
         """
         return self._core.stream(
-            OPERATION_411,
+            OPERATION_412,
             (request_id,),
             options=options,
             response_media_type=response_media_type,
@@ -477,7 +477,7 @@ class DecisionsWithStreamingResponse:
         Call GET /api/v1/llm/decisions/{job_id}.
         """
         return self._core.stream(
-            OPERATION_412,
+            OPERATION_413,
             (job_id,),
             options=options,
             response_media_type=response_media_type,
@@ -494,7 +494,7 @@ class DecisionsWithStreamingResponse:
         Call POST /api/v1/llm/decisions/{job_id}/cancel.
         """
         return self._core.stream(
-            OPERATION_413,
+            OPERATION_414,
             (job_id,),
             options=options,
             response_media_type=response_media_type,
@@ -513,7 +513,7 @@ class DecisionsWithStreamingResponse:
         Call POST /api/v1/llm/decisions/{job_id}/retry.
         """
         return self._core.stream(
-            OPERATION_414,
+            OPERATION_415,
             (job_id,),
             body=body,
             media_type=media_type,

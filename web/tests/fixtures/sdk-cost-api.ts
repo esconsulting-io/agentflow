@@ -48,11 +48,14 @@ export function sdkCostApi(base:CostFixtureBase='P'){
   if(path==='/api/v1/standalone/access/tenants')return Response.json([...tenantRoles].filter(([tenant])=>tenant===identity.tenantId||identity.tenantGrants?.includes(tenant)).map(([tenant,role])=>({tenant,role:identity.admin?role:'member'})));
   if(control.standalone&&(!selected||!tenantRoles.has(selected)||tenantRoles.get(selected)!=='admin'||!identity.admin))return Response.json({detail:'Synthetic selected administrative tenant required'},{status:403});
   if(path==='/api/v1/settings')return Response.json(transform(path,{settings:{},tenant_name:identity.tenantId,user_id:identity.userId}));
-  if(path==='/api/v1/standalone/cache-reports'){
-   const data=transform(path,{range:url.searchParams.get('range')});
-   return data&&typeof data==='object'&&'scope' in data ? Response.json(data) : Response.json({detail:'Missing report'},{status:404});
-  }
   if(path.startsWith('/api/v1/admin/')&&!identity.admin)return Response.json({detail:'Synthetic tenant admin required'},{status:403});
+  if(path==='/api/v1/standalone/cache-reports'||path==='/api/v1/admin/usage/cache-reports'){
+   const data=transform(path,{range:url.searchParams.get('range')});
+   if(data instanceof Response)return data;
+   if(data&&typeof data==='object'&&('scope' in data||'status' in data))return Response.json(data);
+   if(path==='/api/v1/admin/usage/cache-reports')return Response.json({status:'not_recorded',reason:'undeclared',covered_since:null});
+   return Response.json({detail:'Missing report'},{status:404});
+  }
   if(path.startsWith('/api/v1/admin/budget')){
    const names=['provider','type','id','path'];
    const expected=scope?[scope.provider_id,scope.scope.scope_type,scope.scope.scope_id]:null;

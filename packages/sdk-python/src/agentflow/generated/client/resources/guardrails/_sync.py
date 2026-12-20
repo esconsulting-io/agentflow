@@ -12,15 +12,15 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_130,
     OPERATION_131,
     OPERATION_132,
-    OPERATION_343,
+    OPERATION_133,
     OPERATION_344,
-    OPERATION_346,
+    OPERATION_345,
     OPERATION_347,
     OPERATION_348,
     OPERATION_349,
+    OPERATION_350,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -74,7 +74,7 @@ class GuardrailsResource:
         Call GET /api/v1/agents/{agent_id}/guardrails.
         """
         return self._core.execute(
-            OPERATION_130,
+            OPERATION_131,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -91,7 +91,7 @@ class GuardrailsResource:
         Call DELETE /api/v1/agents/{agent_id}/guardrails/{guardrail_id}.
         """
         return self._core.execute(
-            OPERATION_131,
+            OPERATION_132,
             (agent_id, guardrail_id),
             options=options,
         ).data
@@ -110,7 +110,7 @@ class GuardrailsResource:
         Call PUT /api/v1/agents/{agent_id}/guardrails/{guardrail_id}.
         """
         return self._core.execute(
-            OPERATION_132,
+            OPERATION_133,
             (agent_id, guardrail_id),
             body=body,
             media_type=media_type,
@@ -130,7 +130,7 @@ class GuardrailsResource:
         Call GET /api/v1/guardrails.
         """
         return self._core.execute(
-            OPERATION_343,
+            OPERATION_344,
             (include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -148,7 +148,7 @@ class GuardrailsResource:
         Call POST /api/v1/guardrails.
         """
         return self._core.execute(
-            OPERATION_344,
+            OPERATION_345,
             (),
             body=body,
             media_type=media_type,
@@ -167,7 +167,7 @@ class GuardrailsResource:
         Call GET /api/v1/guardrails/models.
         """
         return self._core.execute(
-            OPERATION_346,
+            OPERATION_347,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -183,7 +183,7 @@ class GuardrailsResource:
         Call DELETE /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.execute(
-            OPERATION_347,
+            OPERATION_348,
             (guardrail_id,),
             options=options,
         ).data
@@ -199,7 +199,7 @@ class GuardrailsResource:
         Call GET /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.execute(
-            OPERATION_348,
+            OPERATION_349,
             (guardrail_id,),
             options=options,
             response_media_type=response_media_type,
@@ -218,7 +218,7 @@ class GuardrailsResource:
         Call PATCH /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.execute(
-            OPERATION_349,
+            OPERATION_350,
             (guardrail_id,),
             body=body,
             media_type=media_type,
@@ -248,7 +248,7 @@ class GuardrailsWithResponse:
         Call GET /api/v1/agents/{agent_id}/guardrails.
         """
         return self._core.execute(
-            OPERATION_130,
+            OPERATION_131,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -267,7 +267,7 @@ class GuardrailsWithResponse:
         Call DELETE /api/v1/agents/{agent_id}/guardrails/{guardrail_id}.
         """
         return self._core.execute(
-            OPERATION_131,
+            OPERATION_132,
             (agent_id, guardrail_id),
             options=options,
         )
@@ -288,7 +288,7 @@ class GuardrailsWithResponse:
         Call PUT /api/v1/agents/{agent_id}/guardrails/{guardrail_id}.
         """
         return self._core.execute(
-            OPERATION_132,
+            OPERATION_133,
             (agent_id, guardrail_id),
             body=body,
             media_type=media_type,
@@ -308,7 +308,7 @@ class GuardrailsWithResponse:
         Call GET /api/v1/guardrails.
         """
         return self._core.execute(
-            OPERATION_343,
+            OPERATION_344,
             (include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -326,7 +326,7 @@ class GuardrailsWithResponse:
         Call POST /api/v1/guardrails.
         """
         return self._core.execute(
-            OPERATION_344,
+            OPERATION_345,
             (),
             body=body,
             media_type=media_type,
@@ -345,7 +345,7 @@ class GuardrailsWithResponse:
         Call GET /api/v1/guardrails/models.
         """
         return self._core.execute(
-            OPERATION_346,
+            OPERATION_347,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -361,7 +361,7 @@ class GuardrailsWithResponse:
         Call DELETE /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.execute(
-            OPERATION_347,
+            OPERATION_348,
             (guardrail_id,),
             options=options,
         )
@@ -377,7 +377,7 @@ class GuardrailsWithResponse:
         Call GET /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.execute(
-            OPERATION_348,
+            OPERATION_349,
             (guardrail_id,),
             options=options,
             response_media_type=response_media_type,
@@ -396,7 +396,7 @@ class GuardrailsWithResponse:
         Call PATCH /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.execute(
-            OPERATION_349,
+            OPERATION_350,
             (guardrail_id,),
             body=body,
             media_type=media_type,
@@ -426,7 +426,7 @@ class GuardrailsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/guardrails.
         """
         return self._core.execute_raw(
-            OPERATION_130,
+            OPERATION_131,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -443,7 +443,7 @@ class GuardrailsWithRawResponse:
         Call DELETE /api/v1/agents/{agent_id}/guardrails/{guardrail_id}.
         """
         return self._core.execute_raw(
-            OPERATION_131,
+            OPERATION_132,
             (agent_id, guardrail_id),
             options=options,
         )
@@ -462,7 +462,7 @@ class GuardrailsWithRawResponse:
         Call PUT /api/v1/agents/{agent_id}/guardrails/{guardrail_id}.
         """
         return self._core.execute_raw(
-            OPERATION_132,
+            OPERATION_133,
             (agent_id, guardrail_id),
             body=body,
             media_type=media_type,
@@ -482,7 +482,7 @@ class GuardrailsWithRawResponse:
         Call GET /api/v1/guardrails.
         """
         return self._core.execute_raw(
-            OPERATION_343,
+            OPERATION_344,
             (include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -500,7 +500,7 @@ class GuardrailsWithRawResponse:
         Call POST /api/v1/guardrails.
         """
         return self._core.execute_raw(
-            OPERATION_344,
+            OPERATION_345,
             (),
             body=body,
             media_type=media_type,
@@ -519,7 +519,7 @@ class GuardrailsWithRawResponse:
         Call GET /api/v1/guardrails/models.
         """
         return self._core.execute_raw(
-            OPERATION_346,
+            OPERATION_347,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -535,7 +535,7 @@ class GuardrailsWithRawResponse:
         Call DELETE /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.execute_raw(
-            OPERATION_347,
+            OPERATION_348,
             (guardrail_id,),
             options=options,
         )
@@ -551,7 +551,7 @@ class GuardrailsWithRawResponse:
         Call GET /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.execute_raw(
-            OPERATION_348,
+            OPERATION_349,
             (guardrail_id,),
             options=options,
             response_media_type=response_media_type,
@@ -570,7 +570,7 @@ class GuardrailsWithRawResponse:
         Call PATCH /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.execute_raw(
-            OPERATION_349,
+            OPERATION_350,
             (guardrail_id,),
             body=body,
             media_type=media_type,
@@ -600,7 +600,7 @@ class GuardrailsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/guardrails.
         """
         return self._core.stream(
-            OPERATION_130,
+            OPERATION_131,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -617,7 +617,7 @@ class GuardrailsWithStreamingResponse:
         Call DELETE /api/v1/agents/{agent_id}/guardrails/{guardrail_id}.
         """
         return self._core.stream(
-            OPERATION_131,
+            OPERATION_132,
             (agent_id, guardrail_id),
             options=options,
         )
@@ -636,7 +636,7 @@ class GuardrailsWithStreamingResponse:
         Call PUT /api/v1/agents/{agent_id}/guardrails/{guardrail_id}.
         """
         return self._core.stream(
-            OPERATION_132,
+            OPERATION_133,
             (agent_id, guardrail_id),
             body=body,
             media_type=media_type,
@@ -656,7 +656,7 @@ class GuardrailsWithStreamingResponse:
         Call GET /api/v1/guardrails.
         """
         return self._core.stream(
-            OPERATION_343,
+            OPERATION_344,
             (include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -674,7 +674,7 @@ class GuardrailsWithStreamingResponse:
         Call POST /api/v1/guardrails.
         """
         return self._core.stream(
-            OPERATION_344,
+            OPERATION_345,
             (),
             body=body,
             media_type=media_type,
@@ -693,7 +693,7 @@ class GuardrailsWithStreamingResponse:
         Call GET /api/v1/guardrails/models.
         """
         return self._core.stream(
-            OPERATION_346,
+            OPERATION_347,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -709,7 +709,7 @@ class GuardrailsWithStreamingResponse:
         Call DELETE /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.stream(
-            OPERATION_347,
+            OPERATION_348,
             (guardrail_id,),
             options=options,
         )
@@ -725,7 +725,7 @@ class GuardrailsWithStreamingResponse:
         Call GET /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.stream(
-            OPERATION_348,
+            OPERATION_349,
             (guardrail_id,),
             options=options,
             response_media_type=response_media_type,
@@ -744,7 +744,7 @@ class GuardrailsWithStreamingResponse:
         Call PATCH /api/v1/guardrails/{guardrail_id}.
         """
         return self._core.stream(
-            OPERATION_349,
+            OPERATION_350,
             (guardrail_id,),
             body=body,
             media_type=media_type,

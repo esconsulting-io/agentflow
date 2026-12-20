@@ -123,6 +123,63 @@ test('Cost Caching keeps tenant-wide usage out of a nested Standalone scope', as
   await expect(page.getByRole('combobox', { name: 'Cost period', exact: true })).toHaveCount(0);
 });
 
+test('Cost Caching uses the authenticated summary and This month on older Core', async ({ context, page }) => {
+  const { wire } = await connectCost(context, page, {
+    base: 'XI', hash: '#caching',
+    prepare: fixture => {
+      fixture.failures.set('GET /api/v1/admin/usage/cache-reports', 404);
+      Object.assign(fixture.api.records.summary, cachingSummary(fixture.api.records.summary));
+    },
+  });
+  await expect(hitRate(page)).toContainText('17.0%');
+  wire.api.empty();
+  await range(page, 'This month');
+  await expect(caching(page)).toContainText('No LLM usage recorded for this range.');
+  expect(wire.api.calls.filter(call => call.view === 'summary').at(-1)?.url.searchParams.get('range')).toBe('mtd');
+  const read = wire.calls.filter(call => call.path === '/api/v1/admin/usage/summary').at(-1)!;
+  expect(read.headers.get('x-agentflow-scope-id')).toBe(wire.context.path!.scope.scope_id);
+  expect(read.headers.get('x-agentflow-scope-provider')).toBe(wire.context.path!.provider_id);
+  expect(read.headers.has('authorization')).toBe(true);
+  expect(wire.calls.some(call => call.path === '/api/v1/standalone/cache-reports')).toBe(false);
+});
+
+test('Declared caching coverage uses the scoped Core report, paginates model results, and clears data after access is lost', async ({ context, page }) => {
+  const { wire } = await connectCost(context, page, {
+    base: 'XI', hash: '#caching',
+    prepare: wire => {
+      const summary = cachingSummary(wire.api.records.summary, 21);
+      const models = summary.by_model.filter(row => !row.is_embedding);
+      wire.setTransform((path, query) => path === '/api/v1/admin/usage/cache-reports' ? {
+        ...(query as object), tenant_name: wire.host.tenantId, scope: wire.context.path!.scope,
+        since: '2026-04-12', covered_since: '2026-04-12', coverage_limited: true, comparison: null,
+        totals: { ...summary.totals, requests: models.length, input_tokens: 31000, embedding_requests: 0 },
+        by_model: models, by_day_model: summary.by_day_model, by_day: [],
+      } : query);
+    },
+  });
+  const table = caching(page).getByRole('table', { name: 'Model efficiency', exact: true });
+  await expect(table.getByRole('row')).toHaveCount(21);
+  const next = caching(page).getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  await expect(table.getByRole('row')).toHaveCount(4);
+  await expect(table.getByRole('row').last()).toContainText('Claude Sonnet 4.5');
+  await page.getByRole('combobox', { name: 'Cost period', exact: true }).click();
+  await expect(page.getByRole('option', { name: 'Last 7 days', exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'This month', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  expect(wire.calls.some(call => call.path === '/api/v1/admin/usage/summary')).toBe(false);
+  const read = wire.calls.find(call => call.path === '/api/v1/admin/usage/cache-reports')!;
+  expect(read.headers.get('x-agentflow-scope-id')).toBe(wire.context.path!.scope.scope_id);
+  expect(read.headers.get('x-agentflow-scope-provider')).toBe(wire.context.path!.provider_id);
+  expect(read.headers.has('authorization')).toBe(true);
+
+  wire.identities.get('local-fixture-access-token')!.admin = false;
+  await range(page, 'Last 7 days');
+  await expect(page.getByText('Only administrators can view costs here.',{exact:true}).filter({visible:true}).first()).toBeVisible();
+  await expect(table).toHaveCount(0);
+  await expect(hitRate(page)).toHaveCount(0);
+});
+
 test('Standalone division Caching uses its verified report and rejects a differently scoped response', async ({ context, page }) => {
   const path = '/api/v1/standalone/cache-reports';
   let echoedScope = 'cost-division';
@@ -199,3 +256,75 @@ for (const outcome of ['empty', 'error'] as const) {
     await expect(caching(page).getByRole('heading', { name: 'Prompt cache efficiency', exact: true })).toBeFocused();
   });
 }
+
+test('Scoped caching separates refreshing summaries, covered zero and future coverage', async ({ context, page }) => {
+  let state = 'refreshing';
+  const { wire } = await connectCost(context, page, {
+    base: 'XI', hash: '#caching',
+    prepare: fixture => fixture.setTransform((url, query) => {
+      if (url !== '/api/v1/admin/usage/cache-reports') return query;
+      if (state === 'refreshing') return Response.json({ code: 'usage_summary_refreshing' }, { status: 503 });
+      if (state === 'future') return { status: 'not_recorded', reason: 'future', covered_since: '2099-01-01' };
+      return {
+        ...(query as object), tenant_name: fixture.host.tenantId, scope: fixture.context.path!.scope,
+        since: '2026-04-12', covered_since: '2026-04-12', coverage_limited: true, comparison: null,
+        totals: { requests: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0, embedding_requests: 0 },
+        by_model: [], by_day_model: [], by_day: [],
+      };
+    }),
+  });
+  await expect(caching(page)).toContainText('Caching data is refreshing.');
+  await expect(hitRate(page)).toHaveCount(0);
+  state = 'zero';
+  await caching(page).getByRole('button', { name: 'Retry caching data' }).click();
+  await expect(caching(page)).toContainText('0 LLM requests from Apr 12, 2026 (UTC).');
+  state = 'future';
+  await range(page, 'Last 7 days');
+  await expect(caching(page)).toContainText('Caching data wasn’t recorded for this scope and date range.');
+  await expect(caching(page)).not.toContainText('0 LLM requests');
+  expect(wire.calls.some(call => call.path === '/api/v1/standalone/cache-reports')).toBe(false);
+});
+
+test('Declared caching coverage requests 30 days after This month on Overview', async ({ context, page }) => {
+  const requested: string[] = [];
+  await connectCost(context, page, {
+    base: 'XI',
+    prepare: wire => wire.setTransform((url, query) => {
+      if (url !== '/api/v1/admin/usage/cache-reports') return query;
+      const { range } = query as { range: string };
+      requested.push(range);
+      const model = cachingSummary(wire.api.records.summary).by_model[0]!;
+      return {
+        range, tenant_name: wire.host.tenantId, scope: wire.context.path!.scope,
+        since: '2026-04-12', covered_since: '2026-04-12', coverage_limited: true, comparison: null,
+        totals: { ...model, embedding_requests: 0 }, by_model: [model],
+        by_day: [{ ...model, date: '2026-04-12' }], by_day_model: [{ ...model, date: '2026-04-12' }],
+      };
+    }),
+  });
+  const period = page.getByRole('combobox', { name: 'Cost period', exact: true });
+  await range(page, 'This month');
+  await expect(period).toContainText('This month');
+  await page.getByRole('tab', { name: 'Caching', exact: true }).click();
+  await expect(hitRate(page)).toContainText('80.0%');
+  expect(requested).toEqual(['30d']);
+  await expect(period).toContainText('Last 30 days');
+  await page.getByRole('tab', { name: 'Overview', exact: true }).click();
+  await expect(period).toContainText('This month');
+});
+
+test('Returning to Caching reuses the selected scope’s current summary when coverage is undeclared', async ({ context, page }) => {
+  const { wire } = await connectCost(context, page, {
+    base: 'XI', hash: '#caching',
+    prepare: wire => Object.assign(wire.api.records.summary, cachingSummary(wire.api.records.summary)),
+  });
+  await expect(hitRate(page)).toContainText('17.0%');
+  await page.getByRole('tab', { name: 'Overview', exact: true }).click();
+  wire.api.empty();
+  await range(page, 'Last 7 days');
+  await expect.poll(() => wire.api.calls.filter(call => call.view === 'summary').at(-1)?.url.searchParams.get('range')).toBe('7d');
+  await page.getByRole('tab', { name: 'Caching', exact: true }).click();
+  await expect(caching(page)).toContainText('No LLM usage recorded for this range.');
+  await expect(page.getByRole('combobox', { name: 'Cost period', exact: true })).toContainText('Last 7 days');
+  expect(wire.calls.filter(call => call.path === '/api/v1/admin/usage/summary')).toHaveLength(2);
+});

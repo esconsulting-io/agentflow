@@ -13,13 +13,13 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_237,
     OPERATION_238,
     OPERATION_239,
     OPERATION_240,
     OPERATION_241,
-    OPERATION_243,
+    OPERATION_242,
     OPERATION_244,
+    OPERATION_245,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
@@ -70,7 +70,7 @@ class AsyncConnectionsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_237,
+                OPERATION_238,
                 (limit,),
                 options=options,
                 response_media_type=response_media_type,
@@ -89,7 +89,7 @@ class AsyncConnectionsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_238,
+                OPERATION_239,
                 (limit,),
                 options=options,
                 response_media_type=response_media_type,
@@ -108,7 +108,7 @@ class AsyncConnectionsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_239,
+                OPERATION_240,
                 (agent_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -128,7 +128,7 @@ class AsyncConnectionsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_240,
+                OPERATION_241,
                 (),
                 body=body,
                 media_type=media_type,
@@ -153,7 +153,7 @@ class AsyncConnectionsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_241,
+                OPERATION_242,
                 (flow_id,),
                 body=body,
                 media_type=media_type,
@@ -174,7 +174,7 @@ class AsyncConnectionsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_243,
+                OPERATION_244,
                 (limit,),
                 options=options,
                 response_media_type=response_media_type,
@@ -193,7 +193,7 @@ class AsyncConnectionsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_244,
+                OPERATION_245,
                 (connection_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -220,7 +220,7 @@ class AsyncConnectionsWithResponse:
         Call GET /api/v1/connections.
         """
         return await self._core.execute(
-            OPERATION_237,
+            OPERATION_238,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -237,7 +237,7 @@ class AsyncConnectionsWithResponse:
         Call GET /api/v1/connections/attention.
         """
         return await self._core.execute(
-            OPERATION_238,
+            OPERATION_239,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -254,7 +254,7 @@ class AsyncConnectionsWithResponse:
         Call GET /api/v1/connections/availability.
         """
         return await self._core.execute(
-            OPERATION_239,
+            OPERATION_240,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -272,7 +272,7 @@ class AsyncConnectionsWithResponse:
         Call POST /api/v1/connections/oauth-flows.
         """
         return await self._core.execute(
-            OPERATION_240,
+            OPERATION_241,
             (),
             body=body,
             media_type=media_type,
@@ -295,7 +295,7 @@ class AsyncConnectionsWithResponse:
         Call POST /api/v1/connections/oauth-flows/{flow_id}/complete.
         """
         return await self._core.execute(
-            OPERATION_241,
+            OPERATION_242,
             (flow_id,),
             body=body,
             media_type=media_type,
@@ -314,7 +314,7 @@ class AsyncConnectionsWithResponse:
         Call GET /api/v1/connections/providers.
         """
         return await self._core.execute(
-            OPERATION_243,
+            OPERATION_244,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -331,7 +331,7 @@ class AsyncConnectionsWithResponse:
         Call DELETE /api/v1/connections/{connection_id}.
         """
         return await self._core.execute(
-            OPERATION_244,
+            OPERATION_245,
             (connection_id,),
             options=options,
             response_media_type=response_media_type,
@@ -357,7 +357,7 @@ class AsyncConnectionsWithRawResponse:
         Call GET /api/v1/connections.
         """
         return await self._core.execute_raw(
-            OPERATION_237,
+            OPERATION_238,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -374,7 +374,7 @@ class AsyncConnectionsWithRawResponse:
         Call GET /api/v1/connections/attention.
         """
         return await self._core.execute_raw(
-            OPERATION_238,
+            OPERATION_239,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -391,7 +391,7 @@ class AsyncConnectionsWithRawResponse:
         Call GET /api/v1/connections/availability.
         """
         return await self._core.execute_raw(
-            OPERATION_239,
+            OPERATION_240,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -409,7 +409,7 @@ class AsyncConnectionsWithRawResponse:
         Call POST /api/v1/connections/oauth-flows.
         """
         return await self._core.execute_raw(
-            OPERATION_240,
+            OPERATION_241,
             (),
             body=body,
             media_type=media_type,
@@ -430,7 +430,7 @@ class AsyncConnectionsWithRawResponse:
         Call POST /api/v1/connections/oauth-flows/{flow_id}/complete.
         """
         return await self._core.execute_raw(
-            OPERATION_241,
+            OPERATION_242,
             (flow_id,),
             body=body,
             media_type=media_type,
@@ -449,7 +449,7 @@ class AsyncConnectionsWithRawResponse:
         Call GET /api/v1/connections/providers.
         """
         return await self._core.execute_raw(
-            OPERATION_243,
+            OPERATION_244,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -466,7 +466,7 @@ class AsyncConnectionsWithRawResponse:
         Call DELETE /api/v1/connections/{connection_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_244,
+            OPERATION_245,
             (connection_id,),
             options=options,
             response_media_type=response_media_type,
@@ -492,7 +492,7 @@ class AsyncConnectionsWithStreamingResponse:
         Call GET /api/v1/connections.
         """
         return self._core.stream(
-            OPERATION_237,
+            OPERATION_238,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -509,7 +509,7 @@ class AsyncConnectionsWithStreamingResponse:
         Call GET /api/v1/connections/attention.
         """
         return self._core.stream(
-            OPERATION_238,
+            OPERATION_239,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -526,7 +526,7 @@ class AsyncConnectionsWithStreamingResponse:
         Call GET /api/v1/connections/availability.
         """
         return self._core.stream(
-            OPERATION_239,
+            OPERATION_240,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -544,7 +544,7 @@ class AsyncConnectionsWithStreamingResponse:
         Call POST /api/v1/connections/oauth-flows.
         """
         return self._core.stream(
-            OPERATION_240,
+            OPERATION_241,
             (),
             body=body,
             media_type=media_type,
@@ -565,7 +565,7 @@ class AsyncConnectionsWithStreamingResponse:
         Call POST /api/v1/connections/oauth-flows/{flow_id}/complete.
         """
         return self._core.stream(
-            OPERATION_241,
+            OPERATION_242,
             (flow_id,),
             body=body,
             media_type=media_type,
@@ -584,7 +584,7 @@ class AsyncConnectionsWithStreamingResponse:
         Call GET /api/v1/connections/providers.
         """
         return self._core.stream(
-            OPERATION_243,
+            OPERATION_244,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -601,7 +601,7 @@ class AsyncConnectionsWithStreamingResponse:
         Call DELETE /api/v1/connections/{connection_id}.
         """
         return self._core.stream(
-            OPERATION_244,
+            OPERATION_245,
             (connection_id,),
             options=options,
             response_media_type=response_media_type,

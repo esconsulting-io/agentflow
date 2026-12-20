@@ -13,7 +13,6 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_74,
     OPERATION_75,
     OPERATION_76,
     OPERATION_77,
@@ -25,10 +24,10 @@ from ..._operations import (
     OPERATION_83,
     OPERATION_84,
     OPERATION_85,
-    OPERATION_89,
+    OPERATION_86,
     OPERATION_90,
     OPERATION_91,
-    OPERATION_93,
+    OPERATION_92,
     OPERATION_94,
     OPERATION_95,
     OPERATION_96,
@@ -40,6 +39,7 @@ from ..._operations import (
     OPERATION_102,
     OPERATION_103,
     OPERATION_104,
+    OPERATION_105,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -109,7 +109,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_74,
+                OPERATION_75,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -131,7 +131,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_75,
+                OPERATION_76,
                 (
                     source_conversation_id,
                     source_assistant_part_id,
@@ -157,7 +157,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_76,
+                OPERATION_77,
                 (limit, offset, cursor),
                 options=options,
                 response_media_type=response_media_type,
@@ -177,7 +177,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_77,
+                OPERATION_78,
                 (),
                 body=body,
                 media_type=media_type,
@@ -199,7 +199,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_78,
+                OPERATION_79,
                 (limit, cursor),
                 options=options,
                 response_media_type=response_media_type,
@@ -217,7 +217,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_79,
+                OPERATION_80,
                 (session_id,),
                 options=options,
             )
@@ -235,7 +235,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_80,
+                OPERATION_81,
                 (session_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -256,7 +256,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_81,
+                OPERATION_82,
                 (session_id,),
                 body=body,
                 media_type=media_type,
@@ -278,7 +278,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_82,
+                OPERATION_83,
                 (session_id, candidate_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -300,7 +300,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_83,
+                OPERATION_84,
                 (session_id, candidate_id),
                 body=body,
                 media_type=media_type,
@@ -324,7 +324,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_84,
+                OPERATION_85,
                 (session_id, candidate_id),
                 body=body,
                 media_type=media_type,
@@ -346,7 +346,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_85,
+                OPERATION_86,
                 (session_id, before_seq),
                 options=options,
                 response_media_type=response_media_type,
@@ -366,7 +366,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_89,
+                OPERATION_90,
                 (session_id, before_seq),
                 options=options,
                 response_media_type=response_media_type,
@@ -387,7 +387,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_90,
+                OPERATION_91,
                 (session_id,),
                 body=body,
                 media_type=media_type,
@@ -412,7 +412,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_91,
+                OPERATION_92,
                 (session_id, message_id, Idempotency_Key),
                 body=body,
                 media_type=media_type,
@@ -437,7 +437,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_93,
+                OPERATION_94,
                 (session_id, message_id, candidate_id),
                 body=body,
                 media_type=media_type,
@@ -462,7 +462,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_94,
+                OPERATION_95,
                 (session_id, message_id, candidate_id),
                 body=body,
                 media_type=media_type,
@@ -487,7 +487,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_95,
+                OPERATION_96,
                 (session_id, message_id, candidate_id),
                 body=body,
                 media_type=media_type,
@@ -512,7 +512,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_96,
+                OPERATION_97,
                 (session_id, message_id, candidate_id),
                 body=body,
                 media_type=media_type,
@@ -535,7 +535,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_97,
+                OPERATION_98,
                 (session_id, before_seq, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -554,7 +554,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_98,
+                OPERATION_99,
                 (session_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -575,7 +575,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_99,
+                OPERATION_100,
                 (session_id,),
                 body=body,
                 media_type=media_type,
@@ -599,7 +599,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_100,
+                OPERATION_101,
                 (session_id, proposal_id),
                 body=body,
                 media_type=media_type,
@@ -626,7 +626,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_101,
+                OPERATION_102,
                 (session_id, proposal_id),
                 body=body,
                 media_type=media_type,
@@ -648,7 +648,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_102,
+                OPERATION_103,
                 (session_id, proposal_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -669,7 +669,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_103,
+                OPERATION_104,
                 (limit, offset, cursor),
                 options=options,
                 response_media_type=response_media_type,
@@ -689,7 +689,7 @@ class AsyncAgentLabResource:
         """
         return (
             await self._core.execute(
-                OPERATION_104,
+                OPERATION_105,
                 (limit, cursor),
                 options=options,
                 response_media_type=response_media_type,
@@ -715,7 +715,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/candidates.
         """
         return await self._core.execute(
-            OPERATION_74,
+            OPERATION_75,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -735,7 +735,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/seed.
         """
         return await self._core.execute(
-            OPERATION_75,
+            OPERATION_76,
             (
                 source_conversation_id,
                 source_assistant_part_id,
@@ -759,7 +759,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/sessions.
         """
         return await self._core.execute(
-            OPERATION_76,
+            OPERATION_77,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -777,7 +777,7 @@ class AsyncAgentLabWithResponse:
         Call POST /api/v1/agent-lab/sessions.
         """
         return await self._core.execute(
-            OPERATION_77,
+            OPERATION_78,
             (),
             body=body,
             media_type=media_type,
@@ -797,7 +797,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/sessions/page.
         """
         return await self._core.execute(
-            OPERATION_78,
+            OPERATION_79,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -813,7 +813,7 @@ class AsyncAgentLabWithResponse:
         Call DELETE /api/v1/agent-lab/sessions/{session_id}.
         """
         return await self._core.execute(
-            OPERATION_79,
+            OPERATION_80,
             (session_id,),
             options=options,
         )
@@ -829,7 +829,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}.
         """
         return await self._core.execute(
-            OPERATION_80,
+            OPERATION_81,
             (session_id,),
             options=options,
             response_media_type=response_media_type,
@@ -850,7 +850,7 @@ class AsyncAgentLabWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/candidates.
         """
         return await self._core.execute(
-            OPERATION_81,
+            OPERATION_82,
             (session_id,),
             body=body,
             media_type=media_type,
@@ -872,7 +872,7 @@ class AsyncAgentLabWithResponse:
         Call DELETE /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}.
         """
         return await self._core.execute(
-            OPERATION_82,
+            OPERATION_83,
             (session_id, candidate_id),
             options=options,
             response_media_type=response_media_type,
@@ -894,7 +894,7 @@ class AsyncAgentLabWithResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}.
         """
         return await self._core.execute(
-            OPERATION_83,
+            OPERATION_84,
             (session_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -918,7 +918,7 @@ class AsyncAgentLabWithResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}/overrides.
         """
         return await self._core.execute(
-            OPERATION_84,
+            OPERATION_85,
             (session_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -938,7 +938,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/comparisons.
         """
         return await self._core.execute(
-            OPERATION_85,
+            OPERATION_86,
             (session_id, before_seq),
             options=options,
             response_media_type=response_media_type,
@@ -958,7 +958,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/messages.
         """
         return await self._core.execute(
-            OPERATION_89,
+            OPERATION_90,
             (session_id, before_seq),
             options=options,
             response_media_type=response_media_type,
@@ -979,7 +979,7 @@ class AsyncAgentLabWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages.
         """
         return await self._core.execute(
-            OPERATION_90,
+            OPERATION_91,
             (session_id,),
             body=body,
             media_type=media_type,
@@ -1004,7 +1004,7 @@ class AsyncAgentLabWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/comparisons.
         """
         return await self._core.execute(
-            OPERATION_91,
+            OPERATION_92,
             (session_id, message_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1029,7 +1029,7 @@ class AsyncAgentLabWithResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}.
         """
         return await self._core.execute(
-            OPERATION_93,
+            OPERATION_94,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -1054,7 +1054,7 @@ class AsyncAgentLabWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/promote.
         """
         return await self._core.execute(
-            OPERATION_94,
+            OPERATION_95,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -1079,7 +1079,7 @@ class AsyncAgentLabWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/retry.
         """
         return await self._core.execute(
-            OPERATION_95,
+            OPERATION_96,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -1104,7 +1104,7 @@ class AsyncAgentLabWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/start.
         """
         return await self._core.execute(
-            OPERATION_96,
+            OPERATION_97,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -1127,7 +1127,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/recommendation-receipts.
         """
         return await self._core.execute(
-            OPERATION_97,
+            OPERATION_98,
             (session_id, before_seq, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1146,7 +1146,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/recommendations.
         """
         return await self._core.execute(
-            OPERATION_98,
+            OPERATION_99,
             (session_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1167,7 +1167,7 @@ class AsyncAgentLabWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/recommendations.
         """
         return await self._core.execute(
-            OPERATION_99,
+            OPERATION_100,
             (session_id,),
             body=body,
             media_type=media_type,
@@ -1191,7 +1191,7 @@ class AsyncAgentLabWithResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}.
         """
         return await self._core.execute(
-            OPERATION_100,
+            OPERATION_101,
             (session_id, proposal_id),
             body=body,
             media_type=media_type,
@@ -1218,7 +1218,7 @@ class AsyncAgentLabWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/approve.
         """
         return await self._core.execute(
-            OPERATION_101,
+            OPERATION_102,
             (session_id, proposal_id),
             body=body,
             media_type=media_type,
@@ -1240,7 +1240,7 @@ class AsyncAgentLabWithResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/reject.
         """
         return await self._core.execute(
-            OPERATION_102,
+            OPERATION_103,
             (session_id, proposal_id),
             options=options,
             response_media_type=response_media_type,
@@ -1259,7 +1259,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/tool-mock-catalog.
         """
         return await self._core.execute(
-            OPERATION_103,
+            OPERATION_104,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1279,7 +1279,7 @@ class AsyncAgentLabWithResponse:
         Call GET /api/v1/agent-lab/tool-mock-catalog/page.
         """
         return await self._core.execute(
-            OPERATION_104,
+            OPERATION_105,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1304,7 +1304,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/candidates.
         """
         return await self._core.execute_raw(
-            OPERATION_74,
+            OPERATION_75,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1324,7 +1324,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/seed.
         """
         return await self._core.execute_raw(
-            OPERATION_75,
+            OPERATION_76,
             (
                 source_conversation_id,
                 source_assistant_part_id,
@@ -1348,7 +1348,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/sessions.
         """
         return await self._core.execute_raw(
-            OPERATION_76,
+            OPERATION_77,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1366,7 +1366,7 @@ class AsyncAgentLabWithRawResponse:
         Call POST /api/v1/agent-lab/sessions.
         """
         return await self._core.execute_raw(
-            OPERATION_77,
+            OPERATION_78,
             (),
             body=body,
             media_type=media_type,
@@ -1386,7 +1386,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/sessions/page.
         """
         return await self._core.execute_raw(
-            OPERATION_78,
+            OPERATION_79,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1402,7 +1402,7 @@ class AsyncAgentLabWithRawResponse:
         Call DELETE /api/v1/agent-lab/sessions/{session_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_79,
+            OPERATION_80,
             (session_id,),
             options=options,
         )
@@ -1418,7 +1418,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_80,
+            OPERATION_81,
             (session_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1437,7 +1437,7 @@ class AsyncAgentLabWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/candidates.
         """
         return await self._core.execute_raw(
-            OPERATION_81,
+            OPERATION_82,
             (session_id,),
             body=body,
             media_type=media_type,
@@ -1457,7 +1457,7 @@ class AsyncAgentLabWithRawResponse:
         Call DELETE /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_82,
+            OPERATION_83,
             (session_id, candidate_id),
             options=options,
             response_media_type=response_media_type,
@@ -1477,7 +1477,7 @@ class AsyncAgentLabWithRawResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_83,
+            OPERATION_84,
             (session_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -1499,7 +1499,7 @@ class AsyncAgentLabWithRawResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}/overrides.
         """
         return await self._core.execute_raw(
-            OPERATION_84,
+            OPERATION_85,
             (session_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -1519,7 +1519,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/comparisons.
         """
         return await self._core.execute_raw(
-            OPERATION_85,
+            OPERATION_86,
             (session_id, before_seq),
             options=options,
             response_media_type=response_media_type,
@@ -1537,7 +1537,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/messages.
         """
         return await self._core.execute_raw(
-            OPERATION_89,
+            OPERATION_90,
             (session_id, before_seq),
             options=options,
             response_media_type=response_media_type,
@@ -1556,7 +1556,7 @@ class AsyncAgentLabWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages.
         """
         return await self._core.execute_raw(
-            OPERATION_90,
+            OPERATION_91,
             (session_id,),
             body=body,
             media_type=media_type,
@@ -1579,7 +1579,7 @@ class AsyncAgentLabWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/comparisons.
         """
         return await self._core.execute_raw(
-            OPERATION_91,
+            OPERATION_92,
             (session_id, message_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1602,7 +1602,7 @@ class AsyncAgentLabWithRawResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_93,
+            OPERATION_94,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -1625,7 +1625,7 @@ class AsyncAgentLabWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/promote.
         """
         return await self._core.execute_raw(
-            OPERATION_94,
+            OPERATION_95,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -1648,7 +1648,7 @@ class AsyncAgentLabWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/retry.
         """
         return await self._core.execute_raw(
-            OPERATION_95,
+            OPERATION_96,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -1671,7 +1671,7 @@ class AsyncAgentLabWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/start.
         """
         return await self._core.execute_raw(
-            OPERATION_96,
+            OPERATION_97,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -1692,7 +1692,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/recommendation-receipts.
         """
         return await self._core.execute_raw(
-            OPERATION_97,
+            OPERATION_98,
             (session_id, before_seq, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1709,7 +1709,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/recommendations.
         """
         return await self._core.execute_raw(
-            OPERATION_98,
+            OPERATION_99,
             (session_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1728,7 +1728,7 @@ class AsyncAgentLabWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/recommendations.
         """
         return await self._core.execute_raw(
-            OPERATION_99,
+            OPERATION_100,
             (session_id,),
             body=body,
             media_type=media_type,
@@ -1750,7 +1750,7 @@ class AsyncAgentLabWithRawResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_100,
+            OPERATION_101,
             (session_id, proposal_id),
             body=body,
             media_type=media_type,
@@ -1775,7 +1775,7 @@ class AsyncAgentLabWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/approve.
         """
         return await self._core.execute_raw(
-            OPERATION_101,
+            OPERATION_102,
             (session_id, proposal_id),
             body=body,
             media_type=media_type,
@@ -1795,7 +1795,7 @@ class AsyncAgentLabWithRawResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/reject.
         """
         return await self._core.execute_raw(
-            OPERATION_102,
+            OPERATION_103,
             (session_id, proposal_id),
             options=options,
             response_media_type=response_media_type,
@@ -1814,7 +1814,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/tool-mock-catalog.
         """
         return await self._core.execute_raw(
-            OPERATION_103,
+            OPERATION_104,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1832,7 +1832,7 @@ class AsyncAgentLabWithRawResponse:
         Call GET /api/v1/agent-lab/tool-mock-catalog/page.
         """
         return await self._core.execute_raw(
-            OPERATION_104,
+            OPERATION_105,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1857,7 +1857,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/candidates.
         """
         return self._core.stream(
-            OPERATION_74,
+            OPERATION_75,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1877,7 +1877,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/seed.
         """
         return self._core.stream(
-            OPERATION_75,
+            OPERATION_76,
             (
                 source_conversation_id,
                 source_assistant_part_id,
@@ -1901,7 +1901,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/sessions.
         """
         return self._core.stream(
-            OPERATION_76,
+            OPERATION_77,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1919,7 +1919,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions.
         """
         return self._core.stream(
-            OPERATION_77,
+            OPERATION_78,
             (),
             body=body,
             media_type=media_type,
@@ -1939,7 +1939,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/sessions/page.
         """
         return self._core.stream(
-            OPERATION_78,
+            OPERATION_79,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1955,7 +1955,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call DELETE /api/v1/agent-lab/sessions/{session_id}.
         """
         return self._core.stream(
-            OPERATION_79,
+            OPERATION_80,
             (session_id,),
             options=options,
         )
@@ -1971,7 +1971,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}.
         """
         return self._core.stream(
-            OPERATION_80,
+            OPERATION_81,
             (session_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1990,7 +1990,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/candidates.
         """
         return self._core.stream(
-            OPERATION_81,
+            OPERATION_82,
             (session_id,),
             body=body,
             media_type=media_type,
@@ -2010,7 +2010,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call DELETE /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}.
         """
         return self._core.stream(
-            OPERATION_82,
+            OPERATION_83,
             (session_id, candidate_id),
             options=options,
             response_media_type=response_media_type,
@@ -2030,7 +2030,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}.
         """
         return self._core.stream(
-            OPERATION_83,
+            OPERATION_84,
             (session_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -2052,7 +2052,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}/overrides.
         """
         return self._core.stream(
-            OPERATION_84,
+            OPERATION_85,
             (session_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -2072,7 +2072,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/comparisons.
         """
         return self._core.stream(
-            OPERATION_85,
+            OPERATION_86,
             (session_id, before_seq),
             options=options,
             response_media_type=response_media_type,
@@ -2090,7 +2090,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/messages.
         """
         return self._core.stream(
-            OPERATION_89,
+            OPERATION_90,
             (session_id, before_seq),
             options=options,
             response_media_type=response_media_type,
@@ -2109,7 +2109,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages.
         """
         return self._core.stream(
-            OPERATION_90,
+            OPERATION_91,
             (session_id,),
             body=body,
             media_type=media_type,
@@ -2132,7 +2132,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/comparisons.
         """
         return self._core.stream(
-            OPERATION_91,
+            OPERATION_92,
             (session_id, message_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -2155,7 +2155,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}.
         """
         return self._core.stream(
-            OPERATION_93,
+            OPERATION_94,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -2178,7 +2178,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/promote.
         """
         return self._core.stream(
-            OPERATION_94,
+            OPERATION_95,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -2201,7 +2201,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/retry.
         """
         return self._core.stream(
-            OPERATION_95,
+            OPERATION_96,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -2224,7 +2224,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/start.
         """
         return self._core.stream(
-            OPERATION_96,
+            OPERATION_97,
             (session_id, message_id, candidate_id),
             body=body,
             media_type=media_type,
@@ -2245,7 +2245,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/recommendation-receipts.
         """
         return self._core.stream(
-            OPERATION_97,
+            OPERATION_98,
             (session_id, before_seq, limit),
             options=options,
             response_media_type=response_media_type,
@@ -2262,7 +2262,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/recommendations.
         """
         return self._core.stream(
-            OPERATION_98,
+            OPERATION_99,
             (session_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2281,7 +2281,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/recommendations.
         """
         return self._core.stream(
-            OPERATION_99,
+            OPERATION_100,
             (session_id,),
             body=body,
             media_type=media_type,
@@ -2303,7 +2303,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call PATCH /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}.
         """
         return self._core.stream(
-            OPERATION_100,
+            OPERATION_101,
             (session_id, proposal_id),
             body=body,
             media_type=media_type,
@@ -2328,7 +2328,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/approve.
         """
         return self._core.stream(
-            OPERATION_101,
+            OPERATION_102,
             (session_id, proposal_id),
             body=body,
             media_type=media_type,
@@ -2348,7 +2348,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/reject.
         """
         return self._core.stream(
-            OPERATION_102,
+            OPERATION_103,
             (session_id, proposal_id),
             options=options,
             response_media_type=response_media_type,
@@ -2367,7 +2367,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/tool-mock-catalog.
         """
         return self._core.stream(
-            OPERATION_103,
+            OPERATION_104,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2385,7 +2385,7 @@ class AsyncAgentLabWithStreamingResponse:
         Call GET /api/v1/agent-lab/tool-mock-catalog/page.
         """
         return self._core.stream(
-            OPERATION_104,
+            OPERATION_105,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,

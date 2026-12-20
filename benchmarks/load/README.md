@@ -215,6 +215,11 @@ The development actor also lacks the bearer required by `GET /api/v1/tenants` an
 The profile excludes those two operations. `test_runtime_auth.py` checks the 401 response, tenant isolation
 and provider call counts for one and 501 scopes.
 
+The development actor has no verified directory scope, so the read profile excludes
+`GET /api/v1/admin/usage/cache-reports`. The unscoped request must return 403.
+`tests/integration/api/test_usage_summary.py` checks that refusal before any usage SQL
+and measures authorized reports against PostgreSQL.
+
 ## Inference
 
 No profile calls a model unless it says so:

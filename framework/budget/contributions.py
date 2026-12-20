@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, replace
+from datetime import date
 from decimal import Decimal
 import inspect
 import re
@@ -12,6 +13,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.budget.policy import BudgetPolicyDocument
+from framework.content_sources.registry import registering_report
 from framework.exceptions import ExtensionContributionError
 from framework.plugins.budget_context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef
@@ -136,6 +138,7 @@ class BudgetReportingSubjectLabelProvider(Protocol):
 class BudgetContributionState:
     """Every budget contribution the process holds."""
 
+    scoped_cache_dates: dict[str, date] = field(default_factory=dict)
     primary_context_provider: BudgetPrimaryContextProvider | None = None
     guardrail_identity_contributor: BudgetGuardrailIdentityContributor | None = None
     reporting_entitlement_provider: BudgetReportingEntitlementProvider | None = None
@@ -153,6 +156,7 @@ class BudgetContributionState:
     def copy(self) -> BudgetContributionState:
         return replace(
             self,
+            scoped_cache_dates=dict(self.scoped_cache_dates),
             policy_template_defaults=dict(self.policy_template_defaults),
             scoped_budget_validators=dict(self.scoped_budget_validators),
             scoped_budget_funding_resolvers=dict(self.scoped_budget_funding_resolvers),
@@ -206,6 +210,25 @@ def register_scoped_budget_definition_validator(provider_id: str, validator: Sco
     """The scope owner defines the budget fields its identity resolver accepts."""
 
     _register_for_provider("scoped_budget_validators", "budget definition validator", provider_id, validator)
+
+
+def register_scoped_cache_coverage(provider_id: str, *, recorded_since: date) -> None:
+    """Declare the first complete UTC day of tenant-attributed lineage for a scope provider."""
+    if type(provider_id) is not str or not provider_id or provider_id.strip() != provider_id:
+        raise ExtensionContributionError("Scoped cache coverage requires an exact provider ID")
+    if type(recorded_since) is not date:
+        raise ExtensionContributionError("recorded_since must be a date")
+    with _lock:
+        if provider_id in _state.scoped_cache_dates:
+            raise ExtensionContributionError(f"Scoped cache coverage already registered for {provider_id!r}")
+        _state.scoped_cache_dates[provider_id] = recorded_since
+        if (report := registering_report.get()) is not None:
+            report.add("scoped cache declaration", provider_id)
+
+
+def scoped_cache_recorded_since(provider_id: str) -> date | None:
+    with _lock:
+        return _state.scoped_cache_dates.get(provider_id)
 
 
 def register_budget_primary_context_provider(provider: BudgetPrimaryContextProvider) -> None:
@@ -308,5 +331,7 @@ __all__ = [
     "register_budget_reporting_entitlement_provider",
     "register_budget_reporting_subject_label_provider",
     "restore_budget_contributions",
+    "register_scoped_cache_coverage",
+    "scoped_cache_recorded_since",
     "snapshot_budget_contributions",
 ]

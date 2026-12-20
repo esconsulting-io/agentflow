@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_92
+from ..._operations import OPERATION_93
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
 from ...responses import RawResponse, Response
@@ -53,7 +53,7 @@ class AgentLabDatasetsResource:
         Call GET /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/dataset-question.
         """
         return self._core.execute(
-            OPERATION_92,
+            OPERATION_93,
             (session_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -82,7 +82,7 @@ class AgentLabDatasetsWithResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/dataset-question.
         """
         return self._core.execute(
-            OPERATION_92,
+            OPERATION_93,
             (session_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -109,7 +109,7 @@ class AgentLabDatasetsWithRawResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/dataset-question.
         """
         return self._core.execute_raw(
-            OPERATION_92,
+            OPERATION_93,
             (session_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -136,7 +136,7 @@ class AgentLabDatasetsWithStreamingResponse:
         Call GET /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/dataset-question.
         """
         return self._core.stream(
-            OPERATION_92,
+            OPERATION_93,
             (session_id, message_id),
             options=options,
             response_media_type=response_media_type,

@@ -19,6 +19,7 @@ class ExtensionReport:
     # Discovery may run several times before startup finishes.
     added: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     unused: set[str] = field(default_factory=set)
+    missing_cache_context: bool = False
     core_warning: str | None = None
     replaced: set[str] = field(default_factory=set)
 
@@ -30,6 +31,8 @@ class ExtensionReport:
 
     def warnings(self, selected: Mapping[str, str]) -> Iterator[str]:
         """Advisories shared by startup and offline checks. These never affect exit status."""
+        if self.missing_cache_context:
+            yield "Scoped cache coverage requires a primary budget context provider. Reports will be unavailable."
         if self.core_warning is not None:
             yield self.core_warning
         providers = self.added.get("provider", set())

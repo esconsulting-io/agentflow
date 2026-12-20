@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_289
+from ..._operations import OPERATION_290
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
 from ...responses import RawResponse, Response
@@ -53,7 +53,7 @@ class EvaluationDatasetsResource:
         Call GET /api/v1/conversations/{conversation_id}/parts/{part_id}/dataset-question.
         """
         return self._core.execute(
-            OPERATION_289,
+            OPERATION_290,
             (conversation_id, part_id),
             options=options,
             response_media_type=response_media_type,
@@ -82,7 +82,7 @@ class EvaluationDatasetsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/parts/{part_id}/dataset-question.
         """
         return self._core.execute(
-            OPERATION_289,
+            OPERATION_290,
             (conversation_id, part_id),
             options=options,
             response_media_type=response_media_type,
@@ -109,7 +109,7 @@ class EvaluationDatasetsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/parts/{part_id}/dataset-question.
         """
         return self._core.execute_raw(
-            OPERATION_289,
+            OPERATION_290,
             (conversation_id, part_id),
             options=options,
             response_media_type=response_media_type,
@@ -136,7 +136,7 @@ class EvaluationDatasetsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/parts/{part_id}/dataset-question.
         """
         return self._core.stream(
-            OPERATION_289,
+            OPERATION_290,
             (conversation_id, part_id),
             options=options,
             response_media_type=response_media_type,

@@ -13,13 +13,12 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_137,
     OPERATION_138,
     OPERATION_139,
-    OPERATION_368,
+    OPERATION_140,
     OPERATION_369,
     OPERATION_370,
-    OPERATION_372,
+    OPERATION_371,
     OPERATION_373,
     OPERATION_374,
     OPERATION_375,
@@ -40,6 +39,7 @@ from ..._operations import (
     OPERATION_390,
     OPERATION_391,
     OPERATION_392,
+    OPERATION_393,
 )
 from ..._runtime.client.client import ClientCore
 from ...bodies import MultipartBody
@@ -113,7 +113,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/agents/{agent_id}/knowledge-bases.
         """
         return self._core.execute(
-            OPERATION_137,
+            OPERATION_138,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -130,7 +130,7 @@ class KnowledgeBasesResource:
         Call DELETE /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute(
-            OPERATION_138,
+            OPERATION_139,
             (agent_id, knowledge_base_id),
             options=options,
         ).data
@@ -147,7 +147,7 @@ class KnowledgeBasesResource:
         Call PUT /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute(
-            OPERATION_139,
+            OPERATION_140,
             (agent_id, knowledge_base_id),
             options=options,
             response_media_type=response_media_type,
@@ -170,7 +170,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/knowledge-bases.
         """
         return self._core.execute(
-            OPERATION_368,
+            OPERATION_369,
             (include_unavailable, management_view, name, search, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -188,7 +188,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases.
         """
         return self._core.execute(
-            OPERATION_369,
+            OPERATION_370,
             (),
             body=body,
             media_type=media_type,
@@ -207,7 +207,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/knowledge-bases/deletions/{deletion_id}.
         """
         return self._core.execute(
-            OPERATION_370,
+            OPERATION_371,
             (deletion_id,),
             options=options,
             response_media_type=response_media_type,
@@ -225,7 +225,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases/from-url.
         """
         return self._core.execute(
-            OPERATION_372,
+            OPERATION_373,
             (),
             body=body,
             media_type=media_type,
@@ -245,7 +245,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases/metadata-schema.
         """
         return self._core.execute(
-            OPERATION_373,
+            OPERATION_374,
             (),
             body=body,
             media_type=media_type,
@@ -294,7 +294,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases/preview.
         """
         return self._core.execute(
-            OPERATION_374,
+            OPERATION_375,
             (),
             body=body,
             media_type=media_type,
@@ -314,7 +314,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases/search.
         """
         return self._core.execute(
-            OPERATION_375,
+            OPERATION_376,
             (),
             body=body,
             media_type=media_type,
@@ -333,7 +333,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/knowledge-bases/templates.
         """
         return self._core.execute(
-            OPERATION_376,
+            OPERATION_377,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -351,7 +351,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases/website-preview.
         """
         return self._core.execute(
-            OPERATION_377,
+            OPERATION_378,
             (),
             body=body,
             media_type=media_type,
@@ -369,7 +369,7 @@ class KnowledgeBasesResource:
         Call DELETE /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute(
-            OPERATION_378,
+            OPERATION_379,
             (knowledge_base_id,),
             options=options,
         ).data
@@ -385,7 +385,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute(
-            OPERATION_379,
+            OPERATION_380,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -404,7 +404,7 @@ class KnowledgeBasesResource:
         Call PATCH /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute(
-            OPERATION_380,
+            OPERATION_381,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -424,7 +424,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/chunks/{chunk_id}.
         """
         return self._core.execute(
-            OPERATION_381,
+            OPERATION_382,
             (knowledge_base_id, chunk_id),
             options=options,
             response_media_type=response_media_type,
@@ -445,7 +445,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/content.
         """
         return self._core.execute(
-            OPERATION_382,
+            OPERATION_383,
             (knowledge_base_id, page, page_size, source_file, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -464,7 +464,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/documents.
         """
         return self._core.execute(
-            OPERATION_383,
+            OPERATION_384,
             (knowledge_base_id, limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -483,7 +483,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/documents.
         """
         return self._core.execute(
-            OPERATION_384,
+            OPERATION_385,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -504,7 +504,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/files.
         """
         return self._core.execute(
-            OPERATION_385,
+            OPERATION_386,
             (knowledge_base_id, limit, after),
             options=options,
             response_media_type=response_media_type,
@@ -522,7 +522,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/metadata-schema.
         """
         return self._core.execute(
-            OPERATION_386,
+            OPERATION_387,
             (knowledge_base_id, sample_size),
             options=options,
             response_media_type=response_media_type,
@@ -539,7 +539,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/refresh.
         """
         return self._core.execute(
-            OPERATION_387,
+            OPERATION_388,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -556,7 +556,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/reindex.
         """
         return self._core.execute(
-            OPERATION_388,
+            OPERATION_389,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -575,7 +575,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/search.
         """
         return self._core.execute(
-            OPERATION_389,
+            OPERATION_390,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -596,7 +596,7 @@ class KnowledgeBasesResource:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/sources.
         """
         return self._core.execute(
-            OPERATION_390,
+            OPERATION_391,
             (knowledge_base_id, limit, after),
             options=options,
             response_media_type=response_media_type,
@@ -615,7 +615,7 @@ class KnowledgeBasesResource:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/sources/retry.
         """
         return self._core.execute(
-            OPERATION_391,
+            OPERATION_392,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -635,7 +635,7 @@ class KnowledgeBasesResource:
         Call DELETE /api/v1/knowledge-bases/{knowledge_base_id}/sources/{document_id}.
         """
         return self._core.execute(
-            OPERATION_392,
+            OPERATION_393,
             (knowledge_base_id, document_id, generation),
             options=options,
         ).data
@@ -662,7 +662,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/agents/{agent_id}/knowledge-bases.
         """
         return self._core.execute(
-            OPERATION_137,
+            OPERATION_138,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -681,7 +681,7 @@ class KnowledgeBasesWithResponse:
         Call DELETE /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute(
-            OPERATION_138,
+            OPERATION_139,
             (agent_id, knowledge_base_id),
             options=options,
         )
@@ -700,7 +700,7 @@ class KnowledgeBasesWithResponse:
         Call PUT /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute(
-            OPERATION_139,
+            OPERATION_140,
             (agent_id, knowledge_base_id),
             options=options,
             response_media_type=response_media_type,
@@ -723,7 +723,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/knowledge-bases.
         """
         return self._core.execute(
-            OPERATION_368,
+            OPERATION_369,
             (include_unavailable, management_view, name, search, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -741,7 +741,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases.
         """
         return self._core.execute(
-            OPERATION_369,
+            OPERATION_370,
             (),
             body=body,
             media_type=media_type,
@@ -762,7 +762,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/knowledge-bases/deletions/{deletion_id}.
         """
         return self._core.execute(
-            OPERATION_370,
+            OPERATION_371,
             (deletion_id,),
             options=options,
             response_media_type=response_media_type,
@@ -780,7 +780,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases/from-url.
         """
         return self._core.execute(
-            OPERATION_372,
+            OPERATION_373,
             (),
             body=body,
             media_type=media_type,
@@ -802,7 +802,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases/metadata-schema.
         """
         return self._core.execute(
-            OPERATION_373,
+            OPERATION_374,
             (),
             body=body,
             media_type=media_type,
@@ -851,7 +851,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases/preview.
         """
         return self._core.execute(
-            OPERATION_374,
+            OPERATION_375,
             (),
             body=body,
             media_type=media_type,
@@ -871,7 +871,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases/search.
         """
         return self._core.execute(
-            OPERATION_375,
+            OPERATION_376,
             (),
             body=body,
             media_type=media_type,
@@ -890,7 +890,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/knowledge-bases/templates.
         """
         return self._core.execute(
-            OPERATION_376,
+            OPERATION_377,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -910,7 +910,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases/website-preview.
         """
         return self._core.execute(
-            OPERATION_377,
+            OPERATION_378,
             (),
             body=body,
             media_type=media_type,
@@ -928,7 +928,7 @@ class KnowledgeBasesWithResponse:
         Call DELETE /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute(
-            OPERATION_378,
+            OPERATION_379,
             (knowledge_base_id,),
             options=options,
         )
@@ -944,7 +944,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute(
-            OPERATION_379,
+            OPERATION_380,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -963,7 +963,7 @@ class KnowledgeBasesWithResponse:
         Call PATCH /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute(
-            OPERATION_380,
+            OPERATION_381,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -985,7 +985,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/chunks/{chunk_id}.
         """
         return self._core.execute(
-            OPERATION_381,
+            OPERATION_382,
             (knowledge_base_id, chunk_id),
             options=options,
             response_media_type=response_media_type,
@@ -1006,7 +1006,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/content.
         """
         return self._core.execute(
-            OPERATION_382,
+            OPERATION_383,
             (knowledge_base_id, page, page_size, source_file, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1027,7 +1027,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/documents.
         """
         return self._core.execute(
-            OPERATION_383,
+            OPERATION_384,
             (knowledge_base_id, limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1048,7 +1048,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/documents.
         """
         return self._core.execute(
-            OPERATION_384,
+            OPERATION_385,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -1069,7 +1069,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/files.
         """
         return self._core.execute(
-            OPERATION_385,
+            OPERATION_386,
             (knowledge_base_id, limit, after),
             options=options,
             response_media_type=response_media_type,
@@ -1089,7 +1089,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/metadata-schema.
         """
         return self._core.execute(
-            OPERATION_386,
+            OPERATION_387,
             (knowledge_base_id, sample_size),
             options=options,
             response_media_type=response_media_type,
@@ -1108,7 +1108,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/refresh.
         """
         return self._core.execute(
-            OPERATION_387,
+            OPERATION_388,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1127,7 +1127,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/reindex.
         """
         return self._core.execute(
-            OPERATION_388,
+            OPERATION_389,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1148,7 +1148,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/search.
         """
         return self._core.execute(
-            OPERATION_389,
+            OPERATION_390,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -1171,7 +1171,7 @@ class KnowledgeBasesWithResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/sources.
         """
         return self._core.execute(
-            OPERATION_390,
+            OPERATION_391,
             (knowledge_base_id, limit, after),
             options=options,
             response_media_type=response_media_type,
@@ -1192,7 +1192,7 @@ class KnowledgeBasesWithResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/sources/retry.
         """
         return self._core.execute(
-            OPERATION_391,
+            OPERATION_392,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -1214,7 +1214,7 @@ class KnowledgeBasesWithResponse:
         Call DELETE /api/v1/knowledge-bases/{knowledge_base_id}/sources/{document_id}.
         """
         return self._core.execute(
-            OPERATION_392,
+            OPERATION_393,
             (knowledge_base_id, document_id, generation),
             options=options,
         )
@@ -1241,7 +1241,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/knowledge-bases.
         """
         return self._core.execute_raw(
-            OPERATION_137,
+            OPERATION_138,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1258,7 +1258,7 @@ class KnowledgeBasesWithRawResponse:
         Call DELETE /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute_raw(
-            OPERATION_138,
+            OPERATION_139,
             (agent_id, knowledge_base_id),
             options=options,
         )
@@ -1275,7 +1275,7 @@ class KnowledgeBasesWithRawResponse:
         Call PUT /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute_raw(
-            OPERATION_139,
+            OPERATION_140,
             (agent_id, knowledge_base_id),
             options=options,
             response_media_type=response_media_type,
@@ -1298,7 +1298,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/knowledge-bases.
         """
         return self._core.execute_raw(
-            OPERATION_368,
+            OPERATION_369,
             (include_unavailable, management_view, name, search, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1316,7 +1316,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases.
         """
         return self._core.execute_raw(
-            OPERATION_369,
+            OPERATION_370,
             (),
             body=body,
             media_type=media_type,
@@ -1335,7 +1335,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/knowledge-bases/deletions/{deletion_id}.
         """
         return self._core.execute_raw(
-            OPERATION_370,
+            OPERATION_371,
             (deletion_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1353,7 +1353,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases/from-url.
         """
         return self._core.execute_raw(
-            OPERATION_372,
+            OPERATION_373,
             (),
             body=body,
             media_type=media_type,
@@ -1373,7 +1373,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases/metadata-schema.
         """
         return self._core.execute_raw(
-            OPERATION_373,
+            OPERATION_374,
             (),
             body=body,
             media_type=media_type,
@@ -1395,7 +1395,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases/preview.
         """
         return self._core.execute_raw(
-            OPERATION_374,
+            OPERATION_375,
             (),
             body=body,
             media_type=media_type,
@@ -1415,7 +1415,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases/search.
         """
         return self._core.execute_raw(
-            OPERATION_375,
+            OPERATION_376,
             (),
             body=body,
             media_type=media_type,
@@ -1434,7 +1434,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/knowledge-bases/templates.
         """
         return self._core.execute_raw(
-            OPERATION_376,
+            OPERATION_377,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -1452,7 +1452,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases/website-preview.
         """
         return self._core.execute_raw(
-            OPERATION_377,
+            OPERATION_378,
             (),
             body=body,
             media_type=media_type,
@@ -1470,7 +1470,7 @@ class KnowledgeBasesWithRawResponse:
         Call DELETE /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute_raw(
-            OPERATION_378,
+            OPERATION_379,
             (knowledge_base_id,),
             options=options,
         )
@@ -1486,7 +1486,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute_raw(
-            OPERATION_379,
+            OPERATION_380,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1505,7 +1505,7 @@ class KnowledgeBasesWithRawResponse:
         Call PATCH /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.execute_raw(
-            OPERATION_380,
+            OPERATION_381,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -1525,7 +1525,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/chunks/{chunk_id}.
         """
         return self._core.execute_raw(
-            OPERATION_381,
+            OPERATION_382,
             (knowledge_base_id, chunk_id),
             options=options,
             response_media_type=response_media_type,
@@ -1546,7 +1546,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/content.
         """
         return self._core.execute_raw(
-            OPERATION_382,
+            OPERATION_383,
             (knowledge_base_id, page, page_size, source_file, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1565,7 +1565,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/documents.
         """
         return self._core.execute_raw(
-            OPERATION_383,
+            OPERATION_384,
             (knowledge_base_id, limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1584,7 +1584,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/documents.
         """
         return self._core.execute_raw(
-            OPERATION_384,
+            OPERATION_385,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -1605,7 +1605,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/files.
         """
         return self._core.execute_raw(
-            OPERATION_385,
+            OPERATION_386,
             (knowledge_base_id, limit, after),
             options=options,
             response_media_type=response_media_type,
@@ -1623,7 +1623,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/metadata-schema.
         """
         return self._core.execute_raw(
-            OPERATION_386,
+            OPERATION_387,
             (knowledge_base_id, sample_size),
             options=options,
             response_media_type=response_media_type,
@@ -1640,7 +1640,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/refresh.
         """
         return self._core.execute_raw(
-            OPERATION_387,
+            OPERATION_388,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1657,7 +1657,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/reindex.
         """
         return self._core.execute_raw(
-            OPERATION_388,
+            OPERATION_389,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1676,7 +1676,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/search.
         """
         return self._core.execute_raw(
-            OPERATION_389,
+            OPERATION_390,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -1697,7 +1697,7 @@ class KnowledgeBasesWithRawResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/sources.
         """
         return self._core.execute_raw(
-            OPERATION_390,
+            OPERATION_391,
             (knowledge_base_id, limit, after),
             options=options,
             response_media_type=response_media_type,
@@ -1716,7 +1716,7 @@ class KnowledgeBasesWithRawResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/sources/retry.
         """
         return self._core.execute_raw(
-            OPERATION_391,
+            OPERATION_392,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -1736,7 +1736,7 @@ class KnowledgeBasesWithRawResponse:
         Call DELETE /api/v1/knowledge-bases/{knowledge_base_id}/sources/{document_id}.
         """
         return self._core.execute_raw(
-            OPERATION_392,
+            OPERATION_393,
             (knowledge_base_id, document_id, generation),
             options=options,
         )
@@ -1763,7 +1763,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/knowledge-bases.
         """
         return self._core.stream(
-            OPERATION_137,
+            OPERATION_138,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1780,7 +1780,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call DELETE /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.stream(
-            OPERATION_138,
+            OPERATION_139,
             (agent_id, knowledge_base_id),
             options=options,
         )
@@ -1797,7 +1797,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call PUT /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.stream(
-            OPERATION_139,
+            OPERATION_140,
             (agent_id, knowledge_base_id),
             options=options,
             response_media_type=response_media_type,
@@ -1820,7 +1820,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/knowledge-bases.
         """
         return self._core.stream(
-            OPERATION_368,
+            OPERATION_369,
             (include_unavailable, management_view, name, search, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1838,7 +1838,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases.
         """
         return self._core.stream(
-            OPERATION_369,
+            OPERATION_370,
             (),
             body=body,
             media_type=media_type,
@@ -1857,7 +1857,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/knowledge-bases/deletions/{deletion_id}.
         """
         return self._core.stream(
-            OPERATION_370,
+            OPERATION_371,
             (deletion_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1875,7 +1875,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/from-url.
         """
         return self._core.stream(
-            OPERATION_372,
+            OPERATION_373,
             (),
             body=body,
             media_type=media_type,
@@ -1895,7 +1895,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/metadata-schema.
         """
         return self._core.stream(
-            OPERATION_373,
+            OPERATION_374,
             (),
             body=body,
             media_type=media_type,
@@ -1917,7 +1917,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/preview.
         """
         return self._core.stream(
-            OPERATION_374,
+            OPERATION_375,
             (),
             body=body,
             media_type=media_type,
@@ -1937,7 +1937,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/search.
         """
         return self._core.stream(
-            OPERATION_375,
+            OPERATION_376,
             (),
             body=body,
             media_type=media_type,
@@ -1956,7 +1956,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/knowledge-bases/templates.
         """
         return self._core.stream(
-            OPERATION_376,
+            OPERATION_377,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -1974,7 +1974,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/website-preview.
         """
         return self._core.stream(
-            OPERATION_377,
+            OPERATION_378,
             (),
             body=body,
             media_type=media_type,
@@ -1992,7 +1992,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call DELETE /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.stream(
-            OPERATION_378,
+            OPERATION_379,
             (knowledge_base_id,),
             options=options,
         )
@@ -2008,7 +2008,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.stream(
-            OPERATION_379,
+            OPERATION_380,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2027,7 +2027,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call PATCH /api/v1/knowledge-bases/{knowledge_base_id}.
         """
         return self._core.stream(
-            OPERATION_380,
+            OPERATION_381,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -2047,7 +2047,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/chunks/{chunk_id}.
         """
         return self._core.stream(
-            OPERATION_381,
+            OPERATION_382,
             (knowledge_base_id, chunk_id),
             options=options,
             response_media_type=response_media_type,
@@ -2068,7 +2068,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/content.
         """
         return self._core.stream(
-            OPERATION_382,
+            OPERATION_383,
             (knowledge_base_id, page, page_size, source_file, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2087,7 +2087,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/documents.
         """
         return self._core.stream(
-            OPERATION_383,
+            OPERATION_384,
             (knowledge_base_id, limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2106,7 +2106,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/documents.
         """
         return self._core.stream(
-            OPERATION_384,
+            OPERATION_385,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -2127,7 +2127,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/files.
         """
         return self._core.stream(
-            OPERATION_385,
+            OPERATION_386,
             (knowledge_base_id, limit, after),
             options=options,
             response_media_type=response_media_type,
@@ -2145,7 +2145,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/metadata-schema.
         """
         return self._core.stream(
-            OPERATION_386,
+            OPERATION_387,
             (knowledge_base_id, sample_size),
             options=options,
             response_media_type=response_media_type,
@@ -2162,7 +2162,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/refresh.
         """
         return self._core.stream(
-            OPERATION_387,
+            OPERATION_388,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2179,7 +2179,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/reindex.
         """
         return self._core.stream(
-            OPERATION_388,
+            OPERATION_389,
             (knowledge_base_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2198,7 +2198,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/search.
         """
         return self._core.stream(
-            OPERATION_389,
+            OPERATION_390,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -2219,7 +2219,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call GET /api/v1/knowledge-bases/{knowledge_base_id}/sources.
         """
         return self._core.stream(
-            OPERATION_390,
+            OPERATION_391,
             (knowledge_base_id, limit, after),
             options=options,
             response_media_type=response_media_type,
@@ -2238,7 +2238,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/{knowledge_base_id}/sources/retry.
         """
         return self._core.stream(
-            OPERATION_391,
+            OPERATION_392,
             (knowledge_base_id,),
             body=body,
             media_type=media_type,
@@ -2258,7 +2258,7 @@ class KnowledgeBasesWithStreamingResponse:
         Call DELETE /api/v1/knowledge-bases/{knowledge_base_id}/sources/{document_id}.
         """
         return self._core.stream(
-            OPERATION_392,
+            OPERATION_393,
             (knowledge_base_id, document_id, generation),
             options=options,
         )

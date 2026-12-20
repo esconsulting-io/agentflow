@@ -205,6 +205,10 @@ content and deployment. For a working directory with user-specific access, try t
 
 [Declare parent levels and their rules](extension-reference.md#scope-directory-levels) for navigation and administration.
 
+### Recording usage by scope
+
+[Record the verified scope path](extension-reference.md#recording-usage-by-scope) for per-scope caching reports.
+
 ### Optional scope management
 
 [Implement creation, renaming and access grants](extension-reference.md#optional-scope-management).

@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_109, OPERATION_345, OPERATION_371
+from ..._operations import OPERATION_110, OPERATION_346, OPERATION_372
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
 from ...responses import RawResponse, Response
@@ -57,7 +57,7 @@ class ResourceDraftsResource:
         Call POST /api/v1/agents/from-draft.
         """
         return self._core.execute(
-            OPERATION_109,
+            OPERATION_110,
             (),
             body=body,
             media_type=media_type,
@@ -77,7 +77,7 @@ class ResourceDraftsResource:
         Call POST /api/v1/guardrails/from-draft.
         """
         return self._core.execute(
-            OPERATION_345,
+            OPERATION_346,
             (),
             body=body,
             media_type=media_type,
@@ -97,7 +97,7 @@ class ResourceDraftsResource:
         Call POST /api/v1/knowledge-bases/from-draft.
         """
         return self._core.execute(
-            OPERATION_371,
+            OPERATION_372,
             (),
             body=body,
             media_type=media_type,
@@ -126,7 +126,7 @@ class ResourceDraftsWithResponse:
         Call POST /api/v1/agents/from-draft.
         """
         return self._core.execute(
-            OPERATION_109,
+            OPERATION_110,
             (),
             body=body,
             media_type=media_type,
@@ -146,7 +146,7 @@ class ResourceDraftsWithResponse:
         Call POST /api/v1/guardrails/from-draft.
         """
         return self._core.execute(
-            OPERATION_345,
+            OPERATION_346,
             (),
             body=body,
             media_type=media_type,
@@ -166,7 +166,7 @@ class ResourceDraftsWithResponse:
         Call POST /api/v1/knowledge-bases/from-draft.
         """
         return self._core.execute(
-            OPERATION_371,
+            OPERATION_372,
             (),
             body=body,
             media_type=media_type,
@@ -195,7 +195,7 @@ class ResourceDraftsWithRawResponse:
         Call POST /api/v1/agents/from-draft.
         """
         return self._core.execute_raw(
-            OPERATION_109,
+            OPERATION_110,
             (),
             body=body,
             media_type=media_type,
@@ -215,7 +215,7 @@ class ResourceDraftsWithRawResponse:
         Call POST /api/v1/guardrails/from-draft.
         """
         return self._core.execute_raw(
-            OPERATION_345,
+            OPERATION_346,
             (),
             body=body,
             media_type=media_type,
@@ -235,7 +235,7 @@ class ResourceDraftsWithRawResponse:
         Call POST /api/v1/knowledge-bases/from-draft.
         """
         return self._core.execute_raw(
-            OPERATION_371,
+            OPERATION_372,
             (),
             body=body,
             media_type=media_type,
@@ -264,7 +264,7 @@ class ResourceDraftsWithStreamingResponse:
         Call POST /api/v1/agents/from-draft.
         """
         return self._core.stream(
-            OPERATION_109,
+            OPERATION_110,
             (),
             body=body,
             media_type=media_type,
@@ -284,7 +284,7 @@ class ResourceDraftsWithStreamingResponse:
         Call POST /api/v1/guardrails/from-draft.
         """
         return self._core.stream(
-            OPERATION_345,
+            OPERATION_346,
             (),
             body=body,
             media_type=media_type,
@@ -304,7 +304,7 @@ class ResourceDraftsWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/from-draft.
         """
         return self._core.stream(
-            OPERATION_371,
+            OPERATION_372,
             (),
             body=body,
             media_type=media_type,

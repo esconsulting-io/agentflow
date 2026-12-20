@@ -4271,6 +4271,7 @@ export const routedViews = {
           facts: {
             task: 'filter',
             scope: 'overview-breakdown-caching',
+            scopedCachingPeriods: '7d-30d-90d-all',
             applies: 'immediately',
             placement: 'header-control-row',
             scopeDescription: 'accessible-only',
@@ -4493,18 +4494,30 @@ export const routedViews = {
                   },
                 },
                 'scoped-coverage': {
-                  name: 'Read product and division caching with coverage dates',
+                  name: 'Read scoped caching with coverage dates',
                   facts: {
                     range: 'selected',
-                    scope: 'nested-standalone',
+                    scope: 'selected',
                   },
+                },
+                'summary-fallback': {
+                  name: 'Read the existing Cost summary when scoped coverage is undeclared or Core lacks the route',
+                  facts: { range: 'selected', scope: 'summary' },
                 },
                 'tenant-level-required': {
                   name: 'Choose Tenant level for Standalone caching',
+                  facts: { state: 'unavailable', range: 'hidden', scope: 'nested-standalone' },
+                },
+                'coverage-refreshing': {
+                  name: 'Retry while caching data refreshes',
+                  facts: { state: 'error', scope: 'selected' },
+                },
+                'not-recorded': {
+                  name: 'Explain missing scope coverage',
                   facts: {
                     state: 'unavailable',
                     range: 'hidden',
-                    scope: 'nested-standalone',
+                    scope: 'selected',
                   },
                 },
               },

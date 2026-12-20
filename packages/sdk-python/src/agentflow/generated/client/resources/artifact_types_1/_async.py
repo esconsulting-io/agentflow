@@ -12,7 +12,7 @@ from uuid import UUID
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_185, OPERATION_186, OPERATION_187, OPERATION_188
+from ..._operations import OPERATION_186, OPERATION_187, OPERATION_188, OPERATION_189
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -61,7 +61,7 @@ class AsyncArtifactTypes1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_185,
+                OPERATION_186,
                 (artifact_type_id, before_revision, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -81,7 +81,7 @@ class AsyncArtifactTypes1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_186,
+                OPERATION_187,
                 (artifact_type_id, revision),
                 options=options,
                 response_media_type=response_media_type,
@@ -101,7 +101,7 @@ class AsyncArtifactTypes1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_187,
+                OPERATION_188,
                 (artifact_type_id, revision),
                 options=options,
                 response_media_type=response_media_type,
@@ -123,7 +123,7 @@ class AsyncArtifactTypes1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_188,
+                OPERATION_189,
                 (artifact_type_id, revision),
                 body=body,
                 media_type=media_type,
@@ -156,7 +156,7 @@ class AsyncArtifactTypes1WithResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/versions.
         """
         return await self._core.execute(
-            OPERATION_185,
+            OPERATION_186,
             (artifact_type_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -176,7 +176,7 @@ class AsyncArtifactTypes1WithResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/versions/{revision}.
         """
         return await self._core.execute(
-            OPERATION_186,
+            OPERATION_187,
             (artifact_type_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -196,7 +196,7 @@ class AsyncArtifactTypes1WithResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/versions/{revision}/comparison.
         """
         return await self._core.execute(
-            OPERATION_187,
+            OPERATION_188,
             (artifact_type_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -218,7 +218,7 @@ class AsyncArtifactTypes1WithResponse:
         Call POST /api/v1/artifact-types/{artifact_type_id}/versions/{revision}/restore.
         """
         return await self._core.execute(
-            OPERATION_188,
+            OPERATION_189,
             (artifact_type_id, revision),
             body=body,
             media_type=media_type,
@@ -248,7 +248,7 @@ class AsyncArtifactTypes1WithRawResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/versions.
         """
         return await self._core.execute_raw(
-            OPERATION_185,
+            OPERATION_186,
             (artifact_type_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -266,7 +266,7 @@ class AsyncArtifactTypes1WithRawResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/versions/{revision}.
         """
         return await self._core.execute_raw(
-            OPERATION_186,
+            OPERATION_187,
             (artifact_type_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -284,7 +284,7 @@ class AsyncArtifactTypes1WithRawResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/versions/{revision}/comparison.
         """
         return await self._core.execute_raw(
-            OPERATION_187,
+            OPERATION_188,
             (artifact_type_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -304,7 +304,7 @@ class AsyncArtifactTypes1WithRawResponse:
         Call POST /api/v1/artifact-types/{artifact_type_id}/versions/{revision}/restore.
         """
         return await self._core.execute_raw(
-            OPERATION_188,
+            OPERATION_189,
             (artifact_type_id, revision),
             body=body,
             media_type=media_type,
@@ -334,7 +334,7 @@ class AsyncArtifactTypes1WithStreamingResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/versions.
         """
         return self._core.stream(
-            OPERATION_185,
+            OPERATION_186,
             (artifact_type_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -352,7 +352,7 @@ class AsyncArtifactTypes1WithStreamingResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/versions/{revision}.
         """
         return self._core.stream(
-            OPERATION_186,
+            OPERATION_187,
             (artifact_type_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -370,7 +370,7 @@ class AsyncArtifactTypes1WithStreamingResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/versions/{revision}/comparison.
         """
         return self._core.stream(
-            OPERATION_187,
+            OPERATION_188,
             (artifact_type_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -390,7 +390,7 @@ class AsyncArtifactTypes1WithStreamingResponse:
         Call POST /api/v1/artifact-types/{artifact_type_id}/versions/{revision}/restore.
         """
         return self._core.stream(
-            OPERATION_188,
+            OPERATION_189,
             (artifact_type_id, revision),
             body=body,
             media_type=media_type,

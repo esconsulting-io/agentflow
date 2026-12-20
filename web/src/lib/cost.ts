@@ -19,6 +19,7 @@ export type CostCachingReport = {
   caching: CostCachingData;
   coverage?: { since: string; limited: boolean };
 };
+export type ScopedCachingResult = CostCachingReport | { status: 'summary' | 'tenant-required' | 'refreshing' } | null;
 export type CostBudget = TenantBudget&{explicit_cap_known?:boolean};
 export type CostEnforcement = UsageEnforcementReconciliation;
 export type CostUserBreakdown = UsageUserBreakdown;
@@ -40,7 +41,7 @@ export interface CostRepository {
  host(signal:AbortSignal):Promise<CostHost>;
  summary(range:CostRange,signal:AbortSignal):Promise<CostSummary>;
  readonly cachingScopeLabel?: string;
- scopedCaching?(range: CostRange, signal: AbortSignal): Promise<CostCachingReport | null>;
+ scopedCaching?(range: CostRange, signal: AbortSignal): Promise<ScopedCachingResult>;
  budget(signal:AbortSignal):Promise<CostBudget>;
  enforcement(signal:AbortSignal):Promise<CostEnforcement>;
  reporting(window:number|'mtd',signal:AbortSignal):Promise<CostReporting>;

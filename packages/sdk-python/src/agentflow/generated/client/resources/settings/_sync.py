@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_481, OPERATION_482, OPERATION_483, OPERATION_484
+from ..._operations import OPERATION_482, OPERATION_483, OPERATION_484, OPERATION_485
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import RawResponse, Response
@@ -57,7 +57,7 @@ class SettingsResource:
         Call GET /api/v1/settings.
         """
         return self._core.execute(
-            OPERATION_481,
+            OPERATION_482,
             (client_timezone,),
             options=options,
             response_media_type=response_media_type,
@@ -75,7 +75,7 @@ class SettingsResource:
         Call PATCH /api/v1/settings.
         """
         return self._core.execute(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -93,7 +93,7 @@ class SettingsResource:
         Call GET /api/v1/settings/defaults.
         """
         return self._core.execute(
-            OPERATION_483,
+            OPERATION_484,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -109,7 +109,7 @@ class SettingsResource:
         Call POST /api/v1/settings/reset.
         """
         return self._core.execute(
-            OPERATION_484,
+            OPERATION_485,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -135,7 +135,7 @@ class SettingsWithResponse:
         Call GET /api/v1/settings.
         """
         return self._core.execute(
-            OPERATION_481,
+            OPERATION_482,
             (client_timezone,),
             options=options,
             response_media_type=response_media_type,
@@ -153,7 +153,7 @@ class SettingsWithResponse:
         Call PATCH /api/v1/settings.
         """
         return self._core.execute(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -171,7 +171,7 @@ class SettingsWithResponse:
         Call GET /api/v1/settings/defaults.
         """
         return self._core.execute(
-            OPERATION_483,
+            OPERATION_484,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -187,7 +187,7 @@ class SettingsWithResponse:
         Call POST /api/v1/settings/reset.
         """
         return self._core.execute(
-            OPERATION_484,
+            OPERATION_485,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -213,7 +213,7 @@ class SettingsWithRawResponse:
         Call GET /api/v1/settings.
         """
         return self._core.execute_raw(
-            OPERATION_481,
+            OPERATION_482,
             (client_timezone,),
             options=options,
             response_media_type=response_media_type,
@@ -231,7 +231,7 @@ class SettingsWithRawResponse:
         Call PATCH /api/v1/settings.
         """
         return self._core.execute_raw(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -249,7 +249,7 @@ class SettingsWithRawResponse:
         Call GET /api/v1/settings/defaults.
         """
         return self._core.execute_raw(
-            OPERATION_483,
+            OPERATION_484,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -265,7 +265,7 @@ class SettingsWithRawResponse:
         Call POST /api/v1/settings/reset.
         """
         return self._core.execute_raw(
-            OPERATION_484,
+            OPERATION_485,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -291,7 +291,7 @@ class SettingsWithStreamingResponse:
         Call GET /api/v1/settings.
         """
         return self._core.stream(
-            OPERATION_481,
+            OPERATION_482,
             (client_timezone,),
             options=options,
             response_media_type=response_media_type,
@@ -309,7 +309,7 @@ class SettingsWithStreamingResponse:
         Call PATCH /api/v1/settings.
         """
         return self._core.stream(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -327,7 +327,7 @@ class SettingsWithStreamingResponse:
         Call GET /api/v1/settings/defaults.
         """
         return self._core.stream(
-            OPERATION_483,
+            OPERATION_484,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -343,7 +343,7 @@ class SettingsWithStreamingResponse:
         Call POST /api/v1/settings/reset.
         """
         return self._core.stream(
-            OPERATION_484,
+            OPERATION_485,
             (),
             options=options,
             response_media_type=response_media_type,
