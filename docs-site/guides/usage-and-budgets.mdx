@@ -52,7 +52,7 @@ Usage and budget endpoints require tenant-admin authorization. This prevents ord
 | Layer | Behavior |
 |---|---|
 | API guard | `/api/v1/admin/usage/*` and `/api/v1/admin/budget*` reject non-admin users with HTTP `403` |
-| Admin sources | Signed AgentFlow Auth user-exchange tokens and machine tokens use `agentflow:admin`; legacy Auth0 human users are checked through the configured admin provider for `permissionType="admin"`; local dev bypass is admin-only locally |
+| Admin sources | User and machine tokens need the signed `agentflow:admin` permission, in `scope` or `permissions`. The local development user (`DEV_AUTH_BYPASS=true`) is an admin |
 | Client guard | The Usage settings tab and cap-edit controls are hidden unless the current user is an admin |
 
 <Note>

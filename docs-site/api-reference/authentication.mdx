@@ -4,36 +4,38 @@ description: "Authenticate with the AgentFlow API"
 ---
 
 AgentFlow API requests use bearer-token authentication. Production deployments
-verify Auth0-issued JWTs directly; local development can opt into
-`DEV_AUTH_BYPASS=true` for requests that send no `Authorization` header.
+verify JWTs from the identity providers they trust, or JWTs signed by your own
+backend. Local development can opt into `DEV_AUTH_BYPASS=true` for requests
+that send no `Authorization` header.
 
 ## Human requests
 
-Send an Auth0 access token:
+Send a user's access token:
 
 ```bash
-curl -H "Authorization: Bearer $AUTH0_ACCESS_TOKEN" \
+curl -H "Authorization: Bearer $ACCESS_TOKEN" \
   https://customer-agentflow-endpoint.example.com/api/v1/agents
 ```
 
-The token must validate against the deployment's configured issuer, audience,
-JWKS, and allowed algorithms. Tenant context is read from the configured
-namespaced tenant claim or Auth0 `/userinfo` response.
+The token must match the issuer, audience, signing key, and algorithm that the
+deployment configures, and must not be expired. The tenant is read from the
+signed token. A token that names no tenant is accepted only when the deployment
+sets `AGENTFLOW_AUTH_DEFAULT_TENANT`.
 
 ## Machine requests
 
-Machine clients use Auth0 client-credentials tokens and must send explicit
-tenant context headers:
+Machine clients send a client-credentials token from a trusted machine issuer:
 
 ```bash
-curl -H "Authorization: Bearer $AUTH0_M2M_ACCESS_TOKEN" \
-  -H "snc-tenant: agentflow" \
-  -H "snc-userid: svc-agentflow" \
+curl -H "Authorization: Bearer $M2M_ACCESS_TOKEN" \
+  -H "x-agentflow-tenant: agentflow" \
   https://customer-agentflow-endpoint.example.com/api/v1/agents
 ```
 
-The backend verifies the M2M issuer, audience, client-credentials token shape,
-required scope, tenant claim, and that the token tenant matches `snc-tenant`.
+The backend verifies the issuer, audience, signature, machine-token rule,
+required scope, and tenant. `x-agentflow-tenant` and `x-agentflow-user-id` are
+optional: when sent, they must match the token's tenant and `sub`, or the
+request gets a `403`. The older names `snc-tenant` and `snc-userid` still work.
 
 ## Local development
 
@@ -54,18 +56,17 @@ If an `Authorization` header is present, the backend verifies it normally.
 
 ## Token contents
 
-The JWT payload includes standard Auth0 fields plus tenant metadata:
-
 | Claim | Description |
 |---|---|
-| `iss` | Auth0 issuer configured for the deployment. |
+| `iss` | Issuer configured for the deployment. |
 | `aud` | API audience configured for the deployment. |
 | `sub` | User or machine-client subject. |
-| `scope` / `permissions` | Operation scopes; M2M tokens must include the configured required scope when set. |
-| Namespaced `tenant` claim | Tenant key used by AgentFlow to select isolated runtime resources. |
-| `gty` or `sub` ending in `@clients` | Used to identify client-credentials machine tokens. |
+| `exp` | Expiry time. |
+| `scope` / `permissions` | Granted permissions. `agentflow:admin` makes the caller a tenant admin. Machine tokens must include the configured required scope when set. |
+| Tenant claim | Tenant key used by AgentFlow to select isolated runtime resources. Defaults to `https://useagentflow.co/tenant`. |
 
 <Info>
-  See [Authentication](/guides/authentication) for Auth0 configuration,
-  machine-client headers, SDK profiles, and local development auth.
+  See [Authentication](/guides/authentication) for issuer and signing-key
+  configuration, tenant claims, machine clients, SDK usage, and local
+  development auth.
 </Info>

@@ -391,14 +391,14 @@ The `kb_documents` table stores vector embeddings (1536 dimensions) with HNSW in
 
 ## Authentication & multi-tenancy
 
-- **Auth0 bearer tokens** are verified directly for human requests
-- **Machine tokens** use Auth0 client credentials plus `snc-tenant` and `snc-userid` headers
+- **Bearer tokens** from your trusted identity providers, or signed by your own backend, are verified directly for human requests
+- **Machine tokens** use client credentials from a trusted machine issuer
 - **Database-per-tenant** isolation - see [Database architecture](#database-architecture) above
 - **Audience-bound deployments** accept only tokens for the configured API audience
 - **CORS** with per-domain regex matching for deployment domains
 - **Dev auth bypass** for local development (`DEV_AUTH_BYPASS=true`)
 
-See [Authentication](/guides/authentication) for the Auth0, M2M, tenant claim,
+See [Authentication](/guides/authentication) for the trusted issuer, M2M, tenant claim,
 and local development contract.
 
 ## Deployment model

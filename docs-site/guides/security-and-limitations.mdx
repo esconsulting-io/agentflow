@@ -12,7 +12,7 @@ approval/guardrail policy controls sensitive execution.
 ## Trust boundaries
 
 - Production JWT verification uses issuer-bound audience entries. Do not treat a
-  client-selected tenant or `snc-userid` header as identity.
+  client-selected tenant or `x-agentflow-user-id` header as identity.
 - M2M headers provide authenticated machine attribution and tenant context; they
   do not grant human impersonation.
 - Runtime-session and auth-service tokens are minted by trusted internal

@@ -25,9 +25,9 @@ isolated tenant resources.
 
 ## How It Works
 
-Tenant context is extracted from the configured Auth0 tenant claim, the
-validated M2M tenant claim plus `snc-tenant` header, or `DEV_TENANT_NAME` in
-local bypass mode. The runtime uses that tenant to select the database, tool
+Tenant context comes from the token's verified tenant claim,
+`AGENTFLOW_AUTH_DEFAULT_TENANT` when the token names no tenant, or
+`DEV_TENANT_NAME` in local bypass mode. The runtime uses that tenant to select the database, tool
 assignments, knowledge bases, cached results, artifacts, prompt configuration,
 and user memory for the request.
 
@@ -47,13 +47,13 @@ separate tenant database.
 
 ## Machine Tenant Context
 
-Machine-token requests carry tenant context in two places:
+The token decides a machine request's tenant. Headers can only confirm it:
 
 | Source | Requirement |
 |---|---|
-| Token tenant claim | Must exist and pass tenant-name validation. |
-| `snc-tenant` header | Must be present and match the token tenant claim. |
-| `snc-userid` header | Must exactly match the authenticated machine token subject. |
+| Token tenant claim | Must pass tenant-name validation. Required unless `AGENTFLOW_AUTH_DEFAULT_TENANT` is set. |
+| `x-agentflow-tenant` header | Optional. Must match the token's tenant. |
+| `x-agentflow-user-id` header | Optional. Must exactly match the authenticated machine token subject. |
 
 This prevents a service token for one tenant from being replayed against
 another tenant by changing only a request header.

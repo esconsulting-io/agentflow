@@ -41,8 +41,8 @@ execution; a new message can create a second run or duplicate a side effect.
 | Symptom | Check |
 |---|---|
 | `401 Invalid token` | Verify the token's `iss` and `aud` match one issuer-bound entry, the JWKS is reachable, and the token is not expired. |
-| `503 User token verification is not configured` | Set `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES`; a standalone issuer or audience variable is not enough. |
-| `401` on a machine request | Confirm the token is client-credentials, `snc-tenant` matches the token claim, and `snc-userid` matches the token `sub`. |
+| `503 User token verification is not configured` | Set `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, or the `AGENTFLOW_AUTH_STATIC_*` variables for tokens your backend signs. |
+| `403` on a machine request | Confirm the issuer's `machine_when` rule matches the token, the token names a tenant and carries the required scope, and any `x-agentflow-tenant` or `x-agentflow-user-id` header matches the token. |
 | `403` on an admin mutation | Confirm the principal has the tenant-admin or machine scope required by the operation. |
 | `404` for an agent, conversation, or tool | Discover the canonical ID in the same tenant; do not fabricate IDs. |
 

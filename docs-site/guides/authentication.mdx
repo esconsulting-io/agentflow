@@ -1,28 +1,29 @@
 ---
 title: "Deployment Authentication"
-description: "Auth0 bearer tokens, machine clients, and local development auth"
+description: "Trusted identity providers, static signing keys, machine clients, and local development auth"
 ---
 
 AgentFlow API routes use bearer-token authentication. In production, the
-backend verifies Auth0-issued JWTs directly, binds the request to a tenant, and
-uses that tenant context for databases, tools, knowledge bases, artifacts,
-conversations, LLM settings, usage tracking, and background jobs.
+backend verifies JWTs from the identity providers you trust, or JWTs your own
+backend signs, and binds each request to a tenant. That tenant context is used
+for databases, tools, knowledge bases, artifacts, conversations, LLM settings,
+usage tracking, and background jobs.
 
 <CardGroup cols={2}>
   <Card title="Human requests" icon="user">
-    Browser or user-facing clients send an Auth0 access token in the
-    `Authorization` header.
+    Browser or user-facing clients send an access token from your identity
+    provider, or a JWT your backend signs, in the `Authorization` header.
   </Card>
   <Card title="Machine requests" icon="key">
-    Services use Auth0 client credentials plus explicit tenant and acting-user
-    headers.
+    Services use client-credentials tokens from a trusted machine issuer.
   </Card>
   <Card title="Local development" icon="laptop-code">
     `DEV_AUTH_BYPASS=true` allows unauthenticated local requests when no bearer
     token is sent.
   </Card>
-  <Card title="SDK profiles" icon="python">
-    The Python SDK stores device, M2M, or dev auth settings in named profiles.
+  <Card title="CLI profiles" icon="terminal">
+    The AgentFlow CLI stores device, machine, bearer, or dev auth settings in
+    named profiles.
   </Card>
 </CardGroup>
 
@@ -32,134 +33,170 @@ Every authenticated request resolves to:
 
 | Field | Source | Purpose |
 |---|---|---|
-| User ID | JWT `sub`, Auth0 `/userinfo`, `snc-userid`, or local dev env | User attribution, memory, usage, and audit context. |
-| Tenant | Namespaced Auth0 tenant claim, M2M tenant claim, or local dev env | Selects the tenant database and tenant-scoped resources. |
-| Principal type | User token, client-credentials token, or local dev user | Separates human and machine usage attribution. |
+| User ID | Token issuer and `sub`, or the local dev user | User attribution, memory, usage, and audit context. |
+| Tenant | Tenant claim, `AGENTFLOW_AUTH_DEFAULT_TENANT`, or `DEV_TENANT_NAME` | Selects the tenant database and tenant-scoped resources. |
+| Principal type | User token, machine token, or local dev user | Separates human and machine usage attribution. |
 
 Customer-facing REST routes live under `/api/v1`. System probes such as
 `/health`, `/ready`, `/docs`, and `/openapi.json` stay unversioned.
 
 ## Human bearer tokens
 
-Human clients send an Auth0 access token:
+Human clients send an access token:
 
 ```bash
-curl -H "Authorization: Bearer $AUTH0_ACCESS_TOKEN" \
+curl -H "Authorization: Bearer $ACCESS_TOKEN" \
   https://customer-agentflow-endpoint.example.com/api/v1/agents
 ```
 
-The backend verifies:
-
-- `iss` and `aud` against an entry in
-  `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES`.
-- Signature through the issuer JWKS.
-- Allowed algorithms from `AUTH0_ALGORITHMS` (`RS256` by default).
-
-Each trusted entry uses `issuer|audience[;audience]`. Multiple entries are
-comma-separated. The issuer is bound to its allowed audience set; configuring
-an issuer and audience independently is not sufficient for production.
+List the identity providers whose user tokens AgentFlow accepts in
+`AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, a JSON array with one entry per issuer.
+Any OpenID Connect provider that publishes a JWKS works, such as Auth0,
+Keycloak, Clerk, Okta, or Microsoft Entra ID:
 
 ```env
-AUTH0_USER_TRUSTED_ISSUER_AUDIENCES=https://your-tenant.us.auth0.com/|https://customer-agentflow-endpoint.example.com
+AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS='[{"issuer": "https://idp.yourcompany.com/realms/acme", "audiences": ["https://customer-agentflow-endpoint.example.com"], "provider": "keycloak", "discovery": true}]'
 ```
 
-After token verification, AgentFlow reads user profile and tenant metadata from
-Auth0 `/userinfo`, with a DynamoDB-backed cache when configured.
+| Field | Required | Meaning |
+|---|---|---|
+| `issuer` | Yes | The token's `iss`. Must use `https` outside local development. |
+| `audiences` | Yes | Accepted `aud` values. |
+| `provider` | Yes | A label stored in every user ID from this issuer. Choose it once: changing it gives every user a new ID. Use `auth0` for an Auth0 tenant you already had configured. |
+| `discovery` | No | `true` finds the signing keys through `/.well-known/openid-configuration`. |
+| `jwks_url` | No | The key set's URL, when it is not found by `discovery` or at `{issuer}/.well-known/jwks.json`. |
+| `algorithms` | No | Accepted asymmetric algorithms. Defaults to `["RS256"]`. |
+| `tenant_claim` | No | Where this issuer's tokens carry the tenant. Overrides `AGENTFLOW_AUTH_TENANT_CLAIM`. |
+
+The backend checks the signature, `iss`, `aud`, and `exp` of every token. The
+token's `iss` picks the verifier, and a refused token is never tried against
+another one.
+
+## Sign tokens in your own backend
+
+If your backend already signs JWTs, configure its key instead of an identity
+provider:
+
+```env
+AGENTFLOW_AUTH_STATIC_ISSUER=https://backend.yourcompany.com
+AGENTFLOW_AUTH_STATIC_AUDIENCES='["agentflow"]'
+AGENTFLOW_AUTH_STATIC_ALGORITHM=HS256
+AGENTFLOW_AUTH_STATIC_SECRET=<output of: openssl rand -hex 32>
+AGENTFLOW_AUTH_DEFAULT_TENANT=agentflow
+```
+
+Sign each token with the same secret. `iss`, `aud`, `sub`, and `exp` are
+required:
+
+```python
+import os, time, jwt  # pip install pyjwt
+
+claims = {"iss": "https://backend.yourcompany.com", "aud": "agentflow", "sub": "user-42", "exp": int(time.time()) + 900}
+print(jwt.encode(claims, os.environ["AGENTFLOW_AUTH_STATIC_SECRET"], algorithm="HS256"))
+```
+
+<Warning>
+  Anyone who holds the shared secret can create a valid token for any user,
+  tenant, and permission, including admin. In production, prefer a trusted
+  issuer, or keep a private key in your backend and set
+  `AGENTFLOW_AUTH_STATIC_PUBLIC_KEY` with an `RS*`, `PS*`, `ES*`, or `EdDSA`
+  algorithm instead of the secret.
+</Warning>
+
+To replace a key without signing anyone out, set
+`AGENTFLOW_AUTH_STATIC_PREVIOUS_SECRET` (or `_PREVIOUS_PUBLIC_KEY`) to the old
+key until its last token expires. Static keys sign user tokens only; machine
+clients need a trusted issuer.
 
 ## Tenant claim parsing
 
-Tenant metadata is read from the configured Auth0 custom claim namespace.
-The current defaults are:
-
-```env
-AUTH0_CLAIM_NAMESPACE=https://useagentflow.co/
-AUTH0_CLAIM_KEY=agentflow
-```
-
-The backend accepts namespaced custom claims, then normalizes them under
-`AUTH0_CLAIM_KEY`. A typical token or `/userinfo` payload contains tenant data
-like this:
+By default, AgentFlow reads the tenant from its claim namespace:
 
 ```json
 {
-  "sub": "auth0|user_123",
+  "sub": "user_123",
   "https://useagentflow.co/tenant": "customer-tenant"
 }
 ```
 
-or this normalized shape:
+or from a claim object:
 
 ```json
 {
-  "sub": "auth0|user_123",
+  "sub": "user_123",
   "agentflow": {
     "tenant": "customer-tenant"
   }
 }
 ```
 
+| Variable | Use it to |
+|---|---|
+| `AGENTFLOW_AUTH_TENANT_CLAIM` | Read the tenant from another claim, given as a JSON array path such as `["tenant"]`. |
+| `AGENTFLOW_AUTH_DEFAULT_TENANT` | Give every token without a tenant this one. A token that names another tenant is refused. |
+| `AGENTFLOW_AUTH_CLAIM_NAMESPACE`, `AGENTFLOW_AUTH_CLAIM_KEY` | Change the namespace (`https://useagentflow.co/`) or the claim object's key (`agentflow`). |
+
 The resolved tenant must be a valid tenant/database name.
 
 ## Machine clients
 
-Machine-to-machine requests use Auth0 client credentials. The token must verify
-against the M2M issuer and audience, and it must include the required scope when
-`AUTH0_M2M_REQUIRED_SCOPE` is set.
+Machine-to-machine requests use client-credentials tokens from the issuers in
+`AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS`:
 
 ```env
-AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES=https://your-tenant.us.auth0.com/|https://customer-agentflow-endpoint.example.com
-AUTH0_M2M_REQUIRED_SCOPE=agentflow:m2m
-AUTH0_M2M_DELEGATION_REQUIRED_SCOPE=agentflow:delegate
+AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS='[{"issuer": "https://idp.yourcompany.com/realms/acme", "audiences": ["https://customer-agentflow-endpoint.example.com"], "provider": "keycloak", "discovery": true, "machine_when": {"claim": "azp", "in": ["reporting-service"]}}]'
+AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE=agentflow:m2m
 ```
+
+The entries take the same fields as user issuers, plus `machine_when`, which
+tells the issuer's machine tokens apart from its user tokens. It is required
+when the issuer is also a trusted user issuer:
+
+| `machine_when` | Machine tokens |
+|---|---|
+| `"all"` | Every token from the issuer. Only for an issuer that signs no user tokens. |
+| `"auth0_client_credentials"` | Auth0 client-credentials tokens. |
+| `{"claim": "azp", "in": ["reporting-service"]}` | Tokens whose claim has one of the listed values. |
 
 The M2M trust list is independent from the user trust list. Configure both in
-production when the deployment accepts both principal types.
+production when the deployment accepts both principal types. If it accepts no
+machine tokens, set `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED=false`; otherwise a
+production deployment without machine issuers does not start.
 
-Request a token from Auth0:
-
-```bash
-curl -X POST https://your-tenant.us.auth0.com/oauth/token \
-  -H "Content-Type: application/json" \
-  --data @- <<JSON
-{
-  "grant_type": "client_credentials",
-  "client_id": "$AUTH0_CLIENT_ID",
-  "client_secret": "$AUTH0_CLIENT_SECRET",
-  "audience": "https://customer-agentflow-endpoint.example.com",
-  "scope": "agentflow:m2m"
-}
-JSON
-```
-
-Then call AgentFlow with the token plus explicit tenant and acting-user headers:
+Request a token from your identity provider, then call AgentFlow with it:
 
 ```bash
-curl -H "Authorization: Bearer $AUTH0_M2M_ACCESS_TOKEN" \
-  -H "snc-tenant: agentflow" \
-  -H "snc-userid: <auth0-client-id>@clients" \
+curl -X POST https://<identity-provider>/oauth/token \
+  -d grant_type=client_credentials \
+  -d client_id="$CLIENT_ID" \
+  -d client_secret="$CLIENT_SECRET" \
+  -d audience=https://customer-agentflow-endpoint.example.com \
+  -d scope=agentflow:m2m
+
+curl -H "Authorization: Bearer $M2M_ACCESS_TOKEN" \
+  -H "x-agentflow-tenant: agentflow" \
   https://customer-agentflow-endpoint.example.com/api/v1/agents
 ```
 
 Machine-token requests are rejected unless:
 
-- The token is a client-credentials token.
-- The token tenant claim exists.
-- The token tenant claim matches the `snc-tenant` header.
-- `snc-userid` exactly matches the authenticated machine token `sub` (normally `<auth0-client-id>@clients`).
+- The issuer's `machine_when` rule marks the token as a machine token.
+- The token names a tenant, or `AGENTFLOW_AUTH_DEFAULT_TENANT` is set.
 - The required M2M scope is present when configured.
+- `x-agentflow-tenant`, when sent, matches the token's tenant.
+- `x-agentflow-user-id`, when sent, matches the token's `sub`.
 
-Plain Auth0 M2M tokens cannot impersonate an arbitrary human by changing
-`snc-userid`; that header is authenticated machine attribution. Endpoint
+Both headers are optional assertions. The older names `snc-tenant` and
+`snc-userid` still work.
+
+Machine tokens cannot impersonate a human by changing `x-agentflow-user-id`;
+that header only confirms the authenticated machine. Endpoint
 families additionally require their delegated machine scopes. Conversation
 APIs require `agentflow:conversations`, cancellation APIs require
 `agentflow:cancellations`, and `agentflow:*` satisfies the scope hierarchy.
-Delegated human identity is issued through AgentFlow's signed auth-service or
-runtime-session token flow, not through a caller-selected M2M header.
-
-Those signed exchange/session routes are deployment-internal control-plane
-boundaries. They are intentionally not part of the public customer REST
-reference; expose them only through the trusted auth service that your
-deployment operates.
+To act for a user, a machine token must carry signed `actor_user_id`,
+`actor_issuer`, and `actor_provider` claims and the scope in
+`AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE` (`agentflow:delegate` by default).
 
 ## Local development auth
 
@@ -183,9 +220,9 @@ curl http://localhost:8001/api/v1/agents
 `DEV_AUTH_BYPASS=true` is rejected when `ENVIRONMENT` is production-like. Keep
 it unset outside local development.
 
-## Python SDK
+## CLI and Python SDK
 
-Install the private SDK from your onboarding package source:
+Install the private Python SDK from your onboarding package source:
 
 ```bash
 uv add agentflow --default-index https://<package-index>/simple/
@@ -246,90 +283,96 @@ agentflow login \
   --audience <api-audience>
 ```
 
-For non-interactive services and CI, construct the client from environment
-variables or secrets:
+In Python code, pass a bearer token to `Client` (or its async mirror,
+`AsyncClient`):
 
 ```python
-from agentflow import AgentFlow
+import os
 
-client = AgentFlow(
-    endpoint="https://customer-agentflow-endpoint.example.com",
-    client_id="<auth0-client-id>",
-    client_secret="<auth0-client-secret>",
-    tenant="agentflow",
-    on_behalf_of="<auth0-client-id>@clients",
-    scope="agentflow:conversations agentflow:cancellations",
-    audience="<auth0-api-audience>",
-    auth0_domain="<auth0-domain>",
+from agentflow import Client
+
+with Client(
+    base_url="https://customer-agentflow-endpoint.example.com",
+    http_bearer=os.environ["AGENTFLOW_ACCESS_TOKEN"],
+) as client:
+    for agent in client.agents.list_agents_api_v1_agents_get().root:
+        print(agent.id, agent.name)
+```
+
+A service requests its token from your identity provider first:
+
+```python
+import os
+
+from agentflow import Client
+import httpx2
+
+response = httpx2.post(
+    "https://<identity-provider>/oauth/token",
+    data={
+        "grant_type": "client_credentials",
+        "client_id": os.environ["CLIENT_ID"],
+        "client_secret": os.environ["CLIENT_SECRET"],
+        "audience": "https://customer-agentflow-endpoint.example.com",
+        "scope": "agentflow:m2m agentflow:conversations",
+    },
 )
+response.raise_for_status()
+
+with Client(
+    base_url="https://customer-agentflow-endpoint.example.com",
+    http_bearer=response.json()["access_token"],
+) as client:
+    agents = client.agents.list_agents_api_v1_agents_get().root
 ```
 
-For an M2M SDK client, `on_behalf_of` maps to `snc-userid` and therefore must
-match the Auth0 machine subject exactly. It does not confer human impersonation.
+A token from the client-credentials grant identifies the service itself. It does
+not confer human impersonation.
 
-Use a saved profile in application code:
-
-```python
-from agentflow import AgentFlow
-
-with AgentFlow.from_profile("prod") as client:
-    agent_id = client.agents.by_name("MainAgent").id
-    result = client.agents.run(agent_id=agent_id, message="What can you do?")
-    print(result.text)
-```
-
-If you already have a bearer access token, pass it directly:
-
-```python
-from agentflow import AgentFlow
-
-client = AgentFlow(endpoint="https://customer-agentflow-endpoint.example.com", access_token="<access-token>")
-```
-
-```bash
-export AGENTFLOW_ENDPOINT=https://customer-agentflow-endpoint.example.com
-export AGENTFLOW_ACCESS_TOKEN=<access-token>
-```
+Use `RefreshingBearer` from the same package when you hold a user's refresh
+token: pass it as `auth` instead of `http_bearer`.
 
 Do not invent an AgentFlow-specific `af_...` API key. SDK bearer-token examples
-use `access_token` / `AGENTFLOW_ACCESS_TOKEN`.
+use `http_bearer`.
 
 ## Internal token issuers
 
-Some deployments also accept tokens issued by an AgentFlow auth service or a
-signed runtime session. These are service-to-service boundaries, not alternate
-public API keys:
+AgentFlow also accepts short-lived runtime-session tokens that it issues
+itself. They are a service-to-service boundary, not alternate public API keys:
 
 ```env
-AUTH_SERVICE_ISSUER=https://auth.yourcompany.com/
-AUTH_SERVICE_AUDIENCE=https://customer-agentflow-endpoint.example.com
-AUTH_SERVICE_JWKS_URL=https://auth.yourcompany.com/.well-known/jwks.json
-
 AGENTFLOW_RUNTIME_SESSION_SECRET=<high-entropy-secret>
 AGENTFLOW_RUNTIME_SESSION_ISSUER=agentflow-runtime
 AGENTFLOW_RUNTIME_SESSION_AUDIENCE=agentflow-api
 AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS=3600
 ```
 
-Runtime-session tokens must be minted by the trusted auth/runtime service. Do
-not ask callers to construct them or substitute them for Auth0 user or M2M
+Do not ask callers to construct them or substitute them for user or machine
 tokens.
 
-## Required environment
+## Migrate from `AUTH0_*`
+
+The `AUTH0_*` settings still work but are deprecated. Replace each one and
+delete the old variable in the same change: the API does not start while both
+names are set, even if the old one is empty.
+
+| Deprecated | Replacement |
+|---|---|
+| `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` | `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, with `"provider": "auth0"` |
+| `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES` | `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS`, with `"provider": "auth0"` and `"machine_when": "auth0_client_credentials"` |
+| `AUTH0_ALGORITHMS` | Each entry's `algorithms` |
+| `AUTH0_M2M_REQUIRED_SCOPE` | `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE` |
+| `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | `AGENTFLOW_AUTH_M2M_DELEGATION_REQUIRED_SCOPE` |
+| `AUTH0_CLAIM_NAMESPACE`, `AUTH0_CLAIM_KEY` | `AGENTFLOW_AUTH_CLAIM_NAMESPACE`, `AGENTFLOW_AUTH_CLAIM_KEY` |
+| `AUTH_SERVICE_*` | None. The AgentFlow auth-service integration is deprecated. |
+
+Keep each Auth0 `issuer` value and the `auth0` provider label so that existing
+users keep their IDs, conversations, and permissions:
 
 ```env
-AUTH0_ALGORITHMS=RS256
-
-AUTH0_USER_TRUSTED_ISSUER_AUDIENCES=https://your-tenant.us.auth0.com/|https://customer-agentflow-endpoint.example.com
-AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES=https://your-tenant.us.auth0.com/|https://customer-agentflow-endpoint.example.com
-AUTH0_M2M_REQUIRED_SCOPE=agentflow:m2m
-AUTH0_M2M_DELEGATION_REQUIRED_SCOPE=agentflow:delegate
-
-AUTH0_CLAIM_NAMESPACE=https://useagentflow.co/
-AUTH0_CLAIM_KEY=agentflow
+AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS='[{"issuer": "https://your-tenant.us.auth0.com/", "audiences": ["https://customer-agentflow-endpoint.example.com"], "provider": "auth0"}]'
+AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS='[{"issuer": "https://your-tenant.us.auth0.com/", "audiences": ["https://customer-agentflow-endpoint.example.com"], "provider": "auth0", "machine_when": "auth0_client_credentials"}]'
 ```
-
-For local-only development, use `DEV_AUTH_BYPASS=true` instead of Auth0.
 
 <CardGroup cols={2}>
   <Card title="Multi-tenancy" icon="database" href="/guides/multi-tenancy">

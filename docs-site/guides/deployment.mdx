@@ -82,7 +82,7 @@ open http://localhost:8000/docs
 ```
 
 Tenant-backed routes such as `POST /api/v1/agents/{agent_id}/chat` require
-PostgreSQL, migrations, and either Auth0 or explicit local dev bypass.
+PostgreSQL, migrations, and either configured authentication or explicit local dev bypass.
 
 ## Docker vs host database URLs
 
@@ -166,11 +166,15 @@ Add tenant and auth configuration:
 TENANT_NAMES=tenant_a,tenant_b
 PREWARM_TENANTS=tenant_a,tenant_b
 
-AUTH0_USER_TRUSTED_ISSUER_AUDIENCES=https://your-tenant.auth0.com/|https://api.yourcompany.com
-AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES=https://your-tenant.auth0.com/|https://api.yourcompany.com
-AUTH0_M2M_REQUIRED_SCOPE=agentflow:m2m
-AUTH0_M2M_DELEGATION_REQUIRED_SCOPE=agentflow:delegate
+AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS='[{"issuer": "https://idp.yourcompany.com/realms/acme", "audiences": ["https://api.yourcompany.com"], "provider": "keycloak", "discovery": true}]'
+AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS='[{"issuer": "https://idp.yourcompany.com/realms/acme", "audiences": ["https://api.yourcompany.com"], "provider": "keycloak", "discovery": true, "machine_when": {"claim": "azp", "in": ["reporting-service"]}}]'
+AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE=agentflow:m2m
 ```
+
+Without machine clients, leave out the two M2M variables and set
+`AGENTFLOW_LEGACY_M2M_AUTH_ENABLED=false`. See
+[Authentication](/guides/authentication) for every field, other identity
+providers, and tokens signed by your own backend.
 
 For single-tenant production, set `TENANT` and `PREWARM_TENANTS` to the same
 tenant key. For multi-tenant deployments, set `TENANT_NAMES` or provide the
