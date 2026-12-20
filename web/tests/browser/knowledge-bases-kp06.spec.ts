@@ -108,7 +108,39 @@ test('local/knowledge-base.create.website', async ({ context, page }) => {
     include_patterns: '["docs/*","guides/*"]',
   });
 });
-test('local/knowledge-base.create.capabilities',async({context,page})=>{const api=await start(context,page,a=>{a.creation.operations=true;a.creation.result='operation';});await draft(page);await submit(page);await expect(activity(page)).toContainText('creation-1',{timeout:1500});expect(posts(api)[0]!.headers.has('idempotency-key')).toBe(false);expect(api.knowledgeBaseOperations.size).toBe(1);await page.getByRole('button',{name:'Create Knowledge Base',exact:true}).click();await panel(page).getByRole('radio',{name:'Website URL',exact:true}).press('Space');await panel(page).getByRole('textbox',{name:'Name',exact:true}).fill('Operation website');await panel(page).getByRole('textbox',{name:'Website URL',exact:true}).fill('example.com');await submit(page);await expect(activity(page)).toContainText('creation-2');expect(posts(api)[1]!.path).toBe(endpoint+'/from-url');expect(posts(api)[1]!.headers.has('idempotency-key')).toBe(false);for(const mode of [false,undefined]){api.creation.operations=mode;api.creation.result='ready';await page.getByRole('button',{name:'Create Knowledge Base',exact:true}).click();await draft(page,`Legacy ${String(mode)}`);await submit(page);await expect(detail(page)).toBeVisible();expect(posts(api).at(-1)!.headers.has('idempotency-key')).toBe(false);await detail(page).getByRole('button',{name:'Close knowledge base details',exact:true}).click();}});
+test('local/knowledge-base.create.capabilities', async ({ context, page }) => {
+  const api = await start(context, page, a => {
+    a.creation.operations = true;
+    a.creation.result = 'operation';
+  });
+  await draft(page);
+  await submit(page);
+  await expect(activity(page)).toContainText('creation-1', { timeout: 1500 });
+  expect(posts(api)[0]!.headers.has('idempotency-key')).toBe(false);
+  expect(api.knowledgeBaseOperations.size).toBe(1);
+  await page.getByRole('button', { name: 'Create Knowledge Base', exact: true }).click();
+  await panel(page).getByRole('radio', { name: 'Website URL', exact: true }).press('Space');
+  await panel(page).getByRole('textbox', { name: 'Name', exact: true }).fill('Operation website');
+  await panel(page).getByRole('textbox', { name: 'Website URL', exact: true }).fill('example.com');
+  await submit(page);
+  await expect(activity(page)).toContainText('creation-2');
+  expect(posts(api)[1]!.path).toBe(endpoint + '/from-url');
+  expect(posts(api)[1]!.headers.has('idempotency-key')).toBe(false);
+
+  const details = detail(page);
+  for (const mode of [false, undefined]) {
+    api.creation.operations = mode;
+    api.creation.result = 'ready';
+    await page.getByRole('button', { name: 'Create Knowledge Base', exact: true }).click();
+    await draft(page, `Legacy ${String(mode)}`);
+    await submit(page);
+    await expect(details).toBeVisible();
+    expect(posts(api).at(-1)!.headers.has('idempotency-key')).toBe(false);
+    await expect(details).toHaveCSS('transform', 'none');
+    await details.getByRole('button', { name: 'Close knowledge base details', exact: true }).click();
+    await expect(details).toBeHidden();
+  }
+});
 test('local/knowledge-base.create.without-capabilities-endpoint', async ({ context, page }) => {
   const api = await start(context, page);
   await draft(page);
