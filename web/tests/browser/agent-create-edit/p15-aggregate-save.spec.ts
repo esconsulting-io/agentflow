@@ -890,7 +890,7 @@ test("p15/the workspace cannot be changed while a Save is pending, and the Save 
   const held = api.hold(step.config), since = mark(api);
   // The workspace controls live in the expanded navigation; collapsed, only the scope switcher's icon is there.
   await page.getByRole("button", { name: "Expand navigation", exact: true }).click();
-  const changeWorkspace = page.getByRole("button", { name: "Change workspace", exact: true }), signOut = page.getByRole("button", { name: "Sign out", exact: true }), scopeSwitcher = page.getByRole("button", { name: /^Switch product and scope\./ });
+  const changeWorkspace = page.getByRole("button", { name: "Change workspace", exact: true }), signOut = page.getByRole("button", { name: "Sign out", exact: true }), scopeSwitcher = page.getByRole("button", { name: /^Switch scope\./ });
   for (const control of [changeWorkspace, signOut, scopeSwitcher]) { await expect(control).toBeVisible();await expect(control).toBeEnabled(); }
   await saveAll(page).click();await held.held;
   // A scope change would answer the Save for another workspace: none can be started while the Save is out.

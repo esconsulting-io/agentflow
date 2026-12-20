@@ -372,7 +372,7 @@ test("sdk/config.agents.access.unrelated", async ({ page, context }) => {
   const since = mark(api);
   await page.goto(`${detailPath("config", productAgentId)}?${otherQuery}`);
   await expect(main(page).getByRole("heading", { name: "Agent unavailable", exact: true })).toBeVisible();
-  await expect(main(page).getByText("This agent is not available in the selected product and scope.", { exact: true })).toBeVisible();
+  await expect(main(page).getByText("This agent is not available in the selected scope.", { exact: true })).toBeVisible();
   await expect(editAgent(page)).toHaveCount(0);await expect(deleteAgent(page)).toHaveCount(0);await expect(readOnlyBadge(page)).toHaveCount(0);
   expect(callsTo(api, call => call.path.includes(productAgentId), since).map(call => `${call.method} ${call.path}`)).toEqual([]);
 

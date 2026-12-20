@@ -26,6 +26,7 @@ export function sdkGuardrailsWire(){
   if(failures.has(route))return Response.json({detail:'Synthetic request rejected'},{status:failures.get(route)});
   const reply=(value:unknown)=>Response.json(transform(call,structuredClone(value)));
   if(path==='/api/v1/settings')return reply({settings:{},tenant_name:tenant,user_id:owner.user});
+  if(path==='/api/v1/tenants')return Response.json({detail:"Not Found"},{status:404});
   if(path==='/api/v1/standalone/access/tenants')return reply(['guardrails-a','guardrails-b'].map(tenant=>({tenant,role:owner.manage?'admin':'member'})));
   if(path.startsWith('/api/v1/admin/')&&!owner.manage)return Response.json({detail:'Synthetic administrative access denied'},{status:403});
   if(path==='/api/v1/guardrails'&&method==='GET')return reply(saved.records.map(guardrailWire));

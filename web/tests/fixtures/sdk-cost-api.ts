@@ -44,6 +44,7 @@ export function sdkCostApi(base:CostFixtureBase='P'){
   await before(path,method);init?.signal?.throwIfAborted();
   const fail=failures.get(method+' '+path);if(fail)return Response.json({detail:'Synthetic Cost boundary failure'},{status:fail});
   if(!identity)return Response.json({detail:'Synthetic Cost authentication required'},{status:401});
+  if(path==='/api/v1/tenants')return Response.json({detail:"Not Found"},{status:404});
   if(path==='/api/v1/standalone/access/tenants')return Response.json([...tenantRoles].filter(([tenant])=>tenant===identity.tenantId||identity.tenantGrants?.includes(tenant)).map(([tenant,role])=>({tenant,role:identity.admin?role:'member'})));
   if(control.standalone&&(!selected||!tenantRoles.has(selected)||tenantRoles.get(selected)!=='admin'||!identity.admin))return Response.json({detail:'Synthetic selected administrative tenant required'},{status:403});
   if(path==='/api/v1/settings')return Response.json(transform(path,{settings:{},tenant_name:identity.tenantId,user_id:identity.userId}));

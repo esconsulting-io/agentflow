@@ -10,7 +10,7 @@ test('MN04 pending and uncertain root navigation retains the captured operation'
  await page.setViewportSize({width:1600,height:1000});await page.goto('/configuration/skills');await page.getByRole('link',{name:'Mentions',exact:true}).click();await editMention(page);await editor(page).getByLabel('Description',{exact:true}).fill('Guarded operation');await editor(page).getByRole('button',{name:'Save',exact:true}).click();
  try {
   await expect(editor(page).getByRole('status').filter({hasText:'Saving mention'})).toBeVisible();await page.goBack();await expect(page).toHaveURL(/\/configuration\/mentions/);await expect(editor(page).getByLabel('Identifier',{exact:true})).toHaveValue('priority');await page.getByRole('link',{name:'Skills',exact:true}).press('Enter');await expect(page).toHaveURL(/\/configuration\/mentions/);await expect(editor(page).getByLabel('Identifier',{exact:true})).toHaveValue('priority');
-  await expect(page.getByRole('button',{name:/^Switch product and scope\. Current:/}).filter({visible:true})).toBeDisabled();
+  await expect(page.getByRole('button',{name:/^Switch scope\. Current:/}).filter({visible:true})).toBeDisabled();
  } finally {held.resolve();}
  await expect(editor(page)).toHaveCount(0);expect(api.writes).toHaveLength(1);
  await mentionPanel(page).getByRole('button',{name:'Close mention details',exact:true}).click();await editMention(page);api.state.outcome='unknown-applied';await editor(page).getByLabel('Description',{exact:true}).fill('Unknown guard');await editor(page).getByRole('button',{name:'Save',exact:true}).click();await expect(editor(page).getByRole('alert')).toContainText('The save outcome is unconfirmed');

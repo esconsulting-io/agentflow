@@ -21,8 +21,8 @@ export const capRegion=(page:Page)=>page.getByRole('region',{name:'Budget settin
 export const capField=(page:Page)=>capRegion(page).getByRole('textbox',{name:'Monthly LLM budget cap in USD',exact:true});
 export const capSave=(page:Page)=>capRegion(page).getByRole('button',{name:'Save cap',exact:true});
 export async function editCap(page:Page){await showCostSection(page,'Monthly cap');await capRegion(page).getByRole('button',{name:'Edit cap',exact:true}).click();await expect(capField(page)).toBeVisible();}
-export const scopeTrigger=(page:Page)=>page.getByRole('button',{name:/^Switch product and scope\. Current:/}).filter({visible:true});
-export const picker=(page:Page)=>page.locator('[data-acorn-popover-content]:visible').filter({has:page.getByRole('heading',{name:'Switch product and scope',exact:true})});
+export const scopeTrigger=(page:Page)=>page.getByRole('button',{name:/^Switch scope\. Current:/}).filter({visible:true});
+export const picker=(page:Page)=>page.locator('[data-acorn-popover-content]:visible').filter({has:page.getByRole('heading',{name:'Switch scope',exact:true})});
 export async function draftDepartment(page:Page,label:string){await scopeTrigger(page).click();await picker(page).getByRole('combobox',{name:'Department',exact:true}).click();await page.getByRole('option',{name:label,exact:true}).click();}
 export async function switchDepartment(page:Page,label:string){await draftDepartment(page,label);await picker(page).getByRole('button',{name:'Apply context',exact:true}).click();await expect(scopeTrigger(page)).toHaveAccessibleName(new RegExp(label+'$'));await expect(page.getByRole('heading',{name:'Cost',exact:true, level: 1})).toBeVisible();}
 export async function leaveCost(page:Page){await page.getByRole('navigation',{name:'Area pages',exact:true}).getByRole('link',{name:'Usage',exact:true}).click();await expect(page.getByRole('heading',{name:'Usage',exact:true, level: 1})).toBeVisible();}

@@ -1180,7 +1180,7 @@ test("local/lab.evals.scope.authority context changes retire pending reads while
   await page.getByRole("link", { name: "Shared support evaluation", exact: true }).click();
   try {
     await expect.poll(() => wire.runReads).toBe(1);
-    await page.getByRole("button", { name: /^Switch product and scope\. Current:/ }).filter({ visible: true }).click();
+    await page.getByRole("button", { name: /^Switch scope\. Current:/ }).filter({ visible: true }).click();
     const picker = page.locator("[data-acorn-popover-content]:visible");
     await picker.getByRole("combobox", { name: "Product", exact: true }).click();
     await page.getByRole("option", { name: "Connected product", exact: true }).click();

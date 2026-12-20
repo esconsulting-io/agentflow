@@ -58,6 +58,7 @@ async function connect(context: BrowserContext, page: Page, options: { query?: s
       await control.holdWrite;
       if (control.loseWithoutWriting) return route.abort('connectionreset').catch(() => {});
     }
+    if (path === '/api/v1/tenants') return reply({ items: [{ tenant: 'northwind', role: 'member' }], next_cursor: null });
     if (path.endsWith('/access/tenants')) return reply([{ tenant: 'northwind', role: 'member' }]);
     if (path.endsWith('/access/scopes')) return reply({ levels: [], items: [] });
     if (path === '/api/v1/settings') {
@@ -352,8 +353,8 @@ test('chat.configuration.mutation.recover — a late hierarchy response cannot r
   await sections.getByRole('link', { name: 'Chat Configuration', exact: true }).click();
   await expect.poll(() => wire.calls.filter(call => call.path.endsWith('/effective-config') && call.method === 'POST').length).toBe(2);
   try {
-    await page.getByRole('button', { name: /^Switch product and scope\. Current:/ }).filter({ visible: true }).click();
-    const picker = page.locator('[data-acorn-popover-content]:visible').filter({ has: page.getByRole('heading', { name: 'Switch product and scope', exact: true }) });
+    await page.getByRole('button', { name: /^Switch scope\. Current:/ }).filter({ visible: true }).click();
+    const picker = page.locator('[data-acorn-popover-content]:visible').filter({ has: page.getByRole('heading', { name: 'Switch scope', exact: true }) });
     await picker.getByRole('combobox', { name: 'Product', exact: true }).click();
     await page.getByRole('option', { name: 'Tenant level', exact: true }).click();
     await picker.getByRole('button', { name: 'Apply context', exact: true }).click();

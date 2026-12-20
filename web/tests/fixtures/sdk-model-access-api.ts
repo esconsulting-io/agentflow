@@ -23,6 +23,7 @@ export function modelAccessSdkWire(options:{standalone?:boolean}={}){
   if(!owner.authenticated)return Response.json({detail:'Synthetic authentication denied'},{status:401});
   const failure=failures.get(`${method} ${path}`);if(failure)return Response.json({detail:'Synthetic request failure'},{status:failure});
   if(malformed.has(`${method} ${path}`))return Response.json({});
+  if(options.standalone&&path==='/api/v1/tenants'&&method==='GET')return Response.json({detail:"Not Found"},{status:404});
   if(options.standalone&&path==='/api/v1/standalone/access/tenants'&&method==='GET')return Response.json([...grants].map(([tenant,role])=>({tenant,role})));
   if(options.standalone&&(!selected||!grants.has(selected)||!owner.admin))return Response.json({detail:'Synthetic selected-tenant access denied'},{status:403});
   if(path==='/api/v1/settings'&&method==='GET')return Response.json({settings:{},user_id:owner.user,tenant_name:owner.tenant});

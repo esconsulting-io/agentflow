@@ -75,7 +75,7 @@ test("a rejected scope exchange refreshes once and verifies the returned tenant 
   });
   await assert.rejects(access.openMemberScope("original-tenant", [{
     ref: leaf, disabled: false, display_name: "Team", parent_ref: null,
-  }], signal()), /did not match/);
+  }], signal(), {legacy:true,truncated:false,items:[],levels:[{id:leaf.scope_type,label:"Team",parent_level_id:null,can_enter:true}]}), /did not match/);
   assert.deepEqual(refreshes, [false, true]);
   assert.deepEqual(tokens, ["Bearer old", "Bearer fresh"]);
   assert.equal(lists, 0);

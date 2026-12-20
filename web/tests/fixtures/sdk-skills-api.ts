@@ -57,6 +57,7 @@ export function sdkSkillsApi(){
 export function sdkSkillsTenantsApi(){
  const a=sdkSkillsApi(),b=sdkSkillsApi();a.base.identity.tenant='skills-tenant-a';b.base.identity.tenant='skills-tenant-b';
  a.records[0]!.name='sdk-tenant-a';a.records[0]!.description='Authoritative tenant A';b.records[0]!.name='sdk-tenant-b';b.records[0]!.description='Authoritative tenant B';
- const fetcher:typeof fetch=async(input,init)=>{const url=new URL(typeof input==='string'?input:input instanceof URL?input:input.url);if(url.pathname.endsWith('/standalone/access/tenants'))return Response.json([{tenant:'skills-tenant-a',role:'admin'},{tenant:'skills-tenant-b',role:'admin'}]);const tenant=new Headers(init?.headers).get('x-agentflow-tenant');if(!['skills-tenant-a','skills-tenant-b'].includes(tenant??''))return Response.json({detail:'Synthetic authorized tenant required'},{status:403});return(tenant==='skills-tenant-a'?a:b).fetcher(input,init);};
+ const fetcher:typeof fetch=async(input,init)=>{const url=new URL(typeof input==='string'?input:input instanceof URL?input:input.url);if(url.pathname.endsWith('/api/v1/tenants'))return Response.json({detail:"Not Found"},{status:404});
+  if(url.pathname.endsWith('/standalone/access/tenants'))return Response.json([{tenant:'skills-tenant-a',role:'admin'},{tenant:'skills-tenant-b',role:'admin'}]);const tenant=new Headers(init?.headers).get('x-agentflow-tenant');if(!['skills-tenant-a','skills-tenant-b'].includes(tenant??''))return Response.json({detail:'Synthetic authorized tenant required'},{status:403});return(tenant==='skills-tenant-a'?a:b).fetcher(input,init);};
  return{...a,fetcher,tenants:{a,b}};
 }

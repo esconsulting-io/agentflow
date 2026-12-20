@@ -13,7 +13,8 @@ function fixture(){
  const state={raw:structuredClone(core.before) as Record<string,unknown>,source:structuredClone(core.inventory),published:structuredClone(core.published),batch:structuredClone(core.batch),actor:'fictitious-user',submitted:false,complete:false,lost:false,status:202,sourceStatus:200,readbackFails:false,hold:null as Promise<void>|null,calls:[] as {path:string;method:string;headers:Headers}[]};
  const writes=()=>state.calls.filter(call=>call.method==='POST');
  const fetcher:typeof fetch=async(input,init)=>{const path=new URL(String(input)).pathname,method=init?.method??'GET',headers=new Headers(init?.headers);state.calls.push({path,method,headers});
-  if(path.endsWith('/settings'))return Response.json({settings:{},user_id:state.actor,tenant_name:'fictitious-tenant'});if(path.endsWith('/standalone/access/tenants'))return Response.json([{tenant:'fictitious-tenant',role:'member'}]);
+  if(path.endsWith('/settings'))return Response.json({settings:{},user_id:state.actor,tenant_name:'fictitious-tenant'});if(path.endsWith('/api/v1/tenants'))return Response.json({detail:"Not Found"},{status:404});
+  if(path.endsWith('/standalone/access/tenants'))return Response.json([{tenant:'fictitious-tenant',role:'member'}]);
   if(state.readbackFails&&state.submitted&&method==='GET')return Response.json({detail:'Fictitious readback failure'},{status:503});
   if(path.endsWith('/output'))return Response.json({id:core.batch.id,status:state.complete?'completed':'processing',results:state.complete?[{result:core.completed.result}]:[],offset:0,limit:1,total:state.complete?1:0,has_more:false,next_offset:null});
   if(path.includes('/batches/'))return Response.json({...state.batch,status:state.complete?'completed':'processing'});

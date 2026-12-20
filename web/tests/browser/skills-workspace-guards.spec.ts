@@ -36,9 +36,9 @@ test('Skills dirty sidebar links and both browser history directions share one K
 test('Skills dirty context changes wait for Discard and Keep returns to the visible scope trigger', async ({ page }) => {
   const api = await installSkillContext(page); await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/configuration/skills'); await edit(page, 'Keep original target');
-  const scope = page.getByRole('button', { name: /^Switch product and scope\. Current:/ }).filter({ visible: true });
+  const scope = page.getByRole('button', { name: /^Switch scope\. Current:/ }).filter({ visible: true });
   async function requestBoreal() {
-    await scope.press('Enter'); const picker = page.locator('[data-acorn-popover-content]:visible').filter({ has: page.getByRole('heading', { name: 'Switch product and scope', exact: true }) });
+    await scope.press('Enter'); const picker = page.locator('[data-acorn-popover-content]:visible').filter({ has: page.getByRole('heading', { name: 'Switch scope', exact: true }) });
     await picker.getByRole('combobox', { name: 'Product', exact: true }).click();
     await page.getByRole('option', { name: 'Boreal', exact: true }).click();
     await picker.getByRole('button', { name: 'Apply context', exact: true }).click();
@@ -60,7 +60,7 @@ test('pending and unknown Skills saves block Back, unload and both scope control
   await page.getByRole('navigation', { name: 'Area pages', exact: true }).getByRole('link', { name: 'Skills', exact: true }).click();
   await edit(page, 'Pending original target'); await editor(page).getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect.poll(() => api.operations.length).toBe(1);
-  const scopes = page.locator('button[data-acorn-popover-trigger][aria-label^="Switch product and scope. Current:"]');
+  const scopes = page.locator('button[data-acorn-popover-trigger][aria-label^="Switch scope. Current:"]');
   await expect(scopes).toHaveCount(2); await expect(scopes.nth(0)).toBeDisabled(); await expect(scopes.nth(1)).toBeDisabled();
   expect(await unloadAllowed(page)).toBe(false); await page.goBack(); await expect(page).toHaveURL(/\/configuration\/skills/); await expect(editor(page)).toBeVisible();
   release(); await expect(editor(page).getByRole('button', { name: 'Check saved state', exact: true })).toBeVisible();

@@ -24,6 +24,6 @@ export const availabilityRow=(page:Page,name='Priority')=>mentionTable(page).get
 export const enabledSwitch=(page:Page,name='Priority')=>availabilityRow(page,name).getByRole('switch',{name:`Enable ${name}`,exact:true});
 export const invalidations=(page:Page)=>page.evaluate(()=>(window as any).mentionInvalidations as {contextKey:string;id:string;key:string;reason:string;invalidate:string[]}[]);
 export async function switchToBoreal(page:Page){
-  const picker=page.getByRole('button',{name:/^Switch product and scope\. Current:/}).filter({visible:true});await picker.press('Enter');await page.getByRole('combobox',{name:'Product',exact:true}).click();await page.getByRole('option',{name:'Boreal',exact:true}).click();await page.getByRole('button',{name:'Apply context',exact:true}).click();return picker;
+  const picker=page.getByRole('button',{name:/^Switch scope\. Current:/}).filter({visible:true});await picker.press('Enter');await page.getByRole('combobox',{name:'Product',exact:true}).click();await page.getByRole('option',{name:'Boreal',exact:true}).click();await page.getByRole('button',{name:'Apply context',exact:true}).click();return picker;
 }
 export async function confirmDiscard(page:Page){await page.getByRole('button',{name:'Discard changes',exact:true}).click();await expect(page.getByRole('alertdialog')).toHaveCount(0);}

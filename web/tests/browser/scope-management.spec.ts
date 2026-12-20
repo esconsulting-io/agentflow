@@ -9,7 +9,7 @@ test("the Agents catalog keeps scope management in the main navigation on deskto
   grantAccessToken(context, { scope: "agentflow:admin", "https://tokens.example.invalid/tenant": tenant });
   await connect(context, page);
 
-  const scopeSwitcher = page.getByRole("button", { name: /^Switch product and scope\. Current:/ }).filter({ visible: true });
+  const scopeSwitcher = page.getByRole("button", { name: /^Switch scope\. Current:/ }).filter({ visible: true });
   const manageScopes = page.getByRole("button", { name: "Manage scopes", exact: true });
   const header = page.locator(".agents-page-header");
   await expect(page.getByRole("link", { name: "SDK Specialist", exact: true })).toBeVisible();
@@ -59,7 +59,7 @@ for (const screen of ["Agents catalog", "agent detail"]) {
     const scope = drawer.getByRole("group", { name: "Workspace scope", exact: true });
     await expect(scope.getByText(tenant, { exact: true })).toBeVisible();
     await expect(scope.getByText(otherTenant, { exact: true })).toHaveCount(0);
-    await expect(scope.getByRole("button", { name: "Switch product and scope. Current: Tenant level", exact: true })).toBeVisible();
+    await expect(scope.getByRole("button", { name: "Switch scope. Current: Tenant level", exact: true })).toBeVisible();
   });
 }
 
@@ -248,7 +248,7 @@ test("a denied scope directory cannot expose mutation controls", async ({ page, 
   await connect(context, page, "", api => {
     api.failures.set("GET /api/v1/admin/scopes/providers", 403);
   }, "/configuration/scopes");
-  await expect(page.getByRole("alert")).toContainText("Check your tenant admin access");
+  await expect(page.getByRole("alert")).toContainText("You need tenant admin access");
   await expect(page.getByRole("button", { name: "Add product" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Grant access" })).toHaveCount(0);
 });

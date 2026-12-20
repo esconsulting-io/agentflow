@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { legacyHierarchy, legacyCopy } from "../../lib/standalone-access";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { AcornButton, AcornPopover, AcornStack } from "@esconsulting-io/acorn-ui-vue";
 import type { PopoverOpenChangeDetail } from "@esconsulting-io/acorn-ui-vue";
@@ -8,6 +9,7 @@ import { contextLabel } from "../../lib/workspace-scope";
 import type { ScopeDirectory, WorkspaceContext } from "../../lib/workspace-scope";
 const props = defineProps<{ directory: ScopeDirectory; active: WorkspaceContext; compact?: boolean; disabled?: boolean; canManageScopes?: boolean }>();
 const emit = defineEmits<{ apply: [context: WorkspaceContext]; 'open-scopes': [] }>();
+const switchLabel = computed(() => legacyHierarchy(props.active.provider) ? legacyCopy.switch : "Switch scope");
 const open = ref(false), label = computed(() => contextLabel(props.active));
 let prefetchController: AbortController | null = null;
 function prefetch() {
@@ -25,10 +27,10 @@ function apply(context: WorkspaceContext) { open.value = false;emit("apply", con
 <template>
   <AcornPopover :open="open" controlled placement="bottom-start" @popover-open-change="toggle">
     <div @pointerenter="prefetch">
-    <button v-if="compact" type="button" data-acorn-popover-trigger data-acorn-navigation-utility :disabled="disabled" :aria-label="`Switch product and scope. Current: ${label}`"><span data-acorn-navigation-icon><AppIcon name="navigation.scope" /></span></button>
-    <AcornButton v-else variant="ghost" size="sm"><button type="button" data-acorn-popover-trigger :disabled="disabled" :aria-label="`Switch product and scope. Current: ${label}`"><span class="workspace-scope-label">{{ label }}</span><AppIcon name="navigation.expand" data-acorn-button-icon="end" /></button></AcornButton>
+    <button v-if="compact" type="button" data-acorn-popover-trigger data-acorn-navigation-utility :disabled="disabled" :aria-label="`${switchLabel}. Current: ${label}`"><span data-acorn-navigation-icon><AppIcon name="navigation.scope" /></span></button>
+    <AcornButton v-else variant="ghost" size="sm"><button type="button" data-acorn-popover-trigger :disabled="disabled" :aria-label="`${switchLabel}. Current: ${label}`"><span class="workspace-scope-label">{{ label }}</span><AppIcon name="navigation.expand" data-acorn-button-icon="end" /></button></AcornButton>
     </div>
-    <div data-acorn-popover-content aria-label="Switch product and scope" hidden class="workspace-scope-picker">
+    <div data-acorn-popover-content :aria-label="switchLabel" hidden class="workspace-scope-picker">
       <AcornStack v-if="open">
         <ScopePickerForm :directory="directory" :active="active" @apply="apply" @cancel="open = false" />
         <div v-if="canManageScopes">

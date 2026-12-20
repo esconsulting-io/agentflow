@@ -39,6 +39,7 @@ export function sdkMentionsApi(){
 }
 export function sdkMentionsTenantsApi(){
  const a=sdkMentionsApi(),b=sdkMentionsApi();a.base.identity.tenant='mentions-a';b.base.identity.tenant='mentions-b';a.records[0]!.label='Tenant A priority';b.records[0]!.label='Tenant B priority';a.records[0]!.description='Saved in A';b.records[0]!.description='Saved in B';
- const fetcher:typeof fetch=async(input,init)=>{const url=new URL(typeof input==='string'?input:input instanceof URL?input:input.url);if(url.pathname.endsWith('/standalone/access/tenants'))return Response.json([{tenant:'mentions-a',role:'admin'},{tenant:'mentions-b',role:'admin'}]);const tenant=new Headers(init?.headers).get('x-agentflow-tenant');return tenant==='mentions-a'?a.fetcher(input,init):tenant==='mentions-b'?b.fetcher(input,init):Response.json({detail:'Select an authorized tenant'},{status:403});};
+ const fetcher:typeof fetch=async(input,init)=>{const url=new URL(typeof input==='string'?input:input instanceof URL?input:input.url);if(url.pathname.endsWith('/api/v1/tenants'))return Response.json({detail:"Not Found"},{status:404});
+  if(url.pathname.endsWith('/standalone/access/tenants'))return Response.json([{tenant:'mentions-a',role:'admin'},{tenant:'mentions-b',role:'admin'}]);const tenant=new Headers(init?.headers).get('x-agentflow-tenant');return tenant==='mentions-a'?a.fetcher(input,init):tenant==='mentions-b'?b.fetcher(input,init):Response.json({detail:'Select an authorized tenant'},{status:403});};
  return{...a,fetcher,tenants:{a,b}};
 }

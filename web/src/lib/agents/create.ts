@@ -101,13 +101,6 @@ export interface CreateRepository {
   knownAgent(id: string): Promise<AgentSummary | null>;
   /** The scope writes a new agent needs in this repository's scope, in order. Empty at tenant scope. Reads nothing. */
   creationScopePlan(): Promise<ScopeSetupPlanStep[]>;
-  /**
-   * SDK: `admin.scopes.upsert_resource_binding`, one request. `p07.suppress-product` saves a `remove`
-   * binding at the product so its other scopes do not inherit the agent; `p07.enable-scope` saves an
-   * `add` binding at this repository's scope that makes the agent available there and records the
-   * scope as its creation scope. A refusal passes through; a request with no definite answer is a
-   * WriteUnconfirmedError, to be settled with `createdScopeSetup` before any retry.
-   */
   setUpCreatedScope(id: string, step: ScopeSetupStep): Promise<void>;
   /** SDK: `admin.scopes.get_effective_config` — which scope-setup steps the saved bindings show as done for this agent. */
   createdScopeSetup(id: string, signal: AbortSignal): Promise<ScopeSetupStep[]>;
@@ -115,21 +108,15 @@ export interface CreateRepository {
 /** Every operation of CreateRepository. Keep it complete: the compiler rejects a missing name. */
 export const createOperations = operations<CreateRepository>()(["createSpecialist", "creationModels", "creationCatalog", "creationGuardrails", "creationSpecialists", "knownAgent", "creationScopePlan", "setUpCreatedScope", "createdScopeSetup"]);
 
-export const scopeSetupSteps = ["p07.suppress-product", "p07.enable-scope"] as const;
+export const scopeSetupSteps = ["p07.suppress-root", "p07.enable-scope"] as const;
 export type ScopeSetupStep = typeof scopeSetupSteps[number];
 /** One scope write of a create, with what it does in words (no IDs). */
 export interface ScopeSetupPlanStep { id: ScopeSetupStep; label: string }
-const productOf = (scope: ScopePath) => scope.path.findIndex(ref => ref.scope_type === "product");
-/**
- * The writes that follow a create at `scope`, in order. Below a product, the product first stops
- * passing the agent to its scopes, then the selected scope gets it; at a product, only the second;
- * at tenant scope, none.
- */
 export function scopeSetupPlan(scope: ScopePath | null): ScopeSetupPlanStep[] {
   if (!scope) return [];
-  const product = productOf(scope), below = product >= 0 && !sameScope(scope.path[product], scope.scope);
+  const below = scope.path.length > 1;
   return [
-    ...(below ? [{ id: "p07.suppress-product" as const, label: `Make it unavailable across ${labelFor(scope, scope.path[product])}` }] : []),
+    ...(below ? [{ id: "p07.suppress-root" as const, label: `Make it unavailable across ${labelFor(scope, scope.path[0])}` }] : []),
     { id: "p07.enable-scope" as const, label: `Make it available at ${labelFor(scope, scope.scope)}` },
   ];
 }
@@ -138,8 +125,7 @@ export const creationScopeLabel = (scope: ScopePath | null) => scope ? labelFor(
 function scopeBinding(scope: ScopePath, step: ScopeSetupStep) {
   const creation = { scoped_creation_scope_type: scope.scope.scope_type, scoped_creation_scope_id: scope.scope.scope_id };
   if (step === "p07.enable-scope") return { scope_type: scope.scope.scope_type, scope_id: scope.scope.scope_id, path: scope.path, binding_action: "add" as const, binding_document: { enabled: true, scoped_creation: true, ...creation } };
-  const product = productOf(scope);
-  return { scope_type: scope.path[product].scope_type, scope_id: scope.path[product].scope_id, path: scope.path.slice(0, product + 1), binding_action: "remove" as const, binding_document: { enabled: false, ...creation } };
+  return { scope_type: scope.path[0].scope_type, scope_id: scope.path[0].scope_id, path: scope.path.slice(0, 1), binding_action: "remove" as const, binding_document: { enabled: false, ...creation } };
 }
 /** Which steps the saved bindings show as done for one agent. */
 export function scopeSetupDone(scope: ScopePath | null, bindings: readonly ScopedResourceBinding[], id: string): ScopeSetupStep[] {
@@ -150,33 +136,26 @@ export function scopeSetupDone(scope: ScopePath | null, bindings: readonly Scope
       && (step !== "p07.enable-scope" || binding.binding_document.scoped_creation === true));
   });
 }
-/**
- * What is true of a created agent while these setup steps are missing, in words: what the user is
- * left with if setup is never finished, and whether anything else in the app can still finish it.
- * `uncertain` is a step that was sent with no definite answer. How the list reads the bindings is
- * in ./sdk-context.ts (`policy`, `availability`): the product's binding already names the creation
- * scope, so once it is saved the agent belongs to that scope and only its availability there is missing.
- */
 export function unfinishedSetupEffect(scope: ScopePath | null, name: string, pending: readonly string[], uncertain: string | null = null): string {
   if (!scope) return "";
-  const product = productOf(scope), here = labelFor(scope, scope.scope), across = product >= 0 ? labelFor(scope, scope.path[product]) : here;
-  const below = scopeSetupPlan(scope).some(step => step.id === "p07.suppress-product");
+  const here = labelFor(scope, scope.scope), across = labelFor(scope, scope.path[0]);
+  const below = scopeSetupPlan(scope).some(step => step.id === "p07.suppress-root");
   const open = `${name} stays available to the whole tenant, not only ${here}. It isn’t recorded as created at ${here}, so it can’t be edited from ${here}`;
   const never = "Nothing else in this app can finish that later.";
   const owned = `${name} is recorded as created at ${here} and can be edited there`;
   const switchOn = `Its Available switch on the Agents list can make it available at ${here}.`;
-  if (uncertain === "p07.suppress-product") return `It isn’t known whether the last step was saved. If it wasn’t: ${open}. ${never} If it was: ${owned}, but it is unavailable across ${across}. ${switchOn}`;
+  if (uncertain === "p07.suppress-root") return `It isn’t known whether the last step was saved. If it wasn’t: ${open}. ${never} If it was: ${owned}, but it is unavailable across ${across}. ${switchOn}`;
   if (uncertain === "p07.enable-scope") return below ? `It isn’t known whether ${name} was made available at ${here}. ${owned}; the Agents list shows whether it is available, and its Available switch there can change that.`
     : `It isn’t known whether the last step was saved. If it wasn’t: ${open}. ${never}`;
-  if (!below || pending.includes("p07.suppress-product")) return `${open}. ${never}`;
+  if (!below || pending.includes("p07.suppress-root")) return `${open}. ${never}`;
   return `${owned}, but it stays unavailable across ${across}, including ${here}. ${switchOn}`;
 }
 /** The same, in one short sentence, for a dialog whose question is something else (leaving the page). */
 export function unfinishedSetupSummary(scope: ScopePath | null, name: string, pending: readonly string[], uncertain: string | null = null): string {
   if (!scope) return "";
-  const here = labelFor(scope, scope.scope), below = scopeSetupPlan(scope).some(step => step.id === "p07.suppress-product");
+  const here = labelFor(scope, scope.scope), below = scopeSetupPlan(scope).some(step => step.id === "p07.suppress-root");
   if (uncertain) return "One step may not have been saved.";
-  return !below || pending.includes("p07.suppress-product") ? `Until it is, ${name} is available to the whole tenant, not only ${here}.` : `Until it is, ${name} is unavailable at ${here}.`;
+  return !below || pending.includes("p07.suppress-root") ? `Until it is, ${name} is available to the whole tenant, not only ${here}.` : `Until it is, ${name} is unavailable at ${here}.`;
 }
 /**
  * Every available knowledge base. `knowledge_bases.list` is the one catalog read the SDK pages

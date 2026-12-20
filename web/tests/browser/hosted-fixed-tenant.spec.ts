@@ -31,11 +31,14 @@ async function openOnCoreAlone(context: BrowserContext, page: Page, mode: Mode, 
 
 for (const mode of ['fixed', 'token'] as const) test(`${mode} mode opens the tenant on Core alone without any standalone request or scope screen`, async ({ page, context }) => {
   const { api, requests } = await openOnCoreAlone(context, page, mode, { query: 'tenant=other&provider=standalone&scopeType=team&scopeId=forged' });
+  await expect(page.getByRole('alert')).toContainText('could not be authorized');
+  await expect(page.getByRole('link', {name: 'SDK Specialist'})).toHaveCount(0);
+  await page.getByRole('button', {name: 'Choose another workspace'}).click();
   await expect(page.getByRole('link', { name: 'SDK Specialist', exact: true })).toBeVisible();
   const available = page.getByRole('switch', { name: 'Available: SDK Specialist', exact: true });
   await expect(available).toBeEnabled();
   await expect(available).toBeChecked();
-  await expect(page.getByText('Select a product or team.', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Select a (product or team|scope)\./, { exact: true })).toHaveCount(0);
   await available.uncheck();
   await expect.poll(() => api.calls.filter(call => call.method === 'PATCH' && call.path === `/api/v1/agents/${specialistId}`).length).toBe(1);
   await expect(available).toBeEnabled();
@@ -45,11 +48,14 @@ for (const mode of ['fixed', 'token'] as const) test(`${mode} mode opens the ten
   expect(api.calls.some(call => call.method === 'PUT' && call.path.includes('/scopes/'))).toBe(false);
   await expect(page.getByRole('combobox', { name: 'Tenant', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Change (tenant|workspace)/ })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /^Switch product and scope/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Switch (product and )?scope/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Manage scopes', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Expand navigation', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sign out', exact: true }).first()).toBeVisible();
   await page.goto('/configuration/scopes?tenant=other&scopeType=team&scopeId=forged');
+  await expect(page.getByRole('alert')).toContainText('could not be authorized');
+  await expect(page.getByRole('link', {name: 'SDK Specialist'})).toHaveCount(0);
+  await page.getByRole('button', {name: 'Choose another workspace'}).click();
   await expect(page.getByRole('link', { name: 'SDK Specialist', exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/configuration\/agents$/);
   expect(requests.length).toBeGreaterThan(0);
@@ -71,11 +77,12 @@ for (const { name, mode, message, asked, ...options } of refusals) test(`${name}
   expect([...new Set(requests.map(value => value.path.replace('/api/agentflow/api/v1', '')))].sort()).toEqual([...asked].sort());
 });
 
-test('token mode keeps a hierarchy that is not the standalone extension and hides scope management', async ({ page, context }) => {
-  await connect(context, page, '', api => { Object.assign(api.scopeProviders[0], { id: 'directory', provider_id: 'directory' }); }, '/configuration/scopes');
-  await expect(page.getByText('Choose a product or scope to open the workspace.', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
-  await expect(page).toHaveURL(/\/configuration\/agents$/);
-  await expect(page.getByRole('heading', { name: 'Scopes', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Manage scopes', exact: true })).toHaveCount(0);
+test('a generic directory permits browsing without unsupported management actions', async ({ page, context }) => {
+  await connect(context, page, '', api => {
+    Object.assign(api.scopeProviders[0], { id: 'directory', provider_id: 'directory' });
+    api.scopeProviders[0].levels[0].label = 'Region';
+    api.scopeOptions[0].ref.provider = 'directory';
+  }, '/configuration/scopes');
+  await expect(page.getByRole('combobox', { name: 'Region' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Add |Grant access|Revoke access/ })).toHaveCount(0);
 });

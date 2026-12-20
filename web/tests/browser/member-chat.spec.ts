@@ -44,6 +44,9 @@ for (const mode of ['token', 'fixed'] as const) test(`${mode} mode gives a signe
     await expect(page.getByText('Saved conversation', { exact: true }).first()).toBeVisible();
 
     await page.goto('/configuration/scopes?tenant=other&provider=standalone&scopeType=team&scopeId=forged');
+    await expect(page.getByRole('alert')).toContainText('could not be authorized');
+    await expect(page.getByRole('button', {name: /^Agent:/})).toHaveCount(0);
+    await page.getByRole('button', {name:'Choose another workspace'}).click();
     await waitForChatComposer(page);
     await expect(page).toHaveURL(/\/chat\/conversations$/);
     await expect(page.getByRole('navigation', { name: 'Product areas' })).toHaveCount(0);

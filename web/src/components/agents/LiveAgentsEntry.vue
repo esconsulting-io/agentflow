@@ -21,7 +21,7 @@ import type { AuthenticatedWorkspace } from "../../lib/types";
 import type { AgentsRepository } from "../../lib/agents";
 import { agentsContextKey, agentsPath } from "../../lib/agents";
 import { chatPath } from "../../lib/chat-replay";
-import { scopesPath, standaloneProvider } from "../../lib/standalone-access";
+import { scopesPath, legacyHierarchy, legacyCopy } from "../../lib/standalone-access";
 import { contextUrl, createSdkScopeDirectory, loadConfiguredScopeProvider } from "../../lib/workspace-scope";
 import type { WorkspaceContext } from "../../lib/workspace-scope";
 import { createSdkAgentsRepository } from "../../lib/sdk-agents-repository";
@@ -154,8 +154,9 @@ const denied = ref(false);
 /** The directory itself answered and only the linked workspace refused: the user can still choose another one (review F5). */
 const canChoose = ref(false);
 const member = ref(false);
-const managingScopes = ref(window.location.pathname === scopesPath && !tokenTenant);
-const scopeManagement = ref(!tokenTenant);
+const managingScopes = ref(false);
+const scopeManagement = ref(false);
+const legacy = ref(false);
 let agentsLocation: string = agentsPath;
 let request: AbortController | null = null;
 function commit(selection: WorkspaceContext) {
@@ -254,21 +255,32 @@ async function openTokenWorkspace(current: AbortController): Promise<boolean> {
   try { providers = await directory.value.providers(current.signal); }
   catch (cause) {
     if (current !== request || current.signal.aborted) return true;
-    if (tenantAdminRequired(cause)) { openMemberChat(); return true; }
-    managingScopes.value = window.location.pathname === scopesPath;
-    if (managingScopes.value) return true;
-    if (accessDenied(cause)) throw cause;
-    return false;
+    if (tenantAdminRequired(cause)) {
+      if (requestsScopedTarget()) throw new Error("Missing scope.");
+      openMemberChat();
+      return true;
+    }
+    throw cause;
   }
   if (current !== request || current.signal.aborted) return true;
+  legacy.value = providers.length === 1 && legacyHierarchy(providers[0]);
+  if (!providers.length && requestsScopedTarget()) throw new Error("Missing scope.");
   const flat = await openTokenTenant(client.value, providers, current.signal);
   if (current !== request || current.signal.aborted) return true;
-  scopeManagement.value = providers.some(provider => provider.provider_id === standaloneProvider);
+  scopeManagement.value = providers.some(provider => provider.levels.length > 0);
   if (flat) { openFlat(flat); return true; }
-  if (window.location.pathname !== scopesPath) return false;
+  if (window.location.pathname !== scopesPath || hasScopeLink()) return false;
   managingScopes.value = scopeManagement.value;
   if (!scopeManagement.value) window.history.replaceState(window.history.state, "", agentsPath);
   return scopeManagement.value;
+}
+function requestsScopedTarget() {
+  const params = new URLSearchParams(window.location.search);
+  return hasScopeLink() && (params.get("scopeType") !== "tenant" || params.has("scopeId"));
+}
+function hasScopeLink() {
+  const params = new URLSearchParams(window.location.search);
+  return ["provider", "scopeType", "scopeId"].some(key => params.has(key));
 }
 async function restore() {
   request?.abort(); const current = request = new AbortController(); loading.value = true; error.value = null; denied.value = false; canChoose.value = false;
@@ -276,6 +288,8 @@ async function restore() {
   // True once the directory has answered and the linked workspace itself is being authorized.
   let resolving = false;
   try {
+    if (["tenant", "provider", "scopeType", "scopeId"].some(key => params.getAll(key).length > 1)) throw new Error("Ambiguous workspace.");
+    if (singleTenant && requestsScopedTarget()) throw new Error("Missing scope.");
     if (hostedFixed && props.workspace.tenantRole === "member") { openMemberChat(); return; }
     if (singleTenant) {
       openFlat(hostedFixed ? hostedTenantContext(client.value)! : localContext);
@@ -291,8 +305,24 @@ async function restore() {
       if (!options.some(option => option.tenant === requestedTenant)) { error.value = 'This tenant is not available to your account. Choose an authorized tenant.'; return; }
       selectTenant(requestedTenant);
     }
+    if (props.workspace.tenantAccess) {
+      const providers = await directory.value.providers(current.signal);
+      if (current !== request || current.signal.aborted) return;
+      legacy.value = providers.length === 1 && legacyHierarchy(providers[0]);
+      scopeManagement.value = providers.some(provider => provider.levels.length > 0);
+      if (scopeManagement.value && window.location.pathname === scopesPath && !hasScopeLink()) {
+        managingScopes.value = true;
+        return;
+      }
+      if (!providers.length) {
+        if (requestsScopedTarget()) throw new Error("Missing scope.");
+        managingScopes.value = false;
+        commit({ ...localContext, localDevelopment: false });
+        return;
+      }
+    }
     const explorer = parseExplorerRoute(window.location.pathname);
-    const configured = Boolean(requested || params.has("scopeType") || params.has("scopeId"));
+    const configured = hasScopeLink();
     const tenantRole = tenant.value?.role ?? props.verifiedTenant?.role;
     if (explorer && (tenantRole === "member" ||
       tenantRole !== "admin" && props.workspace.scopes !== null && !canManageAgents(props.workspace.scopes))) {
@@ -303,7 +333,7 @@ async function restore() {
     const { pathname, search } = window.location;
     if (!configured && !explorer && pathname !== routedViews.extensionSettings.path && pathname !== topicsPath && !isTaggingModelRoute(pathname, search)) return;
     const type = configured ? params.get("scopeType") : "tenant", scopeId = params.get("scopeId");
-    const validTarget = Boolean(type && (type === "tenant" ? !scopeId : Boolean(scopeId)));
+    const validTarget = Boolean(type && (type === "tenant" ? !params.has("scopeId") : Boolean(scopeId)));
     let context: WorkspaceContext;
     if (configured && requested && validTarget && directory.value.resolveConfigured) {
       context = await directory.value.resolveConfigured(
@@ -321,13 +351,18 @@ async function restore() {
       resolving = true;
       context = await directory.value.resolve(provider, type === "tenant" ? null : { provider: provider.provider_id, scope_type: type!, scope_id: scopeId! }, current.signal);
     }
-    if (current === request && !current.signal.aborted) commit(context);
+    if (current === request && !current.signal.aborted) {
+      if (window.location.pathname === scopesPath && scopeManagement.value) managingScopes.value = true;
+      else commit(context);
+    }
   } catch (cause) {
     if (current === request && !current.signal.aborted && !error.value) {
       // Fix A: a 403 is not a failure to retry. A refusal by the directory says what access is needed; a refusal by
       // the linked workspace alone leaves the choice of another one open (review F5).
       denied.value = accessDenied(cause);canChoose.value = denied.value && resolving;
-      error.value = denied.value ? (resolving ? workspaceRefused : workspaceAccessDenied) : "This workspace could not be authorized or loaded. Check your access and try again.";
+      error.value = denied.value ? (resolving ? workspaceRefused : workspaceAccessDenied)
+        : !hasScopeLink() ? "Couldn’t load authorized workspaces. Check your session and access, then retry."
+        : "This workspace could not be authorized or loaded. Check your access and try again.";
     }
   }
   finally { if (current === request) loading.value = false; }
@@ -383,7 +418,8 @@ function changeWorkspace() {
   clearTarget(); error.value = null; denied.value = false; canChoose.value = false; loading.value = false;
   const url = new URL(window.location.href); for (const key of ["provider", "scopeType", "scopeId", ...(standalone ? ['tenant'] : [])]) url.searchParams.delete(key);
   window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
-  if (standalone) void restore();
+  if (url.pathname === scopesPath) window.history.replaceState(window.history.state, "", agentsPath);
+  if (standalone || singleTenant || tokenTenant) void restore();
   // The button that was pressed is gone with the message: focus goes to the heading of the choice it leads to (review N3).
   void nextTick(() => heading.value?.focus());
 }
@@ -405,7 +441,7 @@ function updatePage() {
   managingScopes.value = next;
   if (next) request?.abort(); else { authorityCache.invalidate(); repository.value = null; active.value = null; void restore(); }
 }
-onMounted(() => { window.addEventListener('popstate', updatePage); if (singleTenant || !managingScopes.value) void restore(); });
+onMounted(() => { window.addEventListener('popstate', updatePage); void restore(); });
 onBeforeUnmount(() => {
   authorityCache.retire();
   costRepository.value?.retire?.();
@@ -437,7 +473,7 @@ holdStartupWhile(() => loading.value && !managingScopes.value);
     <AcornSurfaceHeader><AcornHeading size="sm" slot="heading"><h1 id="live-workspace-title" ref="heading" tabindex="-1">{{ workspace.tenantLabel || 'Choose your workspace' }}</h1></AcornHeading><div slot="actions"><AcornButton v-if="workspace.tenantAccess" variant="ghost" size="sm"><button type="button" @click="emit('changeTenant')">Change tenant</button></AcornButton><AcornButton variant="ghost" size="sm"><button type="button" @click="emit('signOut')">Sign out</button></AcornButton></div></AcornSurfaceHeader>
     <AcornBox class="live-workspace-inset"><AcornStack>
       <!-- A refusal for access is the page's whole message: the invitation to choose a workspace would promise what the user cannot do. -->
-      <AcornText v-if="!denied" size="sm"><p>{{ standalone ? 'Choose a tenant, then a product or scope.' : 'Choose a product or scope to open the workspace.' }}</p></AcornText>
+      <AcornText v-if="!denied" size="sm"><p>{{ legacy ? legacyCopy.entry : standalone && !tenant ? 'Choose a tenant, then a scope.' : 'Choose a scope to open the workspace.' }}</p></AcornText>
       <AcornText v-if="tenant" size="sm"><p>Tenant: {{ tenant.tenant }}</p></AcornText>
       <AcornText v-if="loading" size="sm" role="status"><p>Loading workspace options…</p></AcornText>
       <AcornInlineAlert v-if="denied" tone="warning" announcement="assertive"><div data-acorn-inline-alert-message><p>{{ error }}</p></div><div v-if="canChoose" data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="leaveWorkspace">Choose another workspace</button></AcornButton></div></AcornInlineAlert>

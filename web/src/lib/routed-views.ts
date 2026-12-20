@@ -2050,6 +2050,16 @@ export const routedViews = {
           'saved-mcp-servers-table', 'tool-detail-drawer', 'assigned-tool-detail', 'assigned-resource-table'],
       }],
       regions: {
+        'workspace-choice': {
+          name: 'Choose workspace', kind: 'form',
+          files: ['src/components/agents/StandaloneWorkspaceEntry.vue', 'src/components/agents/ScopePickerForm.vue', 'src/components/agents/LiveAgentsEntry.vue'],
+          facts: { task: 'choose-workspace', options: 'server' },
+          modes: {
+            tenant: { name: 'Choose tenant', facts: { task: 'select-tenant' } },
+            member: { name: 'Open scoped agents', facts: { authorization: 'runtime-exchange' } },
+            admin: { name: 'Select assignment scope', facts: { authorization: 'resolved-path' } },
+          },
+        },
         'agents-table': {
           name: 'Agents table', kind: 'table', files: ['src/components/agents/AgentsTable.vue'],
           facts: { task: 'browse', rowActivation: 'open-agent', primaryCellMaxWidth: '300px', primaryCellOverflow: 'single-line-ellipsis', identityIcon: 'saved-record-with-category-fallback' },
@@ -2650,8 +2660,10 @@ export const routedViews = {
             'tool-test-arguments': {
     name: 'Enter tool test arguments', kind: 'form', parent: 'tool-test-companion',
     files: ['src/components/tools/ToolTestingPanel.vue', 'src/lib/tool-test-fields.ts'],
-    facts: { task: 'provide-tool-arguments', fields: 'schema-driven', commits: 'on-run-tool' },
+    facts: { task: 'provide-tool-arguments', fields: 'schema-driven', commits: 'on-run-tool', inputs: 'fields-or-json-object', validates: 'nested-schema-constraints' },
     modes: {
+        fields: { name: 'Enter and validate tool arguments in fields', facts: { displays: 'generated-field-controls' } },
+        json: { name: 'Edit and validate tool arguments as JSON', facts: { displays: 'editable-json-object' } },
         edit: { name: 'Supply and validate tool arguments', facts: { validates: 'required-fields' } },
         result: { name: 'Review the arguments after a run', facts: { state: 'retained-until-next-run' } },
     },
@@ -2818,15 +2830,6 @@ export const routedViews = {
     modes: {
         clean: { name: 'Confirm deletion from tool details', facts: { unsavedChanges: 'none' } },
         'dirty-edit': { name: 'Confirm deletion with unsaved settings', facts: { unsavedChanges: 'disclosed-in-confirmation' } },
-    },
-},
-            'tool-test-parameters': {
-    name: 'Tool test parameters', kind: 'form', parent: 'tool-test-companion',
-    files: ['src/components/tools/ToolTestingPanel.vue', 'src/lib/tool-test-fields.ts'],
-    facts: { task: 'provide-tool-arguments', fields: 'schema-driven', commits: 'on-run-tool', inputs: 'fields-or-json-object', validates: 'nested-schema-constraints' },
-    modes: {
-        fields: { name: 'Enter and validate tool arguments in fields', facts: { displays: 'generated-field-controls' } },
-        json: { name: 'Edit and validate tool arguments as JSON', facts: { displays: 'editable-json-object' } },
     },
 },
             'tool-parameters': {
@@ -5454,24 +5457,16 @@ export const routedViews = {
         'scope-create': {
           ...createRegion('Create workspace scope', 'dialog', ['src/components/scopes/ScopeManagementPage.vue']),
           modes: {
-            product: {
-              name: 'Add product',
-              facts: {
-                parent: 'tenant',
-              },
-            },
-            division: {
-              name: 'Add division',
-              facts: {
-                parent: 'product',
-              },
-            },
-            team: {
-              name: 'Add team',
-              facts: {
-                parent: 'division',
-              },
-            },
+            root: { name: 'Add root scope', facts: { parent: 'tenant' } },
+            child: { name: 'Add child scope', facts: { parent: 'selected' } },
+          },
+        },
+        'scope-directory': {
+          name: 'Scope directory', kind: 'form', files: ['src/components/scopes/ScopeManagementPage.vue'],
+          facts: { options: 'server' },
+          modes: {
+            read: { name: 'Browse scopes', facts: { task: 'browse' } },
+            access: { name: 'Manage scope access', facts: { task: 'change-access' } },
           },
         },
       },
@@ -5709,20 +5704,12 @@ export const routedViews = {
           },
         },
         'wiki-page-create': createRegion('Create Wiki page', 'form', ['src/components/context/WikiWorkspace.vue']),
-        'wiki-page-detail': {
-    name: 'Wiki page detail', kind: 'drawer', files: ['src/components/context/WikiWorkspace.vue'],
-    facts: { task: 'inspect-and-edit-wiki-page', saves: 'itself', dismissal: 'returns-to-collection' },
-    modes: {
-        display: { name: 'Read a saved Wiki page', facts: { actions: 'edit-and-delete-in-header' } },
-        edit: { name: 'Edit a saved Wiki page', facts: { exit: 'done-editing-header-action-when-clean' } },
-    },
-},
         'wiki-page-details': {
     name: 'Wiki page details', kind: 'drawer', files: ['src/components/context/WikiWorkspace.vue'],
-    facts: { layout: 'single-region', editWidth: 'stable' },
+    facts: { layout: 'single-region', editWidth: 'stable', task: 'inspect-and-edit-wiki-page', saves: 'itself', dismissal: 'returns-to-collection' },
     modes: {
-        read: { name: 'Read the saved page', facts: { task: 'read-page' } },
-        edit: { name: 'Edit the page in place', facts: { saves: 'itself' } },
+        read: { name: 'Read the saved page', facts: { actions: 'edit-and-delete-in-header', task: 'read-page' } },
+        edit: { name: 'Edit the page in place', facts: { exit: 'done-editing-header-action-when-clean', saves: 'itself' } },
     },
 },
       },

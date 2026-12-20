@@ -14,6 +14,7 @@ function fixture(tenantHeader='x-agentflow-tenant',tenantLevel=false){
  const fetcher:typeof fetch=async(input,init)=>{
   const path=new URL(String(input)).pathname,method=init?.method??'GET',body=init?.body?JSON.parse(String(init.body)):null,headers=new Headers(init?.headers);state.calls.push({path,method,body,headers});
   if(path.endsWith('/settings'))return Response.json({settings:{},user_id:state.owner,tenant_name:'fictitious-tenant'});
+  if(path.endsWith('/api/v1/tenants'))return Response.json({detail:"Not Found"},{status:404});
   if(path.endsWith('/standalone/access/tenants'))return Response.json([{tenant:'fictitious-tenant',role:state.role}]);
   assert(path.endsWith('/knowledge-bases/'+wire.id));
   if(method==='PATCH'){

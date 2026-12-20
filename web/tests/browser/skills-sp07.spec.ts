@@ -7,13 +7,13 @@ const row=(p:Page,name='appointment-scheduling')=>p.getByRole('table',{name:'Ski
 async function open(page:Page, tenant=false) {
   await page.goto('/configuration/skills');
   if (tenant) {
-    const scopeButton = page.getByRole('button', { name: /^Switch product and scope\. Current:/ }).filter({ visible: true });
+    const scopeButton = page.getByRole('button', { name: /^Switch scope\. Current:/ }).filter({ visible: true });
     await scopeButton.click();
-    const picker = page.locator('[data-acorn-popover-content]:visible').filter({ has: page.getByRole('heading', { name: 'Switch product and scope', exact: true }) });
+    const picker = page.locator('[data-acorn-popover-content]:visible').filter({ has: page.getByRole('heading', { name: 'Switch scope', exact: true }) });
     await picker.getByRole('combobox', { name: 'Product', exact: true }).click();
     await picker.getByRole('option', { name: 'Tenant level', exact: true }).click();
     await picker.getByRole('button', { name: 'Apply context', exact: true }).click();
-    await expect(scopeButton).toHaveAccessibleName('Switch product and scope. Current: Tenant level');
+    await expect(scopeButton).toHaveAccessibleName('Switch scope. Current: Tenant level');
   }
   await expect(page.getByRole('button', { name: 'Open appointment-scheduling', exact: true })).toBeVisible();
 }

@@ -1,3 +1,4 @@
+import { legacyHierarchy } from './standalone-access.ts';
 import { hasSessionAuthorization } from "./local-session.ts";
 import {
  deleteWikiPageEndpointApiV1WikiPageDelete, getSettingsApiV1SettingsGet, getWikiPageEndpointApiV1WikiPageGet,
@@ -28,7 +29,7 @@ export function createSdkWikiRepository(options:{client:WorkspaceSession;session
    if(response.status===401||response.status===403){
     const body:unknown=response.status===403&&path.includes('/api/v1/wiki/')?await response.clone().json().catch(()=>null):null;
     const selectedScopeRequired=Boolean(body&&typeof body==='object'&&'detail'in body&&body.detail==='A verified selected scope is required for personal Wiki and Memory.');
-    retire(new WikiSessionChangedError(selectedScopeRequired?'scope-required':'session-ended'));throw retirementError;
+    retire(new WikiSessionChangedError(selectedScopeRequired?'scope-required':'session-ended',legacyHierarchy(context.provider)));throw retirementError;
    }
    if(response.ok&&path.endsWith('/api/v1/wiki/page')&&(init?.method??'GET')!=='DELETE'){
     const data=await response.clone().json();

@@ -301,9 +301,9 @@ onMounted(loadConfiguration);
       <ArtifactDemoSetup v-if="artifactDemo && liveWorkspace?.tenantRole === 'admin' && config?.agentflow.tenantMode === 'fixed'" :client="liveWorkspace.agentflow" :tenant="config.agentflow.tenant!" />
       <McpOauthCallback v-if="mcpCallbackActive" :config="config" :workspace="liveWorkspace" :session-resolved="!loading" :href="incoming.href" @done="returnFromMcp" />
       <component v-else-if="previewEntry && demoWorkspace && demoRepository && demoContext && demoScopeDirectory" :is="previewEntry" :repository="demoRepository" :active-context="demoContext" :scope-directory="demoScopeDirectory" :demo-repositories="demoWorkspaceRepositories ?? undefined" @apply-context="applyDemoContext" />
-      <component v-else-if="standaloneEntry && liveWorkspace?.tenantAccess && workspaceRequested" :is="standaloneEntry" :workspace="liveWorkspace" @sign-out="endSession" />
+      <component v-else-if="standaloneEntry && liveWorkspace?.tenantAccess && workspaceRequested" :is="standaloneEntry" :key="sessionRequest" :workspace="liveWorkspace" @sign-out="endSession" />
       <component v-else-if="chatEntry && liveWorkspace && workspaceRequested" :is="chatEntry" :workspace="liveWorkspace" @sign-out="endSession" />
-      <component v-else-if="liveEntry && liveWorkspace && workspaceRequested" :is="liveEntry" :workspace="liveWorkspace" :knowledge-bases="config?.agentflow.features?.knowledgeBases !== false" @sign-out="endSession" />
+      <component v-else-if="liveEntry && liveWorkspace && workspaceRequested" :is="liveEntry" :key="sessionRequest" :workspace="liveWorkspace" :knowledge-bases="config?.agentflow.features?.knowledgeBases !== false" @sign-out="endSession" />
       <template v-else-if="!startupLoading">
         <CallbackView v-if="callbackPhase === 'complete' && !error" :pending="false" />
         <SignInView v-else :product="chatOnly && config ? config.app.name : undefined" :loading="loading" :pending="pending" :available="available" :can-retry="config === null && !loading" :error="error" @sign-in="startSignIn" @retry="loadConfiguration" />

@@ -69,7 +69,7 @@ test('MN08 invalid local inputs and server permission failures retain the manual
 });
 test('MN08 preserves a kept draft and starts clean when creation moves to another scope',async({page})=>{
  const api=await installMentionCreates(page);await page.goto('/configuration/mentions');await openCreate(page);await fillCreate(page);
- const scope=page.getByRole('button',{name:/^Switch product and scope\. Current:/}).filter({visible:true});
+ const scope=page.getByRole('button',{name:/^Switch scope\. Current:/}).filter({visible:true});
  await expect(scope).toHaveCount(0);
  const close=createPanel(page).getByRole('button',{name:'Close create mention',exact:true});
  await close.click();

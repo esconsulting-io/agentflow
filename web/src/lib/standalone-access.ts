@@ -5,10 +5,10 @@ export const tenantHeader = "x-agentflow-tenant";
 export const isTenantKey = (value: string) => /^[a-z0-9][a-z0-9_-]{0,62}$/.test(value);
 
 export interface TenantOption { tenant: string; role: "admin" | "member" }
-export interface ScopeLevel { id: string; label: string; parent_level_id: string | null }
+export interface ScopeLevel { can_enter: boolean; id: string; label: string; parent_level_id: string | null }
 export interface ScopeRef { provider: string; scope_type: string; scope_id: string }
 export interface ScopeOption { ref: ScopeRef; display_name: string; disabled: boolean; parent_ref: ScopeRef | null }
-export interface ScopeBranch { levels: ScopeLevel[]; items: ScopeOption[] }
+export interface ScopeBranch { legacy: boolean; truncated: boolean; levels: ScopeLevel[]; items: ScopeOption[] }
 export interface MemberAgent { id: string; name: string }
 
 function createStandaloneRequest(
@@ -31,6 +31,97 @@ function createStandaloneRequest(
   };
 }
 
+export class AccessFailure extends Error {
+  retryAfter: number;
+  constructor(message: string, retryAfter = 0) {
+    super(message);
+    this.retryAfter = retryAfter;
+  }
+}
+
+const unsupported = "Scope selection is not supported on this site.";
+async function read(response: Response, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const body = await response.json().catch(() => null);
+  signal.throwIfAborted();
+  if (response.ok && body !== null) return body;
+  if (response.status === 501 && body?.code === "discovery_not_supported" ||
+      response.status === 404 && (body?.code === undefined || body.code === "not_found") &&
+      (body?.detail === "Not Found" || body?.message === "Not Found")) return null;
+  if (response.status === 403) throw new AccessFailure("You don’t have access to this workspace. Choose another workspace.");
+  if (response.status === 401) throw new AccessFailure("Your session expired. Sign in again.");
+  const delay = response.headers.get("Retry-After");
+  const seconds = response.status === 503 && delay && /^\d+$/.test(delay) ? Number(delay) : 0;
+  throw new AccessFailure("Couldn’t load this workspace." + (seconds ? ` Try again after ${seconds} seconds.` : " Try again."), seconds);
+}
+
+type ReadDirectory = (path: string) => Promise<Response>;
+export async function discoverTenants(get: ReadDirectory, signal: AbortSignal, fixed?: () => Promise<boolean>) {
+  const options: TenantOption[] = [];
+  let cursor = 0;
+  for (;;) {
+    const response = await get(cursor ? `/tenants?cursor=${cursor}` : "/tenants");
+    const page = await read(response, signal);
+    if (page === null && response.status === 501 && !cursor && fixed && await fixed()) return [];
+    const legacy = page === null && !cursor;
+    const items = legacy ? await read(await get("/standalone/access/tenants"), signal) : page?.items;
+    if (items === null) throw new AccessFailure(unsupported);
+    if (!Array.isArray(items) || items.some(item => typeof item?.tenant !== "string" ||
+        !isTenantKey(item.tenant) || !["admin", "member"].includes(item.role))) throw new Error("Invalid tenant options.");
+    options.push(...items);
+    if (legacy || page.next_cursor === null) break;
+    if (!items.length || page.next_cursor !== options.length) throw new Error("Invalid tenant cursor.");
+    cursor = page.next_cursor;
+  }
+  if (new Set(options.map(item => item.tenant)).size !== options.length) throw new Error("Duplicate tenant.");
+  return options;
+}
+
+const legacyIds = ["product", "division", "team"];
+export function legacyHierarchy(provider: {provider_id: string; levels: {id: string}[]}) {
+  return provider.provider_id === standaloneProvider && provider.levels.length === legacyIds.length &&
+    provider.levels.every((level, index) => level.id === legacyIds[index]);
+}
+export function managementFields(provider: import("./responses/resources/admin_scopes.ts").ScopeProvider) {
+  const legacy = legacyHierarchy(provider);
+  return provider.levels.map((level, index) => ({
+    id: level.id,
+    label: legacy ? ["Product", "Division", "Team"][index] : level.label,
+    create: legacy && level.can_create !== false,
+    grant: legacy && index > 0 && level.can_grant !== false,
+  }));
+}
+export const legacyCopy = {
+  choose: "Choose a division or team to see its available agents.",
+  empty: "You don’t have any assigned divisions or teams.",
+  wiki: "Use Switch product and scope to select a product or scope for your personal Wiki.",
+  switch: "Switch product and scope",
+  entry: "Choose a product or scope to open the workspace.",
+  select: "Select a product or team.",
+};
+const exact = (value: unknown) => typeof value === "string" && !!value && value === value.trim();
+function parseBranch(body: ScopeBranch, legacy: boolean, parent?: ScopeRef): ScopeBranch {
+  const { levels, items } = body;
+  if (!Array.isArray(levels) || !levels.length || !Array.isArray(items) ||
+      new Set(levels.map(level => level.id)).size !== levels.length ||
+      levels.some((level, index) => !exact(level.id) || !exact(level.label) ||
+        level.parent_level_id !== (levels[index - 1]?.id ?? null) ||
+        (!legacy && typeof level.can_enter !== "boolean")) ||
+      (legacy ? !legacyHierarchy({provider_id: standaloneProvider, levels}) :
+        typeof body.truncated !== "boolean" || !levels.some(level => level.can_enter))) throw new Error("Invalid scope directory.");
+  const index = parent ? levels.findIndex(level => level.id === parent.scope_type) + 1 : 0;
+  const provider = legacy ? standaloneProvider : parent?.provider ?? items[0]?.ref.provider;
+  if (parent && !index || !levels[index] || items.some(item =>
+    !exact(provider) || item.ref.provider !== provider || item.ref.scope_type !== levels[index].id ||
+    !exact(item.ref.scope_id) || !exact(item.display_name) || typeof item.disabled !== "boolean" ||
+    (parent ? item.parent_ref?.provider !== parent.provider || item.parent_ref.scope_type !== parent.scope_type ||
+      item.parent_ref.scope_id !== parent.scope_id : item.parent_ref !== null)) ||
+    new Set(items.map(item => item.ref.scope_id)).size !== items.length) throw new Error("Invalid scope options.");
+  const rules = levels.map((level, i) => ({id: level.id, label: level.label, parent_level_id: level.parent_level_id,
+    can_enter: legacy ? i > 0 : level.can_enter}));
+  return {levels: rules, items, legacy, truncated: !legacy && body.truncated};
+}
+
 export function createStandaloneAccess(
   endpoint: string,
   getToken: (forceRefresh?: boolean) => Promise<string>,
@@ -38,48 +129,38 @@ export function createStandaloneAccess(
   fetcher: typeof fetch = fetch,
 ) {
   const send = createStandaloneRequest(endpoint, getToken, fetcher);
-  async function request(path: string, signal: AbortSignal, init: RequestInit = {}) {
-    const response = await send(path, signal, init);
-    if (!response.ok) throw new Error("Workspace access could not be verified.");
-    const body = await response.json();
-    signal.throwIfAborted();
-    return body;
+  async function scopes(tenant: string | undefined, signal: AbortSignal, parent?: ScopeRef, root?: ScopeBranch) {
+    const query = parent ? `?${new URLSearchParams({ parent_type: parent.scope_type, parent_id: parent.scope_id })}` : "";
+    if (tenant !== undefined && !isTenantKey(tenant)) throw new Error("Invalid tenant.");
+    const init = tenant ? { headers: { [tenantHeader]: tenant } } : {};
+    const page = await read(await send("/scopes" + query, signal, init), signal);
+    const legacy = page === null;
+    if (legacy && (!tenant || root && !root.legacy)) throw new AccessFailure(unsupported);
+    const body = legacy ? await read(await send("/standalone/access/scopes" + query, signal, init), signal) : page;
+    if (body === null) throw new AccessFailure(unsupported);
+    const branch = parseBranch(body, legacy, parent);
+    if (root && (legacy !== root.legacy || JSON.stringify(branch.levels) !== JSON.stringify(root.levels))) {
+      throw new Error("Scope directory changed.");
+    }
+    return branch;
   }
-
   return {
-    async tenants(signal: AbortSignal): Promise<TenantOption[]> {
-      const options = await request("/standalone/access/tenants", signal);
-      if (!Array.isArray(options) || options.some(item =>
-        typeof item?.tenant !== "string" || !isTenantKey(item.tenant) || !["admin", "member"].includes(item.role)
-      ) || new Set(options.map(item => item.tenant)).size !== options.length) {
-        throw new Error("Invalid tenant options.");
-      }
-      return options;
+    scopes,
+    async tenants(signal: AbortSignal, onFixed?: (branch: ScopeBranch) => void) {
+      return discoverTenants(path => send(path, signal), signal, onFixed && (async () => {
+        const page = await read(await send("/scopes", signal), signal);
+        if (!page) return false;
+        onFixed(parseBranch(page, false));
+        return true;
+      }));
     },
-    async scopes(tenant: string, signal: AbortSignal, parent?: ScopeRef): Promise<ScopeBranch> {
-      const query = parent ? `?${new URLSearchParams({ parent_type: parent.scope_type, parent_id: parent.scope_id })}` : "";
-      const { levels, items } = await request(`/standalone/access/scopes${query}`, signal, {
-        headers: { [tenantHeader]: tenant },
-      });
-      if (!Array.isArray(levels) || levels.map(level => level?.id).join("/") !== "product/division/team" ||
-          levels.some((level, index) => typeof level.label !== "string" ||
-            level.parent_level_id !== (levels[index - 1]?.id ?? null)) || !Array.isArray(items)) {
-        throw new Error("Invalid scope directory.");
-      }
-      const expectedType = parent ? levels[levels.findIndex(level => level.id === parent.scope_type) + 1]?.id : "product";
-      if (items.some(item => item?.ref?.provider !== standaloneProvider || item.ref.scope_type !== expectedType ||
-        typeof item.ref.scope_id !== "string" || !item.ref.scope_id || typeof item.display_name !== "string" ||
-        typeof item.disabled !== "boolean" || (parent ? item.parent_ref?.provider !== standaloneProvider ||
-          item.parent_ref?.scope_type !== parent.scope_type || item.parent_ref?.scope_id !== parent.scope_id : item.parent_ref !== null)) ||
-        new Set(items.map(item => item.ref.scope_id)).size !== items.length) {
-        throw new Error("Invalid scope options.");
-      }
-      return { levels, items };
-    },
-    async openMemberScope(tenant: string, choices: ScopeOption[], signal: AbortSignal): Promise<MemberAgent[]> {
+    async openMemberScope(tenant: string | undefined, choices: ScopeOption[], signal: AbortSignal, branch: ScopeBranch): Promise<MemberAgent[]> {
       const leaf = choices.at(-1);
-      if (!leaf || leaf.disabled || !["division", "team"].includes(leaf.ref.scope_type)) {
-        throw new Error("Choose a division or team.");
+      if (tenant !== undefined && !isTenantKey(tenant)) throw new Error("Invalid tenant.");
+      if (!leaf || leaf.disabled || branch.levels[choices.length - 1]?.can_enter !== true ||
+          choices.some((item, index) => item.ref.scope_type !== branch.levels[index]?.id ||
+            item.ref.provider !== leaf.ref.provider || !branch.legacy && item.disabled)) {
+        throw new Error("Choose an available scope.");
       }
       const client = createClient({ baseUrl: endpoint, fetch: fetcher, cache: "no-store", redirect: "error" });
       const exchange = async (forceRefresh: boolean) => {
@@ -87,11 +168,12 @@ export function createStandaloneAccess(
         signal.throwIfAborted();
         return exchangeRuntimeAuthApiV1AuthRuntimeExchangePost({
           client, signal,
+          ...(!branch.legacy ? { body: { scope: { provider: leaf.ref.provider, scopeType: leaf.ref.scope_type, scopeId: leaf.ref.scope_id } } } : {}),
           headers: {
             Accept: "application/json",
             Authorization: `Bearer ${token}`,
-            [tenantHeader]: tenant,
-            "x-agentflow-scope-provider": standaloneProvider,
+            ...(tenant ? { [tenantHeader]: tenant } : {}),
+            "x-agentflow-scope-provider": leaf.ref.provider,
             "x-agentflow-scope-type": leaf.ref.scope_type,
             "x-agentflow-scope-id": leaf.ref.scope_id,
           },
@@ -101,9 +183,14 @@ export function createStandaloneAccess(
       if (result.response?.status === 401) result = await exchange(true);
       signal.throwIfAborted();
       const session = result.data;
-      if (!session) throw new Error("Workspace access could not be verified.");
+      if (!session) {
+        if ([400, 403, 404].includes(result.response?.status ?? 0)) {
+          throw new AccessFailure("You don’t have access to this scope or it no longer exists. Choose another scope.");
+        }
+        throw new AccessFailure("Couldn’t load scoped agents. Try again.");
+      }
       const path = session.scopedContext?.scopePath;
-      if (session.tenant !== tenant || typeof session.accessToken !== "string" || !session.accessToken ||
+      if (typeof session.tenant !== "string" || !isTenantKey(session.tenant) || tenant && session.tenant !== tenant || typeof session.accessToken !== "string" || !session.accessToken ||
         !Array.isArray(path) || path.length !== choices.length || choices.some(({ ref }, index) =>
           path[index]?.provider !== ref.provider || path[index]?.scopeType !== ref.scope_type || path[index]?.scopeId !== ref.scope_id)) {
         throw new Error("The workspace response did not match the selection.");
@@ -150,12 +237,11 @@ export function createScopeAdmin(
   }
 
   return {
-    async createProduct(name: string, signal: AbortSignal) {
-      await request("/products", signal, "POST", { display_name: name });
-    },
-    async createScope(level: AssignableScope, name: string, productId: string, parentId: string | null, signal: AbortSignal) {
+    async createScope(level: string, name: string, parents: ScopeRef[], signal: AbortSignal) {
+      if (level !== legacyIds[parents.length]) throw new Error("Unsupported scope.");
+      if (!parents.length) return request("/products", signal, "POST", { display_name: name });
       await request("/scopes", signal, "POST", {
-        display_name: name, level_id: level, product_id: productId, parent_id: parentId,
+        display_name: name, level_id: level, product_id: parents[0].scope_id, parent_id: parents[1]?.scope_id ?? null,
       });
     },
     async grants(subject: string, signal: AbortSignal): Promise<ScopeGrant[]> {

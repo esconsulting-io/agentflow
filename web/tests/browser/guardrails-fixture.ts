@@ -12,8 +12,8 @@ export async function installGuardrails(page:Page){
 }
 export const guardrailsTable=(page:Page)=>page.getByRole('table',{name:'Guardrails',exact:true});
 export async function switchGuardrailsScope(page:Page,label:string){
- const trigger=page.getByRole('button',{name:/^Switch product and scope\. Current:/}).filter({visible:true});await expect(trigger).toHaveAttribute('aria-expanded','false');await trigger.press('Enter');await expect(trigger).toHaveAttribute('aria-expanded','true');
- const picker=page.locator('[data-acorn-popover-content]:visible').filter({has:page.getByRole('heading',{name:'Switch product and scope',exact:true})});
+ const trigger=page.getByRole('button',{name:/^Switch scope\. Current:/}).filter({visible:true});await expect(trigger).toHaveAttribute('aria-expanded','false');await trigger.press('Enter');await expect(trigger).toHaveAttribute('aria-expanded','true');
+ const picker=page.locator('[data-acorn-popover-content]:visible').filter({has:page.getByRole('heading',{name:'Switch scope',exact:true})});
  await picker.getByRole('combobox',{name:'Product',exact:true}).click();await page.getByRole('option',{name:label,exact:true}).click();await picker.getByRole('button',{name:'Apply context',exact:true}).click();
 }
 export async function openGuardrails(page:Page,tenant=true){await page.goto('/configuration/agents');if(tenant)await switchGuardrailsScope(page,'Tenant level');await page.getByRole('navigation',{name:'Area pages',exact:true}).getByRole('link',{name:'Guardrails',exact:true}).click();}

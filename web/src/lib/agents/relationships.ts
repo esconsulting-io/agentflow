@@ -143,7 +143,7 @@ export function sdkRelationships(context: SdkAgentsContext): RelationshipsReposi
         if (saved.available !== available) throw new WriteUnconfirmedError("The availability change was answered but is not shown as saved.", { observed: { ...value.row } });
         return { ...value.row };
       }
-      if (!scope) throw new Error("Choose a product or child scope before changing runtime availability.");
+      if (!scope) throw new Error("Choose a scope before changing runtime availability.");
       const writer = context.writer();
       // Scoped runtime availability is independent of the sub-agent's parent delegation flag.
       const existing = context.effective.resource_bindings.find(binding => binding.resource_type === "sub_agent" && binding.resource_id === id && sameScope(binding, scope.scope));

@@ -28,6 +28,7 @@ export function sdkToolsApi(){
   const status=failures.get(method+' '+path);if(status)return deny(status);
   if(malformed.has(method+' '+path))return reply({});
   if(path==='/api/v1/settings')return reply({user_id:identity.user,tenant_name:identity.tenant,settings:{}});
+  if(path==='/api/v1/tenants')return Response.json({detail:"Not Found"},{status:404});
   if(path==='/api/v1/standalone/access/tenants')return reply([{tenant:identity.tenant,role:identity.admin?'admin':'member'}]);
   if(path==='/api/v1/conversations'&&method==='POST')return body.origin_type&&!['user_chat','embedded_chat','workflow_chat','system_chat','direct_tool_chat','direct_sub_agent_chat','slack_thread'].includes(String(body.origin_type))?deny(422):reply({conversation});
   if(path==='/api/v1/conversations/'+conversation.id)return reply(conversation);

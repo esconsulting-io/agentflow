@@ -3832,6 +3832,45 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "workspace-choice",
+      "name": "Choose workspace",
+      "kind": "form",
+      "view": "/configuration/agents",
+      "files": [
+        "src/components/agents/StandaloneWorkspaceEntry.vue",
+        "src/components/agents/ScopePickerForm.vue",
+        "src/components/agents/LiveAgentsEntry.vue"
+      ],
+      "facts": {
+        "task": "choose-workspace",
+        "options": "server"
+      },
+      "modes": [
+        {
+          "id": "tenant",
+          "name": "Choose tenant",
+          "facts": {
+            "task": "select-tenant"
+          }
+        },
+        {
+          "id": "member",
+          "name": "Open scoped agents",
+          "facts": {
+            "authorization": "runtime-exchange"
+          }
+        },
+        {
+          "id": "admin",
+          "name": "Select assignment scope",
+          "facts": {
+            "authorization": "resolved-path"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "agents-table",
       "name": "Agents table",
       "kind": "table",
@@ -5431,9 +5470,25 @@
       "facts": {
         "task": "provide-tool-arguments",
         "fields": "schema-driven",
-        "commits": "on-run-tool"
+        "commits": "on-run-tool",
+        "inputs": "fields-or-json-object",
+        "validates": "nested-schema-constraints"
       },
       "modes": [
+        {
+          "id": "fields",
+          "name": "Enter and validate tool arguments in fields",
+          "facts": {
+            "displays": "generated-field-controls"
+          }
+        },
+        {
+          "id": "json",
+          "name": "Edit and validate tool arguments as JSON",
+          "facts": {
+            "displays": "editable-json-object"
+          }
+        },
         {
           "id": "edit",
           "name": "Supply and validate tool arguments",
@@ -5982,41 +6037,6 @@
           "name": "Confirm deletion with unsaved settings",
           "facts": {
             "unsavedChanges": "disclosed-in-confirmation"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
-      "id": "tool-test-parameters",
-      "name": "Tool test parameters",
-      "kind": "form",
-      "view": "/configuration/tools?section=tools",
-      "parent": "tool-test-companion",
-      "files": [
-        "src/components/tools/ToolTestingPanel.vue",
-        "src/lib/tool-test-fields.ts"
-      ],
-      "facts": {
-        "task": "provide-tool-arguments",
-        "fields": "schema-driven",
-        "commits": "on-run-tool",
-        "inputs": "fields-or-json-object",
-        "validates": "nested-schema-constraints"
-      },
-      "modes": [
-        {
-          "id": "fields",
-          "name": "Enter and validate tool arguments in fields",
-          "facts": {
-            "displays": "generated-field-controls"
-          }
-        },
-        {
-          "id": "json",
-          "name": "Edit and validate tool arguments as JSON",
-          "facts": {
-            "displays": "editable-json-object"
           }
         }
       ],
@@ -10877,24 +10897,46 @@
       },
       "modes": [
         {
-          "id": "product",
-          "name": "Add product",
+          "id": "root",
+          "name": "Add root scope",
           "facts": {
             "parent": "tenant"
           }
         },
         {
-          "id": "division",
-          "name": "Add division",
+          "id": "child",
+          "name": "Add child scope",
           "facts": {
-            "parent": "product"
+            "parent": "selected"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
+      "id": "scope-directory",
+      "name": "Scope directory",
+      "kind": "form",
+      "view": "/configuration/scopes",
+      "files": [
+        "src/components/scopes/ScopeManagementPage.vue"
+      ],
+      "facts": {
+        "options": "server"
+      },
+      "modes": [
+        {
+          "id": "read",
+          "name": "Browse scopes",
+          "facts": {
+            "task": "browse"
           }
         },
         {
-          "id": "team",
-          "name": "Add team",
+          "id": "access",
+          "name": "Manage scope access",
           "facts": {
-            "parent": "division"
+            "task": "change-access"
           }
         }
       ],
@@ -11478,37 +11520,6 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
-      "id": "wiki-page-detail",
-      "name": "Wiki page detail",
-      "kind": "drawer",
-      "view": "/context/wiki",
-      "files": [
-        "src/components/context/WikiWorkspace.vue"
-      ],
-      "facts": {
-        "task": "inspect-and-edit-wiki-page",
-        "saves": "itself",
-        "dismissal": "returns-to-collection"
-      },
-      "modes": [
-        {
-          "id": "display",
-          "name": "Read a saved Wiki page",
-          "facts": {
-            "actions": "edit-and-delete-in-header"
-          }
-        },
-        {
-          "id": "edit",
-          "name": "Edit a saved Wiki page",
-          "facts": {
-            "exit": "done-editing-header-action-when-clean"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
       "id": "wiki-page-details",
       "name": "Wiki page details",
       "kind": "drawer",
@@ -11518,13 +11529,17 @@
       ],
       "facts": {
         "layout": "single-region",
-        "editWidth": "stable"
+        "editWidth": "stable",
+        "task": "inspect-and-edit-wiki-page",
+        "saves": "itself",
+        "dismissal": "returns-to-collection"
       },
       "modes": [
         {
           "id": "read",
           "name": "Read the saved page",
           "facts": {
+            "actions": "edit-and-delete-in-header",
             "task": "read-page"
           }
         },
@@ -11532,6 +11547,7 @@
           "id": "edit",
           "name": "Edit the page in place",
           "facts": {
+            "exit": "done-editing-header-action-when-clean",
             "saves": "itself"
           }
         }

@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fixtureSession } from "./fixtures/workspace-session.ts";
 import type { ModelInfo } from "../src/lib/responses/models.ts";
+import { availability } from "../src/lib/agents/sdk-context.ts";
+import { parseEffectiveConfig } from "../src/lib/responses/resources/admin_scopes.ts";
 import type { ScopePath } from "../src/lib/responses/resources/admin_scopes.ts";
 import type { AgentCreateOptions as SubAgentCreateOptions } from "../src/lib/responses/resources/agents.ts";
 import { createSdkAgentsRepository } from "../src/lib/sdk-agents-repository.ts";
@@ -145,7 +147,7 @@ test("p07/ the scope plan: none at tenant, one write at a product, two below it,
   const { api } = await setup();
   assert.deepEqual(scopeSetupPlan(null), []);
   assert.deepEqual(scopeSetupPlan(api.scopePaths.get(productId)!), [{ id: "p07.enable-scope", label: "Make it available at Connected product" }]);
-  assert.deepEqual(scopeSetupPlan(api.scopePaths.get("squad-one")!), [{ id: "p07.suppress-product", label: "Make it unavailable across Connected product" }, { id: "p07.enable-scope", label: "Make it available at Tier 1" }]);
+  assert.deepEqual(scopeSetupPlan(api.scopePaths.get("squad-one")!), [{ id: "p07.suppress-root", label: "Make it unavailable across Connected product" }, { id: "p07.enable-scope", label: "Make it available at Tier 1" }]);
 });
 test("p07/ Create below a product sends one create, then suppresses the product, then enables the scope, and the kept row follows", async () => {
   const { api, flow, session, repository } = await workspaceAt("division-support");
@@ -153,18 +155,26 @@ test("p07/ Create below a product sends one create, then suppresses the product,
   const result = await createFromDraft(flow);
   assert.equal(result.kind, "created");
   assert.deepEqual(writes(api, since), [createPath(), bindingPut, bindingPut]);
-  assert.deepEqual(bodies(api, since), [{ scope: productId, action: "remove", path: 1 }, { scope: "division-support", action: "add", path: 2 }]);
-  assert.deepEqual(session.snapshot().completedSteps, ["p07.suppress-product", "p07.enable-scope"]);
+  const path = api.scopePaths.get("division-support")!.path;
+  const identity = { provider_id: "standalone", resource_type: "sub_agent", resource_id: session.snapshot().createdId };
+  const creation = { scoped_creation_scope_type: "division", scoped_creation_scope_id: "division-support" };
+  assert.deepEqual(api.calls.slice(since).filter(call => call.method === "PUT").map(call => JSON.stringify(call.body)), [
+    JSON.stringify({ ...identity, scope_type: "product", scope_id: productId, path: path.slice(0,1),
+      binding_action: "remove", binding_document: { enabled: false, ...creation } }),
+    JSON.stringify({ ...identity, scope_type: "division", scope_id: "division-support", path,
+      binding_action: "add", binding_document: { enabled: true, scoped_creation: true, ...creation } }),
+  ]);
+  assert.deepEqual(session.snapshot().completedSteps, ["p07.suppress-root", "p07.enable-scope"]);
   // The row the repository keeps (shown if the list cannot be refreshed) is what a list read would say.
   const kept = await repository.knownAgent(session.snapshot().createdId!);
   assert.deepEqual([kept?.available, kept?.createdAt, kept?.availabilitySetAt, kept?.editable], [true, "Support", "Support", true]);
-  assert.deepEqual(await repository.createdScopeSetup(kept!.id, signal()), ["p07.suppress-product", "p07.enable-scope"]);
+  assert.deepEqual(await repository.createdScopeSetup(kept!.id, signal()), ["p07.suppress-root", "p07.enable-scope"]);
 });
 test("p07/ a refused scope write is retried alone; the create is never sent again", async () => {
   const { api, flow, session } = await workspaceAt("division-support", api => api.failNth(bindingPut, 2, 403));
   const since = api.calls.length;
   assert.deepEqual(await createFromDraft(flow), { kind: "setup", message: null });
-  assert.deepEqual([session.snapshot().phase, session.snapshot().completedSteps, session.snapshot().pendingSteps, session.snapshot().uncertainStep], ["setup", ["p07.suppress-product"], ["p07.enable-scope"], null]);
+  assert.deepEqual([session.snapshot().phase, session.snapshot().completedSteps, session.snapshot().pendingSteps, session.snapshot().uncertainStep], ["setup", ["p07.suppress-root"], ["p07.enable-scope"], null]);
   // Create pressed again in this state is not a create: the flow refuses anything but a resume.
   assert.deepEqual(await createFromDraft(flow), { kind: "stale" });
   const retry = api.calls.length;
@@ -282,7 +292,7 @@ test("p07/ a step counts as done only for the binding it writes: same scope, sam
   const scope = api.scopePaths.get("division-support")!, id = "agent-1";
   const binding = (scopeType: string, scopeId: string, action: string, document: Record<string, unknown>, resource = id) => ({ id: `${scopeId}-${action}`, provider: "standalone", scope_type: scopeType, scope_id: scopeId, resource_type: "sub_agent", resource_id: resource, binding_action: action, binding_document: document, inheritance_policy: "inherit", included_external_scope_ids: [], excluded_external_scope_ids: [], created_at: null, updated_at: null }) as never;
   const remove = binding("product", productId, "remove", { enabled: false }), add = binding("division", "division-support", "add", { enabled: true, scoped_creation: true });
-  assert.deepEqual(scopeSetupDone(scope, [remove, add], id), ["p07.suppress-product", "p07.enable-scope"]);
+  assert.deepEqual(scopeSetupDone(scope, [remove, add], id), ["p07.suppress-root", "p07.enable-scope"]);
   // Another binding at the same scopes is not the step: an "add" at the product, an availability switch
   // at the division (no ownership), a "remove" at the division, or the right bindings for another agent.
   assert.deepEqual(scopeSetupDone(scope, [binding("product", productId, "add", { enabled: true })], id), []);
@@ -318,10 +328,10 @@ test("p07/ what unfinished setup leaves is said for the step that is missing, an
   const open = (here: string) => `Planner stays available to the whole tenant, not only ${here}. It isn’t recorded as created at ${here}, so it can’t be edited from ${here}. Nothing else in this app can finish that later.`;
   const owned = "Planner is recorded as created at Support and can be edited there";
   assert.equal(unfinishedSetupEffect(null, "Planner", []), "");
-  assert.equal(unfinishedSetupEffect(division, "Planner", ["p07.suppress-product", "p07.enable-scope"]), open("Support"));
+  assert.equal(unfinishedSetupEffect(division, "Planner", ["p07.suppress-root", "p07.enable-scope"]), open("Support"));
   assert.equal(unfinishedSetupEffect(product, "Planner", ["p07.enable-scope"]), open("Connected product"));
   assert.equal(unfinishedSetupEffect(division, "Planner", ["p07.enable-scope"]), `${owned}, but it stays unavailable across Connected product, including Support. Its Available switch on the Agents list can make it available at Support.`);
-  assert.match(unfinishedSetupEffect(division, "Planner", ["p07.suppress-product", "p07.enable-scope"], "p07.suppress-product"), /^It isn’t known whether the last step was saved\. If it wasn’t: Planner stays available to the whole tenant.* If it was: Planner is recorded as created at Support/);
+  assert.match(unfinishedSetupEffect(division, "Planner", ["p07.suppress-root", "p07.enable-scope"], "p07.suppress-root"), /^It isn’t known whether the last step was saved\. If it wasn’t: Planner stays available to the whole tenant.* If it was: Planner is recorded as created at Support/);
   assert.match(unfinishedSetupEffect(division, "Planner", ["p07.enable-scope"], "p07.enable-scope"), /^It isn’t known whether Planner was made available at Support\. Planner is recorded as created at Support/);
   assert.equal(unfinishedSetupEffect(product, "Planner", ["p07.enable-scope"], "p07.enable-scope"), `It isn’t known whether the last step was saved. If it wasn’t: ${open("Connected product")}`);
 
@@ -344,7 +354,7 @@ test("p07/ what unfinished setup leaves is said for the step that is missing, an
 test("p07/ leaving with a step unconfirmed sends nothing, reads nothing and closes creation; a busy setup cannot be left", async () => {
   const { api, flow, session } = await workspaceAt("division-support", fixture => fixture.failNth(bindingPut, 1, 503));
   await createFromDraft(flow);
-  assert.equal(session.snapshot().uncertainStep, "p07.suppress-product");
+  assert.equal(session.snapshot().uncertainStep, "p07.suppress-root");
   const id = session.snapshot().createdId, since = api.calls.length;
   assert.equal(leaveCreationSetup(session), id);
   assert.deepEqual(api.calls.slice(since), []);
@@ -397,8 +407,40 @@ test("p07/ the leave dialog's one sentence about the missing step", async () => 
   const { api } = await setup();
   const division = api.scopePaths.get("division-support")!, product = api.scopePaths.get(productId)!;
   assert.equal(unfinishedSetupSummary(null, "Planner", []), "");
-  assert.equal(unfinishedSetupSummary(division, "Planner", ["p07.suppress-product", "p07.enable-scope"]), "Until it is, Planner is available to the whole tenant, not only Support.");
+  assert.equal(unfinishedSetupSummary(division, "Planner", ["p07.suppress-root", "p07.enable-scope"]), "Until it is, Planner is available to the whole tenant, not only Support.");
   assert.equal(unfinishedSetupSummary(product, "Planner", ["p07.enable-scope"]), "Until it is, Planner is available to the whole tenant, not only Connected product.");
   assert.equal(unfinishedSetupSummary(division, "Planner", ["p07.enable-scope"]), "Until it is, Planner is unavailable at Support.");
   assert.equal(unfinishedSetupSummary(division, "Planner", ["p07.enable-scope"], "p07.enable-scope"), "One step may not have been saved.");
+});
+
+test("creation at Lyon excludes its siblings and preserves the baseline in Austin", async () => {
+  const {api,flow,session} = await workspaceAt("lyon", api => {
+    const path = api.scopePaths.get("division-support")!;
+    for (const [index,segment] of path.segments.entries()) {
+      segment.ref.scope_type = segment.level_id = index ? "plant" : "region";
+      segment.ref.scope_id = segment.value = index ? "lyon" : "europe";
+      segment.display_name = index ? "Lyon" : "Europe";
+      segment.parent_level_id = index ? "region" : null;
+      segment.parent_value = index ? "europe" : null;
+      segment.parent_ref = index ? path.segments[0].ref : null;
+    }
+    path.path = path.segments.map(segment => segment.ref);
+    path.scope = path.path[1];
+    api.scopePaths.set("lyon",path);
+  });
+  assert.equal((await createFromDraft(flow)).kind,"created");
+  const writes = api.calls.filter(call => call.method === "PUT").map(call => call.body);
+  assert.deepEqual(writes.map(row => [row.scope_type,row.scope_id,row.binding_action]), [
+    ["region","europe","remove"],["plant","lyon","add"],
+  ]);
+  const enabled = (...ancestors:string[]) => {
+    const effective = parseEffectiveConfig({
+      ...api.state.effective,
+      resource_bindings: api.state.effective.resource_bindings.filter(row => ancestors.includes(String(row.scope_id))),
+    });
+    return availability(session.snapshot().createdId!, effective, null).available;
+  };
+  assert.equal(enabled("europe","lyon"),true);
+  assert.equal(enabled("europe","paris"),false);
+  assert.equal(enabled("america","austin"),true);
 });

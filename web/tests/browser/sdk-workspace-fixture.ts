@@ -19,6 +19,9 @@ export async function connect(context: BrowserContext, page: Page, query = "prov
   const api = sdkApiFixture();prepare?.(api);
   await context.route("**/api/agentflow/api/v1/**", async route => {
     const request = route.request();
+    if (/^\/api\/agentflow\/api\/v1\/(tenants|scopes)$/.test(new URL(request.url()).pathname)) {
+      return route.fulfill({ status: 404, json: {detail: "Not Found"} });
+    }
     const response = await api.fetcher(request.url(), { method: request.method(), headers: request.headers(), body: request.postDataBuffer() as BodyInit | null });
     if(api.lostResponses.delete(`${request.method()} ${new URL(request.url()).pathname.replace(/^.*\/api\/v1\//,'/api/v1/')}`)){await route.abort('connectionreset');return;}
     if (api.creation.loseResponse && request.method() === 'POST' && new URL(request.url()).pathname.includes('/knowledge-bases')) { api.creation.loseResponse = false;await route.abort('connectionreset');return; }

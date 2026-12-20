@@ -56,7 +56,7 @@ test("Chat Configuration and the Agents catalog have separate entries in the sam
 
 test("a Lab bookmark restores the exact hierarchy after reload", async ({ page }) => {
   await page.goto(`/lab/experiments?${nestedWorkspace}`);
-  const scope = page.getByRole("button", { name: /^Switch product and scope\. Current:/ }).filter({ visible: true });
+  const scope = page.getByRole("button", { name: /^Switch scope\. Current:/ }).filter({ visible: true });
   await expect(scope).toHaveAccessibleName(/Atlas \/ Customer success \/ Support$/, { timeout: 8_000 });
   await page.reload();
   await expect(scope).toHaveAccessibleName(/Atlas \/ Customer success \/ Support$/);
@@ -64,7 +64,7 @@ test("a Lab bookmark restores the exact hierarchy after reload", async ({ page }
 
 test("applying a Lab workspace scope keeps the page query and updates the bookmark", async ({ page }) => {
   await page.goto(`/lab/experiments?${nestedWorkspace}&q=guide`);
-  const scope = page.getByRole("button", { name: /^Switch product and scope\. Current:/ }).filter({ visible: true });
+  const scope = page.getByRole("button", { name: /^Switch scope\. Current:/ }).filter({ visible: true });
   await scope.click();
   await page.getByRole("combobox", { name: "Team", exact: true }).click();
   await page.getByRole("option", { name: "Delivery", exact: true }).click();
@@ -83,7 +83,7 @@ test("Lab history restores the scope associated with each bookmarked page", asyn
   await page.goto(`/lab/experiments?${nestedWorkspace}`);
   await page.getByRole("link", { name: "Explorer", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^(Agent )?Explorer$/);
-  const scope = page.getByRole("button", { name: /^Switch product and scope\. Current:/ }).filter({ visible: true });
+  const scope = page.getByRole("button", { name: /^Switch scope\. Current:/ }).filter({ visible: true });
   await expect(scope).toHaveAccessibleName(/Atlas \/ Customer success \/ Support$/);
   await scope.click();
   await page.getByRole("combobox", { name: "Team", exact: true }).click();

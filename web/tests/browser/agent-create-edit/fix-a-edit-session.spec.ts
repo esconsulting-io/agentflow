@@ -706,7 +706,7 @@ test("fix-a/a caller the scope directory refuses is told what access is needed, 
   await expect(second.getByRole("button", { name: /Retry/ })).toHaveCount(0);
   // The refusal is the page's whole message, as an alert: no invitation to choose, and no form with nothing to choose from.
   await expect(second.locator("acorn-inline-alert")).toHaveCount(1);
-  await expect(second.getByText("Choose a product or scope", { exact: false })).toHaveCount(0);
+  await expect(second.getByText("Choose a scope to open the workspace.", { exact: true })).toHaveCount(0);
   await expect(second.getByRole("button", { name: "Open agents", exact: true })).toHaveCount(0);await expect(second.getByRole("combobox")).toHaveCount(0);
   await expect(second.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
   // A failure that is not a refusal can still be retried, and then works.
@@ -718,7 +718,7 @@ test("fix-a/a caller the scope directory refuses is told what access is needed, 
   await second.getByRole("button", { name: "Retry workspaces", exact: true }).click();
   await expect(second.getByRole("alert")).toHaveCount(0);
   await expect(second.getByRole("button", { name: "Open agents", exact: true })).toBeVisible();
-  await expect(second.getByText("Choose a product or scope", { exact: false })).toBeVisible();
+  await expect(second.getByText("Choose a scope to open the workspace.", { exact: true })).toBeVisible();
   await other.close();
 
   // The directory answers but the linked workspace refuses: another workspace may still be the user's, so the way back to the choice is offered (review F5).

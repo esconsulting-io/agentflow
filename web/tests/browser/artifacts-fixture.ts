@@ -10,10 +10,10 @@ export const typesTable=(page:Page)=>page.getByRole('table',{name:'Artifact type
 export const artifactSearch=(page:Page)=>page.getByRole('searchbox',{name:'Search artifact types',exact:true});
 export async function openArtifacts(page:Page){await page.goto('/configuration/artifacts');}
 export async function proposeArtifactScope(page:Page,scope:'tenant'|'support'|'operations'){
- await page.getByRole('button',{name:/^Switch product and scope\. Current:/}).filter({visible:true}).press('Enter');
- const picker=page.locator('[data-acorn-popover-content]:visible').filter({has:page.getByRole('heading',{name:'Switch product and scope',exact:true})});
+ await page.getByRole('button',{name:/^Switch scope\. Current:/}).filter({visible:true}).press('Enter');
+ const picker=page.locator('[data-acorn-popover-content]:visible').filter({has:page.getByRole('heading',{name:'Switch scope',exact:true})});
  await picker.getByRole('combobox',{name:scope==='tenant'?'Product':scope==='support'?'Team':'Department',exact:true}).click();
  await page.getByRole('option',{name:scope==='tenant'?'Tenant level':scope==='support'?'Support':'Operations',exact:true}).click();
  await picker.getByRole('button',{name:'Apply context',exact:true}).click();
 }
-export async function chooseArtifactScope(page:Page,scope:'tenant'|'support'|'operations'){await proposeArtifactScope(page,scope);await page.getByRole('button',{name:new RegExp(`^Switch product and scope\\. Current:.*${scope==='tenant'?'Tenant':scope==='support'?'Support':'Operations'}`),includeHidden:true}).first().waitFor({state:'attached'});}
+export async function chooseArtifactScope(page:Page,scope:'tenant'|'support'|'operations'){await proposeArtifactScope(page,scope);await page.getByRole('button',{name:new RegExp(`^Switch scope\\. Current:.*${scope==='tenant'?'Tenant':scope==='support'?'Support':'Operations'}`),includeHidden:true}).first().waitFor({state:'attached'});}

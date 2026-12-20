@@ -1,3 +1,4 @@
+import { legacyCopy } from './standalone-access.ts';
 export interface WikiPage {path:string;content:string;created_at:string;updated_at:string}
 export interface WikiRow {key:string;path:string;updated_at:string|null;snippet?:string}
 export interface WikiCatalog {entries:WikiRow[];nextCursor:string|null}
@@ -9,7 +10,7 @@ export interface WikiRepository {
  remove(page:WikiPage,signal:AbortSignal):Promise<void>;
  retire():void;
 }
-export class WikiSessionChangedError extends Error {constructor(reason:'session-ended'|'scope-required'='session-ended'){super(reason==='scope-required'?'Use Switch product and scope to select a product or scope for your personal Wiki.':'The original Wiki session ended. Reopen the workspace.');}}
+export class WikiSessionChangedError extends Error {constructor(reason:'session-ended'|'scope-required'='session-ended',legacy=false){super(reason==='scope-required'?(legacy?legacyCopy.wiki:'Use Switch scope to select a scope for your personal Wiki.'):'The original Wiki session ended. Reopen the workspace.');}}
 export class WikiWriteError extends Error {readonly kind:'rejected'|'conflict'|'uncertain';constructor(kind:'rejected'|'conflict'|'uncertain'){super(kind);this.kind=kind;}}
 type Attempt={kind:'save';path:string;content:string}|{kind:'delete';path:string};
 export function createWikiEditor(repository:WikiRepository,changed:()=>void){

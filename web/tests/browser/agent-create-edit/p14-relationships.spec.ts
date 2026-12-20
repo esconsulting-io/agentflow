@@ -943,7 +943,7 @@ test("sdk/config.agents.availability.no-target", async ({ browser }) => {
     await expect(toggle(page, "SDK Specialist")).toBeChecked();await expect(toggle(page, "Billing Specialist")).not.toBeChecked();
     for (const name of ["SDK Specialist", "Billing Specialist", "Research Specialist"]) await expect(toggle(page, name)).toBeDisabled();
     // The page says why, and what to do.
-    await expect(catalog(page)).toContainText("Select a product or team.");
+    await expect(catalog(page)).toContainText("Select a scope.");
     await toggle(page, "SDK Specialist").click({ force: true });await toggle(page, "Billing Specialist").click({ force: true });
     // Even an activation that gets past the disabled attribute sends nothing and changes nothing.
     await toggle(page, "SDK Specialist").evaluate((input: HTMLInputElement) => { input.disabled = false;input.checked = !input.checked;input.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -961,7 +961,7 @@ test("sdk/config.agents.availability.no-target", async ({ browser }) => {
     await expect(page.getByRole("switch")).toHaveCount(0);
     read.hold!.release();await connected;await agentsReady(page);
     await expect(toggle(page, "SDK Specialist")).toBeEnabled();
-    await expect(catalog(page)).not.toContainText("Select a product or team.");
+    await expect(catalog(page)).not.toContainText("Select a scope.");
     expectNoWrites(api);
   });
 });
@@ -1186,8 +1186,8 @@ test("p14/an availability answer from the previous scope is dropped", async ({ p
   await toggle(page, "SDK Specialist").click();
   await expectCalls(api, bindingPut, 1, since);await held.held;
   // Change scope while the write is in flight.
-  await page.getByRole("button", { name: /^Switch product and scope\. Current:/ }).filter({ visible: true }).click();
-  const picker = page.locator("[data-acorn-popover-content]:visible").filter({ has: page.getByRole("heading", { name: "Switch product and scope", exact: true }) });
+  await page.getByRole("button", { name: /^Switch scope\. Current:/ }).filter({ visible: true }).click();
+  const picker = page.locator("[data-acorn-popover-content]:visible").filter({ has: page.getByRole("heading", { name: "Switch scope", exact: true }) });
   await picker.getByRole("combobox", { name: "Division", exact: true }).click();await page.getByRole("option", { name: "Support", exact: true }).click();
   await picker.getByRole("button", { name: "Apply context", exact: true }).click();
   await expect(page).toHaveURL(/scopeId=division-support/);await agentsReady(page);

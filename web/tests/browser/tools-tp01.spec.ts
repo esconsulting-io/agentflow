@@ -310,7 +310,7 @@ test('TP01 a stale context host response cannot replace the newly selected works
   await page.getByRole('navigation', { name: 'Area pages', exact: true }).getByRole('link', { name: 'Tools', exact: true }).click();
   await entered.promise;
   api.host.state = 'ready';
-  await page.getByRole('button', { name: /^Switch product and scope\. Current:/ }).filter({ visible: true }).click();
+  await page.getByRole('button', { name: /^Switch scope\. Current:/ }).filter({ visible: true }).click();
   await page.getByRole('combobox', { name: 'Product', exact: true }).click();
   await page.getByRole('option', { name: 'Boreal', exact: true }).click();
   await page.getByRole('button', { name: 'Apply context', exact: true }).click();

@@ -5,8 +5,8 @@ import { connect } from "./sdk-workspace-fixture";
 import { productId, otherProductId, specialistId } from "../fixtures/sdk-agents-api";
 import { hierarchy } from "../fixtures/sdk-scope-directory";
 
-const trigger = (page: Page) => page.getByRole("button", { name: /^Switch product and scope\. Current:/ }).filter({ visible: true });
-const picker = (page: Page) => page.locator("[data-acorn-popover-content]:visible").filter({ has: page.getByRole("heading", { name: "Switch product and scope", exact: true }) });
+const trigger = (page: Page) => page.getByRole("button", { name: /^Switch scope\. Current:/ }).filter({ visible: true });
+const picker = (page: Page) => page.locator("[data-acorn-popover-content]:visible").filter({ has: page.getByRole("heading", { name: "Switch scope", exact: true }) });
 async function choose(page: Page, field: string, value: string) {
   await picker(page).getByRole("combobox", { name: field, exact: true }).click();
   await page.getByRole("option", { name: value, exact: true }).click();

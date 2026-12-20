@@ -7,7 +7,7 @@ import type { SelectChangeRequestDetail, SelectElement } from "@esconsulting-io/
 import type { ScopeOption, ScopeProvider } from "../../lib/responses/resources/admin_scopes.ts";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, useId } from "vue";
 import type { AssignableScope, ScopeAdmin, ScopeGrant } from "../../lib/standalone-access";
-import { ScopeAdminError, standaloneProvider } from "../../lib/standalone-access";
+import { ScopeAdminError, managementFields } from "../../lib/standalone-access";
 import type { ScopeDirectory } from "../../lib/workspace-scope";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import CreateDialog from "../CreateDialog.vue";
@@ -15,14 +15,9 @@ import CreateDialog from "../CreateDialog.vue";
 const props = defineProps<{ admin: ScopeAdmin; directory: ScopeDirectory; tenantLabel?: string; canChangeTenant: boolean }>();
 const emit = defineEmits<{ back: []; changeTenant: []; signOut: [] }>();
 
-const fields = [
-  { id: "product", label: "Product" },
-  { id: "division", label: "Division" },
-  { id: "team", label: "Team" },
-] as const;
-
 const id = useId();
 const provider = shallowRef<ScopeProvider | null>(null);
+const fields = computed(() => provider.value ? managementFields(provider.value) : []);
 const branches = shallowRef<ScopeOption[][]>([]);
 const selected = shallowRef<ScopeOption[]>([]);
 type ScopeCreation = { index: number; key: string; source: HTMLButtonElement };
@@ -39,18 +34,16 @@ const grants = shallowRef<ScopeGrant[]>([]);
 const busy = ref(false);
 const error = ref("");
 const status = ref("");
-const target = computed(() => selected.value.length > 1 ? selected.value.at(-1) : undefined);
+const target = computed(() => fields.value[selected.value.length - 1]?.grant ? selected.value.at(-1) : undefined);
 const subjectValid = computed(() => !!subject.value.trim() && !subject.value.trim().endsWith("@clients"));
 const currentGrant = computed(() => checkedSubject.value === subject.value.trim() && target.value
   ? grants.value.find(grant => grant.scope_id === target.value?.ref.scope_id &&
       grant.scope_type === target.value?.ref.scope_type)
   : undefined);
 const inheritedFrom = computed(() => {
-  const division = selected.value[1];
-  if (target.value?.ref.scope_type === "team" && division && grants.value.some(grant =>
-    grant.scope_type === "division" && grant.scope_id === division.ref.scope_id)) {
-    return division.display_name || division.label;
-  }
+  const parent = selected.value.slice(0, -1).reverse().find(item => grants.value.some(grant =>
+    grant.scope_type === item.ref.scope_type && grant.scope_id === item.ref.scope_id));
+  return parent?.display_name || parent?.label;
 });
 let request: AbortController | undefined;
 
@@ -77,14 +70,16 @@ async function loadScopes() {
   clearLookup();
   await run(async signal => {
     const providers = await props.directory.providers(signal);
-    const configured = providers.find(item => item.provider_id === standaloneProvider);
-    if (configured?.levels.map(level => level.id).join("/") !== "product/division/team") {
-      throw new Error("Standalone hierarchy unavailable.");
+    signal.throwIfAborted();
+    const configured = providers[0];
+    if (providers.length !== 1 || !configured.levels.length) {
+      status.value = "Scope management is not supported on this site.";
+      return;
     }
-    const products = await props.directory.options(configured, 0, [], signal);
+    const roots = await props.directory.options(configured, 0, [], signal);
     signal.throwIfAborted();
     provider.value = configured;
-    branches.value = [products];
+    branches.value = [roots];
   }, "Couldn’t load the scope directory. Check your tenant admin access and retry.");
 }
 
@@ -103,7 +98,7 @@ function choose(index: number, event: CustomEvent<SelectChangeRequestDetail>) {
   const user = checkedSubject.value;
   void run(async signal => {
     const [children, nextGrants] = await Promise.all([
-      choice && index + 1 < fields.length ? props.directory.options(current, index + 1, selected.value, signal) : Promise.resolve(null),
+      choice && index + 1 < fields.value.length ? props.directory.options(current, index + 1, selected.value, signal) : Promise.resolve(null),
       user ? props.admin.grants(user, signal) : Promise.resolve(null),
     ]);
     signal.throwIfAborted();
@@ -113,7 +108,7 @@ function choose(index: number, event: CustomEvent<SelectChangeRequestDetail>) {
 }
 
 function scopeWriteMessage(index: number, attempt: ScopeWrite) {
-  const label = fields[index].label.toLowerCase();
+  const label = fields.value[index].label.toLowerCase();
   return attempt.accepted
     ? `The ${label} was created. Check saved scopes to refresh the list.`
     : `Couldn’t confirm that the ${label} was created. Check saved scopes before retrying.`;
@@ -150,7 +145,7 @@ async function verifyScopeWrite(creation: ScopeCreation, current: ScopeProvider,
       return false;
     }
     pendingScopeWrites.delete(creation.key);
-    status.value = `${fields[index].label} created.`;
+    status.value = `${fields.value[index].label} created.`;
     return true;
   } catch {
     if (!signal.aborted) scopeCreateMessage.value = "Couldn’t check saved scopes. Check again before retrying.";
@@ -177,19 +172,15 @@ async function addScope() {
   const options = branches.value[index];
   const parents = selected.value.slice(0, index);
   if (!options || parents.length !== index) return;
-  const field = fields[index];
+  const field = fields.value[index];
   const attempt: ScopeWrite = { name, previousIds: new Set(options.map(item => item.ref.scope_id)), accepted: false };
 
   scopeCreateMessage.value = "";
   let saved = false;
   await run(async signal => {
     try {
-      if (field.id === "product") {
-        await props.admin.createProduct(name, signal);
-      } else {
-        await props.admin.createScope(field.id, name, parents[0].ref.scope_id,
-          field.id === "team" ? parents[1].ref.scope_id : null, signal);
-      }
+      if (!field.create) return;
+      await props.admin.createScope(field.id, name, parents.map(item => item.ref), signal);
       signal.throwIfAborted();
     } catch (cause) {
       if (signal.aborted) return;
@@ -298,7 +289,8 @@ holdStartupWhile(() => busy.value);
                         </select>
                       </AcornSelect>
                     </div>
-                    <AcornButton size="sm" variant="secondary"><button type="button" aria-haspopup="dialog" :disabled="busy"
+                    <AcornText v-if="!items.length && !fields[index].create" size="sm"><p>No visible choices.</p></AcornText>
+                    <AcornButton v-if="fields[index].create" size="sm" variant="secondary"><button type="button" aria-haspopup="dialog" :disabled="busy"
                       @click="openScopeCreation(index, $event.currentTarget as HTMLButtonElement)">Add {{ fields[index].label.toLowerCase() }}</button></AcornButton>
                   </AcornStack>
                 </section>

@@ -90,3 +90,50 @@ test("one login switches from tenant administration to a team-scoped agent catal
   await expect(page.getByRole("heading", { name: "Choose your tenant" })).toBeVisible();
   expect(connection.auth.tokenRequests()).toBe(1);
 });
+
+for (const depth of [1, 2, 3, 4]) test(`fixed sign-in with ${depth} levels keeps entry subject to runtime authorization`, async ({page, context}) => {
+  const levels = ["Region","Plant","Line","Station"].slice(0,depth).map((label,index,labels) => ({
+    id:label.toLowerCase(), label, parent_level_id:labels[index-1]?.toLowerCase() ?? null, can_enter:index === depth-1,
+  }));
+  const refs = levels.map(level => ({provider:"places",scope_type:level.id,scope_id:level.id+"1"}));
+  const paths: string[] = [];
+  await page.route("**/api/runtime-config",async route => {
+    const config = await (await route.fetch()).json();
+    config.agentflow.tenantSwitching = true;
+    await route.fulfill({json:config});
+  });
+  await page.route("**/api/agentflow/api/v1/**",async route => {
+    const request = route.request(), url = new URL(request.url());
+    const path = url.pathname.split("/api/v1")[1];
+    paths.push(path);
+    expect(request.headers()["x-agentflow-tenant"]).toBeUndefined();
+    if (path === "/tenants") return route.fulfill({status:501,json:{code:"discovery_not_supported"}});
+    if (path === "/scopes") {
+      const index = refs.findIndex(ref => ref.scope_id === url.searchParams.get("parent_id"))+1;
+      expect(url.searchParams.get("parent_type")).toBe(levels[index].parent_level_id);
+      const item = {ref:refs[index],parent_ref:refs[index-1] ?? null,disabled:false,display_name:["Europe","Springfield","B","West"][index]};
+      return route.fulfill({json:{levels,items:[{...item,ref:{...item.ref,scope_id:"closed"},display_name:"Closed",disabled:true},item],truncated:index===0}});
+    }
+    expect(path).toBe("/auth/runtime/exchange");
+    const ref = refs.at(-1)!;
+    expect(request.postDataJSON()).toEqual({scope:{provider:ref.provider,scopeType:ref.scope_type,scopeId:ref.scope_id}});
+    await route.fulfill({status:403,json:{code:"runtime_grant_denied"}});
+  });
+  await connect(context,page,"provider=places&scopeType=plant&scopeId=missing");
+  await expect(page.getByText(/scope link can’t be verified/)).toBeVisible();
+  await expect(page.getByText(/first 500/)).toBeVisible();
+  const enter = page.getByRole("button",{name:"Open scoped agents"});
+  for (const [index,level] of levels.entries()) {
+    await expect(enter).toBeDisabled();
+    const choice = page.getByRole("combobox",{name:level.label,exact:true});
+    await choice.press("Enter");
+    await expect(page.getByRole("option",{name:/Closed/})).toBeDisabled();
+    if (index===1) await expect(page.getByRole("option",{name:"Europe / Springfield"})).toBeVisible();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+  }
+  await expect(enter).toBeEnabled();
+  await enter.press("Enter");
+  await expect(page.getByText(/don’t have access to this scope/)).toBeVisible();
+  expect(paths).toEqual(["/tenants",...levels.map(()=>"/scopes"),"/auth/runtime/exchange"]);
+});

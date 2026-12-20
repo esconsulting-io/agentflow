@@ -10,7 +10,7 @@ import type { SignInClient } from "./sign-in-client.ts";
 import { createCallbackHandler } from "./auth-callback.ts";
 import { createScopeAdmin, createStandaloneAccess, tenantHeader } from "./standalone-access.ts";
 import { hasAuthSettings } from "./runtime-config.ts";
-import { tokenGrants } from "./agents/grant.ts";
+import { principalId, tokenGrants } from "./agents/grant.ts";
 
 const session = createAuthSession<SignInClient>((options) => new Auth0Client(options) as SignInClient, createOidcClient);
 const callback = createCallbackHandler(session.getClient);
@@ -57,14 +57,24 @@ export async function restoreWorkspace(
     const profile = await client.getUser();
     if (!profile) return { workspace: null, error: "Your identity provider did not return a user profile." };
 
+    const principalProvider = config.auth.provider === "oidc" ? config.auth.oidc!.provider : "auth0";
+    const owner = accessToken && principalId(accessToken, principalProvider);
+    const memberFetch: typeof fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (profile.sub && (await client.getUser())?.sub !== profile.sub) throw new Error("Sign-in changed.");
+      return response;
+    };
     const token = async (forceRefresh = false) => {
       const result = await client.getTokenSilently({ cacheMode: forceRefresh ? "off" : "on" });
       if (!result) throw new Error("Your identity provider did not return an access token.");
+      if (config.agentflow.tenantSwitching && owner && principalId(result, principalProvider) !== owner) {
+        throw new Error("Sign-in changed.");
+      }
       return result;
     };
 
     const strategy: WorkspaceAuth = {
-      principalProvider: config.auth.provider === "oidc" ? config.auth.oidc!.provider : "auth0",
+      principalProvider,
       async headers() {
         return {
           Authorization: `Bearer ${await token()}`,
@@ -85,7 +95,7 @@ export async function restoreWorkspace(
     }
     const tenantAccess = config.agentflow.tenantSwitching ? {
       ...createStandaloneAccess(endpoint, token, (runtimeToken, signal) =>
-        listRuntimeAgents(endpoint, runtimeToken, signal)),
+        listRuntimeAgents(endpoint, runtimeToken, signal, memberFetch), memberFetch),
       adminClient: (tenant: string) => workspaceSession(endpoint, strategy, { [tenantHeader]: tenant }),
       scopeAdmin: (tenant: string) => createScopeAdmin(endpoint, token, tenant),
     } : undefined;

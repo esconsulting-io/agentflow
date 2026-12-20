@@ -645,7 +645,7 @@ for (const switching of [false, true]) {
 }
 
 async function switchDivision(page: Page) {
-  await page.getByRole("button", { name: /^Switch product and scope\. Current:/ }).click();
+  await page.getByRole("button", { name: /^Switch scope\. Current:/ }).click();
   const picker = page.locator("[data-acorn-popover-content]:visible");
   await picker.getByRole("combobox", { name: "Division", exact: true }).click();
   await page.getByRole("option", { name: "Operations", exact: true }).click();

@@ -226,7 +226,7 @@ test("local/lab.explorer.scope — switching products refreshes results and rech
   await page.getByRole("link", { name: first.title, exact: true }).click();
   await expect(page.getByRole("heading", { name: first.title, exact: true })).toBeVisible();
 
-  const scopePicker = page.getByRole("button", { name: /^Switch product and scope\. Current:/ }).filter({ visible: true });
+  const scopePicker = page.getByRole("button", { name: /^Switch scope\. Current:/ }).filter({ visible: true });
   await scopePicker.click();
   await page.getByRole("combobox", { name: "Product", exact: true }).click();
   await page.getByRole("option", { name: "Second product", exact: true }).click();

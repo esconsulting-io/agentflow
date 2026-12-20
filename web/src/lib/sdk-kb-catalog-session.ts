@@ -1,3 +1,4 @@
+import { discoverTenants } from './standalone-access.ts';
 import { hasSessionAuthorization, isLocalSession } from "./local-session.ts";
 import { hostedTenantContext, readTenantAdmin } from "./hosted-tenant.ts";
 import { parseBatchJob, parseBatchOutput } from "./responses/evaluations.ts";
@@ -38,8 +39,10 @@ export function createSdkKbCatalogSession(options:{client:WorkspaceSession;sessi
    });
   }
   async function listTenants():Promise<unknown>{
-   const membership=forTenant(null,false)();
-   return (await membership.client.get({...membership,url:'/api/v1/standalone/access/tenants'})).data;
+   const identity = new Headers(headers);
+   for (const name of [...identity.keys()]) if (name === 'x-agentflow-tenant' || name.startsWith('x-agentflow-scope-')) identity.delete(name);
+   return discoverTenants(path => fetcher(options.client.endpoint + '/api/v1' + path,
+     {headers:identity, method:'GET', redirect:'error'}), signal);
   }
   const coreTenant=isLocalSession(options.client)||hostedTenantContext(options.client)!==null;
   const [settings,authority]:unknown[]=await Promise.all([

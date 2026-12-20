@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { legacyHierarchy, legacyCopy } from "../../lib/standalone-access";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { computed, onBeforeUnmount, onMounted, ref, useId } from "vue";
 import { AcornButton, AcornFormField, AcornInlineAlert, AcornSelect, AcornStack } from "@esconsulting-io/acorn-ui-vue";
@@ -106,7 +107,7 @@ holdStartupWhile(() => loading.value);
 
 <template>
   <AcornStack>
-    <AcornHeading size="sm"><h2 :id="`${id}-title`">{{ initial ? 'Choose a scope' : 'Switch product and scope' }}</h2></AcornHeading>
+    <AcornHeading size="sm"><h2 :id="`${id}-title`">{{ initial ? 'Choose a scope' : active && legacyHierarchy(active.provider) ? legacyCopy.switch : 'Switch scope' }}</h2></AcornHeading>
     <form @submit.prevent="apply"><AcornStack>
       <AcornFormField v-if="allowProviderSelection" label="Hierarchy provider"><AcornSelect :value="providerId || null" controlled size="sm" @select-change-request="select($event)"><select :id="`${id}-provider`" data-acorn-select-control :disabled="applying"><option value="" disabled>Choose a provider</option><option v-for="source in providers" :key="source.provider_id" :value="source.provider_id">{{ source.display_name || source.label }}</option></select></AcornSelect></AcornFormField>
       <div v-for="{ items, index } in fields" :key="index" class="workspace-scope-field"><label :for="`${id}-level-${index}`">{{ provider?.levels[index].label }}</label><AcornSelect :value="choices[index] ? JSON.stringify(choices[index].value) : parentChoice" controlled size="sm" @select-change-request="select($event, index)"><select :id="`${id}-level-${index}`" data-acorn-select-control :disabled="applying"><option :value="parentChoice">{{ index === 0 ? 'Tenant level' : `${provider?.levels[index - 1].label} level` }}</option><option v-for="item in items" :key="item.value" :value="JSON.stringify(item.value)" :disabled="item.disabled">{{ item.display_name || item.label }}</option></select></AcornSelect></div>

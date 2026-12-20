@@ -62,9 +62,32 @@ test('tenant discovery refreshes an expired credential and retries once', async 
   const client = fixtureSession({endpoint:'https://sdk.example.invalid',strategy:auth});
   const directory = createSdkTenantAccess({client,fetch:async (_url,init) => {
     sent.push(new Headers(init?.headers).get('authorization'));
-    return sent.length === 1 ? new Response(null,{status:401}) : Response.json([{tenant:'allowed',role:'member'}]);
+    return sent.length === 1 ? new Response(null,{status:401}) : Response.json({items:[{tenant:'allowed',role:'member'}],next_cursor:null});
   }});
   assert.deepEqual(await directory.list(signal()),[{tenant:'allowed',role:'member'}]);
   assert.deepEqual(sent,['Bearer expired','Bearer renewed']);
   assert.equal(refreshes,1);
+});
+
+test('a first person’s late membership cannot replace the next signed-in person’s choices', async () => {
+  const { client } = setup();
+  let person = 'first';
+  client.auth.headers = async () => ({ Authorization: 'Bearer ' + person });
+  let release!: () => void, arrived!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const sent = new Promise<void>(resolve => { arrived = resolve; });
+  const directory = createSdkTenantAccess({ client, fetch: async (_input, init) => {
+    const first = new Headers(init?.headers).get('Authorization') === 'Bearer first';
+    if (first) { arrived(); await pending; }
+    return Response.json({items:[{tenant:first ? 'old' : 'current', role:'member'}], next_cursor:null});
+  }});
+  const previous = directory.list(signal());
+  await sent;
+  person = 'second';
+  directory.clear();
+  await directory.list(signal());
+  release();
+  await assert.rejects(previous, /Authorized tenants could not be loaded/);
+  assert.throws(() => directory.select('old'), /Choose an authorized tenant/);
+  assert.equal(directory.select('current').tenant.role, 'member');
 });

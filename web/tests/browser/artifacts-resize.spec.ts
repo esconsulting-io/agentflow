@@ -16,7 +16,7 @@ test('Artifact intake and its discard confirmation resize without browser errors
   const intake = page.getByRole('dialog', { name: 'New artifact', exact: true });
   const name = intake.getByRole('textbox', { name: 'Name', exact: true });
   const confirmation = page.getByRole('alertdialog', { name: 'Unsaved artifact changes', exact: true });
-  const scopeSwitcher = page.getByRole('button', { name: /^Switch product and scope\. Current:/ });
+  const scopeSwitcher = page.getByRole('button', { name: /^Switch scope\. Current:/ });
 
   await launcher.click();
   await name.fill('Resize draft');

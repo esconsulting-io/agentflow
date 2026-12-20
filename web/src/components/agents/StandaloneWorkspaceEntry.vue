@@ -24,6 +24,7 @@ import { isTaggingModelRoute, topicsPath } from "../../lib/conversation-topics";
 import { topicAnalyticsPath } from "../../lib/topic-analytics";
 import { agentsPath } from "../../lib/agents";
 import { parseExplorerRoute } from "../../lib/admin-explorer-route";
+import { AccessFailure, legacyCopy } from "../../lib/standalone-access";
 import type { MemberAgent, ScopeBranch, ScopeOption, TenantOption } from "../../lib/standalone-access";
 import type { AuthenticatedWorkspace } from "../../lib/types";
 import { AcornHeading, AcornText } from "../AcornTypography";
@@ -82,7 +83,18 @@ const error = ref<string | null>(null);
 const leaf = computed(() => selected.value.at(-1));
 const explorerDenied = computed(() => activeTenant.value?.role === "member" && Boolean(parseExplorerRoute(window.location.pathname)));
 const canOpen = computed(() => leaf.value && !leaf.value.disabled &&
-  ["division", "team"].includes(leaf.value.ref.scope_type));
+  branches.value[0]?.levels[selected.value.length - 1]?.can_enter === true);
+const fixed = ref(false);
+const waiting = ref(false);
+let retryTimer: ReturnType<typeof setTimeout>;
+function linkedScope() {
+  const params = new URLSearchParams(window.location.search);
+  return ["provider", "scopeType", "scopeId"].some(key => params.has(key));
+}
+function showBranch(branch: ScopeBranch) {
+  branches.value = [branch];
+  if (linkedScope()) error.value = "This scope link can’t be verified. Choose an available scope again.";
+}
 let pending: AbortController | undefined;
 
 async function run(operation: (signal: AbortSignal) => Promise<void>) {
@@ -92,14 +104,21 @@ async function run(operation: (signal: AbortSignal) => Promise<void>) {
   error.value = null;
   try {
     await operation(request.signal);
-  } catch {
-    if (!request.signal.aborted) error.value = "Couldn’t load this workspace. Check your access and try again.";
+  } catch (cause) {
+    if (request.signal.aborted) return;
+    error.value = cause instanceof AccessFailure ? cause.message : "Couldn’t load this workspace. Check your access and try again.";
+    if (cause instanceof AccessFailure && cause.retryAfter) {
+      waiting.value = true;
+      retryTimer = setTimeout(() => { waiting.value = false; }, cause.retryAfter * 1000);
+    }
   } finally {
     if (pending === request) loading.value = false;
   }
 }
 
 function clearWorkspace(resetRoute = false) {
+  clearTimeout(retryTimer);
+  waiting.value = false;
   pending?.abort();
   pending = undefined;
   memberChat.value?.retire?.();
@@ -108,6 +127,7 @@ function clearWorkspace(resetRoute = false) {
   memberEvaluations.value?.retire();
   memberEvaluations.value = null;
   adminWorkspace.value = null;
+  fixed.value = false;
   activeTenant.value = null;
   branches.value = [];
   selected.value = [];
@@ -121,10 +141,19 @@ function loadTenants(resetRoute = false) {
   tenants.value = [];
   tenantChoice.value = null;
   return run(async signal => {
-    const options = await access.tenants(signal);
+    const options = await access.tenants(signal, branch => {
+      signal.throwIfAborted();
+      if (new URLSearchParams(window.location.search).has("tenant")) {
+        throw new AccessFailure("This tenant link can’t be verified. Open your signed-in workspace instead.");
+      }
+      fixed.value = true;
+      showBranch(branch);
+    });
     signal.throwIfAborted();
     tenants.value = options;
-    const requested = new URLSearchParams(window.location.search).get('tenant');
+    const params = new URLSearchParams(window.location.search);
+    if (params.getAll("tenant").length > 1) throw new AccessFailure("This link specifies more than one tenant. Choose again.");
+    const requested = params.get('tenant');
     if (requested) {
       const selected = options.find(option => option.tenant === requested);
       if (!selected) { error.value = 'This tenant is not available to your account. Choose an authorized tenant.'; return; }
@@ -149,6 +178,10 @@ async function activateTenant(tenant: TenantOption, signal: AbortSignal) {
   const url = new URL(window.location.href);
   url.searchParams.set('tenant', tenant.tenant);
   window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  if (tenant.role === "member" && linkedScope() && url.pathname !== agentsPath && url.pathname !== "/") {
+    error.value = "This scope link can’t be verified. Choose an available scope again.";
+    return;
+  }
   if (tenant.role === "admin") {
     adminWorkspace.value = {
       ...props.workspace,
@@ -178,7 +211,7 @@ async function activateTenant(tenant: TenantOption, signal: AbortSignal) {
     }
     const branch = await access.scopes(tenant.tenant, signal);
     signal.throwIfAborted();
-    branches.value = [branch];
+    showBranch(branch);
   }
 }
 
@@ -198,16 +231,21 @@ function openTenant() {
 
 function chooseScope(index: number, event: CustomEvent<SelectChangeRequestDetail>) {
   const tenant = activeTenant.value;
-  if (!tenant) return;
+  if ((!tenant && !fixed.value) || waiting.value) return;
+  if (linkedScope()) {
+    const url = new URL(window.location.href);
+    for (const key of ["provider", "scopeType", "scopeId"]) url.searchParams.delete(key);
+    window.history.replaceState(window.history.state, "", url);
+  }
   const branch = branches.value[index];
-  const option = branch?.items.find(item => item.ref.scope_id === event.detail.value);
+  const option = branch?.items.find(item => item.ref.scope_id === event.detail.value && (branch.legacy || !item.disabled));
   (event.currentTarget as SelectElement).value = option?.ref.scope_id ?? null;
   selected.value = [...selected.value.slice(0, index), ...(option ? [option] : [])];
   branches.value = branches.value.slice(0, index + 1);
   agents.value = null;
   void run(async signal => {
     if (!option || index + 1 >= branch.levels.length) return;
-    const children = await access.scopes(tenant.tenant, signal, option.ref);
+    const children = await access.scopes(tenant?.tenant, signal, option.ref, branches.value[0]);
     signal.throwIfAborted();
     branches.value = [...branches.value, children];
   });
@@ -215,18 +253,22 @@ function chooseScope(index: number, event: CustomEvent<SelectChangeRequestDetail
 
 function openScope() {
   const tenant = activeTenant.value;
-  if (!tenant || !canOpen.value || loading.value) return;
+  if ((!tenant && !fixed.value) || !canOpen.value || waiting.value || loading.value) return;
   const choices = selected.value;
   agents.value = null;
   void run(async signal => {
-    const result = await access.openMemberScope(tenant.tenant, choices, signal);
+    const result = await access.openMemberScope(tenant?.tenant, choices, signal, branches.value[0]);
     signal.throwIfAborted();
     agents.value = result;
   });
 }
 
-onMounted(() => { window.addEventListener("popstate", updateMemberLocation); void loadTenants(); });
-onBeforeUnmount(() => { memberChat.value?.retire?.(); window.removeEventListener("popstate", updateMemberLocation); memberEvaluations.value?.retire(); pending?.abort(); retireSdkCostSession(props.workspace.agentflow); retireSdkUsageSession(props.workspace.agentflow); retireSdkToolsSession(props.workspace.agentflow); retireSdkArtifactsSession(props.workspace.agentflow); retireSdkMentionsSession(props.workspace.agentflow); retireSdkGuardrailsSession(props.workspace.agentflow); retireSdkSkillsSession(props.workspace.agentflow); retireSdkMemoryCatalogSession(props.workspace.agentflow);retireSdkMemoryCapabilitySession(props.workspace.agentflow);retireSdkPersonalSession(props.workspace.agentflow); retireSdkWikiSession(props.workspace.agentflow);retireSdkFilesSession(props.workspace.agentflow);retireSdkBrandSession(props.workspace.agentflow);retireSdkKbRecoverySession(props.workspace.agentflow);retireSdkKbAvailabilitySession(props.workspace.agentflow); retireSdkChatSession(props.workspace.agentflow); });
+function restoreLocation() {
+  if (location.value.search !== window.location.search && !memberEvaluations.value) void loadTenants();
+  else updateMemberLocation();
+}
+onMounted(() => { window.addEventListener("popstate", restoreLocation); void loadTenants(); });
+onBeforeUnmount(() => { memberChat.value?.retire?.(); clearTimeout(retryTimer); window.removeEventListener("popstate", restoreLocation); memberEvaluations.value?.retire(); pending?.abort(); retireSdkCostSession(props.workspace.agentflow); retireSdkUsageSession(props.workspace.agentflow); retireSdkToolsSession(props.workspace.agentflow); retireSdkArtifactsSession(props.workspace.agentflow); retireSdkMentionsSession(props.workspace.agentflow); retireSdkGuardrailsSession(props.workspace.agentflow); retireSdkSkillsSession(props.workspace.agentflow); retireSdkMemoryCatalogSession(props.workspace.agentflow);retireSdkMemoryCapabilitySession(props.workspace.agentflow);retireSdkPersonalSession(props.workspace.agentflow); retireSdkWikiSession(props.workspace.agentflow);retireSdkFilesSession(props.workspace.agentflow);retireSdkBrandSession(props.workspace.agentflow);retireSdkKbRecoverySession(props.workspace.agentflow);retireSdkKbAvailabilitySession(props.workspace.agentflow); retireSdkChatSession(props.workspace.agentflow); });
 holdStartupWhile(() => loading.value);
 </script>
 
@@ -244,7 +286,7 @@ holdStartupWhile(() => loading.value);
   </EvaluationWorkspaceLayout>
   <main v-else class="standalone-workspace" aria-labelledby="standalone-workspace-title">
     <AcornSurfaceHeader>
-      <AcornHeading size="sm" slot="heading"><h1 id="standalone-workspace-title">{{ analyticsDenied ? 'Analytics' : explorerDenied ? 'Explorer' : memberChat ? 'Chat Configuration' : activeTenant?.tenant || 'Choose your tenant' }}</h1></AcornHeading>
+      <AcornHeading size="sm" slot="heading"><h1 id="standalone-workspace-title">{{ analyticsDenied ? 'Analytics' : explorerDenied ? 'Explorer' : memberChat ? 'Chat Configuration' : fixed ? 'Your workspace' : activeTenant?.tenant || 'Choose your tenant' }}</h1></AcornHeading>
       <div slot="actions" class="workspace-scope-actions">
         <AcornButton v-if="activeTenant" variant="ghost" size="sm"><button type="button" @click="changeTenant">Change tenant</button></AcornButton>
         <AcornButton variant="ghost" size="sm"><button type="button" @click="emit('signOut')">Sign out</button></AcornButton>
@@ -254,8 +296,8 @@ holdStartupWhile(() => loading.value);
       <AcornStack>
         <AcornText v-if="loading" size="sm" role="status"><p>Loading workspace access…</p></AcornText>
         <AcornText v-if="error" size="sm" role="alert"><p>{{ error }}</p></AcornText>
-        <AcornButton v-if="error" variant="secondary" size="sm"><button type="button" @click="loadTenants(true)">Choose a tenant again</button></AcornButton>
-        <template v-if="!activeTenant && !loading && !error">
+        <AcornButton v-if="error" variant="secondary" size="sm"><button type="button" :disabled="waiting" @click="loadTenants(true)">{{ fixed ? "Choose again" : "Choose a tenant again" }}</button></AcornButton>
+        <template v-if="!activeTenant && !fixed && !loading && !error">
           <template v-if="tenants.length">
           <div class="workspace-scope-field">
             <label :for="`${id}-tenant`">Tenant</label>
@@ -277,24 +319,26 @@ holdStartupWhile(() => loading.value);
         <AcornText v-else-if="topicsDenied" size="sm" role="status"><p>Only tenant administrators can manage topics.</p></AcornText>
         <AcornText v-else-if="taggingModelDenied" size="sm" role="status"><p>Only tenant administrators can configure the tagging model.</p></AcornText>
         <ChatConfigurationWorkspace v-else-if="memberChat" :key="memberChat.key" :repository="memberChat" />
-        <template v-else-if="activeTenant?.role === 'member' && branches.length">
-          <AcornButton variant="secondary" size="sm"><a :href="memberChatLink">Chat Configuration</a></AcornButton>
-          <AcornButton variant="secondary" size="sm"><a :href="memberLink(evaluationsPath)" @click.prevent="openMemberEvaluations(activeTenant); navigateMember(evaluationsPath)">Evaluations</a></AcornButton>
+        <template v-else-if="(fixed || activeTenant?.role === 'member') && branches.length">
+          <AcornButton v-if="activeTenant" variant="secondary" size="sm"><a :href="memberChatLink">Chat Configuration</a></AcornButton>
+          <AcornButton v-if="activeTenant" variant="secondary" size="sm"><a :href="memberLink(evaluationsPath)" @click.prevent="openMemberEvaluations(activeTenant); navigateMember(evaluationsPath)">Evaluations</a></AcornButton>
           <AcornStack role="group" aria-label="Choose agent scope">
-          <AcornText size="sm"><p>Choose a division or team to see its available agents.</p></AcornText>
-          <AcornText v-if="!branches[0].items.length" size="sm"><p>You don’t have any assigned divisions or teams.</p></AcornText>
+          <AcornText size="sm"><p>{{ branches[0].legacy ? legacyCopy.choose : 'Choose a scope to see its available agents.' }}</p></AcornText>
+          <AcornText v-if="!branches[0].items.length" size="sm"><p>{{ branches[0].legacy ? legacyCopy.empty : 'You don’t have access to any scopes.' }}</p></AcornText>
+          <AcornText v-if="branches.some(branch => branch.truncated)" role="status" size="sm"><p>Only the first 500 choices are shown. Some scopes are missing.</p></AcornText>
+          <AcornText v-if="branches.length > 1 && !branches.at(-1)?.items.length && !branches[0].legacy" role="status" size="sm"><p>No visible choices under {{ leaf?.display_name }}.</p></AcornText>
           <div v-for="(branch, index) in branches" v-show="branch.items.length" :key="index" class="workspace-scope-field">
             <label :for="`${id}-scope-${index}`">{{ branch.levels[index].label }}</label>
             <AcornSelect size="sm" :value="selected[index]?.ref.scope_id ?? null" controlled @select-change-request="chooseScope(index, $event)">
-              <select :id="`${id}-scope-${index}`" data-acorn-select-control>
+              <select :id="`${id}-scope-${index}`" :disabled="waiting" data-acorn-select-control>
                 <option value="">Choose {{ branch.levels[index].label.toLowerCase() }}</option>
-                <option v-for="item in branch.items" :key="item.ref.scope_id" :value="item.ref.scope_id">
-                  {{ item.display_name }}{{ item.disabled ? ' · Browse only' : '' }}
+                <option v-for="item in branch.items" :key="item.ref.scope_id" :value="item.ref.scope_id" :disabled="!branch.legacy && item.disabled">
+                  {{ !branch.legacy && index ? selected[index - 1].display_name + ' / ' : '' }}{{ item.display_name }}{{ branch.legacy && item.disabled ? ' · Browse only' : '' }}
                 </option>
               </select>
             </AcornSelect>
           </div>
-          <AcornButton variant="primary" size="sm"><button type="button" :disabled="!canOpen || loading" @click="openScope">Open scoped agents</button></AcornButton>
+          <AcornButton variant="primary" size="sm"><button type="button" :disabled="!canOpen || loading || waiting" @click="openScope">Open scoped agents</button></AcornButton>
           </AcornStack>
           <section v-if="agents !== null" aria-labelledby="standalone-member-agents">
             <AcornHeading size="sm"><h2 id="standalone-member-agents">Agents in {{ leaf?.display_name }}</h2></AcornHeading>

@@ -1,37 +1,23 @@
+import { discoverTenants } from './standalone-access.ts';
 import { workspaceSession, type WorkspaceSession } from './core-session.ts';
-import { authenticatedFetch, createClient } from '@es-agentflow/sdk';
+import { authenticatedFetch } from '@es-agentflow/sdk';
 export interface AuthorizedTenant { tenant: string; role: 'admin' | 'member' }
-function parseTenants(value: unknown): AuthorizedTenant[] {
-  if (!Array.isArray(value)) throw new Error('Authorized tenants could not be loaded.');
-  const tenants = value.map(value => {
-    const item = value as AuthorizedTenant;
-    if (!item || typeof item.tenant !== 'string' || !item.tenant.trim() || item.tenant !== item.tenant.trim() || /[\u0000-\u001f\u007f]/.test(item.tenant) || !['admin','member'].includes(item.role)) throw new Error('Authorized tenants could not be loaded.');
-    return { tenant: item.tenant, role: item.role };
-  });
-  if (new Set(tenants.map(item => item.tenant)).size !== tenants.length) throw new Error('Authorized tenants could not be loaded.');
-  return tenants;
-}
 export function createSdkTenantAccess(options: {client: WorkspaceSession; fetch?: typeof fetch}) {
   let authorized: AuthorizedTenant[] | null = null, sequence = 0;
   const headers = () => Object.fromEntries(Object.entries(options.client.transport.extra_headers).filter(([key]) => key.toLowerCase() !== 'x-agentflow-tenant' && !key.toLowerCase().startsWith('x-agentflow-scope-')));
-  const directory = createClient({
-    baseUrl: options.client.endpoint,
-    fetch: authenticatedFetch(options.client.auth, async (input, init) => {
-      const request = new Request(input, init);
-      request.signal.throwIfAborted();
-      return (options.fetch ?? fetch)(request.url, {method:request.method, headers:request.headers, signal:request.signal});
-    }),
+  const send = authenticatedFetch(options.client.auth, async (input, init) => {
+    const request = new Request(input, init);
+    request.signal.throwIfAborted();
+    return (options.fetch ?? fetch)(request.url, {method:request.method, headers:request.headers, signal:request.signal, cache:"no-store", redirect:"error"});
   });
   return {
     async list(signal: AbortSignal): Promise<AuthorizedTenant[]> {
       const request = ++sequence; authorized = null;
       try {
         signal.throwIfAborted();
-        const {data} = await directory.get({
-          url: '/api/v1/standalone/access/tenants', headers: headers(), throwOnError: true,
-          signal: AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(options.client.transport.timeout * 1000))]),
-        });
-        const value = parseTenants(data);
+        const lifetime = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(options.client.transport.timeout * 1000))]);
+        const value = await discoverTenants(path => send(options.client.endpoint + "/api/v1" + path,
+          {headers: headers(), signal: lifetime}), lifetime);
         signal.throwIfAborted();
         if (request !== sequence) throw new Error('Tenant request superseded.');
         authorized = value;
