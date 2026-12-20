@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, StringConstraints, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode
 
+from config.agent_mcp_login import agent_mcp_login_issuer
 from config.auth_issuers import (
     ASYMMETRIC_JWT_ALGORITHMS,
     M2M_ISSUERS_SETTING,
@@ -409,6 +410,7 @@ class _AuthConfiguration(StaticKeyConfiguration, Protocol):
     AGENTFLOW_ADMIN_AUTH_PROVIDER: str
     AGENT_MCP_PUBLIC_BASE_URL: str | None
     AGENT_MCP_SERVER_ENABLED: bool
+    AGENT_MCP_OIDC_ISSUER: str | None
     AGENT_MCP_AUTH0_ISSUER: str | None
 
 
@@ -475,6 +477,30 @@ def _static_issuer_key(configuration: _AuthConfiguration, jwks_lists: Mapping[st
     return key
 
 
+def _check_agent_mcp_login_issuer(
+    configuration: _AuthConfiguration, user_keys: frozenset[str], static_keys: frozenset[str]
+) -> None:
+    """Fail when the built-in user verifiers would refuse every sign-in to the enabled agent MCP server.
+
+    They check the access token the upstream issuer returns, and the server rebuilds its users' principals as that
+    issuer's user tokens, so the issuer must be a trusted user issuer or the static-key issuer. AGENT_MCP_AUTH0_ISSUER
+    is checked only with the generic user list, or with a static-key issuer and no deprecated user list. Otherwise an
+    untrusted issuer fails at sign-in.
+    """
+    issuer = agent_mcp_login_issuer(configuration)
+    if not configuration.AGENT_MCP_SERVER_ENABLED or configuration.AGENTFLOW_ADMIN_AUTH_PROVIDER != "default":
+        return
+    if not issuer or issuer_key(issuer) in user_keys | static_keys:
+        return
+    setting = "AGENT_MCP_OIDC_ISSUER" if configuration.AGENT_MCP_OIDC_ISSUER is not None else "AGENT_MCP_AUTH0_ISSUER"
+    current_trust = configuration.AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS or (static_keys and not user_keys)
+    if setting == "AGENT_MCP_OIDC_ISSUER" or current_trust:
+        raise RuntimeError(
+            f"{setting} must be one of the issuers in {USER_ISSUERS_SETTING}, or {STATIC_ISSUER_SETTING}, while the "
+            "agent MCP server is enabled"
+        )
+
+
 def validate_auth_configuration(
     configuration: _AuthConfiguration, *, local_development: bool, production_like: bool
 ) -> tuple[IssuerOverlap, ...]:
@@ -514,19 +540,7 @@ def validate_auth_configuration(
     static_keys = frozenset() if static_key is None else frozenset({static_key})
     if static_keys:
         lists.append((STATIC_ISSUER_SETTING, static_keys, True))
-    # The agent MCP server rebuilds its users' principals as user tokens of AGENT_MCP_AUTH0_ISSUER, which the generic
-    # user list or the static-key issuer must trust to label them (the deprecated list labels every principal auth0).
-    mcp_issuer = (configuration.AGENT_MCP_AUTH0_ISSUER or "").strip()
-    if (
-        configuration.AGENT_MCP_SERVER_ENABLED
-        and (configuration.AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS or (static_keys and not user_keys))
-        and mcp_issuer
-        and issuer_key(mcp_issuer) not in user_keys | static_keys
-    ):
-        raise RuntimeError(
-            f"AGENT_MCP_AUTH0_ISSUER {mcp_issuer!r} must be one of the issuers in {USER_ISSUERS_SETTING}, or "
-            f"{STATIC_ISSUER_SETTING}, while the agent MCP server is enabled"
-        )
+    _check_agent_mcp_login_issuer(configuration, user_keys, static_keys)
 
     owners = _other_verifier_issuers(configuration)
     overlaps: list[IssuerOverlap] = []

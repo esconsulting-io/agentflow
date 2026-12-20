@@ -14,6 +14,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import NoDecode, SettingsConfigDict
 
+from config.agent_mcp_login import check_agent_mcp_login_settings
 from config.auth_settings import (
     AuthSettings,
     check_renamed_auth_settings,
@@ -1270,7 +1271,7 @@ class Settings(AuthSettings):
 
     # Agent-as-MCP-server: each opted-in agent is served at {AGENT_MCP_PUBLIC_BASE_URL}/mcp/x/{public_id}.
     # AgentFlow is the OAuth authorization server for those URLs (issuer = AGENT_MCP_PUBLIC_BASE_URL) and signs
-    # its own audience-bound access tokens; Auth0 (AGENT_MCP_AUTH0_*) is only the upstream user login.
+    # its own audience-bound access tokens; the OIDC provider (AGENT_MCP_OIDC_*) is only the upstream user login.
     AGENT_MCP_SERVER_ENABLED: StrictEnvBool = Field(
         default=False,
         description="Serve opted-in agents as MCP servers, with AgentFlow as their OAuth authorization server.",
@@ -1290,18 +1291,66 @@ class Settings(AuthSettings):
             "token."
         ),
     )
-    # Upstream login: a first-party Auth0 web client whose tokens carry the AgentFlow tenant claim.
+    # Upstream login: a confidential web client whose access tokens the built-in user verifier accepts.
+    # app/mcp_server/oauth/config.py validates these when the server is enabled.
+    AGENT_MCP_OIDC_ISSUER: str | None = Field(
+        default=None,
+        description=(
+            "Issuer URL of the OpenID Connect provider that signs agent MCP users in, exactly as its discovery "
+            "document states it; must also be a trusted user issuer."
+        ),
+    )
+    AGENT_MCP_OIDC_CLIENT_ID: str | None = Field(
+        default=None, description="Client ID of the confidential web client used for agent MCP user login."
+    )
+    AGENT_MCP_OIDC_CLIENT_SECRET: SecretStr | None = Field(
+        default=None, description="Client secret of the confidential web client used for agent MCP user login."
+    )
+    AGENT_MCP_OIDC_AUDIENCE: str | None = Field(
+        default=None,
+        description="Value of the audience parameter in the authorization request; None sends no audience.",
+    )
+    AGENT_MCP_OIDC_SCOPES: str = Field(
+        default="openid profile email offline_access",
+        description=(
+            "Space-separated scopes requested at agent MCP user login; must include openid and whatever the provider "
+            "requires to issue a refresh token."
+        ),
+    )
+    AGENT_MCP_OIDC_AUTHORIZATION_ENDPOINT: str | None = Field(
+        default=None,
+        description=(
+            "Authorization endpoint of the agent MCP login provider; set together with AGENT_MCP_OIDC_TOKEN_ENDPOINT, "
+            "or leave both unset to use OIDC discovery."
+        ),
+    )
+    AGENT_MCP_OIDC_TOKEN_ENDPOINT: str | None = Field(
+        default=None,
+        description=(
+            "Token endpoint of the agent MCP login provider, which receives the client secret and refresh tokens; set "
+            "together with AGENT_MCP_OIDC_AUTHORIZATION_ENDPOINT."
+        ),
+    )
     AGENT_MCP_AUTH0_ISSUER: str | None = Field(
-        default=None, description="Issuer of the first-party Auth0 web client used for agent MCP user login."
+        default=None,
+        description="Deprecated by AGENT_MCP_OIDC_ISSUER: issuer of the Auth0 web client for agent MCP user login.",
     )
     AGENT_MCP_AUTH0_CLIENT_ID: str | None = Field(
-        default=None, description="Client ID of the first-party Auth0 web client used for agent MCP user login."
+        default=None,
+        description=(
+            "Deprecated by AGENT_MCP_OIDC_CLIENT_ID: client ID of the Auth0 web client used for agent MCP user login."
+        ),
     )
     AGENT_MCP_AUTH0_CLIENT_SECRET: SecretStr | None = Field(
-        default=None, description="Client secret of the first-party Auth0 web client used for agent MCP user login."
+        default=None,
+        description=(
+            "Deprecated by AGENT_MCP_OIDC_CLIENT_SECRET: client secret of the Auth0 web client used for agent MCP user "
+            "login."
+        ),
     )
     AGENT_MCP_AUTH0_AUDIENCE: str | None = Field(
-        default=None, description="Audience requested from Auth0 for agent MCP user login."
+        default=None,
+        description="Deprecated by AGENT_MCP_OIDC_AUDIENCE: audience requested from Auth0 for agent MCP user login.",
     )
     # Exact non-loopback redirect URIs public MCP clients may use. Loopback (http://localhost|127.0.0.1, any port)
     # is always allowed for native clients such as Claude Code.
@@ -1796,6 +1845,7 @@ def production_like_environment() -> bool:
 # Invalid installation configuration must fail startup in every environment. A deprecated auth setting set together with
 # its replacement fails first, naming both (Settings reads variable names case-insensitively).
 check_renamed_auth_settings({name.upper() for name in os.environ})
+check_agent_mcp_login_settings({name.upper() for name in os.environ})
 settings = Settings()
 
 # Guard: DEV_AUTH_BYPASS must never be enabled in production

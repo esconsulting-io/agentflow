@@ -69,10 +69,17 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS` | int | `900` |  | Lifetime in seconds of agent MCP OAuth access tokens; must be positive. |
 | `AGENT_MCP_ALLOWED_ORIGINS` | str | `''` |  | Comma-separated browser Origins allowed to call agent MCP endpoints; requests without an Origin header are not checked. |
 | `AGENT_MCP_ALLOWED_REDIRECT_URIS` | str | `'https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback'` |  | Comma-separated exact https redirect URIs public MCP clients may use; loopback redirects are always allowed. |
-| `AGENT_MCP_AUTH0_AUDIENCE` | str \| None | `None` |  | Audience requested from Auth0 for agent MCP user login. |
-| `AGENT_MCP_AUTH0_CLIENT_ID` | str \| None | `None` |  | Client ID of the first-party Auth0 web client used for agent MCP user login. |
-| `AGENT_MCP_AUTH0_CLIENT_SECRET` | SecretStr \| None | `None` |  | Client secret of the first-party Auth0 web client used for agent MCP user login. |
-| `AGENT_MCP_AUTH0_ISSUER` | str \| None | `None` |  | Issuer of the first-party Auth0 web client used for agent MCP user login. |
+| `AGENT_MCP_AUTH0_AUDIENCE` | str \| None | `None` |  | Deprecated by AGENT_MCP_OIDC_AUDIENCE: audience requested from Auth0 for agent MCP user login. |
+| `AGENT_MCP_AUTH0_CLIENT_ID` | str \| None | `None` |  | Deprecated by AGENT_MCP_OIDC_CLIENT_ID: client ID of the Auth0 web client used for agent MCP user login. |
+| `AGENT_MCP_AUTH0_CLIENT_SECRET` | SecretStr \| None | `None` |  | Deprecated by AGENT_MCP_OIDC_CLIENT_SECRET: client secret of the Auth0 web client used for agent MCP user login. |
+| `AGENT_MCP_AUTH0_ISSUER` | str \| None | `None` |  | Deprecated by AGENT_MCP_OIDC_ISSUER: issuer of the Auth0 web client for agent MCP user login. |
+| `AGENT_MCP_OIDC_AUDIENCE` | str \| None | `None` |  | Value of the audience parameter in the authorization request; None sends no audience. |
+| `AGENT_MCP_OIDC_AUTHORIZATION_ENDPOINT` | str \| None | `None` |  | Authorization endpoint of the agent MCP login provider; set together with AGENT_MCP_OIDC_TOKEN_ENDPOINT, or leave both unset to use OIDC discovery. |
+| `AGENT_MCP_OIDC_CLIENT_ID` | str \| None | `None` |  | Client ID of the confidential web client used for agent MCP user login. |
+| `AGENT_MCP_OIDC_CLIENT_SECRET` | SecretStr \| None | `None` |  | Client secret of the confidential web client used for agent MCP user login. |
+| `AGENT_MCP_OIDC_ISSUER` | str \| None | `None` |  | Issuer URL of the OpenID Connect provider that signs agent MCP users in, exactly as its discovery document states it; must also be a trusted user issuer. |
+| `AGENT_MCP_OIDC_SCOPES` | str | `'openid profile email offline_access'` |  | Space-separated scopes requested at agent MCP user login; must include openid and whatever the provider requires to issue a refresh token. |
+| `AGENT_MCP_OIDC_TOKEN_ENDPOINT` | str \| None | `None` |  | Token endpoint of the agent MCP login provider, which receives the client secret and refresh tokens; set together with AGENT_MCP_OIDC_AUTHORIZATION_ENDPOINT. |
 | `AGENT_MCP_PUBLIC_BASE_URL` | str \| None | `None` |  | Public origin of agent MCP servers and their OAuth issuer (no trailing slash); also the fallback base for the MCP OAuth callback. |
 | `AGENT_MCP_REFRESH_TOKEN_TTL_SECONDS` | int | `2592000` |  | Lifetime in seconds of agent MCP OAuth refresh tokens (default 30 days); must be positive. |
 | `AGENT_MCP_SERVER_ENABLED` | bool | `False` | capability | Serve opted-in agents as MCP servers, with AgentFlow as their OAuth authorization server. |

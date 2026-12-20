@@ -1,9 +1,11 @@
 """OAuth 2.1 authorization server for agent MCP servers.
 
-Flow: ``/oauth/authorize`` validates the client and request, then sends the browser to Auth0 carrying a signed
-transaction ticket as ``state``. ``/oauth/callback/auth0`` exchanges the Auth0 code, resolves the user and tenant,
-checks the user may use the exposed agent, and renders a consent page. ``POST /oauth/consent`` creates the grant and
-returns a single-use code to the client. ``/oauth/token`` redeems codes (PKCE S256) and rotates refresh tokens.
+Flow: ``/oauth/authorize`` validates the client and request, then sends the browser to the configured identity provider
+carrying a signed transaction ticket as ``state``. ``/oauth/callback/oidc`` exchanges the provider's code, resolves the
+user and tenant, checks the user may use the exposed agent, and renders a consent page. ``POST /oauth/consent`` creates
+the grant and returns a single-use code to the client. ``/oauth/token`` redeems codes (PKCE S256) and rotates refresh
+tokens. The deprecated ``AGENT_MCP_AUTH0_*`` settings use ``/oauth/callback/auth0`` instead; only the callback of the
+configured login answers.
 
 Until the client and redirect URI are validated every error is an HTML page, never a redirect (no open redirect).
 Transaction tickets are bound to an HttpOnly browser cookie, so a flow cannot be finished in another browser.
@@ -35,7 +37,12 @@ from app.mcp_server.oauth.clients import (
     register_dcr_client,
     resolve_client,
 )
-from app.mcp_server.oauth.config import OAuthServerConfig, load_oauth_server_config
+from app.mcp_server.oauth.config import (
+    AUTH0_CALLBACK_PATH,
+    OIDC_CALLBACK_PATH,
+    OAuthServerConfig,
+    load_oauth_server_config,
+)
 from app.mcp_server.oauth.pages import consent_page, error_page
 from app.mcp_server.oauth.tickets import (
     BINDING_COOKIE_NAME,
@@ -51,9 +58,9 @@ from app.mcp_server.oauth.tickets import (
 )
 from app.mcp_server.oauth.upstream import (
     UpstreamLoginError,
-    auth0_authorize_url,
-    exchange_auth0_code,
+    exchange_upstream_code,
     resolve_upstream_user,
+    upstream_authorize_url,
 )
 from framework.agent_mcp.contract import (
     ASK_AGENT_TOOL,
@@ -96,7 +103,6 @@ logger = get_logger()
 router = APIRouter(tags=["agent-mcp-oauth"], include_in_schema=False)
 
 AUTHORIZE_PATH: Final = "/oauth/authorize"
-AUTH0_CALLBACK_PATH: Final = "/oauth/callback/auth0"
 CONSENT_PATH: Final = "/oauth/consent"
 TOKEN_PATH: Final = "/oauth/token"
 REVOCATION_PATH: Final = "/oauth/revoke"
@@ -277,7 +283,11 @@ async def authorize(request: Request) -> Response:
         },
         ttl_seconds=TRANSACTION_TTL_SECONDS,
     )
-    response = RedirectResponse(auth0_authorize_url(config, state=ticket), status_code=302, headers=_NO_STORE)
+    try:
+        login_url = await upstream_authorize_url(config, state=ticket)
+    except UpstreamLoginError as exc:
+        return fail("temporarily_unavailable", exc.description)
+    response = RedirectResponse(login_url, status_code=302, headers=_NO_STORE)
     response.set_cookie(
         BINDING_COOKIE_NAME,
         binding,
@@ -313,9 +323,21 @@ def _client_label(client: ClientRegistration) -> str:
     return f"{client.client_name or 'An MCP client'} (unverified)"
 
 
+@router.get(OIDC_CALLBACK_PATH)
+async def oidc_callback(request: Request) -> Response:
+    return await _upstream_callback(request, callback_path=OIDC_CALLBACK_PATH)
+
+
 @router.get(AUTH0_CALLBACK_PATH)
 async def auth0_callback(request: Request) -> Response:
+    """The callback registered at Auth0 by deployments that still use the deprecated ``AGENT_MCP_AUTH0_*`` settings."""
+    return await _upstream_callback(request, callback_path=AUTH0_CALLBACK_PATH)
+
+
+async def _upstream_callback(request: Request, *, callback_path: str) -> Response:
     config = load_oauth_server_config()
+    if callback_path != config.upstream.callback_path:
+        return error_page("This sign-in address is not in use.", status_code=status.HTTP_404_NOT_FOUND)
     try:
         params = _single_params(request.query_params, ("state", "code", "error"))
     except _DuplicateParameter:
@@ -333,18 +355,16 @@ async def auth0_callback(request: Request) -> Response:
         )
     redirect_uri, state = txn["redirect_uri"], txn.get("state")
 
-    def deny(description: str) -> RedirectResponse:
-        return _redirect_error(
-            config, redirect_uri=redirect_uri, state=state, error="access_denied", description=description
-        )
+    def deny(description: str, *, error: str = "access_denied") -> RedirectResponse:
+        return _redirect_error(config, redirect_uri=redirect_uri, state=state, error=error, description=description)
 
     if params["error"] is not None or params["code"] is None:
         return deny("The user did not complete sign-in")
     try:
-        auth0_tokens = await exchange_auth0_code(config, params["code"])
-        user = await resolve_upstream_user(config, auth0_tokens)
+        upstream_tokens = await exchange_upstream_code(config, params["code"])
+        user = await resolve_upstream_user(config, upstream_tokens)
     except UpstreamLoginError as exc:
-        return deny(exc.description)
+        return deny(exc.description, error="temporarily_unavailable" if exc.retryable else "access_denied")
 
     exposure = await get_enabled_exposure_by_public_id(txn["public_id"])
     agent_name = await agent_name_if_accessible(user.principal, exposure.agent_id) if exposure else None
@@ -378,10 +398,13 @@ async def auth0_callback(request: Request) -> Response:
     granted_scope = " ".join(name for name in SUPPORTED_SCOPES if name in requested_scopes)
     # Every connection must renew from current user authority, including read-only grants. The consent ticket is
     # signed rather than secret, so it carries ciphertext only.
-    upstream = encrypt_upstream_token(auth0_tokens.refresh_token) if auth0_tokens.refresh_token is not None else None
+    upstream = (
+        encrypt_upstream_token(upstream_tokens.refresh_token) if upstream_tokens.refresh_token is not None else None
+    )
     if upstream is None:
         logger.warning(
-            "Auth0 returned no refresh token; MCP token issuance will require reconnection",
+            "The identity provider returned no refresh token, so this connection cannot be completed. Allow the "
+            "refresh token grant for the agent MCP client there and request the scope that issues one",
             event="agent_mcp.oauth.no_upstream_refresh_token",
             data={"tenant": user.tenant, "public_id": exposure.public_id},
         )
@@ -519,6 +542,7 @@ def _token_response(config: OAuthServerConfig, grant: AgentMcpGrant, *, tenant: 
         email=grant.user_email,
         name=grant.user_name,
         permissions=grant.user_permissions,
+        login_issuer=config.upstream.issuer,
     )
     return JSONResponse(
         {

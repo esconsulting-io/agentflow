@@ -50,6 +50,8 @@ class McpAccessClaims:
     email: str | None
     name: str | None
     permissions: tuple[str, ...]
+    # None: issued before AgentFlow recorded where the user signed in.
+    login_issuer: str | None
     raw: dict[str, Any]
 
 
@@ -86,8 +88,12 @@ def mint_access_token(
     email: str | None,
     name: str | None,
     permissions: tuple[str, ...],
+    login_issuer: str,
 ) -> tuple[str, int]:
-    """Sign an access token for ``resource``. Returns ``(jwt, expires_in_seconds)``."""
+    """Sign an access token for ``resource``. Returns ``(jwt, expires_in_seconds)``.
+
+    ``subject`` is only unique at ``login_issuer``, the identity provider that signed the user in.
+    """
     ttl = int(settings.AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS)
     if ttl <= 0:
         raise RuntimeError("AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS must be positive")
@@ -107,6 +113,7 @@ def mint_access_token(
         "email": email,
         "name": name,
         "permissions": list(permissions),
+        "mcp_login_issuer": login_issuer,
     }
     token = jwt.encode(claims, agent_mcp_token_secret(), algorithm=TOKEN_ALGORITHM, headers={"typ": ACCESS_TOKEN_TYPE})
     return token, ttl
@@ -171,6 +178,7 @@ def verify_access_token(token: str, *, resource: str) -> McpAccessClaims:
         email=_optional_str(claims, "email"),
         name=_optional_str(claims, "name"),
         permissions=tuple(permissions),
+        login_issuer=_optional_str(claims, "mcp_login_issuer"),
         raw=claims,
     )
 

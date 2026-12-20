@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import text
 
 from app.mcp_server import delegation
-from app.mcp_server.oauth.upstream import Auth0Tokens, UpstreamDelegationError, UpstreamUser
+from app.mcp_server.oauth.upstream import UpstreamDelegationError, UpstreamTokens, UpstreamUser
 from framework.agent_mcp.run_service import finish_run, run_request_key, start_or_reuse_run
 from framework.database.connection import get_async_session, set_current_tenant, tenant_context
 from framework.database.migration_models import Agent, AgentMcpExposure, AgentMcpGrant
@@ -139,7 +139,7 @@ async def test_concurrent_jobs_never_redeem_the_same_rotating_upstream_token(
             await release_first.wait()
         else:
             second_entered.set()
-        return Auth0Tokens(access_token="access-token", id_token=None, refresh_token=f"rt-{len(redeemed) + 1}")
+        return UpstreamTokens(access_token="access-token", id_token=None, refresh_token=f"rt-{len(redeemed) + 1}")
 
     async def resolve(_config, _tokens):
         return UpstreamUser(
@@ -167,7 +167,7 @@ async def test_concurrent_jobs_never_redeem_the_same_rotating_upstream_token(
                 await session.execute(text("SELECT pg_stat_clear_snapshot()"))
 
     monkeypatch.setattr(delegation, "load_oauth_server_config", lambda: SimpleNamespace())
-    monkeypatch.setattr(delegation, "refresh_auth0_tokens", refresh)
+    monkeypatch.setattr(delegation, "refresh_upstream_tokens", refresh)
     monkeypatch.setattr(delegation, "resolve_upstream_user", resolve)
     first = asyncio.create_task(
         delegation.delegated_user(grant_id=grant.id, user_id=grant.user_id, tenant=grant.tenant)
@@ -206,7 +206,7 @@ async def test_refresh_rejection_persists_only_permanent_credential_removal(
         raise UpstreamDelegationError("Rejected", reconnect=reconnect)
 
     monkeypatch.setattr(delegation, "load_oauth_server_config", lambda: SimpleNamespace())
-    monkeypatch.setattr(delegation, "refresh_auth0_tokens", reject)
+    monkeypatch.setattr(delegation, "refresh_upstream_tokens", reject)
     with pytest.raises(UpstreamDelegationError) as error:
         await delegation.delegated_user(grant_id=grant.id, user_id=grant.user_id, tenant=grant.tenant)
     assert error.value.reconnect is reconnect
@@ -303,7 +303,7 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
         set_current_tenant(tenant)
         return authenticated_principal_fixture(user_id=claims["sub"], tenant_name=tenant)
 
-    monkeypatch.setattr(upstream, "auth0_transport", httpx.MockTransport(auth0))
+    monkeypatch.setattr(upstream, "upstream_transport", httpx.MockTransport(auth0))
     monkeypatch.setattr(auth_routing, "verify_token_for_request", verify)
     monkeypatch.setattr("app.mcp_server.oauth.upstream.verify_token_for_request", verify)
     monkeypatch.setattr(auth_principals, "build_user_principal", build)
@@ -385,8 +385,10 @@ async def test_exposure_expansion_never_widens_existing_consent(
     from tests.fixtures.principals import authenticated_principal_fixture
 
     base_url = "https://api.agentflow.test"
+    login_issuer = "https://idp.example.test/realms/acme"
     monkeypatch.setattr(settings, "AGENT_MCP_PUBLIC_BASE_URL", base_url)
     monkeypatch.setattr(settings, "AGENT_MCP_TOKEN_SECRET", SecretStr("s" * 48))
+    monkeypatch.setattr(settings, "AGENT_MCP_OIDC_ISSUER", login_issuer)
     async with get_async_session() as session, session.begin():
         await session.execute(
             text("UPDATE agent_mcp_grants SET scope = :scope WHERE id = :id"),
@@ -441,6 +443,7 @@ async def test_exposure_expansion_never_widens_existing_consent(
         email=None,
         name=None,
         permissions=(),
+        login_issuer=login_issuer,
     )
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
     manager = StreamableHTTPSessionManager(app=agent_mcp_server, stateless=True, json_response=True)
@@ -470,8 +473,9 @@ async def test_exposure_expansion_never_widens_existing_consent(
             assert 'scope="agentflow:run"' in blocked.headers["www-authenticate"]
 
 
+@pytest.mark.parametrize("issuer_setting", ["AGENT_MCP_OIDC_ISSUER", "AGENT_MCP_AUTH0_ISSUER"])
 async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_grants(
-    grant: Grant, monkeypatch: pytest.MonkeyPatch
+    grant: Grant, monkeypatch: pytest.MonkeyPatch, issuer_setting: str
 ) -> None:
     from fastapi import FastAPI
     import httpx
@@ -509,7 +513,7 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
 
     monkeypatch.setattr(agent_mcp_exposure, "end_upstream_session", revoke_upstream)
     issuer = "https://login.agentflow.test/"
-    monkeypatch.setattr(settings, "AGENT_MCP_AUTH0_ISSUER", issuer)
+    monkeypatch.setattr(settings, issuer_setting, issuer)
     principal = authenticated_principal_fixture(
         identity=PrincipalRef(provider="auth0", issuer=issuer, subject=grant.user_id, kind="human"),
         tenant_name=grant.tenant,

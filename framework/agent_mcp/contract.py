@@ -3,7 +3,8 @@
 Each exposed agent has its own MCP server URL, ``{AGENT_MCP_PUBLIC_BASE_URL}/mcp/x/{public_id}``. ``public_id`` is an
 opaque, random identifier minted when the exposure is created. It never names the tenant: the tenant comes from the
 verified access token. AgentFlow is the OAuth authorization server for these URLs (issuer = the public base URL) and
-binds every access token to exactly one resource URL (RFC 8707 audience). Auth0 is only the upstream login.
+binds every access token to exactly one resource URL (RFC 8707 audience). The configured identity provider is only the
+upstream login.
 """
 
 from __future__ import annotations

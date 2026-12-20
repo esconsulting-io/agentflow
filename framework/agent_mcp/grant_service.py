@@ -408,7 +408,7 @@ async def rotate_refresh_token(
 @dataclass(frozen=True, slots=True)
 class RevokedGrant:
     grant_id: str
-    # The stored upstream credential as it was before revocation cleared it, so the caller can end the Auth0 session.
+    # The stored upstream credential as it was before revocation cleared it, so the caller can end the upstream session.
     upstream_refresh_token_encrypted: str | None
 
 

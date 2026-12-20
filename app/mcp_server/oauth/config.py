@@ -3,29 +3,63 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final
 from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
-from config.settings import settings, settings as settings_module
+from config.agent_mcp_login import DEPRECATED_LOGIN_SETTINGS
+from config.auth_issuers import is_private_host, parse_configured_url, validate_issuer
+from config.settings import local_development_features_enabled, settings, settings as settings_module
 from framework.agent_mcp.tokens import agent_mcp_issuer, agent_mcp_token_secret
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.encryption import get_encryption_service
+
+logger = get_logger()
+
+OIDC_CALLBACK_PATH: Final = "/oauth/callback/oidc"
+AUTH0_CALLBACK_PATH: Final = "/oauth/callback/auth0"
+AUTH0_SCOPES: Final = "openid profile email offline_access"
+
+
+@dataclass(frozen=True, slots=True)
+class UpstreamEndpoints:
+    """The identity provider's browser login URL and the back-channel URL that receives AgentFlow's client secret."""
+
+    authorization: str
+    token: str
+
+
+@dataclass(frozen=True, slots=True)
+class UpstreamLogin:
+    """The identity provider that signs users in, and AgentFlow's confidential client there."""
+
+    issuer: str
+    client_id: str
+    client_secret: SecretStr
+    audience: str | None
+    scopes: str
+    # None: read from the issuer's discovery document and checked on every use.
+    endpoints: UpstreamEndpoints | None
+    # Configured by the deprecated AGENT_MCP_AUTH0_* settings: Auth0's callback, paths and error codes.
+    deprecated_auth0: bool
+
+    @property
+    def callback_path(self) -> str:
+        return AUTH0_CALLBACK_PATH if self.deprecated_auth0 else OIDC_CALLBACK_PATH
 
 
 @dataclass(frozen=True, slots=True)
 class OAuthServerConfig:
     issuer: str
-    auth0_issuer: str
-    auth0_client_id: str
-    auth0_client_secret: str
-    auth0_audience: str
+    upstream: UpstreamLogin
     allowed_redirect_uris: frozenset[str]
     access_token_ttl_seconds: int
     refresh_token_ttl_seconds: int
 
     @property
-    def auth0_callback_url(self) -> str:
-        return f"{self.issuer}/oauth/callback/auth0"
+    def upstream_callback_url(self) -> str:
+        return f"{self.issuer}{self.upstream.callback_path}"
 
     @property
     def secure_cookies(self) -> bool:
@@ -41,6 +75,96 @@ def _required(name: str) -> str:
     if not isinstance(value, str) or not value.strip() or value != value.strip():
         raise RuntimeError(f"AGENT_MCP_SERVER_ENABLED requires {name} (a non-empty value without surrounding spaces)")
     return value
+
+
+def _required_unless_unset(name: str) -> str | None:
+    return None if getattr(settings, name) is None else _required(name)
+
+
+def _configured_endpoint(name: str) -> str | None:
+    """An operator-configured endpoint: https, or http to a private host or in local development.
+
+    Like a trusted issuer's ``jwks_url``, an explicitly configured private host is allowed. The client secret and
+    refresh tokens go to the token endpoint, so http to a public host is refused in every deployed environment.
+    """
+    url = _required_unless_unset(name)
+    if url is None:
+        return None
+    parsed = parse_configured_url(url, field="value", setting_name=name)
+    if (
+        parsed.scheme == "http"
+        and not is_private_host(parsed.hostname or "")
+        and not local_development_features_enabled()
+    ):
+        raise RuntimeError(
+            f"{name} must use https unless its host is private (a non-public IP address or a single-label host name) "
+            f"or LOCAL_DEVELOPMENT=true: {url!r}"
+        )
+    return url
+
+
+def _oidc_login() -> UpstreamLogin:
+    issuer = _required("AGENT_MCP_OIDC_ISSUER")
+    validate_issuer(
+        issuer, setting_name="AGENT_MCP_OIDC_ISSUER", local_development=local_development_features_enabled()
+    )
+    scopes = _required("AGENT_MCP_OIDC_SCOPES")
+    names = scopes.split(" ")
+    if "openid" not in names or any(not name or name != name.strip() for name in names):
+        raise RuntimeError("AGENT_MCP_OIDC_SCOPES must be scope names separated by single spaces, including openid")
+    authorization = _configured_endpoint("AGENT_MCP_OIDC_AUTHORIZATION_ENDPOINT")
+    token = _configured_endpoint("AGENT_MCP_OIDC_TOKEN_ENDPOINT")
+    if authorization is not None and token is not None:
+        endpoints = UpstreamEndpoints(authorization=authorization, token=token)
+    elif authorization is None and token is None:
+        endpoints = None
+    else:
+        raise RuntimeError(
+            "Set both AGENT_MCP_OIDC_AUTHORIZATION_ENDPOINT and AGENT_MCP_OIDC_TOKEN_ENDPOINT, or neither to use OIDC "
+            "discovery"
+        )
+    return UpstreamLogin(
+        issuer=issuer,
+        client_id=_required("AGENT_MCP_OIDC_CLIENT_ID"),
+        client_secret=SecretStr(_required("AGENT_MCP_OIDC_CLIENT_SECRET")),
+        audience=_required_unless_unset("AGENT_MCP_OIDC_AUDIENCE"),
+        scopes=scopes,
+        endpoints=endpoints,
+        deprecated_auth0=False,
+    )
+
+
+def _deprecated_auth0_login() -> UpstreamLogin:
+    issuer = _required("AGENT_MCP_AUTH0_ISSUER")
+    if not issuer.startswith("https://") or not issuer.endswith("/"):
+        raise RuntimeError("AGENT_MCP_AUTH0_ISSUER must be the Auth0 issuer URL (https://..., with a trailing slash)")
+    return UpstreamLogin(
+        issuer=issuer,
+        client_id=_required("AGENT_MCP_AUTH0_CLIENT_ID"),
+        client_secret=SecretStr(_required("AGENT_MCP_AUTH0_CLIENT_SECRET")),
+        audience=_required("AGENT_MCP_AUTH0_AUDIENCE"),
+        scopes=AUTH0_SCOPES,
+        endpoints=UpstreamEndpoints(authorization=f"{issuer}authorize", token=f"{issuer}oauth/token"),
+        deprecated_auth0=True,
+    )
+
+
+def _deprecated_login_settings_in_use() -> list[str]:
+    return [name for name in DEPRECATED_LOGIN_SETTINGS if getattr(settings, name) is not None]
+
+
+def report_deprecated_login_settings() -> None:
+    """Warn once at startup while any ``AGENT_MCP_AUTH0_*`` setting is set, whether or not the server is enabled."""
+    in_use = _deprecated_login_settings_in_use()
+    if not in_use:
+        return
+    listed = "; ".join(f"{name} -> {DEPRECATED_LOGIN_SETTINGS[name]}" for name in in_use)
+    logger.warning(
+        f"Deprecated agent MCP sign-in settings are in use and will be removed: {listed}. Add the "
+        f"{OIDC_CALLBACK_PATH} callback URL at the identity provider before switching. See docs/authentication.md.",
+        event="agent_mcp.oauth.config_deprecated",
+        data={"settings": [{"name": name, "replacement": DEPRECATED_LOGIN_SETTINGS[name]} for name in in_use]},
+    )
 
 
 _SCOPE_PROVIDER_SETTINGS = (
@@ -72,14 +196,12 @@ def load_oauth_server_config() -> OAuthServerConfig:
     _reject_scoped_installation()
     issuer = agent_mcp_issuer()
     try:
-        # Every grant keeps an encrypted Auth0 refresh token for current-authority checks; require its key.
+        # Every grant keeps an encrypted upstream refresh token for current-authority checks; require its key.
         get_encryption_service()
     except ValueError as exc:
         raise RuntimeError(f"Agent MCP needs ENCRYPTION_KEY to store upstream sign-ins: {exc}") from exc
     agent_mcp_token_secret()
-    auth0_issuer = _required("AGENT_MCP_AUTH0_ISSUER")
-    if not auth0_issuer.startswith("https://") or not auth0_issuer.endswith("/"):
-        raise RuntimeError("AGENT_MCP_AUTH0_ISSUER must be the Auth0 issuer URL (https://..., with a trailing slash)")
+    upstream = _deprecated_auth0_login() if _deprecated_login_settings_in_use() else _oidc_login()
     redirect_uris = [uri.strip() for uri in settings.AGENT_MCP_ALLOWED_REDIRECT_URIS.split(",") if uri.strip()]
     for uri in redirect_uris:
         parts = urlsplit(uri)
@@ -93,10 +215,7 @@ def load_oauth_server_config() -> OAuthServerConfig:
         )
     return OAuthServerConfig(
         issuer=issuer,
-        auth0_issuer=auth0_issuer,
-        auth0_client_id=_required("AGENT_MCP_AUTH0_CLIENT_ID"),
-        auth0_client_secret=_required("AGENT_MCP_AUTH0_CLIENT_SECRET"),
-        auth0_audience=_required("AGENT_MCP_AUTH0_AUDIENCE"),
+        upstream=upstream,
         allowed_redirect_uris=frozenset(redirect_uris),
         access_token_ttl_seconds=access_ttl,
         refresh_token_ttl_seconds=refresh_ttl,

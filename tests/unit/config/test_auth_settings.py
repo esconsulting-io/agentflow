@@ -275,6 +275,26 @@ def test_startup_fails_when_a_scope_is_set_under_both_names_even_at_its_default(
     )
 
 
+@pytest.mark.protected_behavior("agent-mcp-login-setting-families-conflict")
+@pytest.mark.parametrize(
+    "deprecated, current",
+    [
+        ({"AGENT_MCP_AUTH0_ISSUER": f"{ISSUER}/"}, {"AGENT_MCP_OIDC_ISSUER": ISSUER}),
+        # One leftover variable of the other family is enough, even empty, at its default or in lower case.
+        ({"agent_mcp_auth0_audience": ""}, {"AGENT_MCP_OIDC_SCOPES": "openid profile email offline_access"}),
+    ],
+    ids=["issuers", "leftover"],
+)
+def test_startup_fails_when_both_agent_mcp_login_families_are_set_naming_every_variable(deprecated, current):
+    result = _import_settings(**deprecated, **current)
+
+    assert result.returncode != 0
+    message = result.stderr.strip().splitlines()[-1]
+    assert message.startswith("RuntimeError: ")
+    for name in (*deprecated, *current):
+        assert name.upper() in message
+
+
 def test_auth0_algorithms_may_stay_while_one_deprecated_trust_list_remains():
     check_renamed_auth_settings({"AUTH0_ALGORITHMS", USER_ISSUERS_SETTING, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES"})
 
@@ -394,6 +414,7 @@ def _configuration(**values) -> SimpleNamespace:
         "AGENTFLOW_RUNTIME_SESSION_ISSUER": None,
         "AGENT_MCP_PUBLIC_BASE_URL": None,
         "AGENT_MCP_SERVER_ENABLED": False,
+        "AGENT_MCP_OIDC_ISSUER": None,
         "AGENT_MCP_AUTH0_ISSUER": None,
     }
     return SimpleNamespace(**{**fields, **values})
@@ -471,34 +492,47 @@ def test_every_provider_label_agentflow_gives_its_own_identities_is_reserved():
 
 
 @pytest.mark.parametrize(
-    "mcp_issuer, deprecated_user_list, accepted",
+    "setting, mcp_issuer, deprecated_user_list, accepted",
     [
-        (f"{ISSUER}/", False, True),
-        ("https://other.example.test/", False, False),
-        ("https://other.example.test/", True, True),
+        ("AGENT_MCP_OIDC_ISSUER", f"{ISSUER}/", False, True),
+        ("AGENT_MCP_OIDC_ISSUER", "https://other.example.test", False, False),
+        ("AGENT_MCP_OIDC_ISSUER", f"{ISSUER}/", True, True),
+        ("AGENT_MCP_OIDC_ISSUER", "https://other.example.test", True, False),
+        ("AGENT_MCP_AUTH0_ISSUER", f"{ISSUER}/", False, True),
+        ("AGENT_MCP_AUTH0_ISSUER", "https://other.example.test/", False, False),
+        # Deprecated settings on both sides started before this check existed, so they still start.
+        ("AGENT_MCP_AUTH0_ISSUER", "https://other.example.test/", True, True),
     ],
-    ids=["trusted", "untrusted", "deprecated-user-list"],
 )
-def test_the_agent_mcp_login_issuer_must_be_a_trusted_user_issuer(mcp_issuer, deprecated_user_list, accepted):
+def test_the_agent_mcp_login_issuer_must_be_a_trusted_user_issuer(setting, mcp_issuer, deprecated_user_list, accepted):
     lists = (
         {"AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": f"{ISSUER}|agentflow-api"}
         if deprecated_user_list
         else {"AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS": json.dumps([_entry()])}
     )
-    configuration = _configuration(AGENT_MCP_SERVER_ENABLED=True, AGENT_MCP_AUTH0_ISSUER=mcp_issuer, **lists)
+    configuration = _configuration(AGENT_MCP_SERVER_ENABLED=True, **{setting: mcp_issuer}, **lists)
 
     if accepted:
         assert _validate(configuration) == ()
     else:
-        with pytest.raises(RuntimeError, match="AGENT_MCP_AUTH0_ISSUER"):
+        with pytest.raises(RuntimeError, match=f"^{setting} must be one of the issuers"):
             _validate(configuration)
 
 
-def test_the_agent_mcp_login_issuer_is_not_checked_while_the_agent_mcp_server_is_disabled():
+@pytest.mark.parametrize(
+    "unchecked",
+    [
+        {"AGENT_MCP_SERVER_ENABLED": False},
+        # The built-in trusted issuers verify nobody here: the provider does.
+        {"AGENT_MCP_SERVER_ENABLED": True, "AGENTFLOW_ADMIN_AUTH_PROVIDER": "custom"},
+    ],
+    ids=["server-disabled", "custom-admin-auth"],
+)
+def test_the_agent_mcp_login_issuer_is_not_checked_when_the_built_in_verifier_does_not_use_it(unchecked):
     configuration = _configuration(
-        AGENT_MCP_SERVER_ENABLED=False,
-        AGENT_MCP_AUTH0_ISSUER="https://other.example.test/",
+        AGENT_MCP_OIDC_ISSUER="https://other.example.test",
         AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS=json.dumps([_entry()]),
+        **unchecked,
     )
 
     assert _validate(configuration) == ()
@@ -731,29 +765,31 @@ def test_a_static_issuer_that_any_other_verifier_owns_fails_naming_both(other_se
 
 
 @pytest.mark.parametrize(
-    "mcp_issuer, deprecated_user_list, accepted",
+    "setting, mcp_issuer, deprecated_user_list, accepted",
     [
-        (f"{ISSUER}/", False, True),
-        ("https://other.example.test/", False, False),
-        ("https://other.example.test/", True, True),
+        ("AGENT_MCP_AUTH0_ISSUER", f"{ISSUER}/", False, True),
+        ("AGENT_MCP_AUTH0_ISSUER", "https://other.example.test/", False, False),
+        ("AGENT_MCP_AUTH0_ISSUER", "https://other.example.test/", True, True),
+        ("AGENT_MCP_OIDC_ISSUER", f"{ISSUER}/", False, True),
+        ("AGENT_MCP_OIDC_ISSUER", "https://other.example.test/", False, False),
+        ("AGENT_MCP_OIDC_ISSUER", "https://other.example.test/", True, False),
     ],
-    ids=["static-issuer", "untrusted", "deprecated-user-list"],
 )
 def test_the_agent_mcp_login_issuer_may_be_the_static_issuer_but_not_an_untrusted_one(
-    mcp_issuer, deprecated_user_list, accepted
+    setting, mcp_issuer, deprecated_user_list, accepted
 ):
     deprecated = {"AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": "https://legacy.example.test/|api"}
     configuration = _configuration(
         **_static(ISSUER=ISSUER),
         AGENT_MCP_SERVER_ENABLED=True,
-        AGENT_MCP_AUTH0_ISSUER=mcp_issuer,
+        **{setting: mcp_issuer},
         **(deprecated if deprecated_user_list else {}),
     )
 
     if accepted:
         assert _validate(configuration) == ()
     else:
-        with pytest.raises(RuntimeError, match="AGENT_MCP_AUTH0_ISSUER.*AGENTFLOW_AUTH_STATIC_ISSUER"):
+        with pytest.raises(RuntimeError, match=f"{setting}.*AGENTFLOW_AUTH_STATIC_ISSUER"):
             _validate(configuration)
 
 

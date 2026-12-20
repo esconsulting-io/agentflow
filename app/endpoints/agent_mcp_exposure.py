@@ -15,6 +15,7 @@ from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.mcp_server.delegation import end_upstream_session
 from app.middleware.auth import get_current_user
+from config.agent_mcp_login import agent_mcp_login_issuer
 from config.settings import settings
 from framework.agent_mcp.contract import (
     AGENT_MCP_TOOL_NAMES,
@@ -220,7 +221,7 @@ class AgentMcpConnectedAppResponse(BaseModel):
 
 def _connection_subject(current_user: AuthenticatedPrincipal) -> str:
     require_user_principal(current_user, detail="A signed-in user is required")
-    issuer = settings.AGENT_MCP_AUTH0_ISSUER
+    issuer = agent_mcp_login_issuer(settings)
     if current_user.is_runtime_session or not issuer or current_user.identity.issuer != normalize_issuer(issuer):
         raise ApiError(403, ErrorCode.MCP_CONNECTION_DENIED, "This sign-in cannot manage MCP connections")
     # OAuth grants store the verified upstream subject, while REST uses canonical provider-qualified identities.

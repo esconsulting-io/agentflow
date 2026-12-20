@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 import httpx
+import jwt
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from pydantic import SecretStr
 import pytest
@@ -26,7 +27,7 @@ from app.middleware.auth import dependencies as auth_dependencies, principals as
 import config.settings as config_settings
 from framework.agent_mcp.contract import default_server_name
 from framework.agent_mcp.exposure_service import AgentMcpExposure, validate_enabled_tools
-from framework.agent_mcp.tokens import mint_access_token
+from framework.agent_mcp.tokens import agent_mcp_token_secret, mint_access_token
 from framework.models.executable import EventType
 
 BASE_URL = "https://api.agentflow.test"
@@ -70,6 +71,7 @@ def _token(
     scope: str = "agentflow:mcp",
     subject: str = USER_ID,
     tenant: str = TENANT,
+    login_issuer: str = AUTH0_ISSUER,
 ) -> str:
     token, _expires_in = mint_access_token(
         resource=resource,
@@ -82,8 +84,22 @@ def _token(
         email="pat@acme.test",
         name="Pat Doe",
         permissions=("read:agents",),
+        login_issuer=login_issuer,
     )
     return token
+
+
+def _token_without_a_login_issuer() -> str:
+    """What AgentFlow issued before it recorded the login issuer."""
+    token = _token()
+    claims = jwt.decode(token, options={"verify_signature": False})
+    del claims["mcp_login_issuer"]
+    return jwt.encode(claims, agent_mcp_token_secret(), algorithm="HS256", headers={"typ": "at+jwt"})
+
+
+def _configure_login(monkeypatch: pytest.MonkeyPatch, issuer_setting: str, issuer: str) -> None:
+    for name in ("AGENT_MCP_AUTH0_ISSUER", "AGENT_MCP_OIDC_ISSUER"):
+        monkeypatch.setattr(routes.settings, name, issuer if name == issuer_setting else None)
 
 
 def _auth(token: str | None = None) -> dict[str, str]:
@@ -297,19 +313,97 @@ async def test_a_chat_only_member_cannot_use_an_exposed_agent_over_mcp(mcp_clien
     assert state.loaded_agents == []
 
 
-async def test_the_principal_is_the_users_auth0_identity_and_never_carries_the_mcp_token(mcp_client):
+@pytest.mark.parametrize(
+    ("issuer_setting", "login_issuer", "provider"),
+    [
+        ("AGENT_MCP_AUTH0_ISSUER", AUTH0_ISSUER, "auth0"),
+        ("AGENT_MCP_OIDC_ISSUER", "https://idp.example.test/realms/acme", "keycloak"),
+        ("AGENT_MCP_OIDC_ISSUER", "https://idp.example.test/realms/acme/", "keycloak"),
+        ("AGENT_MCP_OIDC_ISSUER", "https://backend.example.test", "jwt"),
+    ],
+)
+async def test_the_principal_is_the_users_login_identity_and_never_carries_the_mcp_token(
+    mcp_client, monkeypatch, issuer_setting, login_issuer, provider
+):
     open_client, state = mcp_client
+    if provider == "jwt":
+        # The issuer of AGENTFLOW_AUTH_STATIC_* tokens, which is in no trust list.
+        monkeypatch.setattr(routes.settings, "AGENTFLOW_AUTH_STATIC_ISSUER", login_issuer)
+        monkeypatch.setattr(routes.settings, "AGENTFLOW_AUTH_STATIC_AUDIENCES", '["agentflow-api"]')
+        monkeypatch.setattr(routes.settings, "AGENTFLOW_AUTH_STATIC_ALGORITHM", "HS256")
+        monkeypatch.setattr(routes.settings, "AGENTFLOW_AUTH_STATIC_SECRET", SecretStr("k" * 32))
+    elif issuer_setting == "AGENT_MCP_OIDC_ISSUER":
+        trusted = [{"issuer": login_issuer, "audiences": ["agentflow-api"], "provider": provider}]
+        monkeypatch.setattr(routes.settings, "AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS", json.dumps(trusted))
+    _configure_login(monkeypatch, issuer_setting, login_issuer)
+    headers = _auth(_token(login_issuer=login_issuer))
     async with open_client() as client:
-        assert (await client.post(PATH, json=_rpc("tools/list"), headers=_auth())).status_code == 200
+        assert (await client.post(PATH, json=_rpc("tools/list"), headers=headers)).status_code == 200
     (principal,) = state.principals
     assert principal.raw_token is None
     assert principal.tenant_name == TENANT
     assert (principal.identity.provider, principal.identity.issuer, principal.identity.subject) == (
-        "auth0",
-        AUTH0_ISSUER.rstrip("/"),
+        provider,
+        login_issuer.rstrip("/"),
         USER_ID,
     )
     assert (principal.email, principal.name, principal.token_scopes) == ("pat@acme.test", "Pat Doe", ("read:agents",))
+
+
+async def _status_and_challenge(open_client, token: str) -> tuple[int, str | None]:
+    async with open_client() as client:
+        response = await client.post(PATH, json=_rpc("tools/list"), headers=_auth(token))
+    return response.status_code, response.headers.get("www-authenticate")
+
+
+@pytest.mark.protected_behavior("agent-mcp-token-belongs-to-the-configured-login")
+@pytest.mark.parametrize("issuer_setting", ["AGENT_MCP_AUTH0_ISSUER", "AGENT_MCP_OIDC_ISSUER"])
+@pytest.mark.parametrize(
+    ("token_issuer", "accepted"),
+    [
+        ("https://idp.example.test/acme/", True),
+        ("https://idp.example.test/acme", True),
+        ("https://old-idp.example.test/acme/", False),
+        ("", False),
+    ],
+)
+async def test_a_token_is_accepted_only_while_its_login_issuer_is_the_configured_one(
+    mcp_client, monkeypatch, issuer_setting, token_issuer, accepted
+):
+    open_client, state = mcp_client
+    _configure_login(monkeypatch, issuer_setting, "https://idp.example.test/acme/")
+
+    status_code, challenge = await _status_and_challenge(open_client, _token(login_issuer=token_issuer))
+
+    if accepted:
+        assert (status_code, len(state.principals)) == (200, 1)
+    else:
+        assert status_code == 401
+        assert challenge is not None and challenge.startswith('Bearer error="invalid_token"')
+        assert METADATA_URL in challenge
+        assert (state.grant_lookups, state.principals) == ([], [])
+
+
+@pytest.mark.protected_behavior("agent-mcp-token-without-a-login-issuer-needs-the-deprecated-login")
+@pytest.mark.parametrize(
+    ("issuer_setting", "expected_status", "grant_lookups"),
+    [("AGENT_MCP_AUTH0_ISSUER", 200, 1), ("AGENT_MCP_OIDC_ISSUER", 401, 0)],
+)
+async def test_a_token_that_records_no_login_issuer_is_accepted_only_under_the_deprecated_settings(
+    mcp_client, monkeypatch, issuer_setting, expected_status, grant_lookups
+):
+    open_client, state = mcp_client
+    _configure_login(monkeypatch, issuer_setting, AUTH0_ISSUER)
+
+    status_code, challenge = await _status_and_challenge(open_client, _token_without_a_login_issuer())
+
+    assert (status_code, len(state.grant_lookups), len(state.principals)) == (
+        expected_status,
+        grant_lookups,
+        grant_lookups,
+    )
+    if expected_status == 401:
+        assert challenge is not None and challenge.startswith('Bearer error="invalid_token"')
 
 
 @pytest.mark.parametrize("protocol", ["2025-11-25", "2026-07-28"])

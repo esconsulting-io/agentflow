@@ -149,7 +149,7 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def _is_private_host(host: str) -> bool:
+def is_private_host(host: str) -> bool:
     """A host that is not on the public internet: a non-public IP literal or a single-label name (``keycloak``)."""
     try:
         address = ipaddress.ip_address(host)
@@ -158,7 +158,8 @@ def _is_private_host(host: str) -> bool:
     return not address.is_global
 
 
-def _http_url(value: str, *, field: str, setting_name: str) -> SplitResult:
+def parse_configured_url(value: str, *, field: str, setting_name: str) -> SplitResult:
+    """Split an absolute http(s) URL setting; credentials, a fragment or padding fail startup naming the setting."""
     try:
         parsed = urlsplit(value)
         _ = parsed.port  # urlsplit checks the port only when it is read
@@ -173,12 +174,15 @@ def _http_url(value: str, *, field: str, setting_name: str) -> SplitResult:
         or parsed.password is not None
         or parsed.fragment
     ):
-        raise RuntimeError(f"{setting_name} {field} must be an absolute http(s) URL without credentials: {value!r}")
+        # A URL with an ``@`` may hold a password, which must not reach the startup log.
+        shown = "" if "@" in value else f": {value!r}"
+        raise RuntimeError(f"{setting_name} {field} must be an absolute http(s) URL without credentials{shown}")
     return parsed
 
 
-def _validate_issuer(issuer: str, *, setting_name: str, local_development: bool) -> None:
-    parsed = _http_url(issuer, field="issuer", setting_name=setting_name)
+def validate_issuer(issuer: str, *, setting_name: str, local_development: bool) -> None:
+    """Require an https issuer URL without a query; http only for a loopback host in local development."""
+    parsed = parse_configured_url(issuer, field="issuer", setting_name=setting_name)
     if parsed.query:
         raise RuntimeError(f"{setting_name} issuer must not have a query string: {issuer!r}")
     if parsed.scheme == "https":
@@ -191,8 +195,8 @@ def _validate_issuer(issuer: str, *, setting_name: str, local_development: bool)
 
 
 def _validate_jwks_url(jwks_url: str, *, setting_name: str, production_like: bool) -> None:
-    parsed = _http_url(jwks_url, field="jwks_url", setting_name=setting_name)
-    if production_like and parsed.scheme == "http" and not _is_private_host(parsed.hostname or ""):
+    parsed = parse_configured_url(jwks_url, field="jwks_url", setting_name=setting_name)
+    if production_like and parsed.scheme == "http" and not is_private_host(parsed.hostname or ""):
         raise RuntimeError(
             f"{setting_name} jwks_url must use https in production-like environments unless its host is private "
             f"(a non-public IP address or a single-label host name): {jwks_url!r}"
@@ -265,7 +269,7 @@ def _entry(
     local_development: bool,
     production_like: bool,
 ) -> IssuerEntry:
-    _validate_issuer(model.issuer, setting_name=setting_name, local_development=local_development)
+    validate_issuer(model.issuer, setting_name=setting_name, local_development=local_development)
     if model.jwks_url is not None:
         if model.discovery:
             raise RuntimeError(f"{setting_name} entry for {model.issuer!r} sets both jwks_url and discovery: pick one")

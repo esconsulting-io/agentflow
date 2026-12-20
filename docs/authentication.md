@@ -8,7 +8,7 @@ AgentFlow verifies a bearer token on every authenticated request. Each token goe
 | User tokens your own backend signs with a fixed key | Built-in static-key verifier | `AGENTFLOW_AUTH_STATIC_*` ([static signing keys](#static-signing-keys)) |
 | User tokens checked by an extension | Admin authentication provider | `AGENTFLOW_ADMIN_AUTH_PROVIDER` ([admin authentication providers](admin-auth-providers.md)) |
 | Runtime session tokens issued by AgentFlow | Runtime session verifier | `AGENTFLOW_RUNTIME_SESSION_*` |
-| Agent MCP access tokens issued by AgentFlow | Agent MCP server | `AGENT_MCP_*` ([MCP OAuth for clients](mcp-oauth.md)) |
+| Agent MCP access tokens issued by AgentFlow | Agent MCP server | `AGENT_MCP_*` ([Agent MCP sign-in](#agent-mcp-sign-in)) |
 | AgentFlow Auth broker tokens (deprecated) | Broker verifier | `AUTH_SERVICE_*` |
 
 The OIDC/JWKS verifier works with any OpenID Connect or JWKS-publishing identity provider: Auth0, Keycloak, Clerk,
@@ -145,7 +145,7 @@ instead of the default tenant and put the tenant name in each token's `tenant` c
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `AGENTFLOW_AUTH_STATIC_ISSUER` | yes | The token's `iss`, compared without a trailing `/`. It only names your backend: AgentFlow never contacts it, unless you also set it as `AGENT_MCP_AUTH0_ISSUER`. No other verifier may use it. |
+| `AGENTFLOW_AUTH_STATIC_ISSUER` | yes | The token's `iss`, compared without a trailing `/`. It only names your backend: AgentFlow never contacts it, unless you also set it as the [agent MCP sign-in](#agent-mcp-sign-in) issuer. No other verifier may use it. |
 | `AGENTFLOW_AUTH_STATIC_AUDIENCES` | yes | JSON array of accepted `aud` values. |
 | `AGENTFLOW_AUTH_STATIC_ALGORITHM` | yes | The one accepted algorithm: `HS256`, `HS384` or `HS512` with a secret; `RS*`, `PS*`, `ES*` or `EdDSA` with a public key. |
 | `AGENTFLOW_AUTH_STATIC_SECRET` | one of the two | The shared secret, at least 32 bytes. Its UTF-8 bytes are the HMAC key; it is not base64-decoded. For `HS384` and `HS512`, use at least 48 and 64 bytes. |
@@ -214,12 +214,137 @@ AgentFlow reads its own claims (tenant, permissions, delegated actor and account
 
 Permissions must come from server-side role policy in your identity provider, never from user-editable profile data.
 
+## Agent MCP sign-in
+
+With `AGENT_MCP_SERVER_ENABLED=true`, MCP clients such as Claude connect to opted-in agents. AgentFlow is the OAuth
+server those clients use, and it signs each user in at your identity provider first.
+
+Create a confidential web client at the provider, allow it the authorization code and refresh token grants, and
+register this callback URL:
+
+```text
+{AGENT_MCP_PUBLIC_BASE_URL}/oauth/callback/oidc
+```
+
+```bash
+AGENT_MCP_SERVER_ENABLED=true
+AGENT_MCP_PUBLIC_BASE_URL=https://api.example.com
+AGENT_MCP_TOKEN_SECRET=...   # at least 32 bytes
+ENCRYPTION_KEY=...           # encrypts the stored refresh tokens
+AGENT_MCP_OIDC_ISSUER=https://sso.example.com/realms/acme
+AGENT_MCP_OIDC_CLIENT_ID=agentflow-mcp
+AGENT_MCP_OIDC_CLIENT_SECRET=...
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENT_MCP_OIDC_ISSUER` | required | The provider's issuer, exactly as its discovery document states it, including whether it ends in `/`. Must use `https`; `http` is accepted only for a loopback host with `LOCAL_DEVELOPMENT=true`. |
+| `AGENT_MCP_OIDC_CLIENT_ID`, `AGENT_MCP_OIDC_CLIENT_SECRET` | required | The web client. AgentFlow sends both in the token request body (`client_secret_post`). |
+| `AGENT_MCP_OIDC_AUDIENCE` | unset | The `audience` parameter of the login request, for providers that use one (Auth0). Not sent when unset. |
+| `AGENT_MCP_OIDC_SCOPES` | `openid profile email offline_access` | The scopes requested at login. Must include `openid`. |
+| `AGENT_MCP_OIDC_AUTHORIZATION_ENDPOINT`, `AGENT_MCP_OIDC_TOKEN_ENDPOINT` | unset | Use these instead of discovery. Set both or neither. |
+
+The provider must:
+
+- **Issue JWT access tokens the user verifier accepts.** AgentFlow identifies the user from the access token, never
+  from the ID token alone. The token must therefore pass the same checks as an API request: its issuer is in
+  `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` or is `AGENTFLOW_AUTH_STATIC_ISSUER`, its `aud` is one of that issuer's
+  audiences, and it carries the tenant unless a default tenant is set. Its issuer must also be
+  `AGENT_MCP_OIDC_ISSUER`: a token from another trusted issuer is refused. If the provider returns an opaque token, or
+  a token for another API, request one for AgentFlow with `AGENT_MCP_OIDC_AUDIENCE` (Auth0) or a scope of your API
+  (Entra ID: `api://{app-id}/{scope}`, with the API's `requestedAccessTokenVersion` set to `2` so its tokens carry the
+  v2.0 issuer).
+- **Return a refresh token.** AgentFlow stores it encrypted with `ENCRYPTION_KEY` and never shows it to the MCP
+  client. It uses the token to check the user's current permissions each time it issues or renews an MCP token, and to
+  run agents as that user. Without one, the connection cannot be completed. Most providers need the `offline_access`
+  scope.
+- **Accept the client secret in the request body.** Allow `client_secret_post` for the client. Many providers default
+  to `client_secret_basic`, and then refuse the code exchange with `invalid_client`.
+
+Sign-in works only with the built-in user verifier (`AGENTFLOW_ADMIN_AUTH_PROVIDER=default`).
+
+When the provider rotates refresh tokens, AgentFlow stores the replacement. When the provider refuses a stored token
+because the user's session ended (such as `invalid_grant`), AgentFlow deletes it and the MCP client asks the user to
+sign in again. Any other refusal, such as `invalid_client` or `unauthorized_client` for a wrong client secret, keeps
+the stored token: the MCP client gets `temporarily_unavailable` until the configuration is fixed.
+
+### Endpoints
+
+By default AgentFlow reads the authorization and token endpoints from the issuer's discovery document, under the rules
+in [Discovery](#discovery). Both endpoints must use `https` and resolve to a public address, unless
+`LOCAL_DEVELOPMENT=true`. AgentFlow checks them before each use, because the token endpoint receives the client secret
+and refresh tokens, and it does not follow redirects from them. If discovery fails or an endpoint is refused, the MCP
+client gets a `temporarily_unavailable` error, AgentFlow logs `agent_mcp.oauth.discovery_failed` with the reason, and
+stored sign-ins are kept. An `AGENT_MCP_OIDC_ISSUER` that differs from the document's `issuer` only by a trailing `/`
+passes the startup checks and fails here.
+
+Set the two endpoint variables when the provider has no discovery document, or when AgentFlow reaches it at an internal
+address. They must use `https` unless the host is private (a non-public IP address or a single-label host name such as
+`keycloak`) or `LOCAL_DEVELOPMENT=true`. The authorization endpoint is opened in the user's browser, so it must be
+reachable from there:
+
+```bash
+AGENT_MCP_OIDC_AUTHORIZATION_ENDPOINT=https://sso.example.com/realms/acme/protocol/openid-connect/auth
+AGENT_MCP_OIDC_TOKEN_ENDPOINT=http://keycloak:8080/realms/acme/protocol/openid-connect/token
+```
+
+When a user disconnects an MCP client, AgentFlow revokes the stored refresh token at the discovery document's
+`revocation_endpoint`. With configured endpoints, or when the document has no `revocation_endpoint`, it only deletes
+its own copy: the refresh token stays valid at the provider until it expires or you revoke it there.
+
+### Migrating from `AGENT_MCP_AUTH0_*`
+
+The `AGENT_MCP_AUTH0_*` settings keep working unchanged, with the `/oauth/callback/auth0` callback, until they are
+removed in a later release. While any are set, the API logs one `agent_mcp.oauth.config_deprecated` warning at startup.
+
+| Deprecated | Replacement |
+|---|---|
+| `AGENT_MCP_AUTH0_ISSUER` | `AGENT_MCP_OIDC_ISSUER`, with the same value |
+| `AGENT_MCP_AUTH0_CLIENT_ID` | `AGENT_MCP_OIDC_CLIENT_ID` |
+| `AGENT_MCP_AUTH0_CLIENT_SECRET` | `AGENT_MCP_OIDC_CLIENT_SECRET` |
+| `AGENT_MCP_AUTH0_AUDIENCE` | `AGENT_MCP_OIDC_AUDIENCE` |
+
+1. **Before you change any setting**, add `{AGENT_MCP_PUBLIC_BASE_URL}/oauth/callback/oidc` to the web client's allowed
+   callback URLs at the provider. Keep the old URL until the change is deployed everywhere. Each configuration accepts
+   only its own callback, so without this step every new sign-in fails.
+2. Make sure the issuer is a trusted user issuer or the static-key issuer. With `AGENT_MCP_OIDC_ISSUER` the API does not
+   start otherwise.
+3. Replace all the `AGENT_MCP_AUTH0_*` variables in one change. Setting variables from both families fails startup
+   naming them, and an empty variable counts as set.
+
+Existing connections keep working when the issuer and client stay the same. MCP access tokens issued by an older
+AgentFlow version do not record the issuer, and `AGENT_MCP_OIDC_*` refuses those: an MCP client that holds a refresh
+token renews by itself, and for any other client the user signs in again. To avoid that, upgrade first and change the
+settings once `AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS` has passed. With another client at the same provider, users may have
+to sign in again.
+
+### Moving to another provider
+
+Every user signs in again after a move. MCP access tokens record the issuer the user signed in at, and AgentFlow
+refuses one from any other issuer, because the new provider may have given the same `sub` to someone else. (The
+deprecated `AGENT_MCP_AUTH0_*` settings still accept a token that records no issuer until it expires.)
+
+Stored refresh tokens do not record their issuer. After a move AgentFlow still sends the old provider's refresh tokens,
+now to the **new** provider: to its token endpoint when an MCP client renews its access, and to its revocation endpoint,
+if AgentFlow uses one (see [Endpoints](#endpoints)), when a connection is removed. So:
+
+1. **Before the move**, have users disconnect their MCP clients, which deletes the stored tokens. Otherwise revoke the
+   old client's refresh tokens at the old provider, so that they are worthless wherever they are sent. After the move
+   AgentFlow can no longer revoke them there.
+2. Change `AGENT_MCP_TOKEN_SECRET` in the same deployment as the issuer. This ends every MCP connection, so no MCP
+   client can make AgentFlow send a stored refresh token. MCP clients that registered themselves (`/oauth/register`)
+   must then be removed and added again.
+
+The second step alone is not enough. A connection left from before the move stays listed for the user with the same
+`sub` at the new provider, and removing it there can still send its refresh token to the new provider.
+
 ## Startup checks
 
 The API refuses to start when:
 
 - an issuer entry, `AGENTFLOW_AUTH_TENANT_CLAIM` or `AGENTFLOW_AUTH_DEFAULT_TENANT` is invalid;
-- a deprecated variable and its replacement are both set (see [Migrating from `AUTH0_*`](#migrating-from-auth0_));
+- a deprecated variable and its replacement are both set (see [Migrating from `AUTH0_*`](#migrating-from-auth0_)), or
+  variables from both `AGENT_MCP_OIDC_*` and `AGENT_MCP_AUTH0_*` are;
 - an issuer in an `AGENTFLOW_AUTH_*` list also belongs to another verifier: `AUTH_SERVICE_ISSUER`,
   `AGENTFLOW_RUNTIME_SESSION_ISSUER` (or the built-in `agentflow-runtime`), or `AGENT_MCP_PUBLIC_BASE_URL`. The same
   issuer may appear in both the user and M2M lists, with `machine_when`;
@@ -229,9 +354,12 @@ The API refuses to start when:
 - a static secret equals `AGENTFLOW_RUNTIME_SESSION_SECRET` or `AGENT_MCP_TOKEN_SECRET`;
 - `AGENTFLOW_AUTH_STATIC_ISSUER` also belongs to any other verifier, including the deprecated `AUTH0_*` lists;
 - `AGENTFLOW_AUTH_STATIC_*` is set together with an admin authentication provider (`AGENTFLOW_ADMIN_AUTH_PROVIDER`);
-- `AGENT_MCP_SERVER_ENABLED` is `true`, user tokens are trusted through `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` or
-  `AGENTFLOW_AUTH_STATIC_*`, and `AGENT_MCP_AUTH0_ISSUER` is none of those issuers. This is not checked while the
-  deprecated `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` is set;
+- `AGENT_MCP_SERVER_ENABLED` is `true` and a required [agent MCP sign-in](#agent-mcp-sign-in) setting is missing or
+  invalid;
+- `AGENT_MCP_SERVER_ENABLED` is `true`, no admin authentication provider is selected, and `AGENT_MCP_OIDC_ISSUER` is
+  neither a trusted user issuer nor `AGENTFLOW_AUTH_STATIC_ISSUER`. `AGENT_MCP_AUTH0_ISSUER` is checked the same way
+  when `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` is set, or when `AGENTFLOW_AUTH_STATIC_*` is set without the deprecated
+  `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES`;
 - a production-like environment has no trusted user issuers (unless it has a static-key issuer or an admin
   authentication provider), or no trusted M2M issuers while `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` is `true`.
 
@@ -306,9 +434,3 @@ migrating.
 
 Code that imports `app.middleware.auth0_middleware` still works and gets a `DeprecationWarning`. Extensions import
 `get_current_principal`, `get_current_user`, `security` and `AuthenticatedPrincipal` from `app.extension_api`.
-
-## Coming next
-
-- **Agent MCP sign-in with any OIDC provider** (ES-1135): the agent MCP server signs users in through a generic OIDC
-  client instead of the `AGENT_MCP_AUTH0_*` settings. Until then, `AGENT_MCP_AUTH0_ISSUER`
-  must be a trusted user issuer (see [Startup checks](#startup-checks)).

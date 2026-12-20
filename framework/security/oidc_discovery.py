@@ -4,7 +4,8 @@ Used by bearer-token verification for a trusted issuer with ``discovery: true``;
 ``OidcDiscoveryCache`` fetches ``{issuer}/.well-known/openid-configuration`` through the owner's ``fetch`` (security is
 a foundation unit and does not import the HTTP pool), requires the document's ``issuer`` to equal the configured issuer
 exactly (OpenID Connect Discovery 1.0, section 4.3), and checks ``jwks_uri`` before anything fetches keys from it:
-https on a public address, or any http(s) URL when the owner allows private networks (local development).
+https on a public address, or any http(s) URL when the owner allows private networks (local development). The other
+endpoints are returned unchecked; ``check_discovered_url`` applies the same rule before one is used.
 
 A failure raises ``OidcDiscoveryError``. Callers fail the request (503); they never fall back to another verifier or to
 the issuer's default JWKS path.
@@ -49,7 +50,7 @@ class OidcDiscoveryUnavailable(OidcDiscoveryError):
 
 @dataclass(frozen=True)
 class OidcProviderMetadata:
-    """The checked fields of an issuer's discovery document, plus the read-only document itself."""
+    """An issuer's discovery document: checked ``issuer`` and ``jwks_uri``, and unchecked endpoints and document."""
 
     issuer: str
     jwks_uri: str
@@ -63,23 +64,28 @@ def discovery_url(issuer: str) -> str:
     return f"{issuer.rstrip('/')}/.well-known/openid-configuration"
 
 
-async def check_jwks_uri(jwks_uri: str, *, allow_private_network: bool) -> None:
-    """Refuse a ``jwks_uri`` that could point key fetches at a private network; raises ``OidcDiscoveryError``."""
+async def check_discovered_url(url: str, *, field: str, allow_private_network: bool) -> None:
+    """Refuse a discovery document's ``field`` URL that is not https on a public address; raises ``OidcDiscoveryError``.
+
+    ``allow_private_network`` (local development) accepts any http(s) URL. The cache checks ``jwks_uri``, which every
+    consumer needs. An owner that uses another endpoint checks it here before each use, so an endpoint nobody uses
+    cannot fail token verification.
+    """
     try:
-        parsed = urlsplit(jwks_uri)
+        parsed = urlsplit(url)
         _ = parsed.port  # urlsplit checks the port only when it is read
     except ValueError as exc:
-        raise OidcDiscoveryError("Discovery jwks_uri is malformed") from exc
+        raise OidcDiscoveryError(f"Discovery {field} is malformed") from exc
     if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
-        raise OidcDiscoveryError("Discovery jwks_uri is not an absolute http(s) URL without credentials")
+        raise OidcDiscoveryError(f"Discovery {field} is not an absolute http(s) URL without credentials")
     if allow_private_network:
         return
     if parsed.scheme != "https":
-        raise OidcDiscoveryError("Discovery jwks_uri must use https")
+        raise OidcDiscoveryError(f"Discovery {field} must use https")
     try:
-        await assert_url_fetch_allowed(jwks_uri)
+        await assert_url_fetch_allowed(url)
     except ValueError as exc:  # UnsafeUrlError, or UnicodeError for a host the resolver cannot encode
-        raise OidcDiscoveryError(f"Discovery jwks_uri is not allowed: {exc}") from exc
+        raise OidcDiscoveryError(f"Discovery {field} is not allowed: {exc}") from exc
 
 
 def _optional_url(document: Mapping[str, Any], field: str) -> str | None:
@@ -174,7 +180,7 @@ class OidcDiscoveryCache:
         jwks_uri = document.get("jwks_uri")
         if not isinstance(jwks_uri, str) or not jwks_uri:
             raise OidcDiscoveryError("Discovery document has no jwks_uri")
-        await check_jwks_uri(jwks_uri, allow_private_network=self._allow_private_network())
+        await check_discovered_url(jwks_uri, field="jwks_uri", allow_private_network=self._allow_private_network())
         return OidcProviderMetadata(
             issuer=issuer,
             jwks_uri=jwks_uri,

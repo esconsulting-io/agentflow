@@ -31,6 +31,7 @@ def _mint(resource: str = RESOURCE) -> str:
         email="user@acme.test",
         name="User One",
         permissions=("agents:read",),
+        login_issuer="https://idp.example.test/realms/acme",
     )
     return token
 
@@ -48,6 +49,7 @@ def test_access_token_round_trips_identity_snapshot_for_its_resource() -> None:
     assert claims.scopes == frozenset({"agentflow:mcp"})
     assert claims.permissions == ("agents:read",)
     assert (claims.email, claims.name) == ("user@acme.test", "User One")
+    assert claims.login_issuer == "https://idp.example.test/realms/acme"
 
 
 def _resigned(*, claims_update: dict | None = None, typ: str = "at+jwt") -> str:

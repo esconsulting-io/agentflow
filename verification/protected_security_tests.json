@@ -551,5 +551,17 @@
   "static-key-and-jwks-verifiers-never-fall-back-to-each-other": "test_the_issuer_alone_picks_the_static_or_the_jwks_verifier",
   "static-secret-refuses-a-public-key": "test_startup_refuses_a_public_key_as_the_static_secret_without_printing_it",
   "static-secret-never-signs-agentflow-tokens": "test_startup_refuses_a_static_secret_that_signs_agentflows_own_tokens",
-  "static-key-bearer-is-never-sent-to-the-issuer-name": "test_a_static_key_users_bearer_is_never_sent_to_the_issuer_name"
+  "static-key-bearer-is-never-sent-to-the-issuer-name": "test_a_static_key_users_bearer_is_never_sent_to_the_issuer_name",
+  "agent-mcp-callback-belongs-to-the-configured-login": "test_each_login_accepts_only_its_own_callback",
+  "agent-mcp-login-setting-families-conflict": "test_startup_fails_when_both_agent_mcp_login_families_are_set_naming_every_variable",
+  "agent-mcp-refuses-scoped-installations": "test_scoped_installations_fail_closed_at_startup",
+  "agent-mcp-requires-an-encryption-key": "test_startup_fails_without_a_key_to_encrypt_upstream_refresh_tokens",
+  "agent-mcp-upstream-refresh-token-is-encrypted": "test_the_upstream_session_is_kept_encrypted_for_read_only_and_execution_grants",
+  "agent-mcp-discovered-endpoints-are-checked-before-use": "test_no_credential_is_sent_when_a_discovered_endpoint_is_unsafe",
+  "agent-mcp-configured-endpoints-require-https": "test_a_configured_endpoint_must_be_https_unless_its_host_is_private",
+  "agent-mcp-discovery-failure-never-falls-back": "test_a_discovery_failure_is_retryable_and_never_guesses_a_path",
+  "agent-mcp-credentials-never-follow-a-redirect": "test_credentials_are_never_resent_to_a_redirect_target",
+  "agent-mcp-login-refuses-another-issuers-token": "test_an_access_token_that_is_not_the_login_issuers_user_token_is_refused",
+  "agent-mcp-token-belongs-to-the-configured-login": "test_a_token_is_accepted_only_while_its_login_issuer_is_the_configured_one",
+  "agent-mcp-token-without-a-login-issuer-needs-the-deprecated-login": "test_a_token_that_records_no_login_issuer_is_accepted_only_under_the_deprecated_settings"
 }

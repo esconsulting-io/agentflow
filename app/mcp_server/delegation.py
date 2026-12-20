@@ -1,10 +1,10 @@
 """Current upstream user authority for MCP token issuance and ``ask_agent`` runs.
 
 An ``ask_agent`` turn runs the agent's tools, including tools that call the configured upstream API. In SPA chat
-they carry the user's Auth0 access token, so the upstream service applies that user's record permissions and records
+they carry the user's own access token, so the upstream service applies that user's record permissions and records
 them as the actor. MCP clients only hold an AgentFlow token bound to one MCP URL, which must never be forwarded. So
-each grant keeps the user's Auth0 refresh token (encrypted, captured at consent for every connection). Token
-issuance and every agent run mint a fresh Auth0 access token and build the principal exactly as a REST request
+each grant keeps the user's upstream refresh token (encrypted, captured at consent for every connection). Token
+issuance and every agent run mint a fresh upstream access token and build the principal exactly as a REST request
 would. Revoking the grant clears it.
 """
 
@@ -17,13 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.mcp_server.oauth.config import OAuthServerConfig, load_oauth_server_config
 from app.mcp_server.oauth.upstream import (
-    Auth0Tokens,
     UpstreamDelegationError,
     UpstreamLoginError,
+    UpstreamTokens,
     UpstreamUser,
-    refresh_auth0_tokens,
+    refresh_upstream_tokens,
     resolve_upstream_user,
-    revoke_auth0_refresh_token,
+    revoke_upstream_refresh_token,
 )
 from framework.agent_mcp.grant_service import (
     AgentMcpGrant,
@@ -69,7 +69,7 @@ async def delegated_user(*, grant_id: str, user_id: str, tenant: str) -> Delegat
     """
     config = load_oauth_server_config()
     started = time.perf_counter()
-    tokens = await _refresh_upstream_tokens(grant_id, config)
+    tokens = await _refresh_grant_tokens(grant_id, config)
 
     user = await _verified_grant_user(config, tokens, grant_id=grant_id, user_id=user_id, tenant=tenant)
     logger.info(
@@ -81,10 +81,10 @@ async def delegated_user(*, grant_id: str, user_id: str, tenant: str) -> Delegat
 
 
 async def _verified_grant_user(
-    config: OAuthServerConfig, tokens: Auth0Tokens, *, grant_id: str, user_id: str, tenant: str
+    config: OAuthServerConfig, tokens: UpstreamTokens, *, grant_id: str, user_id: str, tenant: str
 ) -> UpstreamUser:
     try:
-        user = await resolve_upstream_user(config, Auth0Tokens(access_token=tokens.access_token, id_token=None))
+        user = await resolve_upstream_user(config, UpstreamTokens(access_token=tokens.access_token, id_token=None))
     except UpstreamLoginError as exc:
         raise UpstreamDelegationError(exc.description, reconnect=not exc.retryable) from exc
     finally:
@@ -103,7 +103,7 @@ async def _verified_grant_user(
 
 async def _refresh_locked_upstream_tokens(
     grant_id: str, config: OAuthServerConfig, *, session: AsyncSession
-) -> Auth0Tokens | UpstreamDelegationError:
+) -> UpstreamTokens | UpstreamDelegationError:
     encrypted = await get_upstream_refresh_token(grant_id, session=session)
     if encrypted is None:
         return UpstreamDelegationError(RECONNECT_MESSAGE, reconnect=True)
@@ -117,7 +117,7 @@ async def _refresh_locked_upstream_tokens(
         )
         return UpstreamDelegationError(RECONNECT_MESSAGE, reconnect=True)
     try:
-        tokens = await refresh_auth0_tokens(config, refresh_token)
+        tokens = await refresh_upstream_tokens(config, refresh_token)
     except UpstreamDelegationError as exc:
         if not exc.reconnect:
             raise
@@ -130,7 +130,7 @@ async def _refresh_locked_upstream_tokens(
     return tokens
 
 
-async def _refresh_upstream_tokens(grant_id: str, config: OAuthServerConfig) -> Auth0Tokens:
+async def _refresh_grant_tokens(grant_id: str, config: OAuthServerConfig) -> UpstreamTokens:
     # Commit a rotated or permanently rejected credential before reporting the outcome to the caller.
     async with tenant_write_scope(None) as session:
         outcome = await _refresh_locked_upstream_tokens(grant_id, config, session=session)
@@ -154,7 +154,7 @@ async def current_grant_permissions(
 
 
 async def end_upstream_session(encrypted: str | None) -> None:
-    """Best effort after a grant is revoked: revoke its Auth0 refresh token too."""
+    """Best effort after a grant is revoked: revoke its upstream refresh token too."""
     if encrypted is None:
         return
 
@@ -162,4 +162,4 @@ async def end_upstream_session(encrypted: str | None) -> None:
         refresh_token = _decrypt_upstream_token(encrypted)
     except ValueError:
         return
-    await revoke_auth0_refresh_token(load_oauth_server_config(), refresh_token)
+    await revoke_upstream_refresh_token(load_oauth_server_config(), refresh_token)

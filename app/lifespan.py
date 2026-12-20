@@ -12,6 +12,7 @@ from psycopg import Error as PsycopgError
 from app.endpoints.shared import set_agent_registry
 from app.eval_improvement import register_eval_improvement
 from app.job_runtimes import register_app_job_runtimes
+from app.mcp_server.oauth.config import report_deprecated_login_settings
 from app.mcp_server.server import agent_mcp_lifespan
 from app.middleware.auth import get_current_principal, get_current_user
 from app.middleware.auth.startup import report_auth_configuration
@@ -206,6 +207,7 @@ async def lifespan(app: FastAPI):
     _report_connection_footprint(worker_mode)
     _report_budget_enforcement_unconfigured()
     report_auth_configuration()
+    report_deprecated_login_settings()
     _start_observability()
 
     # Load extension-contributed code prices before serving;

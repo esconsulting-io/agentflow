@@ -707,7 +707,7 @@ def _mount_routers() -> None:
         # Agent MCP servers and their OAuth authorization server live at the origin root (/mcp/x/..., /oauth/...,
         # /.well-known/...) because MCP clients derive RFC 9728 / RFC 8414 metadata URLs from the resource URL.
 
-        # Fail at startup, not on the first request, when the issuer, token secret, or Auth0 login is misconfigured.
+        # Fail at startup, not on the first request, when the issuer, token secret, or upstream login is misconfigured.
         load_oauth_server_config()
         app.include_router(agent_mcp_router)
         app.include_router(agent_mcp_oauth_router)

@@ -616,6 +616,13 @@ async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned
     missing = ROOST_OPEN_SAFETY_GUARDRAIL_ID
     try:
         async with db.async_session_factory() as session:
+            # Agents that earlier tests left in this database may still hold the built-in guardrail.
+            await session.execute(
+                text(
+                    "DELETE FROM agent_guardrails a USING guardrails g WHERE g.id = a.guardrail_id AND g.slug = :slug"
+                ),
+                {"slug": missing},
+            )
             await session.execute(text("DELETE FROM guardrails WHERE slug = :slug"), {"slug": missing})
             await session.execute(
                 text("UPDATE guardrails SET execution_mode = 'blocking' WHERE slug = :slug"),
