@@ -1,49 +1,49 @@
 {
   "kind": "published-registry-package",
-  "acornRevision": "21c95b9917abed7565f1073c0ab77d4dc77d2f57",
-  "runtimeRevision": "21c95b9917abed7565f1073c0ab77d4dc77d2f57",
-  "sourcePullRequest": "https://github.com/esconsulting-io/agentflow-ui-neutral/pull/915",
+  "acornRevision": "7a3884db88087bafbec36596b70a91862b38cc81",
+  "runtimeRevision": "7a3884db88087bafbec36596b70a91862b38cc81",
+  "sourcePullRequest": "https://github.com/esconsulting-io/agentflow-ui-neutral/pull/943",
   "registry": "https://npm.pkg.github.com",
   "releaseChannel": "canary",
-  "releaseWorkflow": "https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/50647887188",
+  "releaseWorkflow": "https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/50861953408/attempts/2",
   "versionPolicy": "All consumed Acorn packages use one exact coordinated canary registry release, installed without consumer patches. No source archive is required.",
   "sdkPin": "3.0.0-rc.3789",
   "packages": [
     {
       "name": "@esconsulting-io/acorn-ui-core",
-      "version": "0.87.106-canary.1",
-      "integrity": "sha512-DuP8K7nPh5mtkErS87jFBlM1VHw9YQQ6Cs4kP9yWzy2owVOfLi34H2+rOyWi6Z+0NHFI2fROnyqwdYvd8yw9Pw==",
+      "version": "0.87.119-canary.1",
+      "integrity": "sha512-fFbVFLLwWWFO8FLI7y3E5/GcFDkx0cKU7kILejP5Rg2Wd6Lx91UIiUR8XkzUICmoaYNb+wdSneiCLgRqt+x9xQ==",
       "payloadIntegrity": "sha512-nsF1vgAAwA2EVxkC0Y9glMQTruK7/5hEENIJE0OiJvAou9h0BJO4328L7gHZSWyYX1afR+PGupgcI/fOeqv/OQ=="
     },
     {
       "name": "@esconsulting-io/acorn-ui-tokens",
-      "version": "0.87.106-canary.1",
-      "integrity": "sha512-6BGl+adYcSBYqOZBBIkcu0NLGwmMVXvDJK1csNzbSVS99kXTNSAu5/1tRatF6x4xIGXRHiR/gIiPzmz8aPuodw==",
+      "version": "0.87.119-canary.1",
+      "integrity": "sha512-4Ft560wOryVKO+qzC5EmgzPm/0gT3aJj312YYZG4hCqHMb325VJq4a1tkDXGDSNa4IV2j+zXc42jXYsMxfoDTg==",
       "payloadIntegrity": "sha512-4qWhU+EsgKD/kFMARBu074fhH7mhJmID2uVxWB9Y9ryH5jmca/4/GpBJ/sgCpRLVEyQBJSMtO7WdVvjxIh2HLA=="
     },
     {
       "name": "@esconsulting-io/acorn-ui-elements",
-      "version": "0.87.106-canary.1",
-      "integrity": "sha512-LD6m/oPBmIG85wf0y44pQbV8BH5hDEpjYMD278WjRl7GTwyLGiiigyqf2Jh2g2mEfPh4ur96ZMB/LIUnd+qlLg==",
+      "version": "0.87.119-canary.1",
+      "integrity": "sha512-ghCueNUDjsBef4Hxt94oesGWUzkwvnNLuzd8s058X9dUM013V7qxkz4E+RT0balvIsR24+ePKmdLpEfpiNNqjA==",
       "payloadIntegrity": "sha512-1VRk/0RErDxH4hTq9T7pTOqJjV+NnCW2BUfuyGpfoZ38QfH1zMNbPyy6jSCL2tG/drIXQdrJi0uZVl37zyHdzQ=="
     },
     {
       "name": "@esconsulting-io/acorn-ui-vue",
-      "version": "0.87.106-canary.1",
-      "integrity": "sha512-R1Q7KNSkreuwW1eUmPXikqU2Tgm6nl5DKRqkXU9TZQwEhYT92s7PScEltT0zLJGqRPyKJ1hlLKPxTQWyDN8qMQ==",
+      "version": "0.87.119-canary.1",
+      "integrity": "sha512-EIVniatXmg44JGz5zMnTpqa1f40Au+EA7yh+a9uXZLw1Xq/Vpm76NJyq5sIUy4WKAx6BbkECAD0d5IHg7Wr31Q==",
       "payloadIntegrity": "sha512-fWlYnsEbNMRWiT2JCar7B9jXF+GU9prU3cNHSOicp9Jb1i7bvaP3YwBj1dTa/PfZe+Glcu9K0q63d6rf/dHfzw=="
     },
     {
       "name": "@esconsulting-io/acorn-ui-lint",
-      "version": "0.87.106-canary.1",
-      "integrity": "sha512-oMLckXAINJAiQ2iHiAHSmYxeYHngvvykr2vf37/B0TtmHE1D5zKjiheudzXNKlbqxhOXFr/7B9HQfNuQVR42mQ==",
+      "version": "0.87.119-canary.1",
+      "integrity": "sha512-XD5StBciMSOC2/mGJzUi9GSVykI2KmY1x/LpND0N4a1cU5U0EIUcbq7MeuJF1v4/6q0QazOa2LXHOoEik/Yziw==",
       "payloadIntegrity": "sha512-vD9Cxo4DkiWzp4KTF4ZTx0jLjqhFkN/yyCLYYHWq503qLTQeJBGFtEgDYi5aeVhdWImJL5bOpfAbxpfuzzP6oA=="
     },
     {
       "name": "@esconsulting-io/acorn-ui-agentflow",
-      "version": "0.87.106-canary.1",
-      "integrity": "sha512-49GLT/Rr2lwMhfiz1Zz7xJlfwqadTUTSrbDbgU23GUDdcLj1i42XodYztr6QMK+tWYQOQAOIAyimMhutlYSOIg==",
-      "payloadIntegrity": "sha512-Om2shJnUvuXK8dM5fwBx9P2ZL6gbTS7bJy4ljJpWW634Z4LA8eD4lUDtPGv9zMXpcFOINiNcW+oR7bzN2W2OvA=="
+      "version": "0.87.119-canary.1",
+      "integrity": "sha512-dgIsjSr6IUbbqiVBq4T5eTM0KKaDGHniNwS1vNBPtKNFIb6bPx6+UPq4KYnHah376SmLnF5FCc9HDQe7c8Zc9w==",
+      "payloadIntegrity": "sha512-fEeSsdF0VLKBQhdz2UvW7qMcnIo+QRFSnqxRN+9ADqR3IILoWCMWtA6L2zKdrZsHKxw/BlpKjperWstOglRuzA=="
     }
   ]
 }

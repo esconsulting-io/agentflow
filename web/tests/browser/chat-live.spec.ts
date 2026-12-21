@@ -791,6 +791,14 @@ test('Chat places a model change divider before its next message and restores it
  const timeline = page.getByRole('list', { name: 'Conversation messages', exact: true });
  const orderedText = await timeline.getByRole('listitem').allTextContents();
  expect(orderedText.findIndex(text => text.includes('Model changed from'))).toBe(orderedText.findIndex(text => text.includes(prompt)) - 1);
+ await expect(picker).toHaveAccessibleName('Model: Fast model');
+ wire.answer('The notes are ready.');
+ await message(page).fill('Are the notes ready?');
+ await message(page).press('Enter');
+ await expect(page.getByText('The notes are ready.', { exact: true })).toBeVisible();
+ const resumed = wire.calls.filter(call => call.method === 'POST' && call.path.endsWith('/chat')).at(-1);
+ expect(resumed?.body).toHaveProperty('model', 'fast-model');
+ expect(resumed?.body).not.toHaveProperty('chat_configuration_changes');
 });
 
 test('new Chat starts with Main and switching applies to the selected conversation', async ({ context, page }) => {
