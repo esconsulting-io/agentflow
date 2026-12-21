@@ -23,7 +23,9 @@ the harness and runs in the load workflow rather than in the pytest suite.
 """
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -35,6 +37,7 @@ import tempfile
 import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import psycopg
 from sqlalchemy.engine import make_url
@@ -90,24 +93,41 @@ def chat_stream(kind: str) -> str:
     return "".join(f"data: {json.dumps(event)}\n\n" for event in events)
 
 
+@contextmanager
+def serve_stand_in(app: Starlette) -> Iterator[str]:
+    """Keep ownership of the listener until the server has shut down, even on failed checks."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() >= deadline:
+                    raise RuntimeError("Load stand-in did not start")
+                time.sleep(0.02)
+            yield f"http://127.0.0.1:{port}"
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+            if thread.is_alive():
+                raise RuntimeError("Load stand-in did not stop")
+
+
 class StandInAgentFlow:
     """Answers the fixture lookups and serves chat turns whose ending the check chooses."""
 
     def __init__(self) -> None:
         self.turn_kind: Callable[[int], str] = lambda _turn: COMPLETED
         self.turns = 0
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
-        self.base_url = f"http://127.0.0.1:{self.port}"
-        app = Starlette(
+        self.app = Starlette(
             routes=[
                 Route(f"/api/v1/agents/{AGENT_ID}/chat", self.chat, methods=["POST"]),
                 Route("/{path:path}", self.fixture, methods=["GET"]),
             ]
         )
-        self._server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error"))
-        self._thread = threading.Thread(target=self._server.run, daemon=True)
 
     async def chat(self, _request: Request) -> Response:
         kind = self.turn_kind(self.turns)
@@ -120,12 +140,8 @@ class StandInAgentFlow:
             return JSONResponse({"detail": "not found"}, status_code=404)
         return JSONResponse(FIXTURE_RESPONSES[path])
 
-    def serve(self, turn_kind: Callable[[int], str]) -> None:
+    def set_turn_kind(self, turn_kind: Callable[[int], str]) -> None:
         self.turn_kind, self.turns = turn_kind, 0
-        if not self._thread.is_alive():
-            self._thread.start()
-            while not self._server.started:
-                time.sleep(0.05)
 
 
 def run_chat_profile(base_url: str, results: Path) -> tuple[int, dict[str, Any]]:
@@ -275,25 +291,24 @@ def check_acceptance(checks: Checks) -> None:
 
 def check_runner_end_to_end(checks: Checks) -> None:
     server = StandInAgentFlow()
-    with tempfile.TemporaryDirectory() as directory:
-        server.serve(lambda _turn: COMPLETED)
-        status, result = run_chat_profile(server.base_url, Path(directory) / "ok")
+    with serve_stand_in(server.app) as base_url, tempfile.TemporaryDirectory() as directory:
+        status, result = run_chat_profile(base_url, Path(directory) / "ok")
         checks.expect("a run of completed turns exits 0", status == 0, result.get("acceptance"))
 
-        server.serve(lambda _turn: CANCELLED)
-        status, result = run_chat_profile(server.base_url, Path(directory) / "cancelled")
+        server.set_turn_kind(lambda _turn: CANCELLED)
+        status, result = run_chat_profile(base_url, Path(directory) / "cancelled")
         checks.expect("a cancelled first turn exits 1", status == 1, status)
         checks.expect("a cancelled first turn applies no load", result.get("load") is None, result.get("load"))
         checks.expect("the result is still written", "cancelled" in str(result.get("stopped_before_load")))
 
-        server.serve(lambda _turn: WRONG_ANSWER)
-        status, result = run_chat_profile(server.base_url, Path(directory) / "wrong")
+        server.set_turn_kind(lambda _turn: WRONG_ANSWER)
+        status, result = run_chat_profile(base_url, Path(directory) / "wrong")
         checks.expect("an answer that is not the stand-in's exits 1", status == 1, status)
         checks.expect("and applies no load", server.turns == 1 and result.get("load") is None, server.turns)
 
         # The serial phase (three turns) succeeds; every turn under load is cancelled.
-        server.serve(lambda turn: COMPLETED if turn < 3 else CANCELLED)
-        status, result = run_chat_profile(server.base_url, Path(directory) / "under_load")
+        server.set_turn_kind(lambda turn: COMPLETED if turn < 3 else CANCELLED)
+        status, result = run_chat_profile(base_url, Path(directory) / "under_load")
         load = result.get("load") or {}
         checks.expect("turns cancelled under load exit 1", status == 1, status)
         checks.expect(
@@ -302,6 +317,12 @@ def check_runner_end_to_end(checks: Checks) -> None:
             load,
         )
         checks.expect("and the measurements are kept", load.get("requests", 0) > 0, load)
+
+    with socket.socket() as probe:
+        checks.expect(
+            "the chat stand-in no longer accepts connections after the profile checks",
+            probe.connect_ex(("127.0.0.1", urlsplit(base_url).port)) == errno.ECONNREFUSED,
+        )
 
 
 def check_destination_isolation(checks: Checks, database_url: str | None) -> None:

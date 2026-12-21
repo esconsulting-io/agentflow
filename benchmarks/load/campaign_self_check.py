@@ -4,11 +4,9 @@ import asyncio
 import json
 from pathlib import Path
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import uuid
 
@@ -18,7 +16,6 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
-import uvicorn
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -26,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 from benchmarks.load.campaign_api import CampaignAPI  # noqa: E402
 from benchmarks.load.campaign_config import Campaign  # noqa: E402
 from benchmarks.load.campaign_results import assess  # noqa: E402
-from benchmarks.load.self_check import COMPLETED, Checks, chat_stream  # noqa: E402
+from benchmarks.load.self_check import COMPLETED, Checks, chat_stream, serve_stand_in  # noqa: E402
 
 
 class CampaignStandIn:
@@ -40,20 +37,7 @@ class CampaignStandIn:
         self.requests = 0
         self.unrelated = {"id": uuid.uuid4().hex, "origin_id": "unrelated", "owner_user_id": "user_a"}
         self.conversations[("alpha", self.unrelated["id"])] = self.unrelated
-        self.socket = socket.socket()
-        self.socket.bind(("127.0.0.1", 0))
-        self.base_url = f"http://127.0.0.1:{self.socket.getsockname()[1]}"
-        app = Starlette(routes=[Route("/{path:path}", self.handle, methods=["GET", "POST", "DELETE"])])
-        self.server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
-        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.socket]}, daemon=True)
-
-    def start(self) -> None:
-        self.thread.start()
-        deadline = time.monotonic() + 10
-        while not self.server.started:
-            if time.monotonic() > deadline:
-                raise RuntimeError("Campaign stand-in did not start")
-            time.sleep(0.02)
+        self.app = Starlette(routes=[Route("/{path:path}", self.handle, methods=["GET", "POST", "DELETE"])])
 
     async def handle(self, request: Request) -> Response:
         self.requests += 1
@@ -195,11 +179,10 @@ def check_short_lived_credentials(checks: Checks) -> None:
     """Five-minute sessions work without weakening expiry or fixture cleanup."""
     from benchmarks.load.campaign import stage_plan
 
-    server = CampaignStandIn()
-    server.start()
-    try:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        server = CampaignStandIn()
+        with serve_stand_in(server.app) as base_url:
             credential = root / "credential.py"
             credential.write_text(
                 "import json,time\n"
@@ -208,7 +191,7 @@ def check_short_lived_credentials(checks: Checks) -> None:
             )
             config = Campaign.model_validate(
                 {
-                    "base_url": server.base_url,
+                    "base_url": base_url,
                     "environment": "self-check",
                     "deployed_commit": "a" * 40,
                     "image_digest": "self-check",
@@ -270,21 +253,16 @@ def check_short_lived_credentials(checks: Checks) -> None:
                         )
                 finally:
                     checks.expect("short-lived credential fixtures remain removable", api.cleanup()["remaining"] == 0)
-    finally:
-        server.server.should_exit = True
-        server.thread.join(timeout=10)
-        server.socket.close()
 
 
 def check_campaign(checks: Checks) -> None:
     check_short_lived_credentials(checks)
     check_campaign_acceptance(checks)
     check_campaign_launch(checks)
-    server = CampaignStandIn()
-    server.start()
-    try:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        server = CampaignStandIn()
+        with serve_stand_in(server.app) as base_url:
             credential = root / "credential.py"
             credential.write_text(
                 "import json,os,time\n"
@@ -293,7 +271,7 @@ def check_campaign(checks: Checks) -> None:
                 "'scope_key':'tenant:'+tenant,'expires_at':int(time.time())+300}))\n"
             )
             config = {
-                "base_url": server.base_url,
+                "base_url": base_url,
                 "environment": "self-check",
                 "deployed_commit": "a" * 40,
                 "image_digest": "self-check",
@@ -584,10 +562,6 @@ def check_campaign(checks: Checks) -> None:
                 and server.conversations == {("alpha", server.unrelated["id"]): server.unrelated},
                 cleanup.stdout + cleanup.stderr + json.dumps(recovered),
             )
-    finally:
-        server.server.should_exit = True
-        server.thread.join(timeout=10)
-        server.socket.close()
 
 
 def check_campaign_launch(checks: Checks) -> None:

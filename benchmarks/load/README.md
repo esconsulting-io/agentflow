@@ -265,7 +265,12 @@ server are removed. Result files, the dataset manifest and the run's logs (`test
 
 `LOAD_SELF_CHECK=1` also runs `self_check.py`, which proves the harness fails when it should: cancelled and
 wrongly answered chat turns, k6 failures, broken limits, a database destination that is not the disposable one,
-and a throwaway-tenant run that is interrupted or killed mid-load.
+and a throwaway-tenant run that is interrupted or killed mid-load. Each local HTTP stand-in must stop and
+join its server thread before the next check, including when a check raises.
+
+If a profile fails, look for `Load phase <name> exited with status <code>` in the job log. The runner keeps
+collecting ordinary violations. A signal exit stops the run immediately and preserves the exit status through
+cleanup. Python's fault handler prints thread stacks to stderr on fatal faults when possible.
 
 ## Deployed: a throwaway tenant
 

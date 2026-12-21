@@ -154,6 +154,18 @@ env -u DD_API_KEY -u DD_APP_KEY DD_TRACE_ENABLED=false \
 REPORTING_PID=$!
 
 status=0
+run_phase() {
+  local phase="$1" result
+  shift
+  uv run python -X faulthandler "$@" || {
+    result=$?
+    echo "Load phase $phase exited with status $result" >&2
+    # Continue collecting ordinary violations, but preserve a fatal signal and its traceback.
+    if (( result >= 128 )); then exit "$result"; fi
+    status=$result
+  }
+}
+
 for profile in $PROFILES; do
   kill -0 "$REPORTING_PID" 2>/dev/null || { tail -40 "$LOG_DIR/reporting-worker.log"; exit 1; }
   # Sizes the chat load phase to the host. The per-turn counts come from the serial phase and do
@@ -164,11 +176,11 @@ for profile in $PROFILES; do
     [[ -z "${LOAD_CHAT_DURATION:-}" ]] || sizing+=(--duration "$LOAD_CHAT_DURATION")
     [[ -z "${LOAD_CHAT_STAGES:-}" ]] || sizing+=(--stages "$LOAD_CHAT_STAGES")
   fi
-  uv run python benchmarks/load/run.py run --profile "$profile" --base-url "$BASE_URL" \
-    --statsd-port "$STATSD_PORT" --run-id "$RUN_ID" --dataset "$DATASET" ${sizing[@]+"${sizing[@]}"} "$@" || status=$?
+  run_phase "$profile" benchmarks/load/run.py run --profile "$profile" --base-url "$BASE_URL" \
+    --statsd-port "$STATSD_PORT" --run-id "$RUN_ID" --dataset "$DATASET" ${sizing[@]+"${sizing[@]}"} "$@"
 done
 
 if [[ "${LOAD_SELF_CHECK:-}" == "1" ]]; then
-  uv run python benchmarks/load/self_check.py --base-url "$BASE_URL" --database-url "$DATABASE_URL" || status=$?
+  run_phase self_check benchmarks/load/self_check.py --base-url "$BASE_URL" --database-url "$DATABASE_URL"
 fi
 exit "$status"
