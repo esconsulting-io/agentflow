@@ -16,6 +16,204 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.17.0rc1] - 2026-12-21
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: leaves fewer rows in `agent_tools`.
+>
+> - From `0.16.0rc1`: leaves fewer rows in `agent_tools`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.17.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Release 0.16.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/3613
+* docs(docs-site): replace openapi.json symlink with make sdk-schema synced copy by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3610
+* Release 0.15.0 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/3614
+* [ES-1130] Unblock extension auth hooks and local development ergonomics by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3615
+* Render assigned artifacts inline and unify resource authoring by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3616
+* [ES-1146] Exclude web/ from Docker, Python packaging, pre-commit and gitleaks; add CODEOWNERS by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3617
+* [ES-1138] Keep heavyweight SDKs out of core startup imports by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3618
+* docs(docs-site): collapse duplicate ES Consulting footer links by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3623
+* [ES-1145] Exclude web/ from Core CI and sync ci/checks.toml by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3622
+* [ES-1140] Add opt-in SAVEPOINT rollback isolation for integration tests by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3619
+* [ES-1142] Remove unit PDF/CORS hotspots and re-tier pure-logic integration tests to unit by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3620
+* [ES-1139] Run mutation suites on parallel workers from a fork server by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3621
+* [ES-1141] Seed KB and attachment test worlds once per module by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3624
+* [ES-1143] Make test logins cheap with one SCRAM iteration by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3627
+* [ES-1143] Fix event-loop freezes, the stack port clash and lease-test timing by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3626
+* [ES-1143] Make the unscheduled metrics coroutine test able to fail by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3628
+* [ES-1132] Remove Auth0 defaults from the TypeScript SDK, CLI, and eval runner by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3625
+* [ES-1162] Stop a leftover tenant registry reaper from failing a test worker by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3631
+* [ES-1148] Import agentflow-standalone-app into web/ by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3630
+* [ES-1143] Collect garbage less often in mutation suites by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3632
+* [ES-1143] Add a local preflight for every check except integration by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3629
+* [ES-1151] Add web CI, nightly tests and web-dev deployment by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3633
+* [ES-1151] Keep the browser test server's idle connections open by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3636
+* [ES-1164] Upgrade web/ to Vite 8.3.7 by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3638
+* [ES-1153] Remove the SheetJS CDN tarball from web/ by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3639
+* [ES-1157] Add a portable container image for the web app by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3641
+* [ES-1152] Add make up to run the API and web app together by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3640
+* [ES-1157] Check the published web image for the package token before pushing it by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3643
+* [ES-1131] Add built-in generic OIDC / JWKS authentication and deprecate AUTH0_* settings by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3637
+* [ES-1154] Remove customer branding and deployment values from web/ by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3642
+* [ES-1165] Keep Edit tool in place while the module lookup finishes by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3644
+* Retry the web-dev configuration check until the new version is served by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3646
+* [ES-1158] Run fixed and token web sites on Core without the standalone extension by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3645
+* [ES-1167] Print the page state when a browser test fails by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3648
+* [ES-1168] Name agents in Explorer from Core's agent list by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3649
+* [ES-1170] Move the web app's planning history out of the repo by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3655
+* [ES-1171] Split hosted integration tests across four machines by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3650
+* [ES-1172] Resolve the caller's catalog scope once per selection by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3653
+* [ES-1172] Accept complete shards when main collects no coverage by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3660
+* [ES-1172] Import ddtrace only when Datadog is switched on by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3654
+* [ES-1172] Reuse the compiled SugarBun wheel in pull request quickstart runs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3652
+* [ES-1172] Cancel preflight when the signal arrives as it starts waiting by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3664
+* [ES-1172] Run affected tests in warm containers with one command by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3658
+* [ES-1172] Bound the SQL statements of a chat turn by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3666
+* [ES-1172] Fork test children from a process that has finished its imports by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3656
+* [ES-1172] Start tests without the wheel job and report coverage outside the test check by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3661
+* [ES-1172] Let simultaneous retries of one Slack link both succeed by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3665
+* [ES-1159] Sign in to the web app through any OpenID Connect provider by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3647
+* [ES-1172] Report a local test session that stops early by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3667
+* [ES-1172] Keep burst database connections open in test processes by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3657
+* [ES-1172] Prove chart rules without a chat turn and remove idle waits from turn tests by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3668
+* [ES-1172] Calculate spreadsheets on machines with 16 or more cores by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3671
+* [ES-1172] Make the lint check faster by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3669
+* [ES-1172] Fork the crash and restart tests' children and start deadlines when they are ready by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3672
+* [ES-1172] Compile the test modules once, before the xdist workers start by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3675
+* [ES-1172] Run unit tests on 16 cores by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3670
+* [ES-1172] Stop sending unchanged skill files to PostgreSQL on every tenant bootstrap by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3674
+* [ES-1172] Skip symlink resolution for artifact files whose path already matches by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3678
+* [ES-1172] Import the application with a quarter less CPU by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3676
+* [ES-1187] Finish a yielding turn's saves before its run settles by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3680
+* [ES-1172] Converge system agents in one transaction with a fixed number of queries by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3677
+* [ES-1172] Share the fork servers' preload and interpreter reset by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3679
+* [ES-1172] Pick local tests from a recorded map by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3681
+* [ES-1172] Share one evaluated agent across the eval improver's read and refusal checks by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3673
+* [ES-1161] Test the web container in a browser against bare Core by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3685
+* [ES-1172] Only download a test map made on this repository's own main by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3684
+* [ES-1172] Keep test modules that share fixtures on one worker by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3682
+* [ES-1172] Give turn tests a copy of one bootstrapped catalog instead of bootstrapping each by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3683
+* [ES-1172] Roll back the migration that the MCP freshness test replays by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3688
+* [ES-1172] Reuse local test databases by what their builds actually read by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3687
+* [ES-1172] Roll back the migrations that the Agent Lab origin test replays by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3691
+* [ES-1172] Prove the Python sandbox's limits in 11 Pyodide loads instead of 21 by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3692
+* [ES-1172] Compare forecasts across thread counts with one seasonal fit by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3693
+* [ES-1172] Make the tests that read the whole source tree fast by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3697
+* [ES-1172] Check cold imports in half the time by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3694
+* [ES-1172] Load only what a document needs in its parser process by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3698
+* [ES-1172] Collect no garbage while a test session imports by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3700
+* [ES-1189] Save an MCP catalog refresh when another change notification arrives during it by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3702
+* [ES-1172] Compile bytecode while the test job waits for downloads by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3701
+* [ES-1172] Install SugarBun's JavaScriptCore without refreshing every package list by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3703
+* [ES-1172] Start renamed slow tests first before their times are recorded again by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3704
+* [ES-1172] Fail the test that commits a schema change to the shared database by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3695
+* [ES-1172] Record test durations from three current main runs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3706
+* [ES-1172] Stop six tests from sitting out real timeouts and repeated setup by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3707
+* [ES-1172] Run the affected tests before a push instead of a full preflight by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3711
+* [ES-1172] Start fewer local test workers when the machine is busy by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3705
+* [ES-1172] Skip the bytecode compile in the mutation gate by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3709
+* [ES-1191] Wake conversation readers when the outbox commits a part by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3710
+* [ES-1172] Replay the migration history once per upgrade these tests are about by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3690
+* Stop publishing a web app Docker image by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3712
+* [ES-1172] Fix a race in the prompt seeding lock test by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3714
+* [ES-1172] Size the large-result and image tests to just past the limits they prove by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3699
+* [ES-1172] Always run local tests that are newer than the test map by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3717
+* [ES-1172] Stop the quick start waiting 30 s for Redis to be probed by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3713
+* [ES-1172] Keep background tasks in integration tests off the live internet by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3719
+* [ES-1172] Record coverage only for the lines a pull request changes by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3718
+* [ES-1190] Keep OAuth MCP tools for up to 75 seconds while another tool change is checked by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3720
+* [ES-1172] Refresh recorded test durations every day when shards drift by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3686
+* [ES-1172] Keep a test's invalid tenant metadata out of other workers' database scans by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3715
+* [ES-1172] Wait for background work to settle instead of sleeping 2 s by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3716
+* [ES-1172] Make the test map fit every Python, and replace one that does not fit by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3721
+* [ES-1172] Record the test map every hour main has new commits by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3726
+* [ES-1172] Stop bootstrapping a catalog per test in Lab and evaluation tests by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3708
+* [ES-1172] Prove several data-view rules in one chat turn instead of one turn each by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3735
+* [ES-1172] Always change the signature in the forged OAuth state test by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3724
+* [ES-1172] Let a manual Test durations run lower the minimum gain by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3727
+* [ES-1172] Start the deciding CI jobs without waiting for the change check by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3728
+* [ES-1172] Build the quickstart's two images at the same time on pull requests by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3731
+* [ES-1172] Wait on the event instead of the clock in seven integration test groups by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3736
+* [ES-1196] Let users without admin access chat in the web app by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3737
+* [ES-1172] Let the required test check only check, and report results in their own job by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3734
+* [ES-1172] Record the durations of the newest run's tests only by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3742
+* [ES-1196] Deploy a second, chat-only site by hand, with an optional notice by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3741
+* ci: refresh recorded test durations by @github-actions[bot] in https://github.com/esconsulting-io/agentflow/pull/3745
+* [ES-1172] Store the user's time zone before the query budget test counts a turn by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3747
+* Honor configured artifact placement and use tenant-bound tools for native specs by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3752
+* [ES-1172] Replay old migrations once per test run instead of once per migration test by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3750
+* [ES-1172] Prove several eval improver rules in one chat instead of one evaluation each by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3746
+* [ES-1193] Add a setting that limits a tenant's members to chatting by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3744
+* [ES-1172] Give lint and typecheck 8 cores, and move lint's import checks to typecheck by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3748
+* Bring tool.py back under the module size limit by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3755
+* [ES-1172] Stop local tests that hang, and runs whose command is gone by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3749
+* [ES-1172] Select fewer tests for new files, added imports and shared fixtures by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3751
+* [ES-1172] Stop the image history tests from changing the shared tenant's guardrails by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3758
+* [ES-1172] Hold the Stop dispatch the idle manager test means to hold by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3756
+* [ES-1199] Confirm a stop only after the stopped work halts by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3759
+* [ES-1172] Stop make test-changed after 2 minutes and say what was left to CI by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3760
+* [ES-1197] Refuse a tool whose tenant ID is unknown, and stop writing tenant IDs into shared tools by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3753
+* [ES-1172] Split the web browser suite over six machines by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3761
+* [ES-1174] Let scope levels declare enter, grant and create rules by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3743
+* [ES-1175] Ship A2MDX views and example data beside extension artifacts by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3738
+* [ES-1172] Load the browser image for the web shards from the cache by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3764
+* [ES-1178] Add public tenant helpers and advisory Core version ranges for extensions by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3762
+* [ES-1172] Stop tests from leaving the shared tenant's settings changed by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3768
+* [ES-1172] Fail integration tests that reach the network by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3725
+* [ES-1172] Prove agent messages, the frozen prompt and candidate setups with fewer turns by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3765
+* [ES-1180] Discover authorized tenants and member scopes before runtime exchange by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3757
+* [ES-1173] Let scope resolvers opt into conversation and personal memory policies by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3766
+* [ES-1179] Report unused extension declarations at startup and in CI by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3740
+* [ES-1172] Do only the redaction or the fingerprint a configuration check needs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3771
+* [ES-1172] Retry failed wakes at once in tests and skip to the last allowed child message by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3772
+* [ES-1181] Add optional scope management and access grants to Core by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3769
+* [ES-1176] Declare, validate and edit scoped extension settings and secrets by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3767
+* [ES-1186] Check Region and Plant access with a Northwind example extension by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3773
+* [ES-1183] Draw workspace scopes from Core discovery and level rules by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3763
+* Align authored artifact output and editable visual rows by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3774
+* [ES-1201] Keep sign-in identity separate from the runtime scope provider by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3775
+* [ES-1183] Manage scopes and direct access through Core’s per-level operations by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3776
+* [ES-1184] Correct extension imports and the Hello walkthrough by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3778
+* [ES-1186] Check Northwind scope selection in the shared web smoke job by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3777
+* [ES-1184] Report inactive extension providers without changing selection by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3779
+* [ES-1184] Add setup(af) as an extension registration option by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3780
+* [ES-1184] Add an isolated extension test kit for checkouts and wheels by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3781
+* [ES-1203] Let members browse through scopes they cannot enter by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3782
+* [ES-1184] Run the first extension guide in CI and preserve reference links by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3783
+* Keep outstanding requests open after an artifact rejection by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3784
+* [ES-1182] Serve per-scope caching reports from Core with verified coverage by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3785
+* [ES-1053] Remove the tenant provisioning workflow; run it from agentflow-infra by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3786
+* [ES-1186] Run Northwind smoke on web, scope and sign-in PRs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3787
+* [ES-1206] Bring the old web repo's latest merges into web/ by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3788
+* [ES-1133] Add a separate static-key / symmetric (HS256) JWT verifier for simple self-hosting by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3722
+* [ES-1172] Start the Python sandbox from precompiled files by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3770
+* [ES-1133] Move docs-site authentication pages to the current settings and SDK by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3793
+* [ES-1054] Move Core's Python code under agentflow_core before the first public release (docs) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3792
+* [ES-1196] Let the chat-only deploy start by granting Web CI's permissions by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3789
+* [ES-1207] Wait for Knowledge Base details to settle before clicking Close by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3791
+* [ES-1210] Remove unused root files and replace the CLAUDE.md symlinks by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3794
+* [ES-1135] Migrate Agent-as-MCP-Server upstream login from Auth0 to generic OIDC by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3795
+* [ES-1210] Move the local and budget-lab Compose files and sql/ out of the root by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3796
+* [ES-1172] Read a failed wake's error before its retry can start by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3797
+* [ES-1134] Allow extensions to plug in custom machine-to-machine (M2M) authentication by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3798
+* Render carousel, split and gallery groups in web chat by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3800
+* docs: unify docs-site into docs, overhaul documentation, and refresh README by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3799
+* Exercise lazy chart loading in chat layout regression by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3801
+* [ES-1214] Record the login issuer on agent MCP connections by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3802
+* [ES-1212] Stop startup settings errors from printing rejected values by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3803
+* [ES-1213] Refuse malformed sign-ins cleanly and keep tokens out of auth logs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3804
+* Start workflow decisions promptly and wake committed callbacks by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3805
+* Expose Core tool requirements for agent drafts by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3807
+* Reduce database work on inline decisions without changing durable claims by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3808
+* [ES-1215] Move the CLI and the npm workspace into packages/ by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3809
+* [ES-1216] Make the budget lab run again by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3810
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.16.0rc1...v0.17.0rc1
+
 ## [0.15.0] - 2026-12-18
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
