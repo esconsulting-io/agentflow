@@ -939,6 +939,7 @@ class _ChatExecution:
                 regenerated_root_agent_event=prepared_run.regenerated_root_agent_event,
             )
             await self.artifact_types_task
+            prepared_run.request_context.structured_preview = self.request.structured_preview
             prepared_run.request_context.tool_approval_policies = self.tool_preflight.approval_policy_context
             prepared_run.request_context.owner_pre_authorized_tools = _bind_tool_pre_authorizations(
                 self.request, self.current_user

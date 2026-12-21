@@ -966,6 +966,24 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     # Execution control
     stream: bool = True
+    structured_preview: bool = Field(
+        default=False,
+        strict=True,
+        description="Opt into provisional JSON fragments on a single streaming chat. "
+        "Only the final response is validated.",
+    )
+
+    @model_validator(mode="after")
+    def validate_structured_preview(self) -> Self:
+        if self.structured_preview and (
+            not self.stream
+            or not self.response_format
+            or self.response_variants
+            or isinstance(self, SubAgentCallRequest)
+        ):
+            raise ValueError("structured_preview requires a single streaming agent chat with response_format")
+        return self
+
     verbose: bool = False
     # Opt into detailed debug capture for this turn: phase-trace rows and the
     # ``debug_capture`` marker that exposes context-usage detail. Off by default.

@@ -764,23 +764,23 @@ def _search_list(
     limit: int | None,
     page_budget: int,
 ) -> dict[str, Any]:
-    matching = [
-        (index, located)
-        for index, item in enumerate(target)
-        if (
-            located := _matching_values(
-                item, pattern, child_path(path, index) if path is not None else None, [*indices, index]
-            )
-        )
-    ]
-    pending = [(index, located) for index, located in matching if index >= start]
     matches: list[dict[str, Any]] = []
     remaining = page_budget - 2
     next_offset: int | None = None
-    for position, (index, located) in enumerate(pending):
-        if limit is not None and position == limit:
+    total = 0
+    # Exact totals require a scan, but retain locators for only one row at a time.
+    for index, item in enumerate(target):
+        located = _matching_values(
+            item, pattern, child_path(path, index) if path is not None else None, [*indices, index]
+        )
+        if not located:
+            continue
+        total += 1
+        if index < start or next_offset is not None:
+            continue
+        if limit is not None and len(matches) == limit:
             next_offset = index
-            break
+            continue
         separator = 2 if matches else 0
         preview, cuts = bound_result(target[index], budget_chars=SEARCH_ITEM_PREVIEW_CHARS)
         hit = {
@@ -792,14 +792,14 @@ def _search_list(
         }
         if not _next_hit_fits(hit, separator=separator, remaining=remaining, returned=len(matches)):
             next_offset = index
-            break
+            continue
         matches.append(hit)
         remaining -= len(dumps_tool_message(hit)) + separator
     return {
         "kind": "list",
         "total_items": len(target),
         "offset": start,
-        "total_matches": len(matching),
+        "total_matches": total,
         "returned_matches": len(matches),
         "matches": matches,
         "next_offset": next_offset,

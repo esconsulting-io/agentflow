@@ -30,7 +30,40 @@ await writeFile(
 
 // Hey API selects JSON for mixed JSON/SSE responses. Expose the second representation
 // with the same generated input type and the event schema declared by Core.
+// Hey API forwards optional values explicitly between helpers. Keep the
+// generated internal types accurate under exactOptionalPropertyTypes.
+async function generatedOption(file, before, after) {
+  const path = join(output, file + ".gen.ts");
+  const source = await readFile(path, "utf8");
+  if (!source.includes(before)) throw new Error("Generated option changed: " + before);
+  await writeFile(path, source.replaceAll(before, after));
+}
+await generatedOption("client/types", "serializedBody?: string;", "serializedBody?: string | undefined;");
+await generatedOption("core/pathSerializer", "allowReserved?: boolean;", "allowReserved?: boolean | undefined;");
+await generatedOption("core/utils", "?: Record<string, unknown>;", "?: Record<string, unknown> | undefined;");
+await generatedOption("core/params", "in: config.in,\n          map: config.map,", "in: config.in,\n          ...(config.map !== undefined && { map: config.map }),");
+await generatedOption("client/client", "body: opts.body as BodyInit | null | undefined,", "body: (opts.body as BodyInit | undefined) ?? null,");
+await generatedOption("client/client", "serializedBody: getValidRequestBody(opts) as BodyInit | null | undefined,", "serializedBody: (getValidRequestBody(opts) as BodyInit | undefined) ?? null,");
+
+const sdkPath = join(output, "sdk.gen.ts");
+let sdk = 'import { delivery, type Delivery } from "../delivery";\n' + await readFile(sdkPath, "utf8");
+const ssePath = join(output, "core/serverSentEvents.gen.ts");
+const [options, implementation] = (await readFile(ssePath, "utf8")).split("export function createSseClient");
+if (!implementation) throw new Error("SSE generator contract changed");
+await writeFile(ssePath, options + 'export { createSseClient } from "../../sse";\n');
+// Reject a mismatched receipt before buffering a potentially unbounded event stream.
+const clientPath = join(output, "client/client.gen.ts");
+const client = await readFile(clientPath, "utf8");
+const success = "if (response.ok) {";
+if (!client.includes(success)) throw new Error("Fetch response contract changed");
+await writeFile(clientPath, client.replace(success, success + `
+        if (opts.parseAs === 'json' && response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'text/event-stream') {
+          await response.body?.cancel();
+          throw new TypeError('Expected application/json, received text/event-stream');
+        }`));
 const streams = [
+  'import { chatEvents } from "../sse";',
+  'import { delivery, type Delivery } from "../delivery";',
   "// Generated from responses declaring both JSON and text/event-stream.",
   'import { client as defaultClient } from "./client.gen";',
   'import { formDataBodySerializer } from "./client";',
@@ -52,8 +85,13 @@ for (const [url, item] of Object.entries(spec.paths)) {
     const security = (operation.security ?? spec.security ?? []).flatMap(requirement =>
       Object.keys(requirement).map(key => spec.components.securitySchemes[key])
     );
+    const signature = 'options: Options<' + type + 'Data, ThrowOnError>';
+    const route = "url: '" + url + "',\n    ...options,";
+    if (!sdk.includes(signature) || !sdk.includes(route)) throw new Error("Mixed operation changed: " + url);
+    sdk = sdk.replace(signature, signature + " & { body: Delivery<false> }")
+      .replace(route, route + "\n    body: delivery(options.body, false),\n    parseAs: 'json',");
     streams.push(`
-export async function* stream${type}(options: Options<Types.${type}Data>): AsyncGenerator<Types.${event}> {
+export async function* stream${type}(options: Options<Types.${type}Data> & { body: Delivery<true> }): AsyncGenerator<Types.${event}> {
   const controller = new AbortController();
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   const headers = new Headers(options.headers as HeadersInit);
@@ -61,15 +99,15 @@ export async function* stream${type}(options: Options<Types.${type}Data>): Async
   ${multipart ? 'headers.delete("Content-Type");' : 'headers.set("Content-Type", "application/json");'}
   try {
     const { stream } = await (options.client ?? defaultClient).sse.${method}<{200: Types.${event}}, unknown, boolean>({
-      ...options, url: ${JSON.stringify(url)}, security: ${JSON.stringify(security)},
+      ...options, body: delivery(options.body, true), url: ${JSON.stringify(url)}, security: ${JSON.stringify(security)},
       ${multipart ? '...formDataBodySerializer, headers: { ...Object.fromEntries(headers), "Content-Type": null },' : "headers,"} signal, sseMaxRetryAttempts: 1,
-      onSseError(error) { if (!signal.aborted) throw error; },
     });
-    yield* stream;
+    yield* ${url === "/api/v1/agents/{agent_id}/chat" ? "chatEvents(stream, signal)" : "stream"};
   } finally {
     controller.abort();
   }
 }`);
   }
 }
+await writeFile(sdkPath, sdk);
 await writeFile(join(output, "streams.gen.ts"), streams.join("\n") + "\n");

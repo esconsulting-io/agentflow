@@ -256,6 +256,32 @@ async def artifact_publication_observation(monkeypatch, *, revision, outcome, fo
     return before, pending, after
 
 
+@pytest.mark.parametrize("preview", [False, True])
+async def test_structured_chat_stream_keeps_drafts_out_of_history(tenant, monkeypatch, preview):
+    answer = '{"answer":"Three accounts renew this quarter."}'
+    main, _ = await system_agents()
+    harness = ChatHarness(monkeypatch, _TurnLLM(answer), GuardrailModel(CLEAR_VERDICT))
+    conversation_id = await _conversation(harness, main.id)
+    wire = await harness.stream(
+        main.id,
+        _QUESTION,
+        conversation_id=conversation_id,
+        structured_preview=preview,
+        response_format=strict_json_schema("renewals", properties={"answer": {"type": "string"}}),
+    )
+    events = [json.loads(line[5:]) for line in wire.splitlines() if line.startswith("data:")]
+    assert events[-1]["type"] == "end", events[-1]
+    deltas = [event["content"] for event in events if event["type"] == "delta"]
+    drafts = [item for item in deltas if isinstance(item, dict) and item.get("type") == "structured_preview"]
+    if preview:
+        assert len(drafts) > 1
+        assert len({item["generation"] for item in drafts}) == 1
+        assert deltas.index(drafts[-1]) < deltas.index(answer)
+    assert "".join(item["fragment"] for item in drafts) == (answer if preview else "")
+    assert [item for item in deltas if isinstance(item, str)] == [answer]
+    assert [text for text, _ in await root_answers(conversation_id)] == [answer]
+
+
 @pytest.mark.protected_behavior("security-0005")
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "not_streamed"])
 async def test_a_rejected_structured_answer_is_retried_privately_without_spending_the_turn_budget(
@@ -278,7 +304,8 @@ async def test_a_rejected_structured_answer_is_retried_privately_without_spendin
     }
 
     if stream:
-        received = await harness.stream(main.id, _QUESTION, **request)
+        received = await harness.stream(main.id, _QUESTION, structured_preview=True, **request)
+        assert "structured_preview" not in received
         assert "far too long" not in received
     else:
         response = await harness.respond(main.id, _QUESTION, **request)

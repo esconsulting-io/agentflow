@@ -46,6 +46,8 @@ def conversation_cursor_context(
     visibility: ConversationReadVisibility | None,
 ) -> str:
     filter_values = asdict(filters)
+    if filter_values["title_query"] is None:
+        del filter_values["title_query"]
     if filter_values["metadata_contains"] is None:
         del filter_values["metadata_contains"]
     context = {

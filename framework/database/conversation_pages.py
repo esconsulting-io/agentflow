@@ -27,6 +27,7 @@ class ConversationPageFilters:
     metadata_contains: dict[str, Any] | None = None
     context_ref_filter: dict[str, str] | None = None
     exclude_origin_type: str | None = None
+    title_query: str | None = None
     attention_status: str | None = None
     attention_user_id: str | None = None
     access_level: str | None = None

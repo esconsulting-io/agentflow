@@ -12,11 +12,13 @@ from framework.artifacts.progress import (
 from framework.artifacts.result_preview import is_private_artifact_read_result
 from framework.artifacts.view_models import ArtifactViewCommand
 
+STRUCTURED_PREVIEW_CONTENT_TYPE = "structured_preview"
 TOOL_PROGRESS_CONTENT_TYPE = "tool_progress"
 TOOL_RESULT_DELTA_CONTENT_TYPE = "tool_result_delta"
 LIVE_STREAM_CONTENT_TYPES = frozenset(
     {
         "artifact_view_command",
+        STRUCTURED_PREVIEW_CONTENT_TYPE,
         TOOL_PROGRESS_CONTENT_TYPE,
         TOOL_RESULT_DELTA_CONTENT_TYPE,
         _ARTIFACT_PROGRESS_CONTENT_TYPE,

@@ -316,6 +316,7 @@ class ConversationReadStore:
         owner_user_ids: Sequence[str] | None = None,
         agent_id: str | None = None,
         feedback: str | None = None,
+        title_query: str | None = None,
         topic_id: str | None = None,
         created_from: date | None = None,
         created_before: date | None = None,
@@ -339,6 +340,9 @@ class ConversationReadStore:
         evals route) or by exact conversation id (the running turn searching its own conversation).
         """
         filters: list[Any] = [Conversation.live()]
+        if title_query is not None:
+            title = func.coalesce(func.nullif(Conversation.title, ""), "New Conversation")
+            filters.append(title.icontains(title_query, autoescape=True))
         if created_from is not None:
             filters.append(Conversation.created_at >= created_from)
         if created_before is not None:

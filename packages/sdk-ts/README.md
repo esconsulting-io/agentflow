@@ -84,3 +84,27 @@ on_behalf_of = "svc-agent"
 Profiles saved with `auth0_domain` keep loading with a deprecation warning.
 
 From the repository root, run `make cli-setup sdk-ts-test`. Run `make sdk-gen` after editing the API, then commit the spec and generated output. After merging a package change and its changeset to `main`, run `make release-npm` from the root. [Release workflow](../../docs/sdk-generation.md#publish-the-sdk-and-cli)
+
+## Structured chat and recovery
+
+The plain chat method sends `stream: false` by default. The streaming method sends `stream: true`. Both reject a conflicting option before making a request. Completion callbacks require the plain method.
+
+Create a fresh reader for each structured chat. Pass a JSON schema in `response_format` when you need specific fields.
+
+```ts
+import { StructuredOutputReader, streamChatWithAgentApiV1AgentsAgentIdChatPost } from "@es-agentflow/sdk";
+
+const reader = new StructuredOutputReader();
+for await (const event of streamChatWithAgentApiV1AgentsAgentIdChatPost({
+  client, path: { agent_id: agentId },
+  body: { message: "Return a JSON object with a summary.", response_format: { type: "json_object" }, structured_preview: true },
+})) {
+  const output = reader.read(event);
+  if (output?.status === "preview") console.log(output.generation, output.fields);
+  if (output?.status === "validated") console.log(output.value);
+}
+```
+
+Draft fields can change or disappear during repair. Replace the draft when its generation changes. Core withholds previews when blocking response guardrails apply. Only the final answer belongs in history. Check the terminal run status before triggering side effects.
+
+A lost chat stream can leave work running. Reconnect to the saved conversation with its ID and reuse one `ConversationRecovery` instance across reconnects. Feed each conversation event to `apply`, ignore duplicate events returning undefined and keep reading until `complete`. Sending the original message again may start another turn.

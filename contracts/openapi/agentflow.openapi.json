@@ -10887,6 +10887,12 @@
             "title": "Stream",
             "type": "boolean"
           },
+          "structured_preview": {
+            "default": false,
+            "description": "Opt into provisional JSON fragments on a single streaming chat. Only the final response is validated.",
+            "title": "Structured Preview",
+            "type": "boolean"
+          },
           "style": {
             "anyOf": [
               {
@@ -51751,6 +51757,12 @@
             "title": "Stream",
             "type": "boolean"
           },
+          "structured_preview": {
+            "default": false,
+            "description": "Opt into provisional JSON fragments on a single streaming chat. Only the final response is validated.",
+            "title": "Structured Preview",
+            "type": "boolean"
+          },
           "style": {
             "anyOf": [
               {
@@ -79019,6 +79031,26 @@
               ],
               "description": "Exclude conversations with this origin_type; comma-separate multiple origin types",
               "title": "Exclude Origin Type"
+            }
+          },
+          {
+            "description": "Literal case-insensitive title substring",
+            "in": "query",
+            "name": "title_query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Literal case-insensitive title substring",
+              "title": "Title Query"
             }
           },
           {

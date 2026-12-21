@@ -14370,6 +14370,19 @@ ApiV1ConversationsGetQueryExcludeOriginTypeParameter = TypeAliasType(
 )
 
 
+ApiV1ConversationsGetQueryTitleQueryParameter = TypeAliasType(
+    "ApiV1ConversationsGetQueryTitleQueryParameter",
+    Annotated[
+        Annotated[str, Field(min_length=1, max_length=255)] | None,
+        Field(
+            ...,
+            description='Literal case-insensitive title substring',
+            title='Title Query',
+        ),
+    ],
+)
+
+
 class ApiV1ConversationsGetQueryAttentionStatusParameter1(StrEnum):
     needs_approval = 'needs_approval'
     needs_reply = 'needs_reply'
@@ -22885,6 +22898,11 @@ class BaseAgentRequest(BaseModel):
     session_context: dict[str, Any] | None = Field(None, title='Session Context')
     skills: list[str] | None = Field(None, title='Skills')
     stream: bool | None = Field(True, title='Stream')
+    structured_preview: bool | None = Field(
+        False,
+        description='Opt into provisional JSON fragments on a single streaming chat. Only the final response is validated.',
+        title='Structured Preview',
+    )
     style: str | None = Field(None, title='Style')
     temperature: confloat(ge=0.0, le=2.0) | None = Field(None, title='Temperature')
     title: constr(max_length=255) | None = Field(None, title='Title')
@@ -23498,6 +23516,11 @@ class SubAgentCallRequest(BaseModel):
     session_context: dict[str, Any] | None = Field(None, title='Session Context')
     skills: list[str] | None = Field(None, title='Skills')
     stream: bool | None = Field(True, title='Stream')
+    structured_preview: bool | None = Field(
+        False,
+        description='Opt into provisional JSON fragments on a single streaming chat. Only the final response is validated.',
+        title='Structured Preview',
+    )
     style: str | None = Field(None, title='Style')
     temperature: confloat(ge=0.0, le=2.0) | None = Field(None, title='Temperature')
     title: constr(max_length=255) | None = Field(None, title='Title')

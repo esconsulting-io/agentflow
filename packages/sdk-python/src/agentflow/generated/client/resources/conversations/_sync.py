@@ -155,6 +155,7 @@ class ConversationsResource:
         context_ref_id: str | None | UNSET = UNSET,
         context_ref_relationship: str | None | UNSET = UNSET,
         exclude_origin_type: str | None | UNSET = UNSET,
+        title_query: str | None | UNSET = UNSET,
         attention_status: (
             models.ApiV1ConversationsGetQueryAttentionStatusParameter1 | None | UNSET
         ) = UNSET,
@@ -187,6 +188,7 @@ class ConversationsResource:
                 context_ref_id,
                 context_ref_relationship,
                 exclude_origin_type,
+                title_query,
                 attention_status,
                 access_level,
                 unread,
@@ -1123,6 +1125,7 @@ class ConversationsWithResponse:
         context_ref_id: str | None | UNSET = UNSET,
         context_ref_relationship: str | None | UNSET = UNSET,
         exclude_origin_type: str | None | UNSET = UNSET,
+        title_query: str | None | UNSET = UNSET,
         attention_status: (
             models.ApiV1ConversationsGetQueryAttentionStatusParameter1 | None | UNSET
         ) = UNSET,
@@ -1155,6 +1158,7 @@ class ConversationsWithResponse:
                 context_ref_id,
                 context_ref_relationship,
                 exclude_origin_type,
+                title_query,
                 attention_status,
                 access_level,
                 unread,
@@ -2159,6 +2163,7 @@ class ConversationsWithRawResponse:
         context_ref_id: str | None | UNSET = UNSET,
         context_ref_relationship: str | None | UNSET = UNSET,
         exclude_origin_type: str | None | UNSET = UNSET,
+        title_query: str | None | UNSET = UNSET,
         attention_status: (
             models.ApiV1ConversationsGetQueryAttentionStatusParameter1 | None | UNSET
         ) = UNSET,
@@ -2191,6 +2196,7 @@ class ConversationsWithRawResponse:
                 context_ref_id,
                 context_ref_relationship,
                 exclude_origin_type,
+                title_query,
                 attention_status,
                 access_level,
                 unread,
@@ -3123,6 +3129,7 @@ class ConversationsWithStreamingResponse:
         context_ref_id: str | None | UNSET = UNSET,
         context_ref_relationship: str | None | UNSET = UNSET,
         exclude_origin_type: str | None | UNSET = UNSET,
+        title_query: str | None | UNSET = UNSET,
         attention_status: (
             models.ApiV1ConversationsGetQueryAttentionStatusParameter1 | None | UNSET
         ) = UNSET,
@@ -3155,6 +3162,7 @@ class ConversationsWithStreamingResponse:
                 context_ref_id,
                 context_ref_relationship,
                 exclude_origin_type,
+                title_query,
                 attention_status,
                 access_level,
                 unread,

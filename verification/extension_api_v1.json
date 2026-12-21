@@ -1750,6 +1750,7 @@
     "core_memory_withdrawal_revision:positional_or_keyword?",
     "system_prompt_configuration_sha256:positional_or_keyword?",
     "memory_enabled:keyword_only",
+    "structured_preview:keyword_only?",
     "chat_search_enabled:keyword_only?"
    ]
   },

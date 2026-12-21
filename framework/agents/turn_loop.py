@@ -74,6 +74,7 @@ from framework.execution_contract import (
     RootTurnAuthorityLost,
     is_execution_request_part_type,
 )
+from framework.live_content import STRUCTURED_PREVIEW_CONTENT_TYPE
 from framework.llm.litellm_service import (
     ResponsesPreOutputEOFError,
     StreamIdleTimeout,
@@ -530,8 +531,8 @@ class TurnLoopMixin:
                 yield item
         # A candidate stays private until every blocking final-response check
         # approves it. Tool-call preambles are released once the turn is known
-        # to be intermediate; native structured output is never released before
-        # final local schema validation.
+        # to be intermediate; opted-in structured previews are provisional and
+        # withheld when a blocking response guardrail applies.
         async with contextlib.aclosing(turn.generate()) as events:
             async for item in events:
                 yield item
@@ -1269,6 +1270,13 @@ class _ModelTurn:
         self.response_guardrails = self.run_state.guardrail_execution_plan.response_blocking
         has_private_final_candidate = self.has_response_format or bool(self.response_guardrails)
         will_gate_response = bool(self.response_guardrails)
+        preview = (
+            self.has_response_format
+            and not will_gate_response
+            and self.context.parent_call_id is None
+            and self.run_state.request_context.structured_preview
+        )
+        preview_id = None
         self.buffered_events: list[Event] = []
         streamed_visible_content_to_client = False
         attempt_start_assistant_part_id = self.context.assistant_message_state_part_id
@@ -1315,7 +1323,24 @@ class _ModelTurn:
                         async for event, result in owned_stream:
                             if event is not None:
                                 if self.has_response_format and _is_client_visible_content_delta(event):
-                                    pass
+                                    if preview and isinstance(event.content, str):
+                                        # A new generation (tool continuation or format repair) replaces the draft.
+                                        if preview_id is None:
+                                            preview_id = event.seq
+                                        yield (
+                                            dataclasses.replace(
+                                                event,
+                                                metadata=(event.metadata or EventMetadata()).with_content_type(
+                                                    STRUCTURED_PREVIEW_CONTENT_TYPE
+                                                ),
+                                                content={
+                                                    "type": STRUCTURED_PREVIEW_CONTENT_TYPE,
+                                                    "generation": preview_id,
+                                                    "fragment": event.content,
+                                                },
+                                            ),
+                                            None,
+                                        )
                                 elif will_gate_response:
                                     self.buffered_events.append(event)
                                 else:

@@ -112,6 +112,10 @@ export const createClient = (config: Config = {}): Client => {
       };
 
       if (response.ok) {
+        if (opts.parseAs === 'json' && response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'text/event-stream') {
+          await response.body?.cancel();
+          throw new TypeError('Expected application/json, received text/event-stream');
+        }
         const parseAs =
           (opts.parseAs === 'auto'
             ? getParseAs(response.headers.get('Content-Type'))
@@ -229,7 +233,7 @@ export const createClient = (config: Config = {}): Client => {
     const { opts, url } = await beforeRequest(options);
     return createSseClient({
       ...opts,
-      body: opts.body as BodyInit | null | undefined,
+      body: (opts.body as BodyInit | undefined) ?? null,
       method,
       onRequest: async (url, init) => {
         let request = new Request(url, init);
@@ -240,7 +244,7 @@ export const createClient = (config: Config = {}): Client => {
         }
         return request;
       },
-      serializedBody: getValidRequestBody(opts) as BodyInit | null | undefined,
+      serializedBody: (getValidRequestBody(opts) as BodyInit | undefined) ?? null,
       url,
     });
   };

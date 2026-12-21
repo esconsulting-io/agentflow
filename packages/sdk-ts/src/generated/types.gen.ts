@@ -5816,6 +5816,12 @@ export type BaseAgentRequest = {
      */
     stream?: boolean;
     /**
+     * Structured Preview
+     *
+     * Opt into provisional JSON fragments on a single streaming chat. Only the final response is validated.
+     */
+    structured_preview?: boolean;
+    /**
      * Style
      */
     style?: string | null;
@@ -27302,6 +27308,12 @@ export type SubAgentCallRequest = {
      */
     stream?: boolean;
     /**
+     * Structured Preview
+     *
+     * Opt into provisional JSON fragments on a single streaming chat. Only the final response is validated.
+     */
+    structured_preview?: boolean;
+    /**
      * Style
      */
     style?: string | null;
@@ -42528,6 +42540,12 @@ export type ListAllConversationsApiV1ConversationsGetData = {
          * Exclude conversations with this origin_type; comma-separate multiple origin types
          */
         exclude_origin_type?: string | null;
+        /**
+         * Title Query
+         *
+         * Literal case-insensitive title substring
+         */
+        title_query?: string | null;
         /**
          * Attention Status
          *

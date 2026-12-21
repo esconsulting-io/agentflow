@@ -3715,6 +3715,7 @@ def list_all_conversations_api_v1_conversations_get(
     context_ref_id: str | None | UNSET = UNSET,
     context_ref_relationship: str | None | UNSET = UNSET,
     exclude_origin_type: str | None | UNSET = UNSET,
+    title_query: str | None | UNSET = UNSET,
     attention_status: models.ApiV1ConversationsGetQueryAttentionStatusParameter1 | None | UNSET = UNSET,
     access_level: models.ApiV1ConversationsGetQueryAccessLevelParameter1 | None | UNSET = UNSET,
     unread: bool | None | UNSET = UNSET,

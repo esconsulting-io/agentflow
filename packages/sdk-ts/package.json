@@ -47,7 +47,7 @@
   },
   "scripts": {
     "build": "tsup",
-    "test": "vitest run && node --test tests/*.test.mjs"
+    "test": "tsc --noEmit -p tsconfig.json && vitest run && node --test tests/*.test.mjs"
   },
   "dependencies": {
     "smol-toml": "^1.6.1"

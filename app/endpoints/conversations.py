@@ -415,6 +415,9 @@ async def list_all_conversations(
         None,
         description="Exclude conversations with this origin_type; comma-separate multiple origin types",
     ),
+    title_query: Annotated[
+        str | None, Query(min_length=1, max_length=255, description="Literal case-insensitive title substring")
+    ] = None,
     attention_status: AttentionStatusQuery | None = Query(
         None,
         description="Filter by derived attention status: needs_approval, needs_reply, needs_review, or none",
@@ -484,6 +487,7 @@ async def list_all_conversations(
         origin_type=origin_type,
         context_ref_filter=context_ref_filter,
         exclude_origin_type=effective_exclude_origin_type,
+        title_query=title_query,
         attention_status=attention_status,
         attention_user_id=current_user.user_id,
         access_level=access_level,

@@ -82,3 +82,16 @@ def test_runtime_overrides_reject_structured_output_for_unsupported_model(monkey
             model="openai/gpt-5.4",
             response_format=_response_format(),
         )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"structured_preview": True},
+        {"structured_preview": True, "stream": False, "response_format": {"type": "json_object"}},
+        {"structured_preview": "false", "response_format": {"type": "json_object"}},
+    ],
+)
+def test_preview_rejects_unstructured_buffered_or_ambiguous_requests(options: dict) -> None:
+    with pytest.raises(ValidationError, match="structured_preview"):
+        BaseAgentRequest(message="Return JSON", message_id="message-1", **options)

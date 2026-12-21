@@ -126,7 +126,7 @@ async def test_seek_pages_bound_summaries_and_resolve_latest_run_ties(processing
             Conversation(
                 id=id,
                 origin_type="user_chat",
-                title=id,
+                title="Café 50%_off" if n in (1, 3) else "Café 50XXoff",
                 agent_id=agent_id,
                 scope_partition_key=f"account-{n % 3}",
                 created_at=timestamp,
@@ -204,6 +204,15 @@ async def test_seek_pages_bound_summaries_and_resolve_latest_run_ties(processing
         assert summary_ids == [{single.conversations[0].id}]
         assert all(sql.lstrip().upper().startswith("SELECT") for sql in statements)
         assert not any("count(" in sql.lower() for sql in statements)
+        statements.clear()
+        matching = await ConversationService.list_conversation_page(
+            filters=ConversationPageFilters(agent_id=agent_id, title_query="CAFé 50%_"),
+            visibility=visibility,
+            limit=1,
+        )
+        assert [c.id for c in matching.conversations] == [ids[3]]
+        assert matching.has_more
+        assert len(statements) == 3
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
 

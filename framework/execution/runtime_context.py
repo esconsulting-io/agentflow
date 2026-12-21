@@ -109,6 +109,7 @@ class RuntimeContext:
     retrieval_mode: RetrievalMode | None = None
     # Whether memory is on for the run, resolved from the user's settings by the run's entry point.
     memory_enabled: bool = field(kw_only=True)
+    structured_preview: bool = field(default=False, kw_only=True)
     chat_search_enabled: bool = field(default=False, kw_only=True)
     archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
     artifact_viewer_id: str | None = None
@@ -190,6 +191,7 @@ class RuntimeContext:
         if self.retrieval_mode is not None:
             self.retrieval_mode = validate_retrieval_mode(self.retrieval_mode)
         self.memory_enabled = _required_bool(self.memory_enabled, "memory_enabled")
+        self.structured_preview = _required_bool(self.structured_preview, "structured_preview")
         self.chat_search_enabled = _required_bool(self.chat_search_enabled, "chat_search_enabled")
         self.set_archival_recall_items(self.archival_recall_items)
         self.artifact_viewer_id = _optional_string(self.artifact_viewer_id, "artifact_viewer_id")
@@ -286,6 +288,7 @@ class RuntimeContext:
     def copy(self) -> RuntimeContext:
         copied = RuntimeContext.from_payload(self.to_payload())
         # The stored prompt is not part of the async-job payload: a queued run reads it again by its scope key.
+        copied.structured_preview = self.structured_preview
         copied.stored_system_prompt = self.stored_system_prompt
         copied.core_memory_withdrawal_revision = self.core_memory_withdrawal_revision
         copied.system_prompt_configuration_sha256 = self.system_prompt_configuration_sha256
