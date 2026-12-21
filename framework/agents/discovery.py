@@ -20,6 +20,7 @@ def discover_agent_implementations(package_name: str) -> dict[str, type[agent_ty
     added.
     """
     package = importlib.import_module(package_name)
+    package_name = package.__name__
     for _, module_name, is_pkg in pkgutil.iter_modules(package.__path__):
         if is_pkg or module_name.startswith("_"):
             continue

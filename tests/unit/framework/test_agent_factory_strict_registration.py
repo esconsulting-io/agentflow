@@ -462,3 +462,13 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
         AgentFactory.clear_registrations_for_testing()
         for name, impl in original_implementations.items():
             AgentFactory.register_implementation(name, impl)
+
+
+def test_discovery_through_package_alias_returns_same_agent_classes(monkeypatch):
+    import agents
+    from framework.agents.discovery import discover_agent_implementations
+
+    monkeypatch.setitem(sys.modules, "legacy_agents", agents)
+    canonical = discover_agent_implementations(agents.__name__)
+    assert "MainAgent" in canonical
+    assert discover_agent_implementations("legacy_agents") == canonical

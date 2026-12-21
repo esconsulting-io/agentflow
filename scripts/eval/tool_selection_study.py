@@ -46,15 +46,18 @@ def digest(value: Any) -> str:
 
 
 def capture(origin: str) -> dict[str, Any]:
+    from framework.first_party import builtins
     from framework.tools.discovery import import_tool_modules
     from framework.tools.registry import tool_registry
+    import tools as bundled_tools
 
     validate_api_origin(origin)
     root = Path(__file__).resolve().parents[2]
     import_tool_modules().raise_for_failures()
+    prefixes = (f"{bundled_tools.__name__}.", f"{builtins.__name__}.")
     tools, sources = {}, {}
     for tool in tool_registry.list_all_tools():
-        if tool.func is None or not tool.func.__module__.startswith(("tools.", "framework.first_party.builtins.")):
+        if tool.func is None or not tool.func.__module__.startswith(prefixes):
             continue
         tools[tool.name] = tool.get_tool_definition()
         file = Path(inspect.getfile(tool.func)).resolve()

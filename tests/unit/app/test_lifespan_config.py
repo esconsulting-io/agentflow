@@ -243,3 +243,22 @@ def test_the_server_module_collects_garbage_once_the_application_is_imported(mon
 
     assert set(collecting_while_importing) == {False}
     assert gc.isenabled()
+
+
+async def test_shutdown_drains_loaded_client_pools_without_legacy_module_keys(monkeypatch):
+    from framework.integrations import web_search_client
+    from tools.research import url_context
+
+    for module in (web_search_client, url_context):
+        monkeypatch.setitem(sys.modules, f"renamed.{module.__name__}", module)
+        monkeypatch.delitem(sys.modules, module.__name__)
+
+    client = web_search_client.get_web_search_http_client()
+    session = url_context._get_pooled_session()
+    try:
+        await lifespan_module._close_shared_http_client()
+        assert client.is_closed
+        assert session.closed
+    finally:
+        await web_search_client.close_web_search_http_clients()
+        await url_context.close_url_context_sessions()

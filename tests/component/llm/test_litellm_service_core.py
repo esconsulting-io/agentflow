@@ -275,9 +275,13 @@ def accounted_service(monkeypatch):
     return _protocol_service()
 
 
-def test_llmobs_setup_skips_payload_build_when_llmobs_inactive():
+def test_llmobs_setup_skips_payload_build_when_llmobs_inactive(monkeypatch):
     """Disabled LLMObs must not walk/materialize the full message history."""
     from framework.llm import litellm_service
+    from framework.observability import llmobs
+
+    monkeypatch.setattr(llmobs, "__name__", "renamed.llmobs")
+    monkeypatch.setattr(llmobs.annotation_context, "__module__", llmobs.__name__)
 
     with (
         patch("framework.observability.llmobs.llmobs_active", return_value=False),

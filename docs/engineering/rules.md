@@ -71,6 +71,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [LAYER-1/framework-mutual-pairs](#layer_1_framework_mutual_pairs) | two framework units import each other | block | script |
 | [LAYER-1/app-dependency](#layer_1_app_dependency) | framework/ or tools/ depends on app/ | block | script |
 | [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | block | script |
+| [LAYER-1/module-identity](#layer_1_module_identity) | Runtime module checks depend on literal first-party import names | block | visitor |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | block | ruff |
 | [LAYER-1/startup-imports](#layer_1_startup_imports) | core startup loads a heavyweight package outside its budget | external | external |
 | [LAYER-2/postgresql-database-methods](#layer_2_postgresql_database_methods) | public methods on PostgreSQLDatabase | block | script |
@@ -3334,6 +3335,41 @@ def emit(metric) -> None:
 - Why: framework/ is the reusable engine; bundled content is one deployment's choice. An engine that imports content by name cannot run without it, and an extension cannot replace it.
 - Fix: Compose content through the declared registries and package sources (decorators, content roots, extensions) so framework/ never imports agents/, tools/, artifacts/, prompts/ or migrations/ by name.
 - Good example in the tree: `framework/tools/registry.py`
+
+<a id="layer_1_module_identity"></a>
+
+## LAYER-1/module-identity: Runtime module checks depend on literal first-party import names
+
+- Mode: block
+- Detector: visitor in `rules/layer_1_module_identity.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py, scripts/**, agentflow_core/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[LAYER-1/module-identity:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Fix: Compare module objects or derive names from the imported module's `__name__`.
+- Good example in the tree: `framework/agents/discovery.py`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import sys
+
+if getattr(fn, "__module__", "") != "framework.observability.llmobs":
+    sys.modules.get("tools.research.url_context")
+if fn.__module__.startswith(("tools.", "external.")):
+    pass
+if name == "framework" or name.startswith("framework."):
+    pass
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+import sys
+
+if fn.__module__ == module.__name__:
+    sys.modules.get(module.__name__)
+if fn.__module__.startswith(f"{package.__name__}.") or path == "prompts.blockIds":
+    pass
+```
 
 <a id="layer_1_plc0415"></a>
 

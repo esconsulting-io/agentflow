@@ -65,11 +65,12 @@ def replay(root: Path, expected_revision: str, suite_path: Path) -> dict[str, An
     data, selected = suite(suite_path)
     # The script may be supplied by the candidate harness, but every framework import must be the target.
     sys.path.insert(0, str(root))
+    package_name = importlib.import_module("framework").__name__
     judge = importlib.import_module("framework.evals.judge_input")
     datasets = importlib.import_module("framework.evals.datasets")
     loaded = {}
     for name, module in list(sys.modules.items()):
-        if name == "framework" or name.startswith("framework."):
+        if name == package_name or name.startswith(f"{package_name}."):
             filename = getattr(module, "__file__", None)
             if filename is not None:
                 path = Path(filename).resolve()

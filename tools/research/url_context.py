@@ -35,7 +35,7 @@ from framework.security.url_safety import (
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.result_summarizers import TTL_REALTIME
 from framework.utils import pdf_pages
-from framework.utils.client_registry import ClientRegistry
+from framework.utils.client_registry import ClientRegistry, client_pool_closers
 from framework.utils.http_client import create_http_session
 from framework.utils.single_flight_cache import SingleFlightTtlCache
 
@@ -159,6 +159,9 @@ async def close_url_context_sessions() -> None:
     for session in _sessions.drain():
         if not session.closed:
             await session.close()
+
+
+client_pool_closers["url_context_sessions"] = close_url_context_sessions
 
 
 # A Markdown link whose target is a fragment or a relative path cannot be followed by the model; keep its label.

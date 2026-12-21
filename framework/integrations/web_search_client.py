@@ -34,7 +34,7 @@ from framework.provider_catalog.web_search import WEB_SEARCH_CAPABILITY
 from framework.result_cache.registry import TTL_REALTIME
 from framework.security.redaction import redact_text
 from framework.settings.tenant_web_search import get_tenant_web_search_provider
-from framework.utils.client_registry import ClientRegistry
+from framework.utils.client_registry import ClientRegistry, client_pool_closers
 from framework.utils.http_client import create_http_client
 from framework.utils.http_headers import parse_retry_after
 from framework.utils.loop_local import LoopKeyed
@@ -108,6 +108,9 @@ async def close_web_search_http_clients() -> None:
     for client in _http_clients.drain():
         if not client.is_closed:
             await client.aclose()
+
+
+client_pool_closers["web_search_http_client"] = close_web_search_http_clients
 
 
 def _require_query(value: Any) -> str:

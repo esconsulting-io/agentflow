@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable
+from collections.abc import Awaitable, Callable, Hashable
 from typing import Generic, TypeVar
+
+# Optional pools register on import so shutdown never has to import bundled tools.
+client_pool_closers: dict[str, Callable[[], Awaitable[None]]] = {}
 
 K = TypeVar("K", bound=Hashable)
 T = TypeVar("T")

@@ -595,10 +595,7 @@ async def _capture_chat_charge_plan(
 
 
 def _llmobs_payloads_enabled() -> bool:
-    return (
-        llmobs.llmobs_active()
-        or getattr(llmobs.annotation_context, "__module__", "") != "framework.observability.llmobs"
-    )
+    return llmobs.llmobs_active() or getattr(llmobs.annotation_context, "__module__", "") != llmobs.__name__
 
 
 def _require_budget_redis() -> Any:

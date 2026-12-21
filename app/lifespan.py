@@ -3,7 +3,6 @@ from collections.abc import AsyncIterator
 import contextlib
 from contextlib import asynccontextmanager
 import gc
-import sys
 from typing import NoReturn
 
 from fastapi import FastAPI
@@ -53,6 +52,7 @@ from framework.tools.result_cache import get_result_cache
 from framework.tools.sandbox.probe import customer_sandbox_required, customer_toolkits_enabled, probe_sandbox_runner
 from framework.tools.tool_pool import init_tool_pools, shutdown_tool_pools
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.client_registry import client_pool_closers
 from framework.utils.executors import configure_default_executor, shutdown_executors
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers import (
@@ -512,26 +512,16 @@ async def _close_shared_http_client() -> None:
             data=exception_log_data(e),
             exc_info=True,
         )
-    try:
-        if search_web_module := sys.modules.get("framework.integrations.web_search_client"):
-            await search_web_module.close_web_search_http_clients()
-    except Exception as e:  # noqa: BLE001 — shutdown path must not raise
-        logger.debug(
-            "Error closing shared web search HTTP client",
-            event="lifespan.shutdown.web_search_http_client_close_failed",
-            data=exception_log_data(e),
-            exc_info=True,
-        )
-    try:
-        if url_context_module := sys.modules.get("tools.research.url_context"):
-            await url_context_module.close_url_context_sessions()
-    except Exception as e:  # noqa: BLE001 — shutdown path must not raise
-        logger.debug(
-            "Error closing shared URL context sessions",
-            event="lifespan.shutdown.url_context_sessions_close_failed",
-            data=exception_log_data(e),
-            exc_info=True,
-        )
+    for pool, close in tuple(client_pool_closers.items()):
+        try:
+            await close()
+        except Exception as e:  # noqa: BLE001 — attempt every independent pool
+            logger.debug(
+                f"Error closing shared {pool}",
+                event=f"lifespan.shutdown.{pool}_close_failed",
+                data=exception_log_data(e),
+                exc_info=True,
+            )
 
 
 def _get_all_tenant_names() -> set[str]:
