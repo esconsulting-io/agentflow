@@ -20,7 +20,6 @@ from framework.context.tool_context import current_auth_principal
 from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database, tenant_context
 from framework.decisions.models import (
-    DecisionItem,
     DecisionProgress,
     DecisionRequest,
     DecisionResponse,
@@ -28,7 +27,12 @@ from framework.decisions.models import (
     DecisionRetry,
     DecisionSubmission,
 )
-from framework.decisions.service import DecisionNotDispatched, evaluate_decision_item, prepare_decision
+from framework.decisions.service import (
+    DecisionNotDispatched,
+    PreparedDecision,
+    evaluate_decision_item,
+    prepare_decision,
+)
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
@@ -41,7 +45,7 @@ from framework.job_control.job_metadata import parse_metadata_dict
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import RunBudget
 from framework.security.redaction import redact_text
-from framework.utils.db_session import write_scope
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
 from framework.utils.principal_ref import PrincipalRef
 
@@ -50,6 +54,8 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
+_PAGE_SIZE = 40
+
 DecisionStarter = Callable[[str, dict, AuthenticatedPrincipal], None]
 
 
@@ -57,8 +63,8 @@ class DecisionConflict(ValueError):
     """A logical operation identity cannot be reused for different input or funding."""
 
 
-async def _owned_job(job_id: str, principal: AuthenticatedPrincipal):
-    job = await store.get_status(job_id)
+async def _owned_job(job_id: str, principal: AuthenticatedPrincipal, *, session: AsyncSession | None = None):
+    job = await store.get_status(job_id, session=session)
     if job is None or job["created_by_user_id"] != principal.user_id:
         raise LookupError("Decision operation not found")
     metadata = parse_metadata_dict(job["metadata"])
@@ -80,9 +86,10 @@ async def _owned_job(job_id: str, principal: AuthenticatedPrincipal):
 
 
 async def decision_status(job_id: str, principal: AuthenticatedPrincipal) -> DecisionResponse:
-    job, metadata = await _owned_job(job_id, principal)
+    async with session_scope(await get_database(), None) as session:
+        job, metadata = await _owned_job(job_id, principal, session=session)
+        records = await store.get_results(job_id, limit=1000, session=session)
     config = metadata["config"]["request"]
-    records = await store.get_results(job_id, limit=1000)
     results = []
     item_progress = []
     counts = dict.fromkeys(
@@ -173,6 +180,7 @@ async def submit_decisions(
     )
     digest = hashlib.sha256(digest_json.encode()).hexdigest()
     existing = await store.get_status(job_id)
+    initial_page = None
     if existing is None:
         prepared = await prepare_decision(submission, principal.tenant_name)
         request = DecisionRequest.model_validate(
@@ -215,14 +223,20 @@ async def submit_decisions(
             model_policy_overlay=capture_runtime_model_policy_overlay(principal),
             runtime_scope_snapshot=RuntimeScopeSnapshot.capture(principal),
         )
-        await store.create_job(
-            job_id=job_id,
-            user_id=principal.user_id,
-            items=[item.model_dump(mode="json") for item in submission.items],
-            metadata=metadata,
-        )
-    # Creation can race cancellation or another submitter. Only run the persisted operation.
-    job, metadata = await _owned_job(job_id, principal)
+        async with write_scope(await get_database(), None) as session:
+            collision = await store.create_job_in_session(
+                session,
+                job_id=job_id,
+                user_id=principal.user_id,
+                items=[item.model_dump(mode="json") for item in submission.items],
+                metadata=metadata,
+            )
+            # Validate the persisted operation even when another submit or cancellation won.
+            job, metadata = await _owned_job(job_id, principal, session=session)
+        if collision is None and submission.blocking and len(request.items) <= _PAGE_SIZE:
+            initial_page = (request, prepared)
+    else:
+        job, metadata = await _owned_job(job_id, principal)
     if metadata["config"]["input_digest"] is None and job["status"] == "cancelled":
         return await decision_status(job_id, principal)
     if metadata["config"]["input_digest"] != digest or metadata[
@@ -246,6 +260,7 @@ async def submit_decisions(
         principal.tenant_name,
         principal.user_id,
         cancellation_token=cancellation_token,
+        initial_page=initial_page,
     )
     # Another worker may have won the same claim. Wait for its outcome, never start another operation.
     async with asyncio.timeout(300):
@@ -288,6 +303,7 @@ async def process_decision_job(
     user_id: str | None,
     *,
     cancellation_token: asyncio.Event | None = None,
+    initial_page: tuple[DecisionRequest, PreparedDecision] | None = None,
 ) -> None:
     """A reclaimed processing item is uncertain and is never sent to the provider twice."""
     async with tenant_context(tenant_id):
@@ -323,38 +339,46 @@ async def process_decision_job(
             async def run():
                 with budget_context_scope(budget), runtime_model_policy_overlay_scope(overlay, principal=principal):
                     while True:
-                        pending = await store.get_pending_items(job_id, limit=40)
-                        if not pending:
-                            break
                         if registered_token.is_set() or (
                             cancellation_token is not None and cancellation_token.is_set()
                         ):
                             await job_cancellation.mark_cancelled(job_id)
                             return
-                        request = DecisionRequest.model_validate(
-                            request_payload["request"] | {"items": [item.data for item in pending]}
-                        )
-                        prepared = await prepare_decision(request, tenant_id)
+                        # Only the first owner of a newly inserted, single-page request has
+                        # the exact inputs and policy already in hand. Recovery reads durable state.
+                        if initial_page is not None and ownership.generation == 1:
+                            request, prepared = initial_page
+                            indexes = list(range(len(request.items)))
+                            last_page = True
+                        else:
+                            pending = await store.get_pending_items(job_id, limit=_PAGE_SIZE)
+                            if not pending:
+                                break
+                            request = DecisionRequest.model_validate(
+                                request_payload["request"] | {"items": [item.data for item in pending]}
+                            )
+                            prepared = await prepare_decision(request, tenant_id)
+                            indexes = [item.index for item in pending]
+                            last_page = len(pending) < _PAGE_SIZE
                         semaphore = asyncio.Semaphore(request.max_concurrent)
                         context = LLMUsageContext(**request_payload["usage_context"], budget_context=budget)
 
                         async def evaluate(
-                            pending_item, request=request, prepared=prepared, semaphore=semaphore, context=context
+                            index, item, request=request, prepared=prepared, semaphore=semaphore, context=context
                         ):
-                            item = DecisionItem.model_validate(pending_item.data)
                             async with semaphore:
                                 if registered_token.is_set() or (
                                     cancellation_token is not None and cancellation_token.is_set()
                                 ):
                                     return
-                                claimed = await _claim_items(ownership, [pending_item.index])
+                                claimed = await _claim_items(ownership, [index])
                                 result = DecisionResult(
                                     id=item.id,
                                     status="submission_unknown",
                                     model=prepared.model,
                                     error="Previous dispatch may have occurred; automatic resubmission is refused",
                                 )
-                                if pending_item.index in claimed:
+                                if index in claimed:
                                     try:
                                         result = await evaluate_decision_item(
                                             item=item,
@@ -362,7 +386,7 @@ async def process_decision_job(
                                             prepared=prepared,
                                             tenant_id=tenant_id,
                                             usage_context=context,
-                                            usage_event_key=f"decision:{job_id}:{pending_item.index}",
+                                            usage_event_key=f"decision:{job_id}:{index}",
                                         )
                                     except Exception as exc:  # noqa: BLE001 - Per-item execution boundary preserves failures.
                                         logger.warning(
@@ -379,17 +403,22 @@ async def process_decision_job(
                                     ownership,
                                     [
                                         {
-                                            "index": pending_item.index,
+                                            "index": index,
                                             "success": True,
                                             "result": result.model_dump(mode="json"),
                                             "error": None,
                                         }
                                     ],
-                                    recount_progress=False,
+                                    recount_progress=len(request.items) == 1,
                                 )
 
-                        await asyncio.gather(*(evaluate(item) for item in pending))
-                        await store.refresh_progress(ownership)
+                        await asyncio.gather(
+                            *(evaluate(index, item) for index, item in zip(indexes, request.items, strict=True))
+                        )
+                        if len(indexes) > 1:
+                            await store.refresh_progress(ownership)
+                        if last_page:
+                            break
                     if registered_token.is_set() or (cancellation_token is not None and cancellation_token.is_set()):
                         await job_cancellation.mark_cancelled(job_id)
                     else:

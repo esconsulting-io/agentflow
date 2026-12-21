@@ -92,10 +92,17 @@ async def test_decision_progress_recount_is_bounded_by_pages(
     principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)
     db = await get_database()
     recounts = []
+    pending_reads = []
 
     def observe(connection, cursor, statement, parameters, context, executemany):
         if "UPDATE batch_jobs" in statement and "SELECT COUNT(*)" in statement:
             recounts.append(statement)
+        if (
+            "SELECT item_index, item_data" in statement
+            and "FROM batch_job_items" in statement
+            and "AND status IN ('pending', 'processing')" in statement
+        ):
+            pending_reads.append(statement)
 
     sa.event.listen(db.engine.sync_engine, "before_cursor_execute", observe)
     token = current_auth_principal.set(principal)
@@ -115,6 +122,8 @@ async def test_decision_progress_recount_is_bounded_by_pages(
     assert response.progress.succeeded == response.progress.total == size
     assert response.progress.pending == response.progress.processing == 0
     assert len(recounts) == (size + 39) // 40
+    # Fresh inline requests already have their items. Short final pages need no empty probe.
+    assert len(pending_reads) == (0 if size <= 40 else 2)
 
 
 def native_decision_runtime(monkeypatch, tenant, budget):
