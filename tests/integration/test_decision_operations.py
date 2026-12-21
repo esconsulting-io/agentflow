@@ -3,7 +3,7 @@
 import asyncio
 from decimal import Decimal
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import httpx
@@ -15,9 +15,12 @@ from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database
 from framework.decisions import jobs, service
 from framework.decisions.models import DecisionRequest, DecisionResponse, DecisionRetry, DecisionSubmission
+from framework.execution import run_callback_delivery
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.tenant_model_policy import TenantModelPolicy
+from framework.utils.async_tasks import drain_background_tasks
+from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import BatchJobWorker, _request_payload_from_job
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -171,10 +174,21 @@ def native_decision_runtime(monkeypatch, tenant, budget):
     return principal, dispatches
 
 
-@pytest.mark.parametrize("blocking", [True, False], ids=["synchronous", "asynchronous-worker"])
+@pytest.mark.parametrize("mode", ["blocking", "immediate", "at-capacity"])
 async def test_decision_operation_has_one_charge_per_item_across_replay(
-    processing_tenant, funded_processing_tenant, monkeypatch, blocking
+    processing_tenant, funded_processing_tenant, monkeypatch, mode
 ):
+    blocking = mode == "blocking"
+    capacity = BatchJobBackgroundCapacity(1)
+    monkeypatch.setattr("app.endpoints.llm_decisions.get_batch_job_background_capacity", lambda: capacity)
+    occupied = capacity.try_acquire(tenant="other", operation="decision") if mode == "at-capacity" else None
+    client_factory = MagicMock()
+    post = client_factory.return_value.__aenter__.return_value.post
+    post.return_value.__aenter__.return_value.status = 200
+    monkeypatch.setattr(
+        run_callback_delivery, "assert_url_fetch_allowed", AsyncMock(return_value="https://callback.example/complete")
+    )
+    monkeypatch.setattr(run_callback_delivery, "create_http_session", client_factory)
     budget, fence, authority = funded_processing_tenant
     principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)
     request = DecisionSubmission(
@@ -203,18 +217,26 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
             submitted = await client.post("/api/v1/llm/decisions", json=payload)
             assert submitted.status_code == 200, submitted.text
             response = DecisionResponse.model_validate(submitted.json())
+            assert request.callback.secret.get_secret_value() not in submitted.text
+            if not blocking:
+                assert response.status == "queued"
+            await drain_background_tasks()
+            if occupied is not None:
+                assert dispatches == []
+                assert capacity.waiting_tenant_count == 0
+                occupied.release()
+                job = await job_store.get_status(response.id)
+                metadata = parse_metadata_dict(job["metadata"])
+                worker = BatchJobWorker(processing_tenant)
+                await worker._background_job_factory(
+                    job, "decision", metadata, _request_payload_from_job(job, metadata)
+                )()
+                await drain_background_tasks()
+            assert capacity.active_count == 0
             retrieved = await client.get(f"/api/v1/llm/decisions/requests/{request.request_id}")
             assert retrieved.status_code == 200
-            assert retrieved.json() == submitted.json()
-            assert request.callback.secret.get_secret_value() not in submitted.text
-        if not blocking:
-            assert response.status == "queued"
-            assert dispatches == []
-            job = await job_store.get_status(response.id)
-            metadata = parse_metadata_dict(job["metadata"])
-            worker = BatchJobWorker(processing_tenant)
-            await worker._background_job_factory(job, "decision", metadata, _request_payload_from_job(job, metadata))()
             response = await jobs.decision_status(response.id, principal)
+            assert retrieved.json() == response.model_dump(mode="json")
         assert response.status == "completed"
         assert [(item.id, item.status, item.answers["research"].noul) for item in response.results] == [
             ("first", "succeeded", 0.8),
@@ -234,22 +256,11 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
         assert len(dispatches) == 2
         db = await get_database()
         async with db.async_session_factory() as session:
-            callbacks = (
-                (
-                    await session.execute(
-                        sa.text(
-                            "SELECT payload FROM persistence_outbox WHERE handler='deliver_run_callback' "
-                            "AND payload->'body'->>'run_id'=:id"
-                        ),
-                        {"id": response.id},
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            assert len(callbacks) == 1
-            assert request.callback.secret.get_secret_value() not in str(callbacks)
-            assert callbacks[0]["body"]["message_id"] == request.request_id
+            post.assert_called_once()
+            body = json.loads(post.call_args.kwargs["data"])
+            assert body["message_id"] == request.request_id
+            assert body["run_id"] == response.id
+            assert body["run_status"] == "completed"
             rows = (
                 await session.execute(
                     sa.text(

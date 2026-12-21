@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import hashlib
 import json
 from typing import TYPE_CHECKING
@@ -48,6 +49,8 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
+
+DecisionStarter = Callable[[str, dict, AuthenticatedPrincipal], None]
 
 
 class DecisionConflict(ValueError):
@@ -149,6 +152,7 @@ async def submit_decisions(
     submission: DecisionSubmission,
     principal: AuthenticatedPrincipal,
     *,
+    start_queued: DecisionStarter | None = None,
     usage_context: LLMUsageContext | None = None,
     cancellation_token: asyncio.Event | None = None,
 ) -> DecisionResponse:
@@ -169,15 +173,7 @@ async def submit_decisions(
     )
     digest = hashlib.sha256(digest_json.encode()).hexdigest()
     existing = await store.get_status(job_id)
-    if existing is not None:
-        _, metadata = await _owned_job(job_id, principal)
-        if metadata["config"]["input_digest"] is None and existing["status"] == "cancelled":
-            return await decision_status(job_id, principal)
-        if metadata["config"]["input_digest"] != digest or metadata[
-            "budget_context"
-        ] != principal.runtime_budget_context.model_dump(mode="json", by_alias=True):
-            raise DecisionConflict("request_id already identifies different decision input or funding")
-    else:
+    if existing is None:
         prepared = await prepare_decision(submission, principal.tenant_name)
         request = DecisionRequest.model_validate(
             submission.model_dump(exclude={"blocking", "request_id", "callback"})
@@ -225,33 +221,47 @@ async def submit_decisions(
             items=[item.model_dump(mode="json") for item in submission.items],
             metadata=metadata,
         )
-        _, saved = await _owned_job(job_id, principal)
-        if saved["config"]["input_digest"] is None:
-            return await decision_status(job_id, principal)
-        if saved["config"]["input_digest"] != digest or saved[
-            "budget_context"
-        ] != principal.runtime_budget_context.model_dump(mode="json", by_alias=True):
-            raise DecisionConflict("request_id already identifies different decision input or funding")
-    if submission.blocking:
-        job, metadata = await _owned_job(job_id, principal)
-        await process_decision_job(
-            job_id,
-            metadata["config"]
-            | {key: metadata[key] for key in ("budget_context", "model_policy_overlay", "runtime_scope_snapshot")},
-            principal.tenant_name,
-            principal.user_id,
-            cancellation_token=cancellation_token,
-        )
-        # Another worker may have won the same claim. Wait for its outcome, never start another operation.
-        async with asyncio.timeout(300):
-            while True:
-                response = await decision_status(job_id, principal)
-                if response.status not in {"queued", "processing"}:
-                    return response
-                if cancellation_token is not None and cancellation_token.is_set():
-                    await job_cancellation.mark_cancelled(job_id)
-                await asyncio.sleep(0.2)
-    return await decision_status(job_id, principal)
+    # Creation can race cancellation or another submitter. Only run the persisted operation.
+    job, metadata = await _owned_job(job_id, principal)
+    if metadata["config"]["input_digest"] is None and job["status"] == "cancelled":
+        return await decision_status(job_id, principal)
+    if metadata["config"]["input_digest"] != digest or metadata[
+        "budget_context"
+    ] != principal.runtime_budget_context.model_dump(mode="json", by_alias=True):
+        raise DecisionConflict("request_id already identifies different decision input or funding")
+    if not submission.blocking:
+        response = await decision_status(job_id, principal)
+        if (
+            start_queued is not None
+            and existing is None
+            and submission.callback is not None
+            and response.status == "queued"
+        ):
+            start_queued(job_id, _decision_payload(metadata), principal)
+        return response
+
+    await process_decision_job(
+        job_id,
+        _decision_payload(metadata),
+        principal.tenant_name,
+        principal.user_id,
+        cancellation_token=cancellation_token,
+    )
+    # Another worker may have won the same claim. Wait for its outcome, never start another operation.
+    async with asyncio.timeout(300):
+        while True:
+            response = await decision_status(job_id, principal)
+            if response.status not in {"queued", "processing"}:
+                return response
+            if cancellation_token is not None and cancellation_token.is_set():
+                await job_cancellation.mark_cancelled(job_id)
+            await asyncio.sleep(0.2)
+
+
+def _decision_payload(metadata: dict) -> dict:
+    return metadata["config"] | {
+        key: metadata[key] for key in ("budget_context", "model_policy_overlay", "runtime_scope_snapshot")
+    }
 
 
 async def _claim_items(
@@ -398,7 +408,9 @@ async def process_decision_job(
                 await deregister_call(call_id)
 
 
-async def retry_decisions(job_id: str, retry: DecisionRetry, principal: AuthenticatedPrincipal) -> DecisionResponse:
+async def retry_decisions(
+    job_id: str, retry: DecisionRetry, principal: AuthenticatedPrincipal, *, start_queued: DecisionStarter | None = None
+) -> DecisionResponse:
     """Only a provider-declined, explicitly retryable item can be submitted as a new operation."""
     _, metadata = await _owned_job(job_id, principal)
     records = await store.get_results(job_id, limit=1000)
@@ -427,4 +439,5 @@ async def retry_decisions(job_id: str, retry: DecisionRetry, principal: Authenti
             }
         ),
         principal,
+        start_queued=start_queued,
     )

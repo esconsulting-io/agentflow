@@ -18,12 +18,15 @@ from framework.decisions.jobs import (
     cancel_decision_request,
     decision_job_id,
     decision_status,
+    process_decision_job,
     retry_decisions,
     submit_decisions,
 )
 from framework.decisions.models import DecisionResponse, DecisionRetry, DecisionSubmission
 from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.utils.async_tasks import fire_and_forget
+from framework.workers.batch_capacity import get_batch_job_background_capacity
 
 router = APIRouter(prefix="/llm/decisions", tags=["Decisions"])
 Principal = Annotated[
@@ -36,12 +39,31 @@ Principal = Annotated[
 ]
 
 
+def _start_queued_decision(job_id: str, payload: dict, principal: AuthenticatedPrincipal) -> None:
+    """Start a committed callback job if a slot is free. The normal worker can win the same database claim."""
+    capacity = get_batch_job_background_capacity()
+    # A one-shot submission must neither displace nor join the polling workers' fair queue.
+    if capacity.waiting_tenant_count or capacity.active_count >= capacity.limit:
+        return
+    lease = capacity.try_acquire(tenant=principal.tenant_name, operation="decision")
+    if lease is None:
+        return
+    runner = process_decision_job(job_id, payload, principal.tenant_name, principal.user_id)
+    try:
+        task = fire_and_forget(runner, description=f"decision[{job_id}]")
+    except BaseException:
+        runner.close()
+        lease.release()
+        raise
+    task.add_done_callback(lambda _: lease.release())
+
+
 @router.post("", response_model=DecisionResponse)
 async def evaluate_decisions(submission: DecisionSubmission, request: Request, current_user: Principal):
     principal = await get_execution_principal(request, current_user)
     token = current_auth_principal.set(principal)
     try:
-        return await submit_decisions(submission, principal)
+        return await submit_decisions(submission, principal, start_queued=_start_queued_decision)
     except DecisionConflict as exc:
         raise ApiError(409, ErrorCode.DECISION_CONFLICT, str(exc)) from exc
     except (ValueError, LookupError) as exc:
@@ -86,7 +108,7 @@ async def retry_decision_items(job_id: UUID, retry: DecisionRetry, request: Requ
     principal = await get_execution_principal(request, current_user)
     token = current_auth_principal.set(principal)
     try:
-        return await retry_decisions(str(job_id), retry, principal)
+        return await retry_decisions(str(job_id), retry, principal, start_queued=_start_queued_decision)
     except LookupError as exc:
         raise ApiError(404, ErrorCode.DECISION_NOT_FOUND, "Decision operation not found") from exc
     except DecisionConflict as exc:

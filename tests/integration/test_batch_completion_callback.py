@@ -1,5 +1,7 @@
 """Terminal transitions and their signed notification share a transaction and claim fence."""
 
+import json
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -7,7 +9,9 @@ import sqlalchemy as sa
 
 from framework.batch import job_cancellation, job_store as store
 from framework.database.connection import get_database
+from framework.execution import run_callback_delivery
 from framework.execution.run_callback_registry import decrypt_run_callback_secret
+from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.encryption import get_encryption_service
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -16,6 +20,14 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 @pytest.mark.parametrize("terminal", ["completed", "failed", "cancelled"])
 async def test_terminal_callback_commits_once_and_rolls_back_with_job(processing_tenant, monkeypatch, terminal):
     monkeypatch.setenv("ENCRYPTION_KEY", "0123456789abcdef" * 4)  # pragma: allowlist secret - synthetic test key
+    # Fail the first transport attempt so the retry worker still has a durable row.
+    client = MagicMock()
+    post = client.return_value.__aenter__.return_value.post
+    post.side_effect = TimeoutError("receiver unavailable")
+    monkeypatch.setattr(
+        run_callback_delivery, "assert_url_fetch_allowed", AsyncMock(return_value="https://callback.example/complete")
+    )
+    monkeypatch.setattr(run_callback_delivery, "create_http_session", client)
     job_id = str(uuid4())
     secret = "test-only-completion-signing-key-value"
     descriptor = {
@@ -42,10 +54,15 @@ async def test_terminal_callback_commits_once_and_rolls_back_with_job(processing
     async with db.async_session_factory() as session, session.begin():
         assert await finish(session)
         await session.rollback()
+    await drain_background_tasks()
+    post.assert_not_called()
     assert (await store.get_status(job_id))["status"] == "processing"
     async with db.async_session_factory() as session, session.begin():
         assert await finish(session)
         assert not await finish(session)
+        post.assert_not_called()
+    await drain_background_tasks()
+    post.assert_called_once()
     async with db.async_session_factory() as session:
         payloads = (
             (
@@ -68,6 +85,7 @@ async def test_terminal_callback_commits_once_and_rolls_back_with_job(processing
         "message_id": descriptor["request_id"],
         "run_status": terminal,
     }
+    assert json.loads(post.call_args.kwargs["data"]) == payload["body"]
     assert secret not in str(payload)
     assert decrypt_run_callback_secret(job_id, payload["callback_secret_enc"]) == secret
     with pytest.raises(ValueError):
