@@ -722,7 +722,20 @@ async def scenario_funder_lost(lab: Lab, tenant_key: str) -> dict[str, Any]:
     )
     # Each rejection reaches the funder and user counters through the worker's delivery
     # lane, which cannot apply it until the worker's recovery restores the deleted state.
-    deadline = time.monotonic() + DELIVERY_TIMEOUT_SECONDS
+    # A completed rebuild keeps its lease until the deadline, so when the worker enrolled
+    # this pool by rebuild (instead of the lab's first-use prepare) recovery waits for it.
+    conn = await lab.db(tenant)
+    try:
+        remaining_lease = await conn.fetchval(
+            """SELECT greatest(0, coalesce(EXTRACT(EPOCH FROM lease_until-clock_timestamp()), 0))::float
+               FROM funder_authorities WHERE tenant_name=$1 AND subject_key=$2 AND period_start=$3""",
+            tenant.db,
+            target.fence.subject_key,
+            target.fence.period_start,
+        )
+    finally:
+        await conn.close()
+    deadline = time.monotonic() + remaining_lease + DELIVERY_TIMEOUT_SECONDS
     while not (restored_by_worker := await lab.redis.exists(target.fence.state_key)) and time.monotonic() < deadline:  # noqa: ASYNC110
         await asyncio.sleep(3)
     after_counts = after_user = None
@@ -746,6 +759,7 @@ async def scenario_funder_lost(lab: Lab, tenant_key: str) -> dict[str, Any]:
         "attempt_phases": dict(Counter(a["phase"] for a in attempts)),
         "report_total_cost": result["report"]["total_cost"],
         "state_restored_by_worker": bool(restored_by_worker),
+        "rebuild_lease_seconds_at_wait": remaining_lease,
         "deleted_state": snapshot,
     }
 
