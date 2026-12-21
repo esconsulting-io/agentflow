@@ -128,6 +128,15 @@ async def test_decision_progress_recount_is_bounded_by_pages(
     budget, _, _ = funded_processing_tenant
     principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)
     db = await get_database()
+    # A poller arriving between submission and inline execution must not steal
+    # a fresh job, forcing the caller to poll and the worker to reprepare it.
+    process = jobs.process_decision_job
+
+    async def race_poller(job_id, *args, **kwargs):
+        assert await job_store.mark_processing(job_id) is None
+        await process(job_id, *args, **kwargs)
+
+    monkeypatch.setattr(jobs, "process_decision_job", race_poller)
     recounts = []
     pending_reads = []
 

@@ -10,6 +10,7 @@ from app.authorization import authorize, user_or_machine_scope
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.middleware.auth import get_current_principal
+from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from framework.batch import job_cancellation
 from framework.cancellation import cancel_call
 from framework.context.tool_context import current_auth_principal
@@ -63,7 +64,12 @@ async def evaluate_decisions(submission: DecisionSubmission, request: Request, c
     principal = await get_execution_principal(request, current_user)
     token = current_auth_principal.set(principal)
     try:
-        return await submit_decisions(submission, principal, start_queued=_start_queued_decision)
+        return await submit_decisions(
+            submission,
+            principal,
+            start_queued=_start_queued_decision,
+            request_started_at=request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY),
+        )
     except DecisionConflict as exc:
         raise ApiError(409, ErrorCode.DECISION_CONFLICT, str(exc)) from exc
     except (ValueError, LookupError) as exc:

@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 import hashlib
 import json
+from time import perf_counter
 from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid5
 
@@ -65,7 +66,10 @@ class DecisionConflict(ValueError):
 
 
 async def _owned_job(job_id: str, principal: AuthenticatedPrincipal, *, session: AsyncSession | None = None):
-    job = await store.get_status(job_id, session=session)
+    return _validate_owner(await store.get_status(job_id, session=session), principal)
+
+
+def _validate_owner(job: dict | None, principal: AuthenticatedPrincipal):
     if job is None or job["created_by_user_id"] != principal.user_id:
         raise LookupError("Decision operation not found")
     metadata = parse_metadata_dict(job["metadata"])
@@ -130,7 +134,7 @@ async def cancel_decision_request(request_id: str, principal: AuthenticatedPrinc
     job_id = decision_job_id(request_id, principal)
     existing = await store.get_status(job_id)
     if existing is not None:
-        await _owned_job(job_id, principal)
+        _validate_owner(existing, principal)
         if existing["status"] not in {"queued", "processing"}:
             return await decision_status(job_id, principal)
         await job_cancellation.mark_cancelled(job_id, "Decision operation cancelled by its owner")
@@ -162,6 +166,7 @@ async def submit_decisions(
     principal: AuthenticatedPrincipal,
     *,
     start_queued: DecisionStarter | None = None,
+    request_started_at: float | None = None,
     usage_context: LLMUsageContext | None = None,
     cancellation_token: asyncio.Event | None = None,
 ) -> DecisionResponse:
@@ -181,10 +186,14 @@ async def submit_decisions(
         else json.dumps(digest_payload, sort_keys=True, separators=(",", ":"))
     )
     digest = hashlib.sha256(digest_json.encode()).hexdigest()
+    started = perf_counter()
     existing = await store.get_status(job_id)
+    loaded = perf_counter()
+    ownership = None
     initial_page = None
     if existing is None:
         prepared = await prepare_decision(submission, principal.tenant_name)
+        prepared_at = perf_counter()
         request = DecisionRequest.model_validate(
             submission.model_dump(exclude={"blocking", "request_id", "callback"})
         ).model_copy(update={"model": prepared.model})
@@ -225,7 +234,11 @@ async def submit_decisions(
             model_policy_overlay=capture_runtime_model_policy_overlay(principal),
             runtime_scope_snapshot=RuntimeScopeSnapshot.capture(principal),
         )
+        acquiring = perf_counter()
         async with write_scope(await get_database(), None) as session:
+            admitted = perf_counter()
+            await session.connection()
+            connected = perf_counter()
             collision = await store.create_job_in_session(
                 session,
                 job_id=job_id,
@@ -235,10 +248,37 @@ async def submit_decisions(
             )
             # Validate the persisted operation even when another submit or cancellation won.
             job, metadata = await _owned_job(job_id, principal, session=session)
-        if collision is None and submission.blocking and len(request.items) <= _PAGE_SIZE:
-            initial_page = (request, prepared)
+            inserted = perf_counter()
+            if collision is None and submission.blocking:
+                # Publish the new job already owned. A poller must not steal it
+                # between the insert commit and the inline worker's checkout.
+                ownership = await store.claim_job_in_session(session, job_id)
+                if ownership is None:
+                    raise RuntimeError("Fresh decision job could not be claimed")
+                if len(request.items) <= _PAGE_SIZE:
+                    initial_page = (request, prepared)
+            claimed = perf_counter()
+        logger.info(
+            "Decision submission prepared",
+            event="decision.prepared",
+            data={
+                "run_id": job_id,
+                "inline_claim": ownership is not None,
+                "request_to_lookup_ms": round((started - request_started_at) * 1000)
+                if request_started_at is not None
+                else None,
+                "lookup_ms": round((loaded - started) * 1000),
+                "prepare_ms": round((prepared_at - loaded) * 1000),
+                "metadata_ms": round((acquiring - prepared_at) * 1000),
+                "session_ms": round((admitted - acquiring) * 1000),
+                "checkout_ms": round((connected - admitted) * 1000),
+                "insert_verify_ms": round((inserted - connected) * 1000),
+                "claim_ms": round((claimed - inserted) * 1000),
+                "commit_ms": round((perf_counter() - claimed) * 1000),
+            },
+        )
     else:
-        job, metadata = await _owned_job(job_id, principal)
+        job, metadata = _validate_owner(existing, principal)
     if metadata["config"]["input_digest"] is None and job["status"] == "cancelled":
         return await decision_status(job_id, principal)
     if metadata["config"]["input_digest"] != digest or metadata[
@@ -263,6 +303,7 @@ async def submit_decisions(
         principal.user_id,
         cancellation_token=cancellation_token,
         initial_page=initial_page,
+        ownership=ownership,
     )
     # Another worker may have won the same claim. Wait for its outcome, never start another operation.
     async with asyncio.timeout(300):
@@ -307,12 +348,17 @@ async def process_decision_job(
     *,
     cancellation_token: asyncio.Event | None = None,
     initial_page: tuple[DecisionRequest, PreparedDecision] | None = None,
+    ownership: store.BatchJobOwnership | None = None,
 ) -> None:
     """A reclaimed processing item is uncertain and is never sent to the provider twice."""
     async with tenant_context(tenant_id):
-        ownership = await store.mark_processing(job_id)
         if ownership is None:
-            return
+            ownership = await store.mark_processing(job_id)
+            if ownership is None:
+                return
+        elif ownership.job_id != job_id:
+            raise ValueError("Decision claim does not belong to this job")
+        processing_started = perf_counter()
         call_id = f"batch_{job_id}"
         token = None
         registered = False
@@ -374,7 +420,19 @@ async def process_decision_job(
                                     cancellation_token is not None and cancellation_token.is_set()
                                 ):
                                     return
+                                claiming = perf_counter()
                                 claimed = await _claim_items(ownership, [index])
+                                if index == 0:
+                                    logger.info(
+                                        "First decision item claim finished",
+                                        event="decision.item_claim",
+                                        data={
+                                            "run_id": job_id,
+                                            "setup_ms": round((claiming - processing_started) * 1000),
+                                            "item_claim_ms": round((perf_counter() - claiming) * 1000),
+                                            "acquired": index in claimed,
+                                        },
+                                    )
                                 result = DecisionResult(
                                     id=item.id,
                                     status="submission_unknown",
