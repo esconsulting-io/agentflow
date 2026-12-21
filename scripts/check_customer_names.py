@@ -3,23 +3,18 @@
 The check is rule `NEUT-1/customer-names` in rules/neut_1_customer_names.py; its per-file counts are in
 verification/rules_baseline.json and the reviewed reasons in that rule file. Run it with `make rules`.
 
-    python scripts/check_customer_names.py              # the gate
-    python scripts/check_customer_names.py --report     # current counts per file
-    python scripts/check_customer_names.py --hash NAME  # denylist entry for a new name
+    python -m scripts.check_customer_names              # the gate
+    python -m scripts.check_customer_names --report     # current counts per file
+    python -m scripts.check_customer_names --hash NAME  # denylist entry for a new name
 """
 
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
 
-_ROOT = Path(__file__).resolve().parents[1]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
-
-from rules.engine import cli  # noqa: E402 - the repo root must be importable first
-from rules.neut_1_customer_names import name_hash  # noqa: E402
+from rules.engine import cli
+from rules.neut_1_customer_names import name_hash
 
 RULE_ID = "NEUT-1/customer-names"
 

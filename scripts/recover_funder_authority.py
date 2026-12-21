@@ -10,10 +10,7 @@ import asyncio
 from datetime import date
 import json
 from pathlib import Path
-import sys
 import uuid
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import sqlalchemy as sa
 

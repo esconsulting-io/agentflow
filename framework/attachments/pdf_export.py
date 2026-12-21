@@ -24,7 +24,6 @@ from __future__ import annotations
 import base64
 import html as html_lib
 import io
-from pathlib import Path
 import re
 from typing import Any, cast
 
@@ -42,6 +41,7 @@ from framework.attachments.markdown_render import (
     fetch_image_bytes_concurrent,
     get_string_attr,
 )
+from framework.core_paths import PACKAGE_ROOT
 from framework.exceptions import ToolError
 from framework.observability.enhanced_logger import get_logger
 from framework.utils.json_types import JsonObject
@@ -49,7 +49,7 @@ from framework.utils.json_types import JsonObject
 logger = get_logger()
 
 _DEFAULT_TITLE = "Report"
-_CJK_FONT = Path(__file__).parents[1] / "services" / "fonts" / "droid_sans_fallback" / "DroidSansFallback.ttf"
+_CJK_FONT = PACKAGE_ROOT / "services" / "fonts" / "droid_sans_fallback" / "DroidSansFallback.ttf"
 _CJK_TEXT = re.compile(r"[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]+")
 
 # The content box of the @page rule below (letter, 0.75in margins), in points. xhtml2pdf ignores max-width,

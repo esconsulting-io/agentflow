@@ -22,6 +22,7 @@ from collections.abc import Iterator
 import contextlib
 import gc
 import importlib
+from importlib.machinery import PathFinder
 import json
 import os
 from pathlib import Path
@@ -42,8 +43,30 @@ _MAIN_ALIASES = frozenset({"__main__", "__mp_main__"})  # this script, as run an
 _FORK_UNSAFE_PRELOADS = frozenset({"ddtrace"})
 
 
+class _IsolatedPathFinder(PathFinder):
+    """Resolve top-level imports in the selected checkout, including paths added later by tests."""
+
+    roots: list[str]
+    inherited: frozenset[str]
+
+    @classmethod
+    def find_spec(cls, fullname, path=None, target=None):
+        if path is None:
+            added = [entry for entry in sys.path if entry not in cls.inherited]
+            path = [*added, *cls.roots]
+        return super().find_spec(fullname, path, target)
+
+
+def use_import_roots(roots: list[str]) -> None:
+    """A forked test controller may itself fork workers with different roots."""
+    if _IsolatedPathFinder not in sys.meta_path:
+        _IsolatedPathFinder.inherited = frozenset(sys.path)
+        sys.meta_path[sys.meta_path.index(PathFinder)] = _IsolatedPathFinder
+    _IsolatedPathFinder.roots = roots
+
+
 def strip_editable_installs() -> list[str]:
-    """Remove setuptools editable finders, path hooks and placeholders; return what was removed."""
+    """Remove setuptools editable finders and path hooks; return what was removed."""
     removed: list[str] = []
     for finder in list(sys.meta_path):
         owner = getattr(finder, "__module__", "") or type(finder).__module__
@@ -55,10 +78,6 @@ def strip_editable_installs() -> list[str]:
         if _EDITABLE_MARK in owner or _EDITABLE_MARK in getattr(hook, "__qualname__", ""):
             sys.path_hooks.remove(hook)
             removed.append(f"path_hook:{owner}")
-    for entry in list(sys.path):
-        if _EDITABLE_MARK in entry:
-            sys.path.remove(entry)
-            removed.append(f"path:{entry}")
     sys.path_importer_cache.clear()
     importlib.invalidate_caches()
     return removed
@@ -199,7 +218,7 @@ def main(argv: list[str]) -> int:
     root = Path(argv[1]).resolve()
     started = time.monotonic()
     removed = strip_editable_installs()
-    sys.path.insert(0, str(root))
+    use_import_roots([str(root), *(entry for entry in sys.path if _EDITABLE_MARK not in entry)])
     tops = first_party_tops(root)
     for name in third_party_lookups(tops, "main"):
         if fork_safe_preloads([name]):

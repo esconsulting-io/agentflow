@@ -3,11 +3,12 @@
 import asyncio
 import json
 import os
-from pathlib import Path
 import sys
 
 from pydantic import ValidationError
 
+from framework.core_paths import IMPORT_ROOT
+from framework.spreadsheets import worker
 from framework.spreadsheets.models import CalculationSnapshot, WorkbookInput
 from framework.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
 
@@ -17,8 +18,6 @@ _CALCULATIONS = asyncio.Semaphore(2)
 MAX_WORKER_STDOUT_BYTES = 32 * 1024 * 1024
 # stderr only ever carries an interpreter traceback; it is drained so the worker cannot block, then discarded.
 MAX_WORKER_STDERR_BYTES = 1024 * 1024
-# Worker subprocesses run from the repository root so `-m framework...` resolves.
-_REPO_ROOT = str(Path(__file__).resolve().parents[2])
 
 
 class SpreadsheetCalculationError(ValueError):
@@ -37,13 +36,18 @@ async def prepare_spreadsheet(content: dict) -> dict:
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
-            "framework.spreadsheets.worker",
-            cwd=_REPO_ROOT,
+            worker.__name__,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             # OpenBLAS reserves address space per core: on 16 cores that alone reaches the worker's memory limit.
-            env={"PATH": os.defpath, "LANG": "C.UTF-8", "OPENBLAS_NUM_THREADS": "1"},
+            env={
+                "PATH": os.defpath,
+                "PYTHONPATH": str(IMPORT_ROOT),
+                "PYTHONSAFEPATH": "1",
+                "LANG": "C.UTF-8",
+                "OPENBLAS_NUM_THREADS": "1",
+            },
         )
         try:
             stdout, _stderr = await asyncio.wait_for(

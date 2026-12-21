@@ -58,9 +58,9 @@ def migrated_databases(provisioning_databases, monkeypatch):
         return True
 
     async def start_migration(program, *argv, **options):
-        if (program, argv) != (sys.executable, ("scripts/db_migrate.py", "--migrations-only")):
+        if (program, argv) != (sys.executable, ("-m", "scripts.db_migrate", "--migrations-only")):
             return await start_process(program, *argv, **options)
-        return await create_fast_child(*argv, warm=False, **options)
+        return await create_fast_child(*argv, warm=False, cwd=os.getcwd(), **options)
 
     monkeypatch.setattr(provisioner, "create_database", create_database)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", start_migration)
@@ -284,7 +284,6 @@ async def test_new_tenant_default_image_model_is_the_first_image_model_the_catal
     catalog_defaults = get_default_enabled_model_ids()
     gemini_image, *openai_images = model_registry.get_image_generation_model_ids()
     enabled = (*catalog_defaults, *openai_images, gemini_image)
-    monkeypatch.setattr(model_registry, "get_default_enabled_model_ids", lambda: enabled)
     monkeypatch.setattr("framework.bootstrap.provisioning.get_default_enabled_model_ids", lambda: enabled)
 
     await provisioner.provision_tenant(tenant, seed_data=False, provision_s3_bucket=False)

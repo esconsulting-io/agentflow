@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 
+from framework.core_paths import BUNDLED_ROOT
 from framework.evals.environments import (
     EvalEnvironmentContribution,
     EvalEnvironmentDataset,
     EvalEnvironmentReferenceGuidance,
 )
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 CORE_EVAL_TIMEZONE = "America/New_York"
 
@@ -36,8 +35,8 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
     bundled agents and tools, and refuses unmocked calls outside its live tools. `demo` is a one-page smoke environment
     that leaves every unmocked call live. Product environments are contributed by extensions.
     """
-    environment_root = _PROJECT_ROOT / "eval_environments"
-    dataset_root = _PROJECT_ROOT / "eval_datasets" / "local"
+    environment_root = BUNDLED_ROOT / "eval_environments"
+    dataset_root = BUNDLED_ROOT / "eval_datasets" / "local"
     return (
         EvalEnvironmentContribution(
             name="demo",

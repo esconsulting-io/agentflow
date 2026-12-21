@@ -19,13 +19,13 @@ from framework.content_layout import validate_agent_names
 from framework.content_paths import content_sources
 from framework.content_sources import ContentSource, validate_extension_collision
 from framework.content_sources.registry import content_report
+from framework.core_paths import BUNDLED_ROOT
 from framework.observability.enhanced_logger import get_logger
 from framework.settings.tenant_config_store import get_brand_assets
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _MANIFEST_NAMES = ("KB.yaml", "KB.yml")
 
 
@@ -105,7 +105,7 @@ class KnowledgeBaseTemplate:
 
 
 def default_kb_template_root() -> Path:
-    return _PROJECT_ROOT / "knowledge_bases"
+    return BUNDLED_ROOT / "knowledge_bases"
 
 
 def scan_kb_template_root(root: Path) -> list[KnowledgeBaseTemplate]:
@@ -301,7 +301,7 @@ def _resolve_source_path(template: KnowledgeBaseTemplate) -> str | None:
     source_path = Path(raw_path)
     resolved = source_path if source_path.is_absolute() else (template.manifest_path.parent / source_path).resolve()
     try:
-        return str(resolved.relative_to(_PROJECT_ROOT))
+        return str(resolved.relative_to(BUNDLED_ROOT))
     except ValueError:
         return str(resolved)
 

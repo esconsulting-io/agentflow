@@ -18,6 +18,7 @@ from config.settings import settings as config_settings
 from framework.content_sources.descriptors import _KEBAB_NAME_RE
 from framework.content_sources.discovery import discover_extensions
 from framework.content_sources.registry import ExtensionLoadError
+from framework.core_paths import MIGRATIONS_ROOT, PACKAGE_ROOT
 
 _CORE_TARGET_ID = "core"
 _SCHEMA_PREFIX = "agentflow_ext_"
@@ -82,19 +83,15 @@ def _revision_prefix(extension_id: str) -> str:
     return f"{extension_id.replace('-', '_')}_"
 
 
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[2]
-
-
 def _extension_environment_root() -> Path:
-    return _repo_root() / "framework" / "extensions" / "alembic"
+    return PACKAGE_ROOT / "extensions" / "alembic"
 
 
 def _core_config() -> Config:
     # Resolve migrations beside the installed modules, independently of the
     # caller's working directory. A wheel has no repository-level alembic.ini.
     config = Config()
-    config.set_main_option("script_location", str(_repo_root() / "migrations"))
+    config.set_main_option("script_location", str(MIGRATIONS_ROOT))
     config.set_main_option("path_separator", "os")
     return config
 
@@ -106,7 +103,6 @@ def _extension_config(target: MigrationTarget) -> Config:
     config.set_main_option("script_location", str(_extension_environment_root()))
     config.set_main_option("version_locations", str(target.versions_root))
     config.set_main_option("path_separator", "os")
-    config.set_main_option("prepend_sys_path", str(_repo_root()))
     config.attributes["extension_id"] = target.target_id
     config.attributes["version_table_schema"] = target.version_table_schema
     return config

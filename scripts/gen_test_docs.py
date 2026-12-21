@@ -5,25 +5,22 @@ and ``scripts/ci_test_sharding.py``, and the directories under ``tests/`` (descr
 ``rules/test_1_test_docs.py``). The rule ``TEST-1/test-docs`` (``make rules``, CI lint) fails when a generated
 block is stale or a test doc names a marker, path or make target that does not exist.
 
-    python scripts/gen_test_docs.py          # rewrite the generated blocks
-    python scripts/gen_test_docs.py --check  # fail when they are out of date
+    python -m scripts.gen_test_docs          # rewrite the generated blocks
+    python -m scripts.gen_test_docs --check  # fail when they are out of date
 """
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
-import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from rules.test_1_test_docs import (  # noqa: E402 - the repo root must be importable first
+from rules.test_1_test_docs import (
     problems,
     regenerate,
     render_blocks,
 )
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def main(argv: list[str] | None = None) -> int:

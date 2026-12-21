@@ -20,7 +20,6 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 import json
-import os
 import sys
 
 import asyncpg
@@ -50,10 +49,9 @@ from framework.security.redaction import exception_log_data, redact_text
 from framework.tenant_scope.provisioning import tenant_setup
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
+from scripts import db_migrate
 
 logger = get_logger()
-# Repository root, resolved once at import so migration runs do no path I/O on the event loop.
-_AGENTFLOW_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Per-pipe cap on `scripts/db_migrate.py --migrations-only` output (Python logging, Alembic warnings, a traceback on
 # failure). Migrating an empty database through every revision writes about 3 KB, so 4 MiB is only reached by a child
 # that streams without end.
@@ -250,9 +248,9 @@ class TenantProvisioner:
 
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
-            "scripts/db_migrate.py",
+            "-m",
+            db_migrate.__name__,
             "--migrations-only",
-            cwd=_AGENTFLOW_DIR,
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

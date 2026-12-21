@@ -8,11 +8,11 @@ extending your existing configuration system for search constants.
 
 from dataclasses import dataclass
 import functools
-import os
 from typing import Any
 
 import yaml
 
+from framework.core_paths import CONFIG_ROOT
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 
@@ -41,11 +41,7 @@ class SearchConfig:
     global_defaults: dict[str, Any]
 
 
-_SEARCH_CONFIG_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),  # Go up to repository root.
-    "config",
-    "search_defaults.yaml",
-)
+_SEARCH_CONFIG_PATH = CONFIG_ROOT / "search_defaults.yaml"
 
 
 @functools.cache

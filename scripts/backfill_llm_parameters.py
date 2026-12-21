@@ -3,10 +3,6 @@
 import argparse
 import asyncio
 import json
-from pathlib import Path
-import sys
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.database.connection import close_database, tenant_context
 from framework.llm.llm_parameter_receipts import backfill_parameter_page

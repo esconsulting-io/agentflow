@@ -2,19 +2,14 @@
 
 The checks are the rules in rules/data_schema_conventions.py; their baselined `table.column` offenders live in
 verification/rules_baseline.json. Run them with `make rules`, or
-`python scripts/af_rules.py --rule DATA-1 --rule DATA-2 ...`; `make rules-update` drops fixed entries.
+`python -m scripts.af_rules --rule DATA-1 --rule DATA-2 ...`; `make rules-update` drops fixed entries.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
 
-_ROOT = Path(__file__).resolve().parents[1]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
-
-from rules.engine.cli import legacy_gate  # noqa: E402 - the repo root must be importable first
+from rules.engine.cli import legacy_gate
 
 RULE_IDS = (
     "DATA-1/closed-vocabulary",

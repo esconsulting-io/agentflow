@@ -12,7 +12,6 @@ from scripts import db_migrate
 def test_db_migrate_imports_in_a_fresh_interpreter() -> None:
     result = subprocess.run(
         [sys.executable, "-c", "from scripts import db_migrate"],
-        cwd=db_migrate.project_root,
         check=False,
         capture_output=True,
         text=True,
@@ -107,9 +106,8 @@ def test_main_keeps_async_database_stages_on_one_event_loop(monkeypatch):
 def test_run_code_sync_uses_deploy_safe_catalog_command(monkeypatch):
     calls: list[list[str]] = []
 
-    def check_call(command, *, cwd, env):
+    def check_call(command, *, env):
         calls.append(command)
-        assert cwd == str(db_migrate.project_root)
         assert env["TENANT"] == "contoso"
 
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/contoso")
@@ -119,4 +117,4 @@ def test_run_code_sync_uses_deploy_safe_catalog_command(monkeypatch):
     monkeypatch.setattr(db_migrate.subprocess, "check_call", check_call)
 
     assert db_migrate.run_code_sync() is True
-    assert calls == [[db_migrate.sys.executable, "scripts/sync_system_catalog.py"]]
+    assert calls == [[db_migrate.sys.executable, "-m", "scripts.sync_system_catalog"]]

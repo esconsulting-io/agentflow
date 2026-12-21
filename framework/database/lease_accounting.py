@@ -17,12 +17,12 @@ from collections.abc import Iterator
 import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
 
+from framework.core_paths import REPO_ROOT
 from framework.database.nested_leases import LeaseOrigin
 from framework.observability.metrics import safe_histogram, safe_increment
 
-_REPO_ROOT = Path(__file__).resolve().parents[2].as_posix() + "/"
+_REPO_ROOT = REPO_ROOT.as_posix() + "/"
 # Packages too broad to attribute to as a whole: attribute to their modules instead.
 _PER_MODULE = ("framework/services/", "app/endpoints/")
 

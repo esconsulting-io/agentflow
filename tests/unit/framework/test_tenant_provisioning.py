@@ -24,7 +24,6 @@ import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import os
-from pathlib import Path
 import signal
 import sys
 from types import SimpleNamespace
@@ -486,8 +485,8 @@ async def test_run_migrations_delegates_to_shared_migration_plan_cli(monkeypatch
 
     assert len(calls) == 1
     args, kwargs = calls[0]
-    assert args[1:] == ("scripts/db_migrate.py", "--migrations-only")
-    assert Path(str(kwargs["cwd"]), "scripts", "db_migrate.py").is_file()
+    assert args[1:] == ("-m", "scripts.db_migrate", "--migrations-only")
+    assert "cwd" not in kwargs
     child_env = kwargs["env"]
     assert isinstance(child_env, dict)
     assert make_url(child_env["DATABASE_URL"]).drivername == "postgresql"

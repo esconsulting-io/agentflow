@@ -20,14 +20,11 @@ from collections import defaultdict, deque
 from pathlib import Path, PurePosixPath
 import pickle
 import subprocess
-import sys
+
+from scripts import mutation_gate
+from scripts.check_cold_imports import first_party_modules
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from scripts import mutation_gate  # noqa: E402 - the repo root must be importable first
-from scripts.check_cold_imports import first_party_modules  # noqa: E402 - the repo root must be importable first
 
 
 def changed_files(base: str, root: Path = ROOT) -> list[str]:

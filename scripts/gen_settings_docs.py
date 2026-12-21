@@ -21,14 +21,11 @@ from dataclasses import dataclass, field
 import functools
 import operator
 from pathlib import Path
-import sys
 import types
 import typing
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 OUTPUT = ROOT / "docs" / "configuration-reference.md"
 SCANNED = ("config/settings.py", "config/tenant_database.py")

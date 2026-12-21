@@ -33,6 +33,7 @@ from framework.content_layout import is_bytecode_only_directory, split_order_pre
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
 from framework.content_sources.registry import content_report
+from framework.core_paths import BUNDLED_ROOT
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contributed_resources import contributed_resources
 from framework.skills.document import ignored_skill_frontmatter_fields, parse_skill_document
@@ -69,7 +70,7 @@ class SkillDefault:
 
 
 def default_skills_root() -> Path:
-    return Path(__file__).resolve().parents[2] / "skills"
+    return BUNDLED_ROOT / "skills"
 
 
 SkillLayer = tuple[ContentLayer, Path]

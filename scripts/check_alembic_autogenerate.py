@@ -14,10 +14,9 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, pool
 from sqlalchemy.exc import SQLAlchemyError
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+from migrations import schema_contract
 
-from migrations import schema_contract  # noqa: E402, I001
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _print_section(title: str, entries: list[str]) -> None:

@@ -16,9 +16,10 @@ import shutil
 import tempfile
 import threading
 
+from framework.core_paths import SANDBOX_ROOT
 from framework.tools.sandbox.sugarbun_sdk import import_sugarbun
 
-_RUNNER_DIR = Path(__file__).resolve().parents[3] / "sandbox" / "pyodide"
+_RUNNER_DIR = SANDBOX_ROOT / "pyodide"
 _RUNNER_SOURCES = ("runner.ts", "shim.ts")
 _PYODIDE_MODULES = ("pyodide.mjs", "pyodide.asm.mjs")
 # allow[ASYNC-3/module-global-state:locked-bounded-cache]: written under _BUNDLE_LOCK; one entry per Pyodide asset dir

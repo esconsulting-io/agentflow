@@ -49,6 +49,7 @@ from framework.content_sources import (
     first_party,
     registry,
 )
+from framework.core_paths import BUNDLED_ROOT, PACKAGE_ROOT
 
 _SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(SUPPORTED_CONTENT_SUBDIRS)
 
@@ -57,7 +58,7 @@ _BUNDLED_CONTENT_KINDS = frozenset({"prompts", "mentions", "entity_resolvers"})
 
 def builtin_prompt_root() -> Path:
     """Required execution and resource-catalog prompt contracts packaged with the engine."""
-    return Path(__file__).parent / "prompts" / "builtins"
+    return PACKAGE_ROOT / "prompts" / "builtins"
 
 
 def content_sources(kind: ContentKind, *, framework_root: Path | None) -> tuple[ContentSource, ...]:
@@ -68,7 +69,7 @@ def content_sources(kind: ContentKind, *, framework_root: Path | None) -> tuple[
     """
     framework_sources = (ContentSource("framework", framework_root),) if AGENTFLOW_DEFAULT_CONTENT_ENABLED else ()
     engine_sources = ()
-    if kind == "prompts" and framework_root == Path(__file__).resolve().parents[1] / "prompts":
+    if kind == "prompts" and framework_root == BUNDLED_ROOT / "prompts":
         engine_sources = (ContentSource("framework", builtin_prompt_root()),)
     return (
         *(ContentSource("base", root) for root in base_content_roots(kind)),
@@ -85,7 +86,7 @@ def content_sources(kind: ContentKind, *, framework_root: Path | None) -> tuple[
 
 def _first_party_content_roots(kind: ContentKind, framework_root: Path | None) -> tuple[Path, ...]:
     # Explicit alternate framework roots (e.g. isolated discovery) replace its default contributions too.
-    if framework_root != Path(__file__).resolve().parents[1] / kind:
+    if framework_root != BUNDLED_ROOT / kind:
         return ()
 
     return _roots(first_party.default_content_roots(), kind)
@@ -134,7 +135,7 @@ def bundled_content_pack_dirs() -> tuple[Path, ...]:
     """
     if not AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED:
         return ()
-    packs_dir = Path(__file__).resolve().parents[1] / "content_packs"
+    packs_dir = BUNDLED_ROOT / "content_packs"
     if not packs_dir.is_dir():
         return ()
     return tuple(sorted(p for p in packs_dir.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))))

@@ -6,12 +6,8 @@ import asyncio
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import json
-from pathlib import Path
-import sys
 
 import httpx
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.billing.provider_reconciliation import compare_day, provider_billing_headers
 

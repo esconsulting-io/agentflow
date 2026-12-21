@@ -3,25 +3,20 @@
 Every rule this script used to define is a file in ``rules/`` and its counts live in
 ``verification/rules_baseline.json``. This wrapper keeps the old command lines working until nothing calls them:
 
-    python scripts/check_ratchet.py                  -> python scripts/af_rules.py --rule <the ratchet rules>
-    python scripts/check_ratchet.py --update         -> python scripts/af_rules.py --update
-    python scripts/check_ratchet.py --report --rule QRY-5/S608 --paths framework/services
-    python scripts/check_ratchet.py --hook           -> python scripts/af_rules.py --hook
+    python -m scripts.check_ratchet                  -> python -m scripts.af_rules --rule <the ratchet rules>
+    python -m scripts.check_ratchet --update         -> python -m scripts.af_rules --update
+    python -m scripts.check_ratchet --report --rule QRY-5/S608 --paths framework/services
+    python -m scripts.check_ratchet --hook           -> python -m scripts.af_rules --hook
 
-Use ``make rules`` / ``make rules-update`` / ``python scripts/af_rules.py --explain <ID>`` instead.
+Use ``make rules`` / ``make rules-update`` / ``python -m scripts.af_rules --explain <ID>`` instead.
 """
 
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
 
-_ROOT = Path(__file__).resolve().parents[1]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
-
-from rules.engine import cli  # noqa: E402 - the repo root must be importable first
+from rules.engine import cli
 
 # The rules this script owned before the engine; a bare run checks exactly these.
 LEGACY_RULES = (

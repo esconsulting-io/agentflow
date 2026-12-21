@@ -7,10 +7,6 @@ Projects financial receipts only; does not activate jobs, migrate, enroll funder
 
 import argparse
 import asyncio
-from pathlib import Path
-import sys
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.extensions.loader import load_configured_extensions

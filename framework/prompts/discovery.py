@@ -32,6 +32,7 @@ from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
 from framework.content_sources.registry import content_report
+from framework.core_paths import BUNDLED_ROOT
 from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
     Category,
@@ -303,7 +304,7 @@ def _frontmatter_order(metadata: dict[str, Any], path: Path, *, default: int | N
 
 def default_prompt_root() -> Path:
     """Optional installation prompts shipped at ``<repo_root>/prompts``."""
-    return Path(__file__).resolve().parents[2] / "prompts"
+    return BUNDLED_ROOT / "prompts"
 
 
 __all__ = [

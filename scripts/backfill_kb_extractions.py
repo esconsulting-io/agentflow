@@ -4,10 +4,6 @@
 import argparse
 import asyncio
 import json
-from pathlib import Path
-import sys
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.batch.legacy_extraction_backfill import (
     enqueue_legacy_extraction,

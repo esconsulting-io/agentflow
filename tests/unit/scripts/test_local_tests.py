@@ -394,14 +394,15 @@ def test_a_run_ends_when_the_command_that_started_it_is_gone(tmp_path: Path) -> 
         "except KeyboardInterrupt:\n    print('cleaned up', flush=True)\n"
     )
     path = Path(tempfile.mkdtemp()) / "socket"  # tmp_path can be too long for a socket
-    script = [sys.executable, str(run.ROOT / "scripts/local_tests/server.py")]
-    serve = [*script, "serve", str(path), str(run.ROOT), str(tmp_path / "modules.json")]
-    with subprocess.Popen(serve, stdout=subprocess.PIPE, text=True) as server:
+    script = str(run.ROOT / "scripts/local_tests/server.py")
+    serve = [sys.executable, "-P", script, "serve", str(path), str(run.ROOT), str(tmp_path / "modules.json")]
+    environment = {**os.environ, "PYTHONPATH": str(run.ROOT / "scripts")}
+    with subprocess.Popen(serve, stdout=subprocess.PIPE, text=True, env=environment) as server:
         try:
             while not path.exists():
                 assert server.poll() is None
                 time.sleep(0.01)
-            command = [*script, "run", str(path), str(tmp_path / "long.py")]
+            command = [sys.executable, script, "run", str(path), str(tmp_path / "long.py")]
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
                 assert client.stdin and client.stdout
                 assert client.stdout.readline() == "started\n"

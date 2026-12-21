@@ -27,12 +27,12 @@ from collections.abc import Iterator
 import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
 import re
 import sys
 from types import CodeType
 from typing import Literal
 
+from framework.core_paths import REPO_ROOT
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 
@@ -61,7 +61,7 @@ class _NestedLeaseMonitor:
 
 
 _monitor = _NestedLeaseMonitor()
-_REPO_ROOT = Path(__file__).resolve().parents[2].as_posix() + "/"
+_REPO_ROOT = REPO_ROOT.as_posix() + "/"
 _IGNORED_FRAME_FILES = (
     "/framework/database/nested_leases.py",
     "/framework/database/tenant_registry.py",

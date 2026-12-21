@@ -28,18 +28,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
-from pathlib import Path
 import re
 import sys
 
 import sqlalchemy as sa
 
-project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
-
-# These imports require sys.path to be set above.
-from framework.database.connection import get_database, set_current_tenant  # noqa: E402
-from framework.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity  # noqa: E402
+from framework.database.connection import get_database, set_current_tenant
+from framework.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity
 
 _TEST_NAME_KEYWORDS = {"test", "fixture", "sample", "demo", "e2e", "scratch"}
 _TEST_KB_SHAPE_RE = re.compile(r"^[a-z]+kb[_-].*[0-9a-f]{6,}$", re.IGNORECASE)

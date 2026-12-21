@@ -16,6 +16,7 @@ from typing import Any, Literal, TypeAlias, cast
 
 import yaml
 
+from framework.core_paths import PACKAGE_ROOT
 from framework.mcp_contract import (
     AuthType,
     McpServerRecord,
@@ -166,7 +167,7 @@ class McpCatalogManifest:
         return "discover"
 
 
-MCP_CATALOG_MANIFESTS_DIR = Path(__file__).parents[1] / "mcp" / "catalog_manifests"
+MCP_CATALOG_MANIFESTS_DIR = PACKAGE_ROOT / "mcp" / "catalog_manifests"
 _REQUIRED_MANIFEST_FIELDS: frozenset[str] = frozenset(
     {
         "catalog_id",

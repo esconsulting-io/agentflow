@@ -7,11 +7,6 @@ does not index system KB sources, crawl websites, initialize embedders, or write
 vectors; use ``scripts/reindex_system_kbs.py`` for that operational phase.
 """
 
-from pathlib import Path
-import sys
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 import asyncio
 import os
 

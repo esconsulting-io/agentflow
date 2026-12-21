@@ -8,28 +8,25 @@ Revisions above the migration lint watermark (rules/mig_migration_lint.py) have 
 so stepping one of them back is refused unless ``--force`` (``make db-downgrade FORCE=1``) says the database is
 disposable.
 
-    python scripts/db_downgrade.py            # downgrade by one revision
-    python scripts/db_downgrade.py --force    # also when the current revision is frozen history
+    python -m scripts.db_downgrade            # downgrade by one revision
+    python -m scripts.db_downgrade --force    # also when the current revision is frozen history
 """
 
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import re
 import sys
 
-_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(_ROOT))
+from alembic import command
+from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from dotenv import load_dotenv
+from sqlalchemy import create_engine, pool
 
-from alembic import command  # noqa: E402
-from alembic.config import Config  # noqa: E402
-from alembic.runtime.migration import MigrationContext  # noqa: E402
-from dotenv import load_dotenv  # noqa: E402
-from sqlalchemy import create_engine, pool  # noqa: E402
-
-from migrations.schema_contract import get_database_url  # noqa: E402
-from rules.mig_migration_lint import WATERMARK  # noqa: E402
+from framework.core_paths import REPO_ROOT
+from migrations.schema_contract import get_database_url
+from rules.mig_migration_lint import WATERMARK
 
 _NUMBER = re.compile(r"^(\d{4})_")
 POLICY = (
@@ -64,8 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    load_dotenv(dotenv_path=_ROOT / ".env")
-    config = Config(str(_ROOT / "alembic.ini"))
+    load_dotenv(dotenv_path=REPO_ROOT / ".env")
+    config = Config(str(REPO_ROOT / "alembic.ini"))
     print(POLICY, flush=True)
     heads = current_heads(config)
     if not heads:

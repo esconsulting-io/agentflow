@@ -10,9 +10,9 @@ violation is one import edge ``source -> target``, where ``source`` is a constra
 Known violations are explicit edges in ``verification/import_contracts_baseline.json``. The baseline only shrinks: a
 new edge fails, and an edge that no longer exists fails as stale until ``--update`` drops it. ``--update`` never adds.
 
-    python scripts/check_import_contracts.py            # check (typecheck job, pre-commit)
-    python scripts/check_import_contracts.py --update   # drop resolved edges from the baseline
-    python scripts/check_import_contracts.py --explain config-is-leaf
+    python -m scripts.check_import_contracts            # check (typecheck job, pre-commit)
+    python -m scripts.check_import_contracts --update   # drop resolved edges from the baseline
+    python -m scripts.check_import_contracts --explain config-is-leaf
 """
 
 from __future__ import annotations
@@ -24,13 +24,10 @@ from collections.abc import Callable
 import dataclasses
 import json
 from pathlib import Path
-import sys
+
+from scripts.check_cold_imports import build_graph, first_party_modules
 
 _ROOT = Path(__file__).resolve().parents[1]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
-
-from scripts.check_cold_imports import build_graph, first_party_modules  # noqa: E402
 
 BASELINE_PATH = _ROOT / "verification" / "import_contracts_baseline.json"
 
@@ -228,6 +225,27 @@ def write_baseline(baseline: dict[str, set[str]], path: Path | None = None) -> N
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
+def check_core_paths(modules: dict[str, Path]) -> bool:
+    """Keep package layout knowledge in the one module that moves with Core."""
+    valid = True
+    for path in modules.values():
+        if path == _ROOT / "framework" / "core_paths.py":
+            continue
+        source = path.read_text(encoding="utf-8")
+        if ".parent" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.Attribute):
+                continue
+            climbs = node.attr == "parents" or (
+                node.attr == "parent" and isinstance(node.value, ast.Attribute) and node.value.attr == "parent"
+            )
+            if climbs and any(isinstance(part, ast.Name) and part.id == "__file__" for part in ast.walk(node)):
+                print(f"{path}:{node.lineno} Resolve Core folders through framework.core_paths")
+                valid = False
+    return valid
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--update", action="store_true", help="drop baseline edges that no longer occur")
@@ -255,7 +273,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.update:
         write_baseline({name: edges & current.get(name, set()) for name, edges in baseline.items()})
 
-    failed = False
+    modules = first_party_modules()
+    for folder in ("prompts", "migrations"):
+        for path in (_ROOT / folder).rglob("*.py"):
+            modules[str(path.relative_to(_ROOT))] = path
+    failed = not check_core_paths(modules)
     for violation in found:
         if violation.edge in baseline.get(violation.contract, set()):
             continue

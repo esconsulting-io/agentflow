@@ -17,11 +17,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from pathlib import Path
 import sys
 
 # Allow ``uv run python scripts/inspect_agent.py`` without needing ``-m``.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 def _print_section(title: str, rows: list[tuple[str, ...]], headers: tuple[str, ...]) -> None:

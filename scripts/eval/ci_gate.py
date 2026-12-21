@@ -7,6 +7,7 @@ Run replay in each checkout's locked Python environment; gate the two retained r
 import argparse
 import hashlib
 import importlib
+from importlib.machinery import PathFinder
 import json
 from pathlib import Path
 import subprocess
@@ -63,8 +64,14 @@ def replay(root: Path, expected_revision: str, suite_path: Path) -> dict[str, An
     root = root.resolve()
     before = source_binding(root, expected_revision)
     data, selected = suite(suite_path)
+
     # The script may be supplied by the candidate harness, but every framework import must be the target.
-    sys.path.insert(0, str(root))
+    class TargetFinder:
+        @staticmethod
+        def find_spec(fullname, path=None, target=None):
+            return PathFinder.find_spec(fullname, [str(root)], target) if path is None else None
+
+    sys.meta_path.insert(0, TargetFinder)
     package_name = importlib.import_module("framework").__name__
     judge = importlib.import_module("framework.evals.judge_input")
     datasets = importlib.import_module("framework.evals.datasets")

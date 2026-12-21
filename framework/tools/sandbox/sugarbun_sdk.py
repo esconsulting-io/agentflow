@@ -10,14 +10,13 @@ import shutil
 from types import ModuleType
 
 from config.settings import settings
+from framework.core_paths import SANDBOX_ROOT
 
 AGENTFLOW_SANDBOX_MODULE = "@agentflow/sandbox"
 # Installs a ``fetch`` that sends every request to the host as ``http.request``; every toolkit bundle imports it.
 AGENTFLOW_FETCH_MODULE = "@agentflow/sandbox/fetch"
 
-_SDK_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "..", "sandbox", "agentflow-sandbox", "sdk")
-)
+_SDK_DIR = SANDBOX_ROOT / "agentflow-sandbox" / "sdk"
 _SDK_PATH = os.path.join(_SDK_DIR, "integration.ts")
 _FETCH_PATH = os.path.join(_SDK_DIR, "fetch.ts")
 

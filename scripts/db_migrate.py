@@ -12,23 +12,16 @@ import argparse
 import asyncio
 import logging
 import os
-from pathlib import Path
 import subprocess
 import sys
 
-# Add project root to path
-project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
+from dotenv import load_dotenv
 
-from dotenv import load_dotenv  # noqa: E402
+from framework.core_paths import REPO_ROOT
+from framework.database.connection import close_database
+from framework.extensions.migrations import run_migration_plan
+from scripts import sync_system_catalog
 
-load_dotenv(dotenv_path=project_root / ".env")
-
-from framework.database.connection import close_database  # noqa: E402
-from framework.extensions.migrations import run_migration_plan  # noqa: E402
-
-# Configure logging
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
 
@@ -102,8 +95,7 @@ def run_code_sync() -> bool:
 
         logger.info(f"Syncing deploy-safe system catalog (tenant: {tenant_name})...")
         subprocess.check_call(
-            [sys.executable, "scripts/sync_system_catalog.py"],
-            cwd=str(project_root),
+            [sys.executable, "-m", sync_system_catalog.__name__],
             env=seed_env,
         )
 
@@ -185,6 +177,8 @@ def main(*, migrations_only: bool = False) -> int:
 
 
 if __name__ == "__main__":
+    load_dotenv(dotenv_path=REPO_ROOT / ".env")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
     parser = argparse.ArgumentParser(description="Migrate one AgentFlow tenant database")
     parser.add_argument(
         "--migrations-only",

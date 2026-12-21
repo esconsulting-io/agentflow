@@ -39,6 +39,7 @@ from framework.content_layout import is_bytecode_only_directory
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
 from framework.content_sources.registry import PackagedViewError, content_report, extension_registry
+from framework.core_paths import BUNDLED_ROOT
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contributed_resources import contributed_resources
 from framework.security.redaction import redact_text
@@ -259,7 +260,7 @@ _discovery = _ArtifactDiscovery()
 
 def default_artifacts_root() -> Path:
     """Repo-root ``artifacts/`` directory scanned for ``<type>/ARTIFACT.py`` files."""
-    return Path(__file__).resolve().parents[2] / "artifacts"
+    return BUNDLED_ROOT / "artifacts"
 
 
 discovering_artifact_name: ContextVar[str | None] = ContextVar("discovering_artifact_name", default=None)

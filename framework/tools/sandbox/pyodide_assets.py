@@ -9,9 +9,10 @@ from pathlib import Path
 import threading
 
 from config.settings import settings
+from framework.core_paths import SANDBOX_ROOT
 
 _DEFAULT_PYODIDE_DIR = "/opt/agentflow/pyodide"
-_MANIFEST_PATH = Path(__file__).resolve().parents[3] / "sandbox" / "pyodide" / "assets.json"
+_MANIFEST_PATH = SANDBOX_ROOT / "pyodide" / "assets.json"
 # allow[ASYNC-3/module-global-state:locked-bounded-cache]: under _VERIFY_LOCK; one entry per configured dir
 _VERIFIED_DIRS: set[str] = set()
 _VERIFY_LOCK = threading.Lock()

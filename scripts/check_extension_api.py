@@ -28,16 +28,13 @@ import inspect
 import json
 from pathlib import Path
 import re
-import sys
 from typing import Any
 
 from pydantic import BaseModel
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+from framework.extensions.check_imports import PUBLIC_ROOTS, public_modules
 
-from framework.extensions.check_imports import PUBLIC_ROOTS, public_modules  # noqa: E402 - after the sys.path insert
+ROOT = Path(__file__).resolve().parents[1]
 
 SNAPSHOT_PATH = ROOT / "verification" / "extension_api_v1.json"
 FIRST_PARTY = frozenset(

@@ -35,20 +35,17 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 import logging
 import os
-from pathlib import Path
-import sys
 from typing import Any
 
 from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).parent.parent
-load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
-sys.path.insert(0, str(PROJECT_ROOT))
-
-from scripts.migrate_tenants import (  # noqa: E402  - import after sys.path setup
+from framework.core_paths import REPO_ROOT
+from scripts.migrate_tenants import (
     build_admin_database_url,
     normalize_tenant_name,
 )
+
+load_dotenv(dotenv_path=REPO_ROOT / ".env")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)

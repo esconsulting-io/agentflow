@@ -29,7 +29,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json as _json
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import text
@@ -38,6 +37,7 @@ from sqlalchemy.exc import DBAPIError
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.content_layout import validate_agent_names
+from framework.core_paths import BUNDLED_ROOT
 from framework.database.bounded_transaction import lock_wait
 from framework.database.dml_result import affected_rows
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
@@ -56,8 +56,6 @@ from framework.utils.db_session import session_scope, write_scope
 logger = get_logger()
 
 _SYSTEM_KB_METADATA = {"managed_by": "system_kb"}
-# Resolved once at import so catalog sync does no path I/O on the event loop.
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # Settings a system KB uses where they differ from the ``KnowledgeBaseSettings`` defaults.
 _DEFAULT_CONFIG: dict[str, Any] = {"chunk_size": DEFAULT_CHUNK_SIZE}
@@ -536,8 +534,6 @@ async def reindex_system_kb_sources(
     }
 
     if specs_with_sources:
-        project_root = _PROJECT_ROOT
-
         # Single query: get doc counts for all system KB IDs at once
         spec_ids = [s.id for s in specs_with_sources]
         async with session_scope(db, None) as session:
@@ -601,7 +597,7 @@ async def reindex_system_kb_sources(
                         )
                     continue
 
-                source_file = project_root / spec.source_path
+                source_file = BUNDLED_ROOT / spec.source_path
                 if not source_file.exists():
                     async with write_scope(db, None) as session:
                         await write_processing_status(session, spec.id, "failed")

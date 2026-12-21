@@ -7,7 +7,6 @@ from enum import Enum
 import functools
 from importlib import metadata as importlib_metadata
 import json
-import os
 import re
 import threading
 from typing import Any, cast
@@ -22,6 +21,7 @@ from langchain_text_splitters import (
 from pydantic import BaseModel, ConfigDict, Field
 import yaml
 
+from framework.core_paths import CONFIG_ROOT
 from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser_bytes
 from framework.document_parsing.parser_transport import encode_result
 from framework.knowledge.constants import (
@@ -897,8 +897,7 @@ class DocumentSplitter:
 @functools.cache
 def _load_chunking_configs() -> dict[str, ChunkingConfig]:
     """Load chunking configurations from YAML file, once per process; a failed load is retried on the next call."""
-    config_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-    config_path = os.path.join(config_dir, "config", "chunking_defaults.yaml")
+    config_path = CONFIG_ROOT / "chunking_defaults.yaml"
 
     try:
         with open(config_path, encoding="utf-8") as f:

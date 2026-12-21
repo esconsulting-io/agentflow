@@ -3,10 +3,11 @@
 from functools import lru_cache
 from hashlib import sha256
 import json
-from pathlib import Path
 from typing import Any
 
-_REFERENCE_ROOT = Path(__file__).resolve().parents[2] / "skills" / "map-geography" / "references"
+from framework.core_paths import BUNDLED_ROOT
+
+_REFERENCE_ROOT = BUNDLED_ROOT / "skills" / "map-geography" / "references"
 RegionKey = tuple[str, str, str]
 
 

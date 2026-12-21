@@ -42,7 +42,6 @@ _STARTUP_ENV = {
 
 def _child(root: Path) -> None:
     """Run core startup and print the loaded third-party tops and the chain that first loaded each one."""
-    sys.path.insert(0, str(root))
     from scripts.cold_import_worker import first_party_tops, strip_editable_installs
 
     strip_editable_installs()
@@ -60,7 +59,7 @@ def _child(root: Path) -> None:
                 frame = sys._getframe(1)
                 while frame is not None:
                     file = Path(frame.f_code.co_filename)
-                    if file.is_relative_to(root) and not file.is_relative_to(root / ".venv"):
+                    if file != Path(__file__) and file.is_relative_to(root) and not file.is_relative_to(root / ".venv"):
                         frames.append(f"{file.relative_to(root).as_posix()}:{frame.f_lineno}")
                     frame = frame.f_back
                 chains[top] = frames[:_CHAIN_FRAMES][::-1]
@@ -93,7 +92,7 @@ def _child(root: Path) -> None:
 def startup_imports(root: Path = _ROOT) -> dict[str, object]:
     env = {name: os.environ[name] for name in _PASSED_ENV if name in os.environ} | _STARTUP_ENV
     completed = subprocess.run(
-        [sys.executable, "-I", str(Path(__file__).resolve()), _CHILD_FLAG, str(root)],
+        [sys.executable, "-E", "-s", "-m", "scripts.check_startup_imports", _CHILD_FLAG, str(root)],
         capture_output=True,
         text=True,
         env=env,

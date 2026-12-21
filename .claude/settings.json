@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && if [ -x .venv/bin/python ]; then .venv/bin/python scripts/af_rules.py --hook; fi",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && if [ -x .venv/bin/python ]; then .venv/bin/python -m scripts.af_rules --hook; fi",
             "timeout": 60
           }
         ]

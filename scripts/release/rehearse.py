@@ -17,7 +17,7 @@ migration-risky.
 
 Usage (the release cut runs this after building the candidate, with Postgres and Redis service containers):
 
-    python scripts/release/rehearse.py --candidate-dir dist/release --baseline 0.3.0a214 [--baseline ...] \\
+    python -m scripts.release.rehearse --candidate-dir dist/release --baseline 0.3.0a214 [--baseline ...] \\
         --admin-database-url postgresql://postgres:postgres@localhost:5432/postgres \\
         --redis-url redis://localhost:6379/0 [--s3-endpoint-url http://127.0.0.1:4566] --output dist/rehearsal.json
 
@@ -47,9 +47,7 @@ from urllib.parse import urlsplit, urlunsplit
 import urllib.request
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from scripts.release import populate  # noqa: E402
+from scripts.release import populate
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 RELEASE_REPOSITORY = "esconsulting-io/agentflow"

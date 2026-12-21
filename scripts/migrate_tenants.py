@@ -14,13 +14,13 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
-from pathlib import Path
 import subprocess
 import sys
 from threading import Event
 
 from dotenv import load_dotenv
 
+from framework.core_paths import REPO_ROOT
 from framework.tenant_discovery import (
     DEFAULT_ADMIN_DATABASE as DEFAULT_ADMIN_DATABASE,
     DEFAULT_EXCLUDED_DATABASES as DEFAULT_EXCLUDED_DATABASES,
@@ -37,9 +37,9 @@ from framework.tenant_discovery import (
     resolve_business_tenants as resolve_business_tenants,
     resolve_tenants as resolve_tenants,
 )
+from scripts import db_migrate
 
-PROJECT_ROOT = Path(__file__).parent.parent
-load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
+load_dotenv(dotenv_path=REPO_ROOT / ".env")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -60,8 +60,7 @@ def run_tenant_migration(
 
     logger.info("Running migration for tenant: %s", tenant)
     result = subprocess.run(
-        [sys.executable, "scripts/db_migrate.py"],
-        cwd=str(PROJECT_ROOT),
+        [sys.executable, "-m", db_migrate.__name__],
         env=child_env,
         check=False,
     )

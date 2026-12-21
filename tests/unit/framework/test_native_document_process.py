@@ -160,7 +160,7 @@ async def test_a_reader_process_loads_only_what_its_document_needs(tmp_path, rea
     result_path = tmp_path / "result.json"
     process = await asyncio.create_subprocess_exec(
         sys.executable,
-        *("-X", "importtime", "-m", "framework.knowledge.parser_worker", str(result_path), "60", "2048"),
+        *("-X", "importtime", "-m", "framework.native_parser_worker", str(result_path), "60", "2048"),
         cwd=Path(__file__).resolve().parents[3],
         stdin=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

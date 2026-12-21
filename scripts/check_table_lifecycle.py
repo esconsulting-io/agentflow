@@ -21,18 +21,11 @@ import ast
 from collections.abc import Iterable, Mapping
 import json
 from pathlib import Path
-import sys
 
 import sqlalchemy as sa
 from sqlalchemy.schema import MetaData
 
-_ROOT = Path(__file__).resolve().parents[1]
-BASELINE_PATH = _ROOT / "verification" / "table_lifecycle_baseline.json"
-DOC_PATH = _ROOT / "docs" / "table-retention.md"
-_HANDLER_ROOTS = ("framework", "app", "agents", "tools")
-
-sys.path.insert(0, str(_ROOT))
-from framework.database.table_lifecycle import (  # noqa: E402
+from framework.database.table_lifecycle import (
     TABLE_LIFECYCLE,
     Bounded,
     Cascade,
@@ -41,6 +34,11 @@ from framework.database.table_lifecycle import (  # noqa: E402
     Retention,
     Unbounded,
 )
+
+_ROOT = Path(__file__).resolve().parents[1]
+BASELINE_PATH = _ROOT / "verification" / "table_lifecycle_baseline.json"
+DOC_PATH = _ROOT / "docs" / "table-retention.md"
+_HANDLER_ROOTS = ("framework", "app", "agents", "tools")
 
 
 def load_metadata() -> MetaData:

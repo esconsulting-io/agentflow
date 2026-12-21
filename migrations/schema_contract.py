@@ -186,7 +186,9 @@ MANUAL_REVIEW_CONTRACT: tuple[str, ...] = (
 
 
 def project_root() -> Path:
-    return Path(__file__).resolve().parents[1]
+    from framework.core_paths import REPO_ROOT  # noqa: PLC0415  # LAYER-1: only when migrations run
+
+    return REPO_ROOT
 
 
 def load_target_metadata() -> MetaData:

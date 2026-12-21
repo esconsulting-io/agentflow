@@ -5,16 +5,12 @@ import json
 import resource
 import sys
 
-import ironcalc
-
 from framework.spreadsheets.models import MAX_CELLS, MAX_COLUMNS, MAX_ROWS
-
-if sys.platform == "linux":
-    resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024, 768 * 1024 * 1024))
-    resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
 
 
 def calculate(workbook: dict) -> dict:
+    import ironcalc  # noqa: PLC0415  # LAYER-1[optional-sdk]: only the calculation process needs IronCalc
+
     model = ironcalc.create(workbook["title"], "en", "UTC", "en")
     # Create every sheet before entering any cross-sheet formula.
     model.rename_sheet(0, workbook["sheets"][0]["name"])
@@ -76,6 +72,12 @@ def calculate(workbook: dict) -> dict:
 
 
 if __name__ == "__main__":
+    if sys.platform == "linux":
+        resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024, 768 * 1024 * 1024))
+        resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
+
+    import ironcalc
+
     try:
         result = calculate(json.loads(sys.stdin.read(2_000_001)))
     except (ValueError, ironcalc.WorkbookError):

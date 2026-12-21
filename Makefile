@@ -201,7 +201,7 @@ test-ci-local: ## Run the same CI test command locally (requires local services)
 
 test-skip-policy: ## Reject unconditional pytest skips (rule TEST-2/unconditional-skip)
 	@echo -e "$(BLUE)Checking skip policy...$(NC)"
-	@$(PYTHON_BIN) scripts/check_unconditional_test_skips.py
+	@$(PYTHON_BIN) -m scripts.check_unconditional_test_skips
 
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
@@ -224,20 +224,20 @@ lint: ## Run linter (local)
 	@$(UV_RUN) ruff check . --fix
 
 rules: ## Run every enforced code rule (rules/; extra flags via ARGS="--paths app")
-	@$(PYTHON_BIN) scripts/af_rules.py $(ARGS)
+	@$(PYTHON_BIN) -m scripts.af_rules $(ARGS)
 
 rules-update: ## Lower rule baseline counts after fixes, and seed newly added ratchet rules
-	@$(PYTHON_BIN) scripts/af_rules.py --update
+	@$(PYTHON_BIN) -m scripts.af_rules --update
 
 rules-test: ## Test the rules engine and every rule's bad/good fixtures
 	@$(UV_RUN) pytest tests/unit/rules -q --no-cov
 
 rules-explain: ## Explain a rule (usage: make rules-explain ID=ERR-4)
-	@$(PYTHON_BIN) scripts/af_rules.py --explain "$(ID)"
+	@$(PYTHON_BIN) -m scripts.af_rules --explain "$(ID)"
 
 new-rule: ## Scaffold a rule file and fixtures (usage: make new-rule ID=ERR-9/short-name)
 	@test -n "$(ID)" || (echo "usage: make new-rule ID=ERR-9/short-name" && exit 2)
-	@$(PYTHON_BIN) scripts/af_rules.py --new-rule "$(ID)"
+	@$(PYTHON_BIN) -m scripts.af_rules --new-rule "$(ID)"
 
 type-check: ## Run type checker (local)
 	@echo -e "$(BLUE)Running type checker...$(NC)"
@@ -321,7 +321,7 @@ db-upgrade: ## Upgrade database to latest migration
 
 db-downgrade: ## Development only: step a local database back one migration (deployed databases never downgrade; FORCE=1 for frozen history)
 	@echo -e "$(YELLOW)⚠️  Downgrading database by one migration...$(NC)"
-	@$(PYTHON_BIN) scripts/db_downgrade.py $(if $(FORCE),--force,)
+	@$(PYTHON_BIN) -m scripts.db_downgrade $(if $(FORCE),--force,)
 
 db-new-migration: ## Create new migration with numbered revision ID (usage: make db-new-migration MSG="...")
 	@echo -e "$(BLUE)Creating a new migration...$(NC)"

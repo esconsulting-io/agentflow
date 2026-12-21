@@ -5,7 +5,6 @@ from __future__ import annotations
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 import inspect
-from pathlib import Path
 import tomllib
 
 from packaging.specifiers import SpecifierSet
@@ -23,12 +22,13 @@ from framework.content_sources.registry import (
     extension_registry,
     registering_report,
 )
+from framework.core_paths import REPO_ROOT
 from framework.installation.contributions import extension_contribution_registry, registering_owner
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.security.redaction import redact_text
 
-_CORE_PROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
+_CORE_PROJECT = REPO_ROOT / "pyproject.toml"
 
 
 def _core_version() -> Version | None:

@@ -13,7 +13,6 @@ from unittest.mock import patch
 from uuid import UUID
 
 _ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(_ROOT))
 
 _TLC = json.loads((_ROOT / "verification/tlc.json").read_text())
 

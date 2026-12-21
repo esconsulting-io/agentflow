@@ -167,7 +167,7 @@ jobs:
 
       - name: Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, MIG-2 lock, LAYER-3 extension API, CFG-1 reference, ratchets)
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        run: uv run python scripts/af_rules.py
+        run: uv run python -m scripts.af_rules
       - name: Every CI check is in the preflight manifest
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_preflight_manifest.py
@@ -478,7 +478,7 @@ jobs:
         run: uv run python scripts/check_cold_imports.py --static-only
       - name: Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        run: uv run python scripts/check_import_contracts.py
+        run: uv run python -m scripts.check_import_contracts
       - name: The example extensions import Core only through the public API (LAYER-3 default-deny, the shipped checker)
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension examples/northwind_extension/northwind_extension

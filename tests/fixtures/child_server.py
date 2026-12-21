@@ -39,7 +39,7 @@ import threading
 import traceback
 
 _ROOT = Path(sys.argv[1]).resolve()
-sys.path.insert(0, str(_ROOT / "scripts"))  # mutation_forkserver removes this entry again
+sys.path.insert(0, str(_ROOT / "scripts"))  # mutation_forkserver excludes this entry from child imports
 sys.path.remove(str(Path(__file__).resolve().parent))
 
 from cold_import_worker import _is_first_party, first_party_tops  # noqa: E402 - loaded by mutation_forkserver
@@ -95,7 +95,8 @@ def _send(connection: socket.socket, message: dict) -> None:
 def _become(request: dict) -> None:
     """Give this fork the working directory, environment, search path and random state of the requested process."""
     os.chdir(request["cwd"])
-    _reset_interpreter(request["env"], request["argv"])
+    # Application children also expose the exact search path a fresh interpreter would report.
+    sys.path[:] = _reset_interpreter(request["env"], request["argv"])
 
 
 class _Children:

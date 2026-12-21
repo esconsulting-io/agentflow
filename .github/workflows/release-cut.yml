@@ -304,7 +304,7 @@ jobs:
             # rehearse.py drops duplicates (the pin is usually one of the recent alphas).
             if [ "$version" != "${TAG#v}" ]; then args+=(--baseline "$version"); fi
           done
-          python scripts/release/rehearse.py --candidate-dir dist/release "${args[@]}" \
+          python -m scripts.release.rehearse --candidate-dir dist/release "${args[@]}" \
             --admin-database-url postgresql://postgres:postgres@localhost:5432/postgres \
             --redis-url redis://localhost:6379/0 --s3-endpoint-url http://127.0.0.1:4566 \
             --log-dir dist/rehearsal-logs --output dist/rehearsal.json

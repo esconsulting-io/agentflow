@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 
+from framework.core_paths import REPO_ROOT
 from framework.security.redaction import redact_text
 from framework.tenant_discovery import (
     TENANT_LIST_ENV_VARS,
@@ -24,7 +24,6 @@ from framework.tenant_discovery import (
     parse_tenant_list,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPORT_NAME = "database_query_telemetry"
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 100
@@ -343,7 +342,7 @@ def _error_report(exc: BaseException) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
+    load_dotenv(dotenv_path=REPO_ROOT / ".env")
     try:
         args = parse_args(argv)
         options = ReportOptions(limit=args.limit, min_calls=args.min_calls)

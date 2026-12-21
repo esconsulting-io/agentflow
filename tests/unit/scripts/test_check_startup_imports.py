@@ -16,6 +16,7 @@ def _checkout(root: Path, *, tool_module: str) -> Path:
     """A checkout whose startup entry points match the real ones; tool discovery imports ``tool_module``."""
     _write(root, "scripts/__init__.py")
     shutil.copy(_REPOSITORY_ROOT / "scripts" / "cold_import_worker.py", root / "scripts" / "cold_import_worker.py")
+    shutil.copy(startup.__file__, root / "scripts" / "check_startup_imports.py")
     _write(root, "agents/__init__.py", "def register_agent_implementations():\n    pass\n")
     for package in ("artifacts", "extensions", "observability", "tools"):
         _write(root, f"framework/{package}/__init__.py")

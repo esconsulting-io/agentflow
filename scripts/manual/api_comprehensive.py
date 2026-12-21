@@ -25,8 +25,6 @@ Architecture:
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
-import os
-import sys
 import time
 from typing import Any
 import uuid
@@ -36,10 +34,6 @@ import requests
 
 load_dotenv()
 
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(os.path.dirname(current_dir))
-if parent_dir not in sys.path:
-    sys.path.insert(0, parent_dir)
 
 # Test configuration
 TEST_CONFIG = {

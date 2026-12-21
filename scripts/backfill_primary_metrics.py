@@ -9,13 +9,9 @@ Usage:
 import argparse
 import asyncio
 import json
-from pathlib import Path
-import sys
 from typing import Any
 
 from sqlalchemy import text
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.database.connection import get_database
 from framework.llm.model_registry import get_model_context_window

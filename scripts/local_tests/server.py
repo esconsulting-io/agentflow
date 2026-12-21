@@ -101,14 +101,13 @@ def _supervise(connection: socket.socket, pid: int) -> None:
 
 
 def _serve(path: str, root: Path, modules: Path) -> None:
-    sys.path.insert(0, str(root / "scripts"))
     import mutation_forkserver as forks  # noqa: PLC0415 - the client must start without it
 
     os.chdir(root)
     if not modules.exists():
         pid = os.fork()
         if pid == 0:
-            sys.path.insert(0, str(root))
+            forks.use_import_roots([str(root), *forks._BASE_PATH])
             forks._exit(forks._discover({"args": list(_DISCOVERY), "out": f"{modules}.new"}))
         os.waitpid(pid, 0)
         Path(f"{modules}.new").replace(modules)

@@ -5,10 +5,7 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
-import sys
 from uuid import UUID
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.database.connection import tenant_context
 from framework.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge

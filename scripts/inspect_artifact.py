@@ -21,22 +21,19 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
-from pathlib import Path
 import sys
 
 # Allow ``uv run python scripts/inspect_artifact.py`` without needing ``-m``.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults  # noqa: E402
-from framework.artifacts.manifest import artifact_manifest, artifact_manifests  # noqa: E402
-from framework.artifacts.specs import (  # noqa: E402
+from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+from framework.artifacts.manifest import artifact_manifest, artifact_manifests
+from framework.artifacts.specs import (
     _CONTENT_SCHEMAS,
     _EVENT_ACTIONS,
     _EVENT_FOLLOW_UP_ACTIONS,
     _EVENT_SCHEMAS,
     _STATE_SCHEMAS,
 )
-from framework.artifacts.summarizers import _SUMMARIZERS  # noqa: E402
+from framework.artifacts.summarizers import _SUMMARIZERS
 
 
 def _spec_to_dict(name: str) -> dict:

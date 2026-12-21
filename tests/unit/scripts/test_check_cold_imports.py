@@ -234,7 +234,7 @@ def test_files_a_module_execs_at_import_time_are_its_edges(monkeypatch, tmp_path
     assert ["pkg.dynamic.real.PROMPT", "pkg.loader", "pkg.tool"] in check_cold_imports.cycles(graph)
 
 
-def test_strip_editable_installs_removes_finders_hooks_and_placeholders(monkeypatch) -> None:
+def test_strip_editable_installs_removes_finders_hooks(monkeypatch) -> None:
     spec = importlib.util.spec_from_file_location("cold_import_worker", _WORKER)
     assert spec is not None and spec.loader is not None
     worker = importlib.util.module_from_spec(spec)
@@ -247,14 +247,13 @@ def test_strip_editable_installs_removes_finders_hooks_and_placeholders(monkeypa
     hook.__module__ = "__editable___pkg_finder"
     monkeypatch.setattr(sys, "meta_path", [*sys.meta_path, finder])
     monkeypatch.setattr(sys, "path_hooks", [*sys.path_hooks, hook])
-    monkeypatch.setattr(sys, "path", [*sys.path, "__editable__.pkg.finder.__path_hook__"])
 
     removed = worker.strip_editable_installs()
 
     assert finder not in sys.meta_path
     assert hook not in sys.path_hooks
-    assert "__editable__.pkg.finder.__path_hook__" not in sys.path
-    assert len(removed) >= 3
+    assert "meta_path:__editable___pkg_finder" in removed
+    assert "path_hook:__editable___pkg_finder" in removed
 
 
 def test_host_run_modules_are_exact_patterns_with_reasons() -> None:

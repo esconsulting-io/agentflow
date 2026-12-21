@@ -56,7 +56,7 @@ ci_job = "typecheck"
 ci_step = "Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)"
 scope = "code"
 services = "none"
-command = "uv run python scripts/check_import_contracts.py"
+command = "uv run python -m scripts.check_import_contracts"
 
 [[checks]]
 name = "extension"
@@ -83,7 +83,7 @@ ci_job = "lint"
 ci_step = "Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, MIG-2 lock, LAYER-3 extension API, CFG-1 reference, ratchets)"
 scope = "code"
 services = "none"
-command = "uv run python scripts/af_rules.py"
+command = "uv run python -m scripts.af_rules"
 
 [[checks]]
 name = "preflight-manifest"

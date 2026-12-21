@@ -15,6 +15,8 @@ import zipfile
 
 from config import environment as envvars
 from config.settings import settings
+from framework import native_parser_worker
+from framework.core_paths import IMPORT_ROOT
 from framework.document_parsing.image_text_policy import ImageTextExtractionError
 from framework.document_parsing.office_package import MAX_EXPANDED_PACKAGE_BYTES, OfficePackageError
 from framework.document_parsing.parser_transport import (
@@ -69,8 +71,6 @@ _CAPACITY: LoopLocal[asyncio.Semaphore] = LoopLocal(
     lambda: asyncio.Semaphore(settings.DOCUMENT_PARSER_CONCURRENCY), while_used=True
 )
 logger = get_logger()
-# The parser worker runs from the repository root so `-m framework...` resolves.
-_REPO_ROOT = str(Path(__file__).resolve().parents[2])
 
 
 class NativeDocumentParseError(ValueError):
@@ -126,17 +126,18 @@ async def _run_native_parser_admitted(
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
-            "framework.knowledge.parser_worker",
+            native_parser_worker.__name__,
             str(result_path),
             str(cpu_seconds),
             str(settings.DOCUMENT_PARSER_MEMORY_MB),
-            cwd=_REPO_ROOT,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
             start_new_session=True,
             env={
                 "PATH": os.defpath,
+                "PYTHONPATH": str(IMPORT_ROOT),
+                "PYTHONSAFEPATH": "1",
                 "LANG": "C.UTF-8",
                 "PYTHON_DOTENV_DISABLED": "1",
                 "OPENBLAS_NUM_THREADS": "1",

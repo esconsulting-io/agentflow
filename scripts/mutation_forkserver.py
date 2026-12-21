@@ -30,7 +30,7 @@ On end of input the server kills every running child and exits.
 
 What a child shares with the server and a fresh interpreter would not: the hash seed (``PYTHONHASHSEED``), and the
 third-party modules themselves. The child re-seeds ``random`` (and NumPy's legacy global generator) from the OS so
-concurrent children do not draw the same names, resets ``tempfile``'s cached directory, rebuilds ``sys.path`` and
+concurrent children do not draw the same names, resets ``tempfile``'s cached directory, sets import roots and
 ``sys.pycache_prefix`` from its own environment and forgets every cached path finder. The gate only sends a request
 whose ``PYTHON*`` startup variables match the server's, apart from ``PYTHONPATH`` and ``PYTHONPYCACHEPREFIX``,
 which the child applies itself. pytest marks the modules of every pytest-plugin distribution for assertion
@@ -60,20 +60,21 @@ import time
 import traceback
 import types
 
-# Run as a script, so sys.path[0] is this directory: take the shared helpers from it, then drop it, so no checkout
-# file can shadow a third-party module the server imports.
+# The script directory supplies these helpers. Exclude it from the lookup roots used by test commands.
 from cold_import_worker import (  # noqa: E402
     _is_first_party,
     _loaded_from_checkout,
     first_party_tops,
     fork_safe_preloads,
+    use_import_roots,
 )
 
-del sys.path[0]
 # ``mutation_forkserver`` is this module when scripts/local_tests/server.py imports it instead of running it.
 _HELPERS = frozenset({"__main__", "__mp_main__", "cold_import_worker", "mutation_forkserver"})
 # Children put the entry Python itself would put first, then their PYTHONPATH, in front of this search path.
-_BASE_PATH = list(sys.path)
+_BASE_PATH = sys.path[1:]
+# Preloading must also exclude scripts, even before the first child gets its own checkout.
+use_import_roots(_BASE_PATH)
 
 
 def _pytest_plugin_tops() -> frozenset[str]:
@@ -117,7 +118,7 @@ def _enter_child(request: dict, proto: int) -> None:
     _reset_interpreter(request["env"], request.get("argv") or ["-c", ""])
 
 
-def _reset_interpreter(environment: dict[str, str], argv: list[str]) -> None:
+def _reset_interpreter(environment: dict[str, str], argv: list[str]) -> list[str]:
     """Give this fork what a new interpreter running ``python *argv`` here would not share with another process."""
     os.environ.clear()
     os.environ.update(environment)
@@ -125,12 +126,14 @@ def _reset_interpreter(environment: dict[str, str], argv: list[str]) -> None:
     if entry is None:
         entry = str(Path(argv[0]).resolve().parent)
     pythonpath = [path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep) if path]
-    sys.path[:] = [entry, *pythonpath, *_BASE_PATH]
+    roots = [entry, *pythonpath, *_BASE_PATH]
+    use_import_roots(roots)
     sys.pycache_prefix = os.environ.get("PYTHONPYCACHEPREFIX") or None
     sys.path_importer_cache.clear()
     importlib.invalidate_caches()
     tempfile.tempdir = None
     _reseed()
+    return roots
 
 
 def _reseed() -> None:

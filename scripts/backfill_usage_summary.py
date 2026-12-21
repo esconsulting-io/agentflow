@@ -7,10 +7,6 @@ failure can safely be retried. Uses the normal tenant database resolver.
 
 import argparse
 import asyncio
-from pathlib import Path
-import sys
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
 from framework.database.connection import get_database, tenant_context
