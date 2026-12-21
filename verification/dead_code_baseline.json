@@ -2,7 +2,7 @@
  "_comment": "ORG-3 vulture candidates per file (scripts/check_dead_code.py). Shrink-only: delete dead code with its tests, then run --update. Never edit by hand.",
  "total": 114,
  "files": {
-  "agents/tool_defaults.py": 1,
+  "agentflow_core/bundled/agents/tool_defaults.py": 1,
   "app/endpoints/agent_lab.py": 2,
   "app/endpoints/agent_lab_post_promotion.py": 2,
   "app/endpoints/batches.py": 2,

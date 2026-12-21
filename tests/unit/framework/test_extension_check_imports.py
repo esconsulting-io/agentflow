@@ -51,7 +51,11 @@ def test_exceptions_allow_recorded_sites_and_reject_stale_ones(tmp_path: Path) -
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "agent.py").write_text(
-        "from config.settings import MAIN_AGENT_NAME\nfrom framework.plugins import register\n", encoding="utf-8"
+        "from agentflow_core.config.settings import MAIN_AGENT_NAME\n"
+        "from framework.plugins import register\n"
+        "from agentflow_core.extensions import AgentFlowExtension\n"
+        "from agentflow_core.extensions.api.tools import tool\n",
+        encoding="utf-8",
     )
     (package / "migrations").mkdir()
     (package / "migrations" / "0001.py").write_text("from framework.database import base\n", encoding="utf-8")
@@ -78,7 +82,10 @@ def test_exceptions_allow_recorded_sites_and_reject_stale_ones(tmp_path: Path) -
 @pytest.mark.parametrize(
     ("entry", "problem"),
     [
-        ({"module": "app.extension_api", "symbols": ["x"], "reason": "installation_policy"}, "not exception-eligible"),
+        (
+            {"module": "agentflow_core.app.extension_api", "symbols": ["x"], "reason": "installation_policy"},
+            "not exception-eligible",
+        ),
         ({"module": "config.settings", "symbols": ["x"], "reason": "undeclared"}, "is not declared"),
         ({"module": "config.settings", "symbols": [], "reason": "installation_policy"}, "lists no symbols"),
         ({"module": "config.settings", "symbols": ["x", "x"], "reason": "installation_policy"}, "duplicate symbol"),

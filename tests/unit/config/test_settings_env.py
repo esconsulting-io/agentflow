@@ -717,6 +717,7 @@ def test_invalid_http_process_configuration_refuses_startup(name, value, error):
         ("WORKER_MODE", "unattended"),
         ("INTERIM_WAKE_CONCURRENCY", "0"),
         ("AGENTFLOW_FIRST_PARTY_MODULES", "unknown.pack"),
+        ("AGENTFLOW_FIRST_PARTY_MODULES", "framework.first_party.brand,agentflow_core.first_party.brand"),
         ("AGENTFLOW_FIRST_PARTY_MODULES", "framework.first_party.brand,framework.first_party.brand"),
         ("AGENTFLOW_FIRST_PARTY_MODULES", " framework.first_party.brand"),
         ("AGENTFLOW_FIRST_PARTY_MODULES", "framework.first_party.brand,"),

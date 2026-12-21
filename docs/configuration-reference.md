@@ -200,7 +200,7 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 
 | Variable | Type | Default | Flag | Description |
 |---|---|---|---|---|
-| `AGENTFLOW_AGENT_PACKAGES` | string | `"agents"` |  | The default installation composes bundled agents; an explicit empty value is extension-only. |
+| `AGENTFLOW_AGENT_PACKAGES` | string | `"agentflow_core.bundled.agents"` |  | The default installation composes bundled agents; an explicit empty value is extension-only. |
 | `AGENTFLOW_ALLOW_NO_DATABASE` | bool | `False` | operational | Health/docs-only mode: start the API with no database configuration; readiness stays unhealthy. |
 | `AGENTFLOW_AUTH_CLAIM_KEY` | string | `unset` |  | Key of the object claim holding AgentFlow's custom claims, such as {"agentflow": {"tenant": ...}}. Unset uses agentflow. |
 | `AGENTFLOW_AUTH_CLAIM_NAMESPACE` | string | `unset` |  | Namespace prefix of AgentFlow's custom JWT claims, such as {namespace}tenant: an http(s) URL, normalized to end in "/". Unset uses https://useagentflow.co/. |
@@ -219,7 +219,7 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `AGENTFLOW_HEAVY_ROUTE_RPM` | int (>= 0) | `30` |  | 0 turns the per-tenant heavy-route limit off. |
 | `AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | startup catalog sync until release and provisioning own catalog convergence |
 | `AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | shared integration actions cutover |
-| `AGENTFLOW_TOOL_PACKAGES` | string | `"tools"` |  |  |
+| `AGENTFLOW_TOOL_PACKAGES` | string | `"agentflow_core.bundled.tools"` |  |  |
 | `AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS` | int (>= 30, <= 86400) | `86400` |  | An approval requested by an automated (workflow) run waits this long for the owner (24 hours by default, A7) before it expires with a recorded timeout outcome. Bounded by the shared approval timeout contract (30..86400 seconds). |
 | `AGENTFLOW_WEB_BASE_URL` | string | `unset` |  | Web app origin for conversation deep links (``<origin>/agent/c/<id>``); None when links are not configured. |
 | `AGENT_LAB_TRACE_PHASE_RETENTION_DAYS` | positive int | `"21"` |  | Waterfall/debug rows are profiling data, not conversation history. Datadog carries long-tail operational observability; this sidecar keeps short-term UI debugging data on its own retention clock. |

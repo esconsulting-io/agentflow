@@ -38,7 +38,7 @@ from framework.database.table_lifecycle import (
 _ROOT = Path(__file__).resolve().parents[1]
 BASELINE_PATH = _ROOT / "verification" / "table_lifecycle_baseline.json"
 DOC_PATH = _ROOT / "docs" / "table-retention.md"
-_HANDLER_ROOTS = ("framework", "app", "agents", "tools")
+_HANDLER_ROOTS = ("framework", "app", "agentflow_core", "agents", "tools")
 
 
 def load_metadata() -> MetaData:

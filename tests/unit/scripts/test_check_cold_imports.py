@@ -260,8 +260,8 @@ def test_host_run_modules_are_exact_patterns_with_reasons() -> None:
     for pattern, reason in check_cold_imports.HOST_RUN_MODULES.items():
         assert reason.strip(), pattern
         assert any(check_cold_imports.is_host_run(name) for name in check_cold_imports.first_party_modules()), pattern
-    assert check_cold_imports.is_host_run("connection_providers.github.tools")
-    assert not check_cold_imports.is_host_run("connection_providers.github.provider")
+    assert check_cold_imports.is_host_run("agentflow_core.bundled.connection_providers.github.tools")
+    assert not check_cold_imports.is_host_run("agentflow_core.bundled.connection_providers.github.provider")
 
 
 def test_shards_partition_the_targets(monkeypatch, tmp_path) -> None:

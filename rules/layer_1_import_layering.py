@@ -120,7 +120,11 @@ def content_layer_edges(repo: Repo) -> Iterator[tuple[str, str, str, int]]:
         if not module.startswith("framework."):
             continue
         reached = imported_modules(repo, module, path, known)
-        targets = {target for target in reached if target.split(".")[0] in CONTENT_LAYERS}
+        targets = {
+            target
+            for target in reached
+            if target.split(".")[0] in CONTENT_LAYERS or target.startswith("agentflow_core.bundled.")
+        }
         for target in sorted(targets):
             if not any(other.startswith(target + ".") for other in targets):
                 yield module, target, path, reached[target]

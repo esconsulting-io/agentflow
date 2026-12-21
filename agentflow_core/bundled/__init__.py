@@ -1,0 +1,1 @@
+"""Bundled Core content."""

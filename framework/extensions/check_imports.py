@@ -38,29 +38,11 @@ from pathlib import Path
 import pkgutil
 import sys
 
+from agentflow_core._legacy_names import EXACT, PREFIXES, new_name, old_name
+
 PUBLIC_ROOTS = ("framework.extensions", "app.extension_api", "app.extension_artifacts")
 # Top-level packages and modules AgentFlow Core installs (pyproject [tool.setuptools]).
-CORE_PACKAGES = frozenset(
-    {
-        "agents",
-        "app",
-        "artifacts",
-        "config",
-        "connection_providers",
-        "content_packs",
-        "eval_datasets",
-        "eval_environments",
-        "framework",
-        "knowledge_bases",
-        "main",
-        "migrations",
-        "prompts",
-        "sandbox",
-        "scripts",
-        "skills",
-        "tools",
-    }
-)
+CORE_PACKAGES = frozenset({"agentflow_core", "scripts", *PREFIXES, *EXACT})
 MODULE_SYMBOL = "__module__"
 _SKIPPED_DIRS = frozenset({"migrations", "alembic", "__pycache__", ".venv", "node_modules", ".git"})
 
@@ -81,7 +63,7 @@ class CoreImport:
 
     @property
     def key(self) -> tuple[str, str, str]:
-        return (self.path, self.module, self.symbol)
+        return (self.path, old_name(self.module), self.symbol)
 
 
 def _is_core(module: str, own_packages: frozenset[str]) -> bool:
@@ -160,7 +142,7 @@ def load_exceptions(path: Path, public: Iterable[str]) -> tuple[set[tuple[str, s
     allowed: set[tuple[str, str, str]] = set()
     for entry in policy.get("exceptions", []):
         where = f"{path}: exception {entry.get('path')} {entry.get('module')}"
-        if entry.get("module") in public_set:
+        if old_name(entry["module"]) in public_set:
             problems.append(f"{where}: names inside a public root are not exception-eligible; export them instead")
         if entry.get("reason") not in reasons:
             problems.append(f"{where}: reason {entry.get('reason')!r} is not declared under 'reasons'")
@@ -168,7 +150,7 @@ def load_exceptions(path: Path, public: Iterable[str]) -> tuple[set[tuple[str, s
         if not symbols:
             problems.append(f"{where}: lists no symbols")
         for symbol in symbols:
-            identity = (entry["path"], entry["module"], symbol)
+            identity = (entry["path"], old_name(entry["module"]), symbol)
             if identity in allowed:
                 problems.append(f"{where}: duplicate symbol {symbol!r}")
             allowed.add(identity)
@@ -181,6 +163,7 @@ def check(targets: list[Path], root: Path, exceptions: Path | None) -> list[str]
     exports: dict[str, frozenset[str]] = {
         name: frozenset(getattr(importlib.import_module(name), "__all__", ())) for name in public
     }
+    exports.update({new_name(name): symbols for name, symbols in exports.items()})
     own = _own_packages(targets)
     found: list[CoreImport] = []
     for target in targets:

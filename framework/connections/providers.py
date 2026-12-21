@@ -1,4 +1,4 @@
-"""Bundled connection providers under ``connection_providers/<provider_id>/``.
+"""Bundled connection providers under ``agentflow_core/bundled/connection_providers/<provider_id>/``.
 
 Each provider is a package with two modules:
 
@@ -9,7 +9,8 @@ Each provider is a package with two modules:
 ``AGENTFLOW_CONNECTION_PROVIDERS`` names the providers a deployment offers. ``load_enabled_connection_providers``
 runs before tool discovery: for every enabled provider it requires the platform OAuth client settings and public
 settings the manifest names, registers the manifest, and imports its tools. A provider that is not enabled has no
-manifest, no tools, and no default assignments. Copy ``connection_providers/_template/`` to add one.
+manifest, no tools, and no default assignments.
+Copy ``agentflow_core/bundled/connection_providers/_template/`` to add one.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from config import environment as envvars
 from config.settings import AGENTFLOW_CONNECTION_PROVIDERS
 from framework.provider_catalog.integrations import IntegrationManifest
 
-BUNDLED_CONNECTION_PROVIDERS_PACKAGE = "connection_providers"
+BUNDLED_CONNECTION_PROVIDERS_PACKAGE = "agentflow_core.bundled.connection_providers"
 
 
 class ConnectionProviderConfigurationError(RuntimeError):

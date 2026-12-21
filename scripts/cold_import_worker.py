@@ -18,6 +18,7 @@ so the worker removes those before anything is imported.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 import contextlib
 import gc
@@ -47,12 +48,14 @@ class _IsolatedPathFinder(PathFinder):
     """Resolve top-level imports in the selected checkout, including paths added later by tests."""
 
     roots: list[str]
-    inherited: frozenset[str]
+    inherited: Counter[str]
 
     @classmethod
     def find_spec(cls, fullname, path=None, target=None):
         if path is None:
-            added = [entry for entry in sys.path if entry not in cls.inherited]
+            # The server inherits scripts/ for its own helpers, then excludes it from roots.
+            # A test can explicitly prepend the same directory to import a script.
+            added = Counter(sys.path) - cls.inherited
             path = [*added, *cls.roots]
         return super().find_spec(fullname, path, target)
 
@@ -60,7 +63,7 @@ class _IsolatedPathFinder(PathFinder):
 def use_import_roots(roots: list[str]) -> None:
     """A forked test controller may itself fork workers with different roots."""
     if _IsolatedPathFinder not in sys.meta_path:
-        _IsolatedPathFinder.inherited = frozenset(sys.path)
+        _IsolatedPathFinder.inherited = Counter(sys.path)
         sys.meta_path[sys.meta_path.index(PathFinder)] = _IsolatedPathFinder
     _IsolatedPathFinder.roots = roots
 

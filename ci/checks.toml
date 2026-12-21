@@ -23,7 +23,7 @@ exclude = ["*.md", "docs/*", ".cursor/*", "web/*"]
 [scope.quickstart]
 exclude = ["docs/*", ".cursor/*", "web/*"]
 [scope.budget]
-include = ["app/**", "framework/**", "agents/**", "tools/**", "migrations/**", "benchmarks/load/**", "uv.lock", ".github/workflows/load-profiles.yml"]
+include = ["app/**", "framework/**", "agentflow_core/**", "agents/**", "tools/**", "migrations/**", "benchmarks/load/**", "uv.lock", ".github/workflows/load-profiles.yml"]
 [scope.guarded]
 selector = "python3 scripts/mutation_gate.py --guarded-paths"
 [scope.registered]
@@ -463,6 +463,7 @@ services = "none"
 runner = "package"
 command = '''
 uv build
+python tests/check_core_wheel.py dist/*.whl
 sha256sum dist/*.whl dist/*.tar.gz > dist/SHA256SUMS
 '''
 

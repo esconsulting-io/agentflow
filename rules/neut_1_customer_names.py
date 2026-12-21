@@ -29,6 +29,7 @@ DENYLIST = "verification/customer_name_denylist.txt"
 SCOPE = (
     ".env.sample",
     ".github",
+    "agentflow_core",
     "agents",
     "app",
     "config",

@@ -185,8 +185,9 @@ py-modules = ["main"]
 [tool.setuptools.packages.find]
 namespaces = true
 include = [
+    "agentflow_core",
+    "agentflow_core.*",
     "agents",
-    "agents.*",
     "app",
     "app.*",
     "artifacts",
@@ -194,7 +195,6 @@ include = [
     "config",
     "config.*",
     "connection_providers",
-    "connection_providers.*",
     "content_packs",
     "content_packs.*",
     "eval_datasets",
@@ -368,7 +368,7 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "tests/unit/test_pytest_environment_isolation.py" = ["TID251"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["framework", "app", "tools", "agents", "config"]
+known-first-party = ["agentflow_core", "framework", "app", "tools", "agents", "connection_providers", "config"]
 force-sort-within-sections = true
 combine-as-imports = true
 
@@ -401,7 +401,7 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["framework", "app", "tools", "agents", "artifacts", "connection_providers"]
+source = ["agentflow_core", "framework", "app", "tools", "agents", "artifacts", "connection_providers"]
 omit = ["*/tests/*", "*/__pycache__/*"]
 # Repo-relative paths, so shard data combines across runners and lcov SF: paths match the diff.
 relative_files = true

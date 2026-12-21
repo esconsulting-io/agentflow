@@ -119,6 +119,7 @@ class Scope:
 # Production code: what ships and runs. Tests, migrations, scripts, benchmarks and examples are out of scope.
 PRODUCTION = Scope(
     include=(
+        "agentflow_core/**",
         "agents/**",
         "app/**",
         "artifacts/**",

@@ -14,6 +14,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import NoDecode, SettingsConfigDict
 
+from agentflow_core._legacy_names import runtime_name
 from config.agent_mcp_login import check_agent_mcp_login_settings
 from config.auth_settings import (
     AuthSettings,
@@ -620,15 +621,27 @@ def _runtime_scope_partitioning_activation() -> bool:
 
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
+
+
+def _content_packages(raw: str) -> list[str]:
+    names = (runtime_name(module.strip()) for module in raw.split(",") if module.strip())
+    return list(dict.fromkeys(names))
+
+
 # The default installation composes bundled agents; an explicit empty value is extension-only.
-AGENTFLOW_AGENT_PACKAGES: list[str] = [
-    module.strip() for module in os.getenv("AGENTFLOW_AGENT_PACKAGES", "agents").split(",") if module.strip()
-]
-AGENTFLOW_TOOL_PACKAGES: list[str] = [
-    module.strip() for module in os.getenv("AGENTFLOW_TOOL_PACKAGES", "tools").split(",") if module.strip()
-]
+AGENTFLOW_AGENT_PACKAGES = _content_packages(os.getenv("AGENTFLOW_AGENT_PACKAGES", "agentflow_core.bundled.agents"))
+AGENTFLOW_TOOL_PACKAGES = _content_packages(os.getenv("AGENTFLOW_TOOL_PACKAGES", "agentflow_core.bundled.tools"))
 AGENTFLOW_DEFAULT_CONTENT_ENABLED = _env_bool("AGENTFLOW_DEFAULT_CONTENT_ENABLED", default=True)
 DEFAULT_FIRST_PARTY_MODULES = ("framework.first_party.brand", "framework.first_party.model_council")
+
+
+def _validated_first_party(modules: tuple[str, ...]) -> tuple[str, ...]:
+    if not all(isinstance(module, str) for module in modules):
+        raise ValueError("AGENTFLOW_FIRST_PARTY_MODULES must list distinct exact supported first-party module paths")
+    names = tuple(runtime_name(module) for module in modules)
+    if len(set(names)) != len(names) or any(name not in DEFAULT_FIRST_PARTY_MODULES for name in names):
+        raise ValueError("AGENTFLOW_FIRST_PARTY_MODULES must list distinct exact supported first-party module paths")
+    return names
 
 
 def _first_party_modules_env() -> tuple[str, ...]:
@@ -636,9 +649,7 @@ def _first_party_modules_env() -> tuple[str, ...]:
     if raw is None:
         return DEFAULT_FIRST_PARTY_MODULES if AGENTFLOW_DEFAULT_CONTENT_ENABLED else ()
     modules = tuple(raw.split(",")) if raw else ()
-    if len(set(modules)) != len(modules) or any(module not in DEFAULT_FIRST_PARTY_MODULES for module in modules):
-        raise ValueError("AGENTFLOW_FIRST_PARTY_MODULES must list distinct exact supported first-party module paths")
-    return modules
+    return _validated_first_party(modules)
 
 
 AGENTFLOW_FIRST_PARTY_MODULES = _first_party_modules_env()
@@ -942,11 +953,7 @@ class Settings(AuthSettings):
         modules = (tuple(value.split(",")) if value else ()) if isinstance(value, str) else value
         if not isinstance(modules, tuple):
             raise ValueError("AGENTFLOW_FIRST_PARTY_MODULES must be a tuple or comma-separated module paths")
-        if len(set(modules)) != len(modules) or any(module not in DEFAULT_FIRST_PARTY_MODULES for module in modules):
-            raise ValueError(
-                "AGENTFLOW_FIRST_PARTY_MODULES must list distinct exact supported first-party module paths"
-            )
-        return modules
+        return _validated_first_party(modules)
 
     @field_validator(
         "AGENTFLOW_ADMIN_AUTH_PROVIDER",

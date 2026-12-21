@@ -1,4 +1,8 @@
-"""Bundled connection providers: one package per provider, enabled by ``AGENTFLOW_CONNECTION_PROVIDERS``.
+"""Temporary entry point for pre-move imports."""
 
-See ``framework.connections.providers`` and ``_template/`` for the layout.
-"""
+from importlib import import_module
+import sys
+
+from agentflow_core._legacy_names import new_name
+
+sys.modules[__name__] = import_module(new_name(__name__))

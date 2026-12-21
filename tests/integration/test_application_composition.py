@@ -43,7 +43,8 @@ blocked = []
 if mode != 'default':
     class NoBundled(importlib.abc.MetaPathFinder):
         def find_spec(self, fullname, path=None, target=None):
-            if fullname.split('.')[0] in {'agents', 'tools', 'artifacts', 'prompts', 'migrations'}:
+            content = {'agents', 'tools', 'artifacts', 'prompts', 'migrations'}
+            if fullname.startswith('agentflow_core.bundled.') or fullname.split('.')[0] in content:
                 blocked.append(fullname)
                 raise AssertionError(f'Forbidden bundled content import: {fullname}')
     sys.meta_path.insert(0, NoBundled())

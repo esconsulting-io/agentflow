@@ -32,26 +32,13 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from framework.extensions.check_imports import PUBLIC_ROOTS, public_modules
+from agentflow_core._legacy_names import old_name
+from framework.extensions.check_imports import CORE_PACKAGES, PUBLIC_ROOTS, public_modules
 
 ROOT = Path(__file__).resolve().parents[1]
 
 SNAPSHOT_PATH = ROOT / "verification" / "extension_api_v1.json"
-FIRST_PARTY = frozenset(
-    {
-        "agents",
-        "app",
-        "artifacts",
-        "config",
-        "connection_providers",
-        "content_packs",
-        "framework",
-        "main",
-        "migrations",
-        "prompts",
-        "tools",
-    }
-)
+FIRST_PARTY = CORE_PACKAGES
 DOC_GLOBS = ("docs/**/*.md", "*.md", "examples/**/*.md")
 EXAMPLE_GLOBS = ("examples/**/*.py",)
 # (file, imported module) pairs that may import a non-public module, each with its reason. Shrink-only.
@@ -180,6 +167,7 @@ def write_snapshot(surface: dict[str, dict[str, Any]], api_version: int) -> None
 
 
 def _is_public(module: str) -> bool:
+    module = old_name(module)
     return any(module == root or module.startswith(root + ".") for root in PUBLIC_ROOTS)
 
 

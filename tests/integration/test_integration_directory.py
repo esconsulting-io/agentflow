@@ -114,7 +114,9 @@ async def directory_world(processing_tenant, monkeypatch):
         tool_registry._tools_by_id.clear()
         tool_registry._tools_by_id.update({tool.id: tool for tool in tool_registry._tools_by_name.values()})
         for name in set(sys.modules) - modules:
-            if name.startswith("connection_providers.") and name.endswith(".tools"):
+            if name.startswith(
+                ("connection_providers.", "agentflow_core.bundled.connection_providers.")
+            ) and name.endswith(".tools"):
                 sys.modules.pop(name)
 
 

@@ -47,10 +47,11 @@ class ImportContract:
     source_excludes: tuple[str, ...] = ()
     # Forbidden first-party modules may also be named by exclusion: anything outside these prefixes.
     forbid_all_first_party_except: tuple[str, ...] | None = None
+    exact_sources: tuple[str, ...] = ()
     transitive: bool = False
 
     def constrains(self, module: str) -> bool:
-        return _under(module, self.sources) and not _under(module, self.source_excludes)
+        return module in self.exact_sources or _under(module, self.sources) and not _under(module, self.source_excludes)
 
     def may_import_forbidden(self, module: str, source: str) -> bool:
         """False when ``source`` cannot hold an import this contract rejects, so it need not be parsed.
@@ -74,10 +75,11 @@ CONTRACTS = (
     ImportContract(
         name="config-is-leaf",
         rule="LAYER-1",
-        description="config/ imports nothing first-party outside config/, so settings load without the framework.",
+        description="Settings and the import bootstrap form a leaf that loads without the framework.",
         fix="Move the constant config needs into config/ (or a dependency-free leaf it re-exports), and resolve "
         "framework objects where they are used instead of in config/.",
         sources=("config",),
+        exact_sources=("agentflow_core", "agentflow_core._legacy_names"),
         forbidden=(),
         forbid_all_first_party_except=("config",),
     ),
@@ -107,7 +109,17 @@ CONTRACTS = (
         description="Only framework.observability imports the Datadog SDKs (ddtrace, datadog).",
         fix="Call the vendor-neutral interface in framework.observability (tracing, metrics, llm_observability); "
         "add the capability there if it is missing.",
-        sources=("agents", "app", "artifacts", "config", "connection_providers", "framework", "main", "tools"),
+        sources=(
+            "agentflow_core",
+            "agents",
+            "app",
+            "artifacts",
+            "config",
+            "connection_providers",
+            "framework",
+            "main",
+            "tools",
+        ),
         source_excludes=("framework.observability",),
         forbidden=("ddtrace", "datadog"),
     ),

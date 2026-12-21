@@ -65,13 +65,14 @@ def test_examples_and_doc_blocks_must_import_public_roots(tmp_path: Path) -> Non
     package = tmp_path / "examples" / "demo" / "demo"
     package.mkdir(parents=True)
     (package / "agent.py").write_text(
-        "from demo.tools import helper\nfrom app.extension_api import get_current_user\nimport framework.plugins\n",
+        "from demo.tools import helper\nfrom agentflow_core.app.extension_api import get_current_user\n"
+        "import agentflow_core.plugins\n",
         encoding="utf-8",
     )
 
     assert sorted(api.private_imports(tmp_path)) == [
         ("docs/guide.md", 5, "config.settings"),
-        ("examples/demo/demo/agent.py", 3, "framework.plugins"),
+        ("examples/demo/demo/agent.py", 3, "agentflow_core.plugins"),
     ]
 
 

@@ -42,7 +42,17 @@ import time
 
 _ROOT = Path(__file__).resolve().parents[1]
 BASELINE_PATH = _ROOT / "verification" / "import_cycles.json"
-PACKAGES = ("agents", "app", "artifacts", "config", "connection_providers", "content_packs", "framework", "tools")
+PACKAGES = (
+    "agentflow_core",
+    "agents",
+    "app",
+    "artifacts",
+    "config",
+    "connection_providers",
+    "content_packs",
+    "framework",
+    "tools",
+)
 ENTRYPOINTS = ("main",)
 _SKIP_PARTS = frozenset({"__pycache__", "tests"})
 _IMPORT_TIMEOUT_SECONDS = 300
@@ -50,7 +60,7 @@ _IMPORT_TIMEOUT_SECONDS = 300
 # cold-imported alone because they fail by design outside that host. Each pattern needs its reason.
 HOST_RUN_MODULES: dict[str, str] = {
     "framework.extensions.alembic.env": "Alembic's env script: runs only under alembic, which provides context.config",
-    "connection_providers.*.tools": (
+    "agentflow_core.bundled.connection_providers.*.tools": (
         "framework.tools.connection_providers imports a provider's tools only after registering its manifest, "
         "which their Connection(...) requirements look up at import time"
     ),
@@ -255,7 +265,7 @@ LAYER_CONTRACTS = (
     LayerContract(
         name="framework/app load no bundled content",
         sources=("framework", "app"),
-        forbidden=("agents", "tools", "artifacts", "prompts", "migrations"),
+        forbidden=("agentflow_core.bundled", "agents", "tools", "artifacts", "prompts", "migrations"),
         exceptions={
             "framework.extensions.alembic.env": (
                 "Alembic's env script for the bundled migration history; runs only under alembic, never in the app "
@@ -284,7 +294,7 @@ def contract_violations(graph: dict[str, set[str]], contract: LayerContract) -> 
                 if target in parent:
                     continue
                 parent[target] = module
-                if _top(target) in contract.forbidden:
+                if _top(target) in contract.forbidden or target in contract.forbidden:
                     hit = target
                     break
                 queue.append(target)

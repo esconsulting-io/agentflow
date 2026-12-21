@@ -42,6 +42,7 @@ jobs:
         if: steps.receipt.outputs.covered != 'true'
         run: |
           uv build
+          python tests/check_core_wheel.py dist/*.whl
           sha256sum dist/*.whl dist/*.tar.gz > dist/SHA256SUMS
       - name: Install the wheel outside the checkout
         if: steps.receipt.outputs.covered != 'true'

@@ -1,20 +1,8 @@
-"""Bundled agent content registration for the default installation."""
+"""Temporary entry point for pre-move imports."""
 
-from agents.tool_defaults import register_system_agent_tool_defaults
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.discovery import discover_agent_implementations
-from framework.integrations.manifests import register_integration_manifest_bindings
-from framework.provider_catalog.integrations import IntegrationAgentBinding, get_integration_manifest
+from importlib import import_module
+import sys
 
+from agentflow_core._legacy_names import new_name
 
-def register_agent_implementations() -> None:
-    """Register decorated implementations declared by this content package."""
-    for agent_name, agent_class in discover_agent_implementations(__name__).items():
-        AgentFactory.register_implementation(agent_name, agent_class)
-    register_system_agent_tool_defaults()
-    slack_binding = IntegrationAgentBinding(agent_name="SlackAgent", binding_type="sub_agent")
-    if slack_binding not in get_integration_manifest("slack_agent").agent_bindings:
-        register_integration_manifest_bindings("slack_agent", agent_bindings=(slack_binding,))
-
-
-__all__ = ["register_agent_implementations"]
+sys.modules[__name__] = import_module(new_name(__name__))

@@ -43,7 +43,18 @@ API_SNAPSHOT = ROOT / "verification" / "extension_api_v1.json"
 VULTURE = "vulture==2.14"
 MIN_CONFIDENCE = 60
 # scripts/ are operator entry points, so their calls count; tests are not callers.
-PATHS = ("agents", "app", "artifacts", "config", "connection_providers", "framework", "main.py", "scripts", "tools")
+PATHS = (
+    "agentflow_core",
+    "agents",
+    "app",
+    "artifacts",
+    "config",
+    "connection_providers",
+    "framework",
+    "main.py",
+    "scripts",
+    "tools",
+)
 # migration_models.py declares ORM classes to register tables in metadata (DATA-6 owns table liveness).
 EXCLUDE = ("*/tests/*", "*/__pycache__/*", "framework/extensions/alembic/*", "framework/database/migration_models.py")
 IGNORE_DECORATORS = (

@@ -16,6 +16,7 @@ _ID = "AF-3/icon-contract"
 CONTRACT = "framework/ui_icon_contract.py"
 PYTHON_PRODUCERS = Scope(
     include=(
+        "agentflow_core/**",
         "agents/**",
         "app/**",
         "artifacts/**",

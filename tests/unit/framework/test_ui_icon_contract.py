@@ -23,7 +23,7 @@ def test_timeline_icon_keys_are_exact_ui_icon_contract_keys() -> None:
 
 @pytest.mark.parametrize(
     ("agent_path", "expected_icon"),
-    (("agents/slack_agent.py", "slack-agent"),),
+    (("agentflow_core/bundled/agents/slack_agent.py", "slack-agent"),),
 )
 def test_communication_agents_use_product_identity_icons(agent_path: str, expected_icon: str) -> None:
     tree = ast.parse((_ROOT / agent_path).read_text(encoding="utf-8"), filename=agent_path)

@@ -2,8 +2,8 @@
 
 To add a provider:
 
-1. Copy ``connection_providers/_template/`` to ``connection_providers/<provider_id>/``; the folder name is the
-   provider id (lowercase snake_case) and must equal ``PROVIDER.provider_id``.
+1. In ``agentflow_core/bundled/connection_providers/``, copy ``_template/`` to ``<provider_id>/``. The folder name is
+   the provider id (lowercase snake_case) and must equal ``PROVIDER.provider_id``.
 2. Fill in this manifest from the provider's OAuth and API documentation, and describe here how operators
    register the platform OAuth app (redirect URI ``CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL``, read-only access).
 3. Write the tools in ``tools.py`` and list each one in ``tool_bindings``.
