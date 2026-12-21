@@ -107,3 +107,14 @@ def test_cancellation_storage_does_not_start_the_agent_worker():
         "'framework.llm.litellm_service'}.intersection(sys.modules)\n"
     )
     subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT, check=True)
+
+
+def test_framework_root_imports_only_standard_library_modules():
+    script = (
+        "import sys\n"
+        "before = set(sys.modules)\n"
+        "import framework\n"
+        "loaded = {mod for mod in set(sys.modules) - before if mod.partition('.')[0] not in sys.stdlib_module_names}\n"
+        "assert loaded == {'framework'}, sorted(loaded)\n"
+    )
+    subprocess.run([sys.executable, "-S", "-c", script], cwd=REPO_ROOT, check=True)

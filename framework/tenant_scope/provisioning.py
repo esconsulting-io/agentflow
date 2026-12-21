@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+import importlib
 
 
 @dataclass(frozen=True, slots=True)
@@ -12,6 +13,9 @@ class TenantSetup:
     deprovision_s3_bucket: Callable[[str], Awaitable[tuple[str, bool]]]
 
 
-# The framework package binds this before loading the database, including for the standalone CLI.
-# This contract must stay independent of all other framework modules during package initialization.
-tenant_setup: Callable[[], TenantSetup]
+def _load_tenant_setup() -> TenantSetup:
+    # Only tenant setup should load the system catalog and its extension providers.
+    return importlib.import_module("framework.bootstrap.provisioning").setup
+
+
+tenant_setup: Callable[[], TenantSetup] = _load_tenant_setup
