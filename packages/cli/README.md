@@ -33,10 +33,10 @@ make cli-run ARGS="login --method dev --endpoint http://localhost:8000 --profile
 make cli-run ARGS="agents list --profile local"
 ```
 
-Start local Core with your usual development setup for the last command. The root workspace links the local SDK, so an API change, SDK regeneration, and CLI command can all be tested on one branch. The command definitions live in `cli/src/cli.ts`. Edit a command there and run `make cli-test`. The tests use disposable credentials and their own HTTP server.
+Start local Core with your usual development setup for the last command. The npm workspace in `packages/` links the local SDK, so an API change, SDK regeneration, and CLI command can all be tested on one branch. The command definitions live in `packages/cli/src/cli.ts`. Edit a command there and run `make cli-test`. The tests use disposable credentials and their own HTTP server.
 
 Run `make cli-pack-test` to exercise the same workflow after installing both npm archives into a clean project. This catches broken imports, missing files, and bin registration failures. PR builds attach the tested archives.
 
 ## Ship a change
 
-Run `npm exec changeset` from the root and select the CLI. Describe the change in terms of what the person running the command will see. Select the SDK too if its public interface changed. Changesets records the release notes and intended version bumps. After the change merges to `main`, run `make release-npm` from the repository root. [Release workflow](../docs/sdk-generation.md#publish-the-sdk-and-cli)
+Run `npm exec changeset` in `packages/` and select the CLI. Describe the change in terms of what the person running the command will see. Select the SDK too if its public interface changed. Changesets records the release notes and intended version bumps. After the change merges to `main`, run `make release-npm` from the repository root. [Release workflow](../../docs/sdk-generation.md#publish-the-sdk-and-cli)

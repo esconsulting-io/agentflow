@@ -2,10 +2,10 @@ name: Client packages
 
 on:
   pull_request:
-    paths: ['packages/**', 'cli/**', 'scripts/sdk/**', 'contracts/openapi/**', '.changeset/**', 'package*.json', 'Makefile', '.github/workflows/client-packages.yml']
+    paths: ['packages/**', 'scripts/sdk/**', 'contracts/openapi/**', 'Makefile', '.github/workflows/client-packages.yml']
   push:
     branches: [main]
-    paths: ['packages/**', 'cli/**', 'scripts/sdk/**', '.changeset/**', 'package*.json', '.github/workflows/client-packages.yml']
+    paths: ['packages/**', 'scripts/sdk/**', '.github/workflows/client-packages.yml']
   workflow_dispatch:
     inputs:
       compatibility:
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v6
         with: { fetch-depth: 0, persist-credentials: false }
       - uses: actions/setup-node@v6
-        with: { node-version: '24.22.3', cache: npm }
+        with: { node-version: '24.22.3', cache: npm, cache-dependency-path: packages/package-lock.json }
       - uses: actions/setup-python@v6
         with: { python-version: '3.11' }
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
@@ -91,7 +91,7 @@ jobs:
         shell: pwsh
         run: |
           $archives = (Get-ChildItem archives/*.tgz).FullName
-          $tests = (Resolve-Path cli/test/installed.test.mjs).Path
+          $tests = (Resolve-Path packages/cli/test/installed.test.mjs).Path
           Set-Location $env:RUNNER_TEMP
           New-Item -ItemType Directory cli-consumer | Out-Null
           Set-Location cli-consumer

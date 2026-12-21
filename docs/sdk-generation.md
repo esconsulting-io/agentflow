@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | TypeScript SDK | [SDK README](../packages/sdk-ts/README.md) | `make sdk-ts-test` |
 | Python SDK | [SDK README](../packages/sdk-python/README.md) | `make sdk-python-test sdk-python-build` |
-| CLI | [CLI README](../cli/README.md) | `make cli-setup cli-pack-test` |
+| CLI | [CLI README](../packages/cli/README.md) | `make cli-setup cli-pack-test` |
 
 Use Python 3.11, uv 0.13.4, and Node 24.22.3. Run `make cli-setup` once for JavaScript work. Both SDKs have their original consumer package names. The npm workspace resolves the CLI's SDK dependency to the local source. The Python SDK and its generator have separate uv locks.
 

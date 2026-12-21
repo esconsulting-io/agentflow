@@ -29,7 +29,7 @@ echo '{"private":true}' > package.json
 npm install --ignore-scripts --no-audit --no-fund "$artifacts/es-agentflow-sdk-$sdk_version.tgz"
 uv venv --python 3.11 .venv
 uv pip install --python .venv/bin/python "$artifacts/agentflow-$py_version-py3-none-any.whl"
-"$repo/node_modules/.bin/tsc" --ignoreConfig --noEmit --strict --skipLibCheck --target es2022 --module nodenext run-events.mts
+"$repo/packages/node_modules/.bin/tsc" --ignoreConfig --noEmit --strict --skipLibCheck --target es2022 --module nodenext run-events.mts
 node wire.mjs
 .venv/bin/python wire.py
 node --input-type=module >"$stage/typescript-result" <<'JS'

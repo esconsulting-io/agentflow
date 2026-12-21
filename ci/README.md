@@ -178,10 +178,9 @@ GitHub expressions are compared literally. The checker never executes the comman
 * `stack-e2e.yml`, `mutation-gate.yml`, `api-contract-impact.yml` and `package-runtime.yml` are
   not required checks. They use `paths-ignore: web/**` to skip the whole workflow. Use the gate
   pattern instead if any of them becomes required. Otherwise its check stays pending.
-* Client package releases ignore `web/`. The `package*.json` filter in `client-packages.yml` uses
-  GitHub's `*`, which does not match `/`, so it matches only root files. `scripts/sdk/prepare-release.mjs`
-  passes plain git pathspecs (`package-lock.json`, `packages/sdk-ts`, `cli`, ...), which are anchored at the
-  repository root. `web/package.json` and `web/pnpm-lock.yaml` change neither.
+* Client package releases ignore `web/`. `client-packages.yml` and `scripts/sdk/prepare-release.mjs` watch only
+  `packages/`, `scripts/sdk/` and their own files; the release script's git pathspecs (`packages/package-lock.json`,
+  `packages/sdk-ts`, `packages/cli`, ...) are anchored at the repository root. `web/package.json` and `web/pnpm-lock.yaml` change neither.
 * `web-ci.yml` is the reverse: it runs on every PR, and its `web changes` job skips the web suites unless the PR
   changes `web/`, a `web-*` workflow or the actions they use. See [`web/docs/ci/ci.md`](../web/docs/ci/ci.md). A change
   to a `web-*` workflow still counts as code for Core CI, whose secret scan covers `.github/`.

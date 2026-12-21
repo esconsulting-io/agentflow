@@ -492,29 +492,29 @@ release-npm: ## Start the public SDK and CLI release from main under the core ta
 	@echo "Release requested. Follow the Client packages workflow at https://github.com/esconsulting-io/agentflow/actions/workflows/client-packages.yml"
 
 .PHONY: cli-setup sdk-ts-build cli-test cli-run cli-pack sdk-ts-pack sdk-python-build sdk-python-test sdk-ts-test cli-pack-test
-cli-setup: ## Install the CLI and local SDK from the root lockfile
-	npm ci --no-audit --no-fund
+cli-setup: ## Install the CLI and local SDK from the packages/ lockfile
+	npm --prefix packages ci --no-audit --no-fund
 sdk-ts-build: ## Build the generated SDK for ESM and CommonJS
-	npm run build --workspace @es-agentflow/sdk
+	npm --prefix packages run build --workspace @es-agentflow/sdk
 cli-build: sdk-ts-build ## Build the CLI against the local TypeScript SDK
-	npm run build --workspace @es-agentflow/cli
+	npm --prefix packages run build --workspace @es-agentflow/cli
 cli-run: ARGS ?= --help
 cli-run: cli-build ## Run the local CLI (ARGS="agents list")
-	node cli/dist/cli.js $(ARGS)
+	node packages/cli/dist/cli.js $(ARGS)
 cli-test: cli-build ## Exercise the CLI in isolated profiles against a local HTTP fixture
-	node --test cli/test/*.test.mjs
+	node --test packages/cli/test/*.test.mjs
 sdk-ts-test: sdk-ts-build ## Test the TypeScript SDK
-	npm test --workspace @es-agentflow/sdk
+	npm --prefix packages test --workspace @es-agentflow/sdk
 sdk-python-test: ## Test the generated Python clients
 	cd $(SDK_PY) && $(UV_RUN) pytest tests/unit
 sdk-python-build: ## Build the Python wheel and sdist
 	cd $(SDK_PY) && uv build --out-dir $(SDK_ARTIFACTS)
 sdk-ts-pack: sdk-ts-build ## Pack the local TypeScript SDK
 	mkdir -p $(SDK_ARTIFACTS)
-	npm pack --workspace @es-agentflow/sdk --pack-destination $(SDK_ARTIFACTS)
+	npm --prefix packages pack --workspace @es-agentflow/sdk --pack-destination $(SDK_ARTIFACTS)
 cli-pack: cli-build ## Pack the local CLI
 	mkdir -p $(SDK_ARTIFACTS)
-	npm pack --workspace @es-agentflow/cli --pack-destination $(SDK_ARTIFACTS)
+	npm --prefix packages pack --workspace @es-agentflow/cli --pack-destination $(SDK_ARTIFACTS)
 cli-pack-test: cli-pack sdk-ts-pack ## Install and exercise the two npm archives together
 	bash scripts/sdk/test-npm-packages.sh $(SDK_ARTIFACTS)
 

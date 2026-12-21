@@ -165,10 +165,8 @@ terraform/
 
 # The CLI, the standalone web app and local code generation outputs have
 # independent builds.
-/cli/
 /web/
 
 /packages/
 /scripts/sdk/generator/
 /contracts/openapi/
-/.changeset/

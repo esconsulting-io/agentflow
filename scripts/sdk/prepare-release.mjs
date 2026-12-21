@@ -1,4 +1,5 @@
-// Run only in a disposable release checkout. npm ci must run before stamping versions.
+// Run only in a disposable release checkout, from the repository root. npm ci must run in packages/ before stamping
+// versions.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -7,10 +8,11 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 const json = file => JSON.parse(readFileSync(file, "utf8"));
 const output = ".scratch/packages";
 mkdirSync(output, { recursive: true });
-execFileSync("node_modules/.bin/changeset", ["status", "--output=.scratch/release-plan.json"]);
+// Changesets reads packages/.changeset from the workspace root, packages/.
+execFileSync("node_modules/.bin/changeset", ["status", "--output=../.scratch/release-plan.json"], { cwd: "packages" });
 const plan = json(".scratch/release-plan.json");
 const common = ["scripts/sdk/prepare-release.mjs", ".github/workflows/client-packages.yml"];
-const npmInputs = ["package-lock.json", ".changeset/config.json", ...common];
+const npmInputs = ["packages/package.json", "packages/package-lock.json", "packages/.changeset/config.json", ...common];
 const before = process.env.RELEASE_BEFORE;
 const sha = git("rev-parse", "HEAD");
 
@@ -24,7 +26,7 @@ function prepareNpm(dir, files, deps = {}) {
   const file = dir + "/package.json";
   const manifest = json(file);
   const release = plan.releases.find(r => r.name === manifest.name);
-  const notes = (release?.changesets ?? []).map(id => ".changeset/" + id + ".md");
+  const notes = (release?.changesets ?? []).map(id => "packages/.changeset/" + id + ".md");
   const inputs = [...files, ...notes];
   const { count, changed } = revision(inputs);
   const [major, minor, patch] = manifest.version.split(".").map(Number);
@@ -35,7 +37,7 @@ function prepareNpm(dir, files, deps = {}) {
   return { version: manifest.version, changed, inputs };
 }
 const sdk = prepareNpm("packages/sdk-ts", ["packages/sdk-ts", ...npmInputs]);
-const cli = prepareNpm("cli", ["cli", ...sdk.inputs], { "@es-agentflow/sdk": sdk.version });
+const cli = prepareNpm("packages/cli", ["packages/cli", ...sdk.inputs], { "@es-agentflow/sdk": sdk.version });
 
 const pyFile = "packages/sdk-python/pyproject.toml";
 const pyProject = readFileSync(pyFile, "utf8");

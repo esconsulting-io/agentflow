@@ -7,7 +7,7 @@ Production AI agent framework: FastAPI backend, modular agents with tool-sharing
 - This repository is AgentFlow Core. All work branches from and targets `main`. Product and customer content belongs
   in `AgentFlowExtension` packages (`docs/extending.md`, `examples/hello_extension/`), not in Core.
 - The web app is in [`web/`](web/) with its own instructions in [`web/AGENTS.md`](web/AGENTS.md). It is a separate pnpm
-  project: `web/pnpm-lock.yaml` is isolated from the root `package.json` and `package-lock.json` (SDK and CLI workspace),
+  project: `web/pnpm-lock.yaml` is isolated from `packages/package.json` and `packages/package-lock.json` (the SDK and CLI workspace),
   which must not gain anything from `web/`. Core must install, test and deploy without `web/` or Node.
 - Other client applications, such as an application API that owns records and mentions, live in their own repositories.
   Agent-chat mention work usually spans the client mention UI, application data providers, and AgentFlow runtime

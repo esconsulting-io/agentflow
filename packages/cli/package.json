@@ -4,7 +4,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/esconsulting-io/agentflow.git",
-    "directory": "cli"
+    "directory": "packages/cli"
   },
   "license": "LicenseRef-Proprietary",
   "type": "module",

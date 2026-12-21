@@ -326,7 +326,7 @@ All clients talk to AgentFlow Core over HTTP + Server-Sent Events and stay stric
 | **Web App** | [`web/`](web/README.md) | Standalone Vue 3 + Acorn UI workspace: Chat, Agent Lab, Evaluations, Topic Analytics, Configuration, Context Hub, Cloudflare Worker & Docker deploy. Backend installs and deploys cleanly without it. |
 | **Python SDK** | [`packages/sdk-python/`](packages/sdk-python/README.md) | Generated sync & async `Client` / `AsyncClient` (`httpx2` + `pydantic` v2), `RefreshingBearer`, and typed SSE streaming. |
 | **TypeScript SDK** | [`packages/sdk-ts/`](packages/sdk-ts/README.md) | `@es-agentflow/sdk` — generated operations, typed SSE streams, OIDC/M2M/dev auth strategies, and automatic 401 retry. |
-| **CLI** | [`cli/`](cli/README.md) | `@es-agentflow/cli` — profiles (`~/.agentflow/credentials.toml`), OIDC device/M2M/bearer/dev login, agents, tools, conversations, approvals, and interactive streaming `chat` REPL. |
+| **CLI** | [`packages/cli/`](packages/cli/README.md) | `@es-agentflow/cli` — profiles (`~/.agentflow/credentials.toml`), OIDC device/M2M/bearer/dev login, agents, tools, conversations, approvals, and interactive streaming `chat` REPL. |
 
 ```bash
 make cli-setup       # Set up local JS workspace (CLI + TS SDK)
@@ -354,8 +354,8 @@ agentflow/
 ├── eval_datasets/           # Built-in evaluation datasets and fixtures
 ├── eval_environments/       # Built-in evaluation environments (demo, generic, tool_selection)
 ├── examples/                # Runnable extensions (hello_extension, northwind_extension)
-├── packages/                # Generated Python (`sdk-python`) and TypeScript (`sdk-ts`) SDKs
-├── cli/                     # Standalone `@es-agentflow/cli`
+├── packages/                # Generated Python (`sdk-python`) and TypeScript (`sdk-ts`) SDKs, the `@es-agentflow/cli`
+│                            # CLI (`cli`), and the npm workspace that links them
 ├── web/                     # Optional standalone Vue 3 web application (isolated pnpm project)
 └── docs/                    # Unified documentation home (Mintlify `.mdx` site + internal engineering `.md` docs)
 ```
