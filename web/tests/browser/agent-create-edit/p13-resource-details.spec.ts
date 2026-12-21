@@ -5,6 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 import { acornWarnings, callsTo, connect, detailPath, expect, expectCalls, expectNoWrites, mark, openSpecialist, specialistId, test } from "./helpers";
 import type { DetailSection, SdkApiFixture } from "./helpers";
 import { detailIds, seedSkill, wireArtifactType, wireGuardrail, wireKnowledgeBase, wireSkill } from "../../fixtures/sdk/resource-details";
+import { clickSettledClose } from '../drawer-actions';
 
 // P13 · Assigned resource detail overlays — 12 behaviors, listed in docs/workflows/scenes/p13.json.
 // Every test drives the real app and installed SDK against the synthetic Auth0 and Core boundaries.
@@ -129,7 +130,7 @@ test("sdk/config.agents.resources.open-detail", async ({ page, context }) => {
   await expectCalls(api, skillDetail(ids.researchSkill), 1, since);
   await expectSameAgent(page, "skills");await expectReadOnly(page);
   await expect(opener(page, "Research brief")).toHaveAttribute("aria-expanded", "true");
-  await close(page).click();
+  await clickSettledClose(close(page));
   await opener(page, "Plain notes").click();
   await expect(title(page, "Plain notes")).toBeFocused();
   await expect(panel(page)).toHaveCount(1);await expect(panel(page).getByRole("heading", { level: 2 })).toHaveCount(1);
@@ -139,7 +140,7 @@ test("sdk/config.agents.resources.open-detail", async ({ page, context }) => {
   await expectCalls(api, skillDetail(ids.plainSkill), 1, since);await expectCalls(api, skillDetail(ids.researchSkill), 1, since);
   expect(callsTo(api, skillDetail(ids.plainSkill), since)[0].search).toBe("");
 
-  await close(page).click();
+  await clickSettledClose(close(page));
   await page.getByRole("navigation", { name: "Agent sections", exact: true }).locator('a[href*="/artifacts"]').click();
   await expect(panel(page)).toHaveCount(0);
   since = mark(api);
@@ -147,7 +148,7 @@ test("sdk/config.agents.resources.open-detail", async ({ page, context }) => {
   await expect(panel(page).getByText("A one-page account update.", { exact: true })).toBeVisible();
   await expectCalls(api, artifactDetail(ids.briefArtifact), 1, since);
   await expectSameAgent(page, "artifacts");await expectReadOnly(page);
-  await close(page).click();
+  await clickSettledClose(close(page));
   await opener(page, "Meeting notes").click();
   await expect(title(page, "Meeting notes")).toBeFocused();
   await expect(fact(page, "Status")).toHaveText("Unavailable");
@@ -155,7 +156,7 @@ test("sdk/config.agents.resources.open-detail", async ({ page, context }) => {
   expect(callsTo(api,artifactDetail(ids.bareArtifact),since)[0].search).toBe("");
 
   // Tool, knowledge base and guardrail: the catalog record, with no request for the record itself.
-  await close(page).click();
+  await clickSettledClose(close(page));
   await page.getByRole("navigation", { name: "Agent sections", exact: true }).locator('a[href*="/tools"]').click();
   since = mark(api);
   // Two assigned tools share a name; each row opens its own record, chosen by ID.
@@ -182,7 +183,7 @@ test("sdk/config.agents.resources.open-detail", async ({ page, context }) => {
   // answer for the first must not replace it.
   const late = api.hold(`GET /api/v1/tools/${ids.firstTool}`);
   await tools.nth(0).click();await late.held;
-  await close(page).click();
+  await clickSettledClose(close(page));
   await tools.nth(1).click();
   await expect(panel(page).getByText("Second identity", { exact: true })).toBeVisible();
   late.release();
@@ -190,19 +191,19 @@ test("sdk/config.agents.resources.open-detail", async ({ page, context }) => {
   await expect(panel(page).getByText("Second identity", { exact: true })).toBeVisible();
   await expect(panel(page).getByText("First identity", { exact: true })).toHaveCount(0);
   await expect(tools.nth(1)).toHaveAttribute("aria-expanded", "true");
-  await close(page).click();
+  await clickSettledClose(close(page));
   await tools.nth(0).click();
   await expect(panel(page).getByText("First identity", { exact: true })).toBeVisible();
   await expect(fact(page, "Group")).toHaveCount(0);await expect(fact(page, "Approval")).toHaveText("Not required");
   // Close gives focus back to the row whose details were showing, not the row that first opened the Panel.
-  await close(page).click();
+  await clickSettledClose(close(page));
   await expect(panel(page)).toHaveCount(0);await expect(tools.nth(0)).toBeFocused();
 
   await page.getByRole("navigation", { name: "Agent sections", exact: true }).locator('a[href*="/knowledge-bases"]').click();
   await open(page, "Team handbook");
   await expect(panel(page).getByText("Policies and onboarding guides.", { exact: true })).toBeVisible();
   await expectSameAgent(page, "knowledge-bases");await expectReadOnly(page);
-  await close(page).click();
+  await clickSettledClose(close(page));
   await expect(panel(page)).toHaveCount(0);await expect(opener(page, "Team handbook")).toBeFocused();
 
   await page.getByRole("navigation", { name: "Agent sections", exact: true }).locator('a[href*="/guardrails"]').click();
@@ -257,10 +258,10 @@ test("sdk/config.agents.resources.detail-error", async ({ page, context }) => {
     // The Retry button had focus and is gone: focus is on the Panel's heading, not lost to the page.
     await expect(title(page, item.name)).toBeFocused();
     // The error belonged to that record: another record opened after it loads normally.
-    await close(page).click();
+    await clickSettledClose(close(page));
     await opener(page, item.other).click();
     await expect(title(page, item.other)).toBeVisible();await expect(panel(page).getByRole("alert")).toHaveCount(0);
-    await close(page).click();
+    await clickSettledClose(close(page));
   }
   expectNoWrites(api);
   expect(warnings).toEqual([]);
@@ -279,7 +280,7 @@ test("sdk/config.agents.resources.detail.close", async ({ page, context }) => {
 
   // Close button: focus returns to the control that opened the overlay.
   await open(page, "Research brief");
-  await close(page).click();
+  await clickSettledClose(close(page));
   await expect(panel(page)).toHaveCount(0);
   await expect(opener(page, "Research brief")).toBeFocused();
   await expect(opener(page, "Research brief")).toHaveAttribute("aria-expanded", "false");
@@ -294,7 +295,7 @@ test("sdk/config.agents.resources.detail.close", async ({ page, context }) => {
   // Closing while the detail is still loading drops the late answer and leaves nothing behind.
   const pending = api.hold(skillDetail(ids.plainSkill));
   await opener(page, "Plain notes").click();await pending.held;
-  await close(page).click();
+  await clickSettledClose(close(page));
   await expect(panel(page)).toHaveCount(0);await expect(opener(page, "Plain notes")).toBeFocused();
   pending.release();
   await expect(panel(page)).toHaveCount(0);
@@ -356,7 +357,7 @@ test("sdk/config.agents.resources.skill.file-select", async ({ page, context }) 
   await expect(tab(page, "Overview")).toBeVisible();
   api.failures.delete(`GET /api/v1/skills/${ids.researchSkill}/files/config/limits.json`);
 
-  await close(page).click();
+  await clickSettledClose(close(page));
   await opener(page, "Plain notes").click();
   await expect(title(page, "Plain notes")).toBeVisible();
   await chooseFile(page, "SKILL.md");
@@ -412,7 +413,7 @@ test("sdk/config.agents.resources.skill.file-error", async ({ page, context }) =
   const api = await start(context, page, "skills");
   await open(page, "Research brief");
   const reopen = async () => {
-    await close(page).click();
+    await clickSettledClose(close(page));
     await expect(panel(page)).toHaveCount(0);
     await expect(opener(page, "Research brief")).toBeFocused();
     await open(page, "Research brief");
@@ -474,7 +475,7 @@ test("sdk/config.agents.resources.artifact.preview", async ({ page, context }) =
   await expectReadOnly(page);
 
   // An artifact type with no example says so; it is not shown as an empty example or as an error.
-  await close(page).click();
+  await clickSettledClose(close(page));
   await opener(page, "Meeting notes").click();
   await expect(title(page, "Meeting notes")).toBeVisible();
   const missing = panel(page).getByRole("region", { name: "Preview", exact: true });
@@ -545,7 +546,7 @@ test("sdk/config.agents.resources.knowledge.overview", async ({ page, context })
   await expect(fact(page, "Source")).toHaveText("Files");
   await expect(panel(page).getByText(implementationNotes)).toHaveCount(0);
   await expectReadOnly(page);await expectSameAgent(page, "knowledge-bases");
-  await close(page).click();
+  await clickSettledClose(close(page));
   // One read of the catalog list, and none of the knowledge base itself.
   expect(callsTo(api, `GET /api/v1/knowledge-bases/${ids.handbookKb}`, since)).toHaveLength(1);
   expectNoKnowledgeRequests(api, since);
@@ -648,7 +649,7 @@ test("p13/a detail that answers after another record was opened does not replace
   await expect(panel(page).locator("[aria-busy=true] acorn-loading-indicator")).toHaveCount(1);
   expect(await panel(page).getByRole("status").evaluateAll(nodes => nodes.some(node => node.closest("[aria-busy=true]")))).toBe(false);
   await expect(panel(page).getByRole("alert")).toHaveCount(0);
-  await close(page).click();
+  await clickSettledClose(close(page));
   await opener(page, "Plain notes").click();
   await expect(panel(page).getByText("Keeps short notes.", { exact: true })).toBeVisible();
   stale.release();
@@ -675,7 +676,7 @@ test("p13/a catalog record that fails to load shows an error with Retry, and a m
   await retry(page).click();
   await expect(fact(page, "Files", tabPanel(page))).toHaveText("12");
   await expect(panel(page).getByRole("alert")).toHaveCount(0);
-  await close(page).click();
+  await clickSettledClose(close(page));
 
   await page.getByRole("navigation", { name: "Agent sections", exact: true }).locator('a[href*="/guardrails"]').click();
   // The row names the record without its ID, and so does its control.
@@ -696,7 +697,7 @@ test("p13/a catalog record that fails to load shows an error with Retry, and a m
   // A skill or artifact type that was deleted after the list was read (Core answers 404) is gone as well:
   // the same state, with no Retry that could only fail again.
   for (const [section, name, read, heading] of [["skills", "Plain notes", skillDetail(ids.plainSkill), "This skill is no longer in the catalog"], ["artifacts", "Meeting notes", artifactDetail(ids.bareArtifact), "This artifact type is no longer in the catalog"]] as const) {
-    await close(page).click();
+    await clickSettledClose(close(page));
     await page.getByRole("navigation", { name: "Agent sections", exact: true }).locator(`a[href*="/${specialistId}/${section}"]`).click();
     api.failures.set(read, 404);
     const since = mark(api);
@@ -727,7 +728,7 @@ test("p13/a knowledge base on the catalog's second page, and one disabled for ne
   await expect(panel(page).getByText(/no longer in the catalog/)).toHaveCount(0);
   expect(callsTo(api, `GET /api/v1/knowledge-bases/${ids.handbookKb}`, since)).toHaveLength(1);expect(callsTo(api,"GET /api/v1/knowledge-bases",since)).toHaveLength(0);
   expect(callsTo(api, "GET /api/v1/knowledge-bases", since).every(call => new URLSearchParams(call.search).get("include_unavailable") === "true")).toBe(true);
-  await close(page).click();
+  await clickSettledClose(close(page));
 
   // A knowledge base that is disabled for new assignments is still this agent's: it is listed and its details say so.
   api.state.catalogs.knowledgeBases.splice(0, 100, wireKnowledgeBase(disabledKb, "Archived notes", "Kept for existing agents.", { available: false }));
@@ -779,7 +780,7 @@ test("p13/every assigned row keeps its View details control, in read mode and in
       await expect(panel(page)).toHaveAttribute("aria-modal", "true");
       await expect(page.locator("acorn-split-layout.agents-workspace-split")).toHaveAttribute("view", "primary");
       await expect(opener(page, names[0])).toHaveAttribute("aria-expanded", "true");
-      await close(page).click();
+      await clickSettledClose(close(page));
       await expect(opener(page, names[0])).toBeFocused();
     }
   }
@@ -812,12 +813,12 @@ for (const viewport of viewportValues([{ name: "desktop", width: 1440, height: 9
     await expect(title(page, "Research brief")).toBeFocused();await fits();
     await chooseFile(page, "scripts/collect.py");
     await expect(fileView(page).getByText("print(sources.collect())")).toBeVisible();await fits();
-    await close(page).click();
+    await clickSettledClose(close(page));
     await opener(page, "Renewal playbook").click();
     await expect(title(page, "Renewal playbook")).toBeFocused();await fits();
     await chooseFile(page, longPaths.at(-1)!);
     await expect(renderedFile(page).getByText("Notes.", { exact: true })).toBeVisible();await fits();
-    await close(page).click();
+    await clickSettledClose(close(page));
     await opener(page, "Research brief").click();
     await expect(title(page, "Research brief")).toBeFocused();
     await page.keyboard.press("Escape");
@@ -829,7 +830,7 @@ for (const viewport of viewportValues([{ name: "desktop", width: 1440, height: 9
       await expect(pageHeading(page)).toContainText("SDK Specialist");
       await opener(page, name).click();
       await expect(title(page, name)).toBeFocused();await fits();
-      await close(page).click();
+      await clickSettledClose(close(page));
       await expect(panel(page)).toHaveCount(0);
     }
     expectNoWrites(api);
@@ -890,7 +891,7 @@ for (const { section, route, resource, catalogAction, visible } of sharedDetails
     }
     await expectReadOnly(page);
     if (section === 'knowledge-bases') await expect(tab(page, 'Search preview')).toBeVisible();
-    await close(page).click();
+    await clickSettledClose(close(page));
     await expect(opener(page, resource)).toBeFocused();
 
     const contextQuery = new URL(page.url()).search;

@@ -4,6 +4,7 @@ import {expect,test} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 import {chooseModule,deferred,installModules,openUpload,panel,source} from './tools-module-fixture';
 import type {Page} from '@playwright/test';
+import { clickSettledClose } from './drawer-actions';
 test.use({acceptDownloads:true});
 const validate=(page:Page)=>panel(page).getByRole('button',{name:'Validate',exact:true});
 const upload=(page:Page)=>panel(page).getByRole('button',{name:'Upload',exact:true});
@@ -15,7 +16,7 @@ test('local/tool.catalog.create.choose',async({page})=>{
  const service=await installModules(page);const add=await openUpload(page);await expect(add).toBeEnabled();await page.getByRole('searchbox',{name:'Search tools',exact:true}).fill('customer');
  await test.step('TP04/tool.catalog.create.choose/02',async()=>{await add.click();await expect(page.getByRole('menuitem',{name:'Upload tool',exact:true})).toBeVisible();await expect(page.getByRole('menuitem',{name:'Create via chat',exact:true})).toBeVisible();});
  await test.step('TP04/tool.catalog.create.choose/01',async()=>{await page.getByRole('menuitem',{name:'Upload tool',exact:true}).click();await expect(panel(page)).toHaveCount(1);await expect(page.getByRole('table',{name:'Tools',exact:true,includeHidden:true})).toBeVisible();await expect(page.getByRole('searchbox',{name:'Search tools',exact:true,includeHidden:true})).toHaveValue('customer');});
- await panel(page).getByRole('button',{name:'Close tool module',exact:true}).click();service.api.host.permissions.manage=false;await page.reload();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close tool module',exact:true}));service.api.host.permissions.manage=false;await page.reload();
  await test.step('TP04/tool.catalog.create.choose/03',async()=>{await expect(toolCreateButton(page)).toBeDisabled();await toolCreateButton(page).hover();await expect(toolCreateButton(page)).toHaveAccessibleDescription(/admin/i);expect(service.moduleCalls).toHaveLength(0);});
 });
 
@@ -76,7 +77,7 @@ test('local/tool.custom-module.import.error',async({page})=>{
 
 test('local/tool.custom-module.close',async({page})=>{
  const service=await installModules(page);await loaded(page);await panel(page).getByLabel('Module source',{exact:true}).fill(source+'\n// uncommitted');
- await test.step('TP04/tool.custom-module.close/01',async()=>{await panel(page).getByRole('button',{name:'Close tool module',exact:true}).click();await expect(page.getByRole('alertdialog').getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();await page.keyboard.press('Escape');await expect(panel(page).getByLabel('Module source',{exact:true})).toHaveValue(source+'\n// uncommitted');await panel(page).getByRole('button',{name:'Close tool module',exact:true}).click();await page.getByRole('alertdialog').getByRole('button',{name:'Discard changes',exact:true}).click();await expect(panel(page)).toHaveCount(0);await expect(toolCreateButton(page)).toBeFocused();expect(service.moduleCalls).toHaveLength(0);await enter(page);await expect(panel(page).getByLabel('Module source',{exact:true})).toHaveCount(0);});
+ await test.step('TP04/tool.custom-module.close/01',async()=>{await clickSettledClose(panel(page).getByRole('button',{name:'Close tool module',exact:true}));await expect(page.getByRole('alertdialog').getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();await page.keyboard.press('Escape');await expect(panel(page).getByLabel('Module source',{exact:true})).toHaveValue(source+'\n// uncommitted');await clickSettledClose(panel(page).getByRole('button',{name:'Close tool module',exact:true}));await page.getByRole('alertdialog').getByRole('button',{name:'Discard changes',exact:true}).click();await expect(panel(page)).toHaveCount(0);await expect(toolCreateButton(page)).toBeFocused();expect(service.moduleCalls).toHaveLength(0);await enter(page);await expect(panel(page).getByLabel('Module source',{exact:true})).toHaveCount(0);});
 });
 
 test('native module controls support keyboard, settled wide and narrow rendering and one form',{ tag: '@viewport-matrix' }, async({page})=>{
@@ -85,7 +86,7 @@ test('native module controls support keyboard, settled wide and narrow rendering
   await page.setViewportSize({width,height:900});const add=await openUpload(page);await expect(add).toBeEnabled();await add.focus();await add.press('ArrowDown');const menu=page.getByRole('menu',{name:'Create tool',exact:true});await expect(menu).toBeFocused();await page.keyboard.press('ArrowDown');await expect(menu).toHaveAttribute('aria-activedescendant',(await menu.getByRole('menuitem',{name:'Upload tool',exact:true}).getAttribute('id'))!);await page.keyboard.press('Enter');await expect(panel(page).getByRole('heading',{name:'Upload tool',exact:true})).toBeFocused();
   await page.screenshot({path:test.info().outputPath(`agentflow-tools-tp04-empty-${width}.png`),animations:'disabled'});await chooseModule(page);await validate(page).click();await expect(upload(page)).toBeEnabled();await panel(page).locator('acorn-disclosure[label="Lookup Customer"] summary').focus();await page.keyboard.press('Enter');await expect(panel(page).getByLabel('Tool name',{exact:true})).toBeVisible();
   await expect(validate(page)).toBeInViewport();await expect(upload(page)).toBeInViewport();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);expect(await panel(page).locator('acorn-form > form').count()).toBe(1);expect(await panel(page).locator('form form').count()).toBe(0);await expect(panel(page).getByRole('textbox',{name:'Module name',exact:true})).toHaveCount(0);
-  await panel(page).getByLabel('Tool name',{exact:true}).focus();await page.screenshot({path:test.info().outputPath(`agentflow-tools-tp04-preview-${width}.png`),animations:'disabled'});await panel(page).getByRole('button',{name:'Close tool module',exact:true}).click();await page.getByRole('alertdialog').getByRole('button',{name:'Discard changes',exact:true}).click();await expect(add).toBeFocused();
+  await panel(page).getByLabel('Tool name',{exact:true}).focus();await page.screenshot({path:test.info().outputPath(`agentflow-tools-tp04-preview-${width}.png`),animations:'disabled'});await clickSettledClose(panel(page).getByRole('button',{name:'Close tool module',exact:true}));await page.getByRole('alertdialog').getByRole('button',{name:'Discard changes',exact:true}).click();await expect(add).toBeFocused();
  }
  expect(warnings).toEqual([]);expect(errors).toEqual([]);
 });

@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { installSkillDetails, playbook } from '../fixtures/skills/sp02';
+import { clickSettledClose } from './drawer-actions';
 
 const row = (page: Page, name = 'appointment-scheduling') => page.getByRole('table', { name: 'Skills', exact: true }).getByRole('row').filter({ hasText: name });
 const panel = (page: Page) => page.locator('acorn-panel[label="Skill details"]');
@@ -19,10 +20,10 @@ test('local/skill.detail.open', async ({ page }) => {
   await expect(panel(page)).toBeVisible();
   await expect(row(page)).toHaveAttribute('aria-selected', 'true');
   await expect.poll(() => api.detailReads).toEqual([{ id: 'skill-A', includeDisabled: true }]);
-  await page.getByRole('button', { name: 'Close skill details', exact: true }).click();
+  await clickSettledClose(page.getByRole('button', { name: 'Close skill details', exact: true }));
   await row(page, 'meeting-notes').press('Space');
   await expect(panel(page).getByRole('heading', { name: 'meeting-notes', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Close skill details', exact: true }).click();
+  await clickSettledClose(page.getByRole('button', { name: 'Close skill details', exact: true }));
   await expect(panel(page)).toHaveCount(0);
   await row(page).getByRole('cell', { name: 'User', exact: true }).click();
   await expect(panel(page).getByRole('heading', { name: 'appointment-scheduling', exact: true, level: 2 })).toBeVisible();
@@ -141,7 +142,7 @@ test('local/skill.detail.close', async ({ page }) => {
   const api = await installSkillDetails(page); await page.goto('/configuration/skills');
   await page.getByRole('searchbox', { name: 'Search skills', exact: true }).fill('appointment');
   await openSkill(page);
-  await page.getByRole('button', { name: 'Close skill details', exact: true }).click();
+  await clickSettledClose(page.getByRole('button', { name: 'Close skill details', exact: true }));
   await expect(panel(page)).toHaveCount(0);
   await expect(page.getByRole('searchbox', { name: 'Search skills', exact: true })).toHaveValue('appointment');
   await expect(page.getByRole('button', { name: 'Open appointment-scheduling', exact: true })).toBeFocused();
@@ -368,7 +369,7 @@ test('SP02 renders the root companion and restores focus across wide, narrow and
   await script.press('Enter');
   await expect(back).toBeFocused();
   await expect(preview(page)).toContainText('print("ready")');
-  await panel(page).getByRole('button', { name: 'Close skill details', exact: true }).click();
+  await clickSettledClose(panel(page).getByRole('button', { name: 'Close skill details', exact: true }));
   await expect(page.getByRole('button', { name: 'Open appointment-scheduling', exact: true })).toBeFocused();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.evaluate(() => document.documentElement.dir = 'rtl');
@@ -378,7 +379,7 @@ test('SP02 renders the root companion and restores focus across wide, narrow and
   await expect(files(page)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath('skills-sp02-rtl.png') });
-  await panel(page).getByRole('button', { name: 'Close skill details', exact: true }).click();
+  await clickSettledClose(panel(page).getByRole('button', { name: 'Close skill details', exact: true }));
   await expect(page.getByRole('button', { name: 'Open appointment-scheduling', exact: true })).toBeFocused();
   expect(api.writes).toEqual([]);
 });
@@ -387,10 +388,10 @@ test('SP02 close preserves newer outside focus and falls back when the selected 
   const api=await installSkillDetails(page);await page.setViewportSize({width:1440,height:1000});
   await page.goto('/configuration/skills');await openSkill(page);
   const search=page.getByRole('searchbox',{name:'Search skills',exact:true});
-  await panel(page).getByRole('button',{name:'Close skill details',exact:true}).click();
+  await clickSettledClose(panel(page).getByRole('button',{name:'Close skill details',exact:true}));
   await search.focus();await expect(panel(page)).toHaveCount(0);await expect(search).toBeFocused();
   await openSkill(page);await search.fill('meeting');
-  await panel(page).getByRole('button',{name:'Close skill details',exact:true}).click();
+  await clickSettledClose(panel(page).getByRole('button',{name:'Close skill details',exact:true}));
   await expect(panel(page)).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Skills',exact:true, level: 1})).toBeFocused();
   await expect(search).toHaveValue('meeting');expect(api.writes).toEqual([]);

@@ -2,6 +2,7 @@ import { viewportWidths } from './viewport-lanes';
 import {expect,test} from '@playwright/test';
 import {installSettings,openTool,panel,deferred,edit} from './tools-settings-fixture';
 import type {Page} from '@playwright/test';
+import { clickSettledClose } from './drawer-actions';
 
 async function installExecution(page:Page){
  const base=await installSettings(page);
@@ -34,9 +35,9 @@ test('local/tool.assigned.test',async({page})=>{
  await test.step('TP03/tool.assigned.test/03',async()=>{await run.click();await expect(run).toBeDisabled();expect(service.runCalls).toEqual([{operation:'run',agentId:'agent-main',toolName:'fetch_customer',arguments:{account_name:'ACME',limit:0,include_archived:false,filters:{region:'east'},labels:['priority']}}]);});
  pending.resolve();await test.step('TP03/tool.assigned.test/04',async()=>{await expect(testPanel.getByRole('heading',{name:'Result',exact:true})).toBeVisible();await expect(testPanel).toContainText('"found": true');});
  await testPanel.getByRole('button',{name:'Close tool test',exact:true}).click();
- await panel(page).getByRole('button',{name:'Close tool details',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close tool details',exact:true}));
  await openTest(page,'Update customer');await expect(drawer(page,'Update customer')).toContainText('This tool has no input parameters.');await drawer(page,'Update customer').getByRole('button',{name:'Run tool',exact:true}).click();await expect(drawer(page,'Update customer').getByRole('heading',{name:'Result',exact:true})).toBeVisible();expect(service.runCalls.at(-1)).toMatchObject({agentId:'agent-B',toolName:'update_customer',arguments:{}});
- await drawer(page,'Update customer').getByRole('button',{name:'Close tool test',exact:true}).click();await panel(page).getByRole('button',{name:'Close tool details',exact:true}).click();await openTest(page,'Search knowledge');await drawer(page,'Search knowledge').getByRole('button',{name:'Run tool',exact:true}).click();await expect(drawer(page,'Search knowledge').getByRole('heading',{name:'Result',exact:true})).toBeVisible();expect(service.runCalls.at(-1)).toMatchObject({agentId:'agent-main',toolName:'search_knowledge',arguments:{}});
+ await drawer(page,'Update customer').getByRole('button',{name:'Close tool test',exact:true}).click();await clickSettledClose(panel(page).getByRole('button',{name:'Close tool details',exact:true}));await openTest(page,'Search knowledge');await drawer(page,'Search knowledge').getByRole('button',{name:'Run tool',exact:true}).click();await expect(drawer(page,'Search knowledge').getByRole('heading',{name:'Result',exact:true})).toBeVisible();expect(service.runCalls.at(-1)).toMatchObject({agentId:'agent-main',toolName:'search_knowledge',arguments:{}});
 });
 
 test('tool details retrieve omitted parameters before opening a test',async({page})=>{

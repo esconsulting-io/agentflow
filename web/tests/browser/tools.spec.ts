@@ -1,5 +1,6 @@
 import { responsiveCoverage } from './viewport-lanes';
 import { expect, test } from "@playwright/test";
+import { clickSettledClose } from './drawer-actions';
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/runtime-config", async route => {
@@ -340,7 +341,7 @@ test("tool details open over the full-width catalog and dismiss without losing t
     await expect(page.getByRole("region", { name: "Tool details content", exact: true })).toHaveCount(1);
   });
   await test.step("TP01/tool.catalog.detail.close/01", async () => {
-    await page.getByRole("button", { name: "Close tool details", exact: true }).click();
+    await clickSettledClose(page.getByRole("button", { name: "Close tool details", exact: true }));
     await expect(panel).toHaveCount(0);
     await expect(page.getByRole("button", { name: "View Read web page", exact: true })).toBeFocused();
   });
@@ -361,7 +362,7 @@ test("keyboard tool selection supports disabled tools, Escape, and closing on a 
   await expect(tool).toBeFocused();
   await tool.press("Space");
   await expect(panel).toBeVisible();
-  await page.getByRole("button", { name: "Close tool details", exact: true }).click();
+  await clickSettledClose(page.getByRole("button", { name: "Close tool details", exact: true }));
   await expect(panel).toHaveCount(0);
   await page.getByRole("tab", { name: "Tools", exact: true }).press("ArrowRight");
   await expect(page.getByRole("table", { name: "MCPs", exact: true })).toBeVisible();
@@ -378,7 +379,7 @@ test("closing a tool restores focus to its launcher and keeps the filter", async
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(search).toBeHidden();
   await test.step("TP01/tool.catalog.detail.close/02", async () => {
-    await page.getByRole("button", { name: "Close tool details", exact: true }).click();
+    await clickSettledClose(page.getByRole("button", { name: "Close tool details", exact: true }));
     await expect(page.getByRole("button", { name: "View Search web", exact: true })).toBeFocused();
   await expect(search).toHaveValue("web");
   });
@@ -392,7 +393,7 @@ test("tool details use the full work area at narrow widths", async ({ page }) =>
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("heading", { name: "Search web", exact: true })).toBeInViewport();
   await expect(page.getByRole("table", { name: "Tools", exact: true })).toBeHidden();
-  await page.getByRole("button", { name: "Close tool details", exact: true }).click();
+  await clickSettledClose(page.getByRole("button", { name: "Close tool details", exact: true }));
   await expect(page.getByRole("button", { name: "View Search web", exact: true })).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

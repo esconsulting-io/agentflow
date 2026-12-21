@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { installMentionEditor, editMention, mentionEditor as editor } from './mentions-mn03-fixture';
 import { mentionPanel, openMention } from './mentions-mn02-fixture';
 import { mentionQuery } from './mentions-fixture';
+import { clickSettledClose } from './drawer-actions';
 const shots = process.env.MENTIONS_SHOTS;
 test('MN03 native editor layout, keyboard, RTL and reduced motion retain a local draft', async ({ page }) => {
   const issues: string[] = [];
@@ -33,8 +34,8 @@ test('MN03 native editor layout, keyboard, RTL and reduced motion retain a local
   await editor(page).getByRole('button',{name:'Clear',exact:true}).click(); await expect(editor(page).getByRole('heading',{name:'Edit Priority',exact:true})).toBeFocused();
   await expect(editor(page).getByLabel('Name',{exact:true})).toHaveValue('Priority');
   if(shots)await page.screenshot({path:`${shots}/mn03-rtl.png`,animations:'disabled'});
-  await editor(page).getByRole('button',{name:'Close mention editor',exact:true}).click(); await expect(mentionPanel(page).getByRole('button',{name:'Edit',exact:true})).toBeFocused();
-  await mentionPanel(page).getByRole('button',{name:'Close mention details',exact:true}).click(); await expect(mentionQuery(page)).toHaveValue('prior');
+  await clickSettledClose(editor(page).getByRole('button',{name:'Close mention editor',exact:true})); await expect(mentionPanel(page).getByRole('button',{name:'Edit',exact:true})).toBeFocused();
+  await clickSettledClose(mentionPanel(page).getByRole('button',{name:'Close mention details',exact:true})); await expect(mentionQuery(page)).toHaveValue('prior');
   expect(api.calls.every(c=>c.method==='GET')).toBe(true); expect(issues).toEqual([]);
 });
 test('MN03 entry permission, saved lock and omitted source config gates remain honest', async ({ page }) => {
@@ -50,7 +51,7 @@ test('MN03 local editor follows exact saved identity and never retargets a draft
   const api=await installMentionEditor(page); await page.setViewportSize({width:1600,height:1000}); await page.goto('/configuration/mentions'); await editMention(page); await editor(page).getByLabel('Name',{exact:true}).fill('Draft A');
   await openMention(page,'Support case'); await page.getByRole('alertdialog',{name:'Unsaved mention changes',exact:true}).getByRole('button',{name:'Discard changes',exact:true}).click(); await expect(editor(page)).toHaveCount(0); await expect(mentionPanel(page)).toContainText('Saved definition for Support case.');
   await mentionPanel(page).getByRole('button',{name:'Edit',exact:true}).click(); await expect(editor(page).getByLabel('Name',{exact:true})).toHaveValue('Support case'); await expect(editor(page).getByLabel('Choice 1 name',{exact:true})).toHaveCount(0);
-  await editor(page).getByRole('button',{name:'Close mention editor',exact:true}).click(); await openMention(page); await mentionPanel(page).getByRole('button',{name:'Edit',exact:true}).click(); await expect(editor(page).getByLabel('Name',{exact:true})).toHaveValue('Priority');
+  await clickSettledClose(editor(page).getByRole('button',{name:'Close mention editor',exact:true})); await openMention(page); await mentionPanel(page).getByRole('button',{name:'Edit',exact:true}).click(); await expect(editor(page).getByLabel('Name',{exact:true})).toHaveValue('Priority');
   expect(api.details['mt-priority-A']!.label).toBe('Priority'); expect(api.calls.every(c=>c.method==='GET')).toBe(true);
 });
 test('MN03 saved long label and blank static options remain usable at 390px', async ({ page }) => {

@@ -1,5 +1,6 @@
 import { viewportWidths } from './viewport-lanes';
 import { expect, test, connect, detailPath, expectNoWrites, specialistId } from './agent-create-edit/helpers';
+import { clickSettledClose } from './drawer-actions';
 
 const toolId = '90000000-0000-4000-8000-000000000011';
 const description = 'Retrieve the full data from a previous tool response. Pass cache_id from the source tool; complete returned content stays searchable and readable in details.';
@@ -57,7 +58,7 @@ test('Tool names and complete instructions fit phone and enlarged layouts', { ta
   await expect(search).toHaveCount(0);
   await expect(page.locator('acorn-split-layout.agents-workspace-split')).toHaveAttribute('view', 'primary');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await panel.getByRole('button', { name: 'Close resource details', exact: true }).click();await expect(open).toBeFocused();
+  await clickSettledClose(panel.getByRole('button', { name: 'Close resource details', exact: true }));await expect(open).toBeFocused();
   await page.evaluate(() => { document.documentElement.dir = 'rtl';document.documentElement.style.fontSize = '32px'; });
   await open.scrollIntoViewIfNeeded();await expect(open).toBeInViewport();expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

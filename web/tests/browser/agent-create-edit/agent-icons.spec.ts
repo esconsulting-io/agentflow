@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { acornWarnings, agentsReady, connect, expect, expectBody, expectNoWrites, mark, openSpecialist, rootId, specialistId, test, wirePaths } from './helpers';
 import { seedCreationCatalogs } from '../../fixtures/sdk/create';
+import { clickSettledClose } from '../drawer-actions';
 
 const id = '33333333-4444-5555-6666-777777777777';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -29,7 +30,7 @@ async function manage(page: Page) {
   await expect(drawer(page).locator('[data-acorn-drawer-title]')).toHaveText('Manage tenant icons');
 }
 async function closeManager(page: Page) {
-  await drawer(page).getByRole('button', { name: 'Close drawer' }).click();
+  await clickSettledClose(drawer(page).getByRole('button', { name: 'Close drawer' }));
   await expect(drawer(page)).toBeHidden();
   await expect(button(page, 'Icon')).toBeFocused();
 }

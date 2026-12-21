@@ -1,6 +1,7 @@
 import { viewportWidths } from './viewport-lanes';
 import {expect,test,type Page} from '@playwright/test';
 import {providerDrawer, installModelAccess,providers,openModels} from './model-access-fixture';
+import { clickSettledClose } from './drawer-actions';
 const panel=providerDrawer;
 type Api=Awaited<ReturnType<typeof installModelAccess>>;
 const password=(p:Page)=>panel(p).getByLabel('API key',{exact:true});
@@ -9,7 +10,7 @@ async function setup(p:Page,prepare?:(api:Api)=>void){const api=await installMod
 async function open(p:Page,name='OpenAI'){const button=providers(p).getByRole('button',{name:`Open ${name}`,exact:true});await expect(button).toBeVisible();await button.click();await expect(p.getByRole('dialog',{name:`${name} Provider`,exact:true})).toBeVisible();await expect(panel(p).getByRole('heading',{name:`${name} Provider`,exact:true})).toBeVisible();}
 function bedrock(api:Api){api.config.configurations.push({uuid:'fixture-bedrock-a',provider:'bedrock',provider_type:'llm',has_custom_key:true,allowed_models:['bedrock/claude-a'],key_last_four:'FAKE',auth_mode:'api_key',aws_region:'us-east-1',is_active:true});}
 async function auth(p:Page,name:string){await panel(p).getByRole('combobox',{name:'Auth mode',exact:true}).click();await p.getByRole('option',{name,exact:true}).click();}
-test('local/model.provider.open',async({page})=>{await setup(page);const button=providers(page).getByRole('button',{name:'Open OpenAI',exact:true});await expect(button).toBeVisible();await button.press('Enter');await expect(panel(page).getByRole('heading',{name:'OpenAI Provider',exact:true})).toBeFocused();await expect(providers(page,true).getByRole('row',{name:/OpenAI/,includeHidden:true})).toHaveAttribute('aria-selected','true');await panel(page).getByRole('button',{name:'Close provider details',exact:true}).click();await providers(page).getByRole('row',{name:/OpenAI/}).getByRole('cell').first().click();await expect(panel(page).getByRole('heading',{name:'OpenAI Provider',exact:true})).toBeVisible();});
+test('local/model.provider.open',async({page})=>{await setup(page);const button=providers(page).getByRole('button',{name:'Open OpenAI',exact:true});await expect(button).toBeVisible();await button.press('Enter');await expect(panel(page).getByRole('heading',{name:'OpenAI Provider',exact:true})).toBeFocused();await expect(providers(page,true).getByRole('row',{name:/OpenAI/,includeHidden:true})).toHaveAttribute('aria-selected','true');await clickSettledClose(panel(page).getByRole('button',{name:'Close provider details',exact:true}));await providers(page).getByRole('row',{name:/OpenAI/}).getByRole('cell').first().click();await expect(panel(page).getByRole('heading',{name:'OpenAI Provider',exact:true})).toBeVisible();});
 test('local/model.provider.hydrate',async({page})=>{await setup(page);await open(page);await expect(password(page)).toHaveValue('');await expect(panel(page).getByText('Key ending in FAKE',{exact:true})).toBeVisible();await expect(model(page)).toBeChecked();await expect(panel(page).getByRole('switch',{name:'Text Embedding 3 Small enabled',exact:true})).toBeChecked();});
 test('local/model.provider.api-key.draft',async({page})=>{const api=await setup(page);await open(page);await password(page).fill('fixture-only-replacement');await expect(password(page)).toHaveAttribute('type','password');expect(api.inspect().configurations[0].key_last_four).toBe('FAKE');expect(api.calls.every(c=>c.method==='GET')).toBe(true);api.config.configurations=[];await page.reload();await expect(providers(page)).toBeVisible();await open(page);await expect(password(page)).toHaveValue('');await password(page).fill('fixture-only-new-key');expect(api.inspect().configurations).toHaveLength(0);expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
 test('local/model.provider.bedrock.auth-mode',async({page})=>{
@@ -57,12 +58,12 @@ test('local/model.provider.models.review', async ({ page }) => {
 });
 test('local/model.provider.allowed-models.draft',async({page})=>{const api=await setup(page),saved=api.inspect();await open(page);await model(page).uncheck();await expect(model(page)).not.toBeChecked();expect(api.inspect()).toEqual(saved);expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
 test('local/model.provider.models.empty',async({page})=>{const api=await setup(page);await open(page,'Google Gemini');await expect(panel(page).getByText('No supported models are available from this provider.',{exact:true})).toBeVisible();await expect(panel(page).getByText('Loading model options...',{exact:true})).toHaveCount(0);await expect(panel(page).getByRole('button',{name:'Save',exact:true}).and(page.locator(':enabled'))).toHaveCount(0);api.catalog.agentflow_catalog_models=[];api.catalog.byo_credential_models=[];await page.reload();await expect(providers(page)).toBeVisible();await open(page);await expect(panel(page).getByText('No supported models are available from this provider.',{exact:true})).toBeVisible();});
-test('local/model.provider.close',async({page})=>{const api=await setup(page);await open(page);await panel(page).getByRole('button',{name:'Close provider details',exact:true}).click();await expect(panel(page)).toHaveCount(0);await expect(providers(page)).toBeVisible();expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
+test('local/model.provider.close',async({page})=>{const api=await setup(page);await open(page);await clickSettledClose(panel(page).getByRole('button',{name:'Close provider details',exact:true}));await expect(panel(page)).toHaveCount(0);await expect(providers(page)).toBeVisible();expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
 test('local/model.provider.draft-discard',async({page})=>{
  const api=await setup(page);await open(page);
  const close=panel(page).getByRole('button',{name:'Close provider details',exact:true});
  const dialog=page.getByRole('dialog',{name:'Unsaved provider changes',exact:true});
- await password(page).fill('fixture-only-secret');await close.click();
+ await password(page).fill('fixture-only-secret');await clickSettledClose(close);
  await dialog.getByRole('button',{name:'Keep editing',exact:true}).click();
  await expect(password(page)).toHaveValue('fixture-only-secret');await expect(close).toBeFocused();
  await page.keyboard.press('Escape');

@@ -2,6 +2,7 @@ import { copyFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { installSkillImport, skillPackage } from '../fixtures/skills/sp03';
 import { openSkillFileChooser } from './upload-dialogs';
+import { clickSettledClose } from './drawer-actions';
 
 const output = process.env.ACTION_PLACEMENT_CAPTURE_DIR;
 
@@ -30,7 +31,7 @@ test('Skill Import keeps its header Close and footer Save reachable in a short d
   await expect(dismiss).toBeInViewport({ ratio: 1 });
   await expect(save).toBeInViewport({ ratio: 1 });
   await drawer.getByRole('textbox', { name: 'Name', exact: true }).fill('Updated appointment guide');
-  await dismiss.click();
+  await clickSettledClose(dismiss);
   const confirmation = page.getByRole('alertdialog');
   await expect(confirmation).toBeVisible();
   await confirmation.getByRole('button', { name: 'Keep editing' }).click();

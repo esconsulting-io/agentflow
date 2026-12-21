@@ -1,5 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { experimentsBreadcrumb, openRunManagement } from "./experiment-actions";
+import { clickSettledClose } from './drawer-actions';
 
 async function expectSquare(control: Locator, size: number) {
   await expect(control).toBeVisible();
@@ -60,7 +61,7 @@ test("mobile navigation icon actions are square on catalog and detail pages", { 
     const open = page.getByRole("button", { name: "Open navigation", exact: true });
     await expectSquare(open, 28); await open.click();
     const close = page.getByRole("button", { name: "Close navigation", exact: true });
-    await expectSquare(close, 28); await close.click();
+    await expectSquare(close, 28); await clickSettledClose(close);
     await expect(open).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
@@ -86,7 +87,7 @@ test("supplied SVG icons keep native Button sizes square through variants and st
     button.append(node.firstElementChild!.cloneNode(true)); wrapper.append(button); fixture.append(wrapper);
     document.querySelector(".acorn-neutral-theme")!.append(fixture);
   });
-  await settings.getByRole("button", { name: "Close Compare settings", exact: true }).click();
+  await clickSettledClose(settings.getByRole("button", { name: "Close Compare settings", exact: true }));
   const control = page.getByRole("button", { name: "Native icon action", exact: true });
   for (const [size, height] of [[null, 36], ["xs", 24], ["sm", 28], ["md", 36], ["lg", 36], ["icon-xs", 24], ["icon-sm", 28], ["icon", 36], ["icon-lg", 36]] as const) {
     await control.evaluate((node, size) => { if (size) node.parentElement!.setAttribute("size", size); else node.parentElement!.removeAttribute("size"); }, size);

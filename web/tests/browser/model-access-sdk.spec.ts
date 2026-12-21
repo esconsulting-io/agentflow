@@ -4,6 +4,7 @@ import {connect} from './sdk-workspace-fixture';
 import {providerDrawer,  keyMode, chooseKeyMode} from './model-access-fixture';
 import {productId} from '../fixtures/sdk-agents-api';
 import {modelAccessSdkWire} from '../fixtures/sdk-model-access-api';
+import { clickSettledClose } from './drawer-actions';
 
 type Wire=ReturnType<typeof modelAccessSdkWire>;
 const providers=(page:Page)=>page.getByRole('table',{name:'Model providers',exact:true});
@@ -27,7 +28,7 @@ test('SDK BYO setup keeps tenant embedding selection out of provider allowlists'
  const {wire}=await setup(context,page,wire=>{wire.state().config.configurations[0]!.allowed_models=['openai/chat-a'];wire.state().config.allowed_models=['openai/chat-a'];});
  await chooseKeyMode(page,'Bring your own keys');await openProvider(page);
  await expect(panel(page).getByRole('switch',{name:'Text Embedding 3 Small enabled',exact:true})).toHaveCount(0);
- await panel(page).getByRole('button',{name:'Close provider details',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close provider details',exact:true}));
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
  await expect(page.getByRole('status').filter({hasText:'Tenant keys saved as the active source.'})).toBeVisible();
  expect(wire.state().inspect().mode).toBe('byo');
@@ -104,7 +105,7 @@ test('SDK provider replacement confirms metadata and reload while retaining the 
 test('SDK availability and embedding writes keep the other saved domains independent',async({page,context})=>{
  const {wire}=await setup(context,page),before=wire.state().inspect();await openProvider(page);
  await panel(page).getByRole('switch',{name:'Alpha chat enabled',exact:true}).uncheck();await expect(panel(page).getByText('Availability saved.',{exact:true})).toBeVisible();
- await panel(page).getByRole('button',{name:'Close provider details',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close provider details',exact:true}));
  await page.getByRole('button',{name:'Choose embedding model',exact:true}).click();await page.getByRole('option',{name:'Text Embedding 3 Large',exact:true}).click();
  await page.getByRole('button',{name:'Save settings',exact:true}).click();await expect(page.getByText('Embedding model saved.',{exact:true})).toBeVisible();
  const saved=wire.state().inspect();expect(saved.mode).toBe(before.mode);expect(saved.configurations).toEqual(before.configurations);expect(saved.helper_models).toEqual(before.helper_models);expect(saved.resolved_reflection_model).toBe(before.resolved_reflection_model);
@@ -148,7 +149,7 @@ test('SDK new provider save and delete use the real wire contracts without activ
 test('SDK key test and Bedrock discovery do not persist credentials or change source',async({page,context})=>{
  const {wire}=await setup(context,page,wire=>wire.state().config.mode='byo'),before=wire.state().inspect();await openProvider(page);
  await panel(page).getByLabel('API key',{exact:true}).fill('fixture-only-test-key');await panel(page).getByRole('button',{name:'Test Key',exact:true}).click();await expect(panel(page).getByText('API key test succeeded.',{exact:true})).toBeVisible();
- await panel(page).getByRole('button',{name:'Close provider details',exact:true}).click();await page.getByRole('dialog',{name:'Unsaved provider changes',exact:true}).getByRole('button',{name:'Discard changes',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close provider details',exact:true}));await page.getByRole('dialog',{name:'Unsaved provider changes',exact:true}).getByRole('button',{name:'Discard changes',exact:true}).click();
  await openProvider(page,'Amazon Bedrock');await panel(page).getByLabel('AWS region',{exact:true}).fill('us-east-1');await panel(page).getByLabel('API key',{exact:true}).fill('fixture-only-bedrock-test');
  await panel(page).getByRole('button',{name:'Discover models',exact:true}).click();await expect(panel(page).getByText('Bedrock models discovered.',{exact:true})).toBeVisible();
  expect(wire.calls.some(call=>call.method==='POST'&&call.path.endsWith('/test-key'))).toBe(true);expect(wire.calls.some(call=>call.method==='POST'&&call.path.endsWith('/model-options/discover'))).toBe(true);

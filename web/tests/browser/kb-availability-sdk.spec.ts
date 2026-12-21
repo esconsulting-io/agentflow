@@ -4,8 +4,9 @@ import {connect} from './sdk-workspace-fixture';
 import {productId} from '../fixtures/sdk-agents-api';
 import {hierarchy} from '../fixtures/sdk-scope-directory';
 import {kbCatalogWire} from '../fixtures/knowledge-base-catalog';
+import { clickSettledClose } from './drawer-actions';
 const section=(page:Page)=>page.getByRole('region',{name:'Knowledge base availability',exact:true});
-const closeDetails=(page:Page)=>page.getByRole('button',{name:'Close knowledge base details',exact:true}).click();
+const closeDetails=(page:Page)=>clickSettledClose(page.getByRole('button',{name:'Close knowledge base details',exact:true}));
 function gate(){let release!:()=>void,enter!:()=>void;return{waiting:new Promise<void>(resolve=>release=resolve),entered:new Promise<void>(resolve=>enter=resolve),enter:()=>enter(),release:()=>release()};}
 function fixture(){const row=kbCatalogWire();row.owner_scope.scope_id=productId;row.created_by_user_id='sdk-user';return{row,role:'admin',actor:'sdk-user',status:200,readStatus:200,failAfterPatch:false,accepted:0,reads:0,lost:false,hold:null as ReturnType<typeof gate>|null,revision:123456,calls:[] as {path:string;method:string;body:Record<string,unknown>;headers:Headers}[]};}
 const errors=new WeakMap<Page,string[]>();

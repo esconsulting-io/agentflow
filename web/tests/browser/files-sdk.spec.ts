@@ -1,4 +1,4 @@
-import { drawerActionTrigger } from './drawer-actions';
+import { drawerActionTrigger, clickSettledClose } from './drawer-actions';
 import {test,expect} from '@playwright/test';
 import type {BrowserContext,Page} from '@playwright/test';
 import {zipSync, strToU8} from 'fflate';
@@ -71,7 +71,7 @@ test('Files distinguishes formats while keeping the filename as the link name',a
  await page.screenshot({path:testInfo.outputPath('file-icons.png')});
 });
 test('Files loads the actual authorized attachment catalog and opens the selected extracted Markdown',async({context,page},testInfo)=>{
- await setup(context,page);await page.getByRole('link',{name:'project-notes.md',exact:true}).click();const panel=page.locator('acorn-drawer[open] [data-collection-detail="File preview"]');await expect(panel.getByRole('heading',{name:'Project notes',exact:true})).toBeVisible();await expect(panel.getByRole('heading',{name:'project-notes.md',exact:true})).toBeFocused();await expect(panel.getByRole('main',{name:'File content',exact:true})).toBeVisible();await expect(panel.getByRole('heading',{name:'Details',exact:true})).toBeVisible();await page.screenshot({path:testInfo.outputPath('files-preview.png'),fullPage:true});await panel.getByRole('button',{name:'Close file preview',exact:true}).click();await expect(page.getByRole('link',{name:'project-notes.md',exact:true})).toBeFocused();
+ await setup(context,page);await page.getByRole('link',{name:'project-notes.md',exact:true}).click();const panel=page.locator('acorn-drawer[open] [data-collection-detail="File preview"]');await expect(panel.getByRole('heading',{name:'Project notes',exact:true})).toBeVisible();await expect(panel.getByRole('heading',{name:'project-notes.md',exact:true})).toBeFocused();await expect(panel.getByRole('main',{name:'File content',exact:true})).toBeVisible();await expect(panel.getByRole('heading',{name:'Details',exact:true})).toBeVisible();await page.screenshot({path:testInfo.outputPath('files-preview.png'),fullPage:true});await clickSettledClose(panel.getByRole('button',{name:'Close file preview',exact:true}));await expect(page.getByRole('link',{name:'project-notes.md',exact:true})).toBeFocused();
 });
 const panel=(page:Page)=>page.locator('acorn-drawer[open] [data-collection-detail="File preview"]');
 async function open(page:Page){await page.getByRole('link',{name:'project-notes.md',exact:true}).click();await expect(panel(page).getByRole('heading',{name:'Project notes',exact:true})).toBeVisible();}
@@ -105,7 +105,7 @@ test('Files previews PNG, PDF, Word and Excel originals without waiting for extr
   await expect(panel(page)).not.toContainText('preview is truncated');
   await expect(panel(page).getByRole('heading',{name:'Details',exact:true})).toBeVisible();
   await page.screenshot({path:testInfo.outputPath(`files-preview-${file.type.slice(1)}.png`)});
-  await panel(page).getByRole('button',{name:'Close file preview',exact:true}).click();
+  await clickSettledClose(panel(page).getByRole('button',{name:'Close file preview',exact:true}));
   expect(wire.calls.filter(call=>call.path.endsWith(`${file.id}/download`))).toHaveLength(1);
  }
  expect(wire.calls.some(call=>call.path.endsWith('/content'))).toBe(false);
@@ -143,19 +143,19 @@ test('Files keeps the content viewer for rendered Markdown and source code',asyn
  await expect(viewer.getByRole('heading',{name:'Project notes',exact:true})).toBeHidden();
  await page.keyboard.press('ArrowLeft');
  await expect(viewer.getByRole('heading',{name:'Project notes',exact:true})).toBeVisible();
- await panel(page).getByRole('button',{name:'Close file preview',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close file preview',exact:true}));
  await page.getByRole('link',{name:codeName,exact:true}).click();
  viewer=panel(page).locator('acorn-content-preview');
  await expect(viewer.locator('acorn-code-viewer')).toHaveAttribute('language','json');
  await expect(viewer.locator('acorn-code-viewer')).toContainText('{"release":true}');
- await panel(page).getByRole('button',{name:'Close file preview',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close file preview',exact:true}));
  await page.getByRole('link',{name:markdownWithoutExtension,exact:true}).click();
  await expect(panel(page).getByRole('heading',{name:'Project notes',exact:true})).toBeVisible();
- await panel(page).getByRole('button',{name:'Close file preview',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close file preview',exact:true}));
  await page.getByRole('link',{name:unsupportedName,exact:true}).click();
  await expect(panel(page).locator('acorn-content-preview').getByText('Extracted content',{exact:true})).toBeVisible();
  await expect(panel(page).locator('acorn-code-viewer')).toContainText('December launch slides');
- await panel(page).getByRole('button',{name:'Close file preview',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close file preview',exact:true}));
  await page.getByRole('link',{name:oversizeName,exact:true}).click();
  await expect(panel(page).locator('acorn-file-preview')).toContainText('Export the original file to open it.');
  await expect(panel(page).getByRole('button',{name:'Export original file',exact:true})).toBeEnabled();
@@ -254,13 +254,13 @@ test('Files list and content failures recover explicitly without demo fallback',
  const wire=await setup(context,page,w=>w.status=503);await expect(page.getByRole('button',{name:'Retry loading files',exact:true})).toBeVisible();wire.status=200;await page.getByRole('button',{name:'Retry loading files',exact:true}).click();await expect(page.getByRole('link',{name:'project-notes.md',exact:true})).toBeVisible();wire.contentStatus=503;await page.getByRole('link',{name:'project-notes.md',exact:true}).click();await expect(panel(page).getByRole('button',{name:'Retry preview',exact:true})).toBeVisible();await page.screenshot({path:testInfo.outputPath('files-error.png'),fullPage:true});wire.contentStatus=200;await panel(page).getByRole('button',{name:'Retry preview',exact:true}).click();await expect(panel(page).getByRole('heading',{name:'Project notes',exact:true})).toBeVisible();
 });
 test('Files distinguishes empty catalog, processing and truncated extracted content',async({context,page},testInfo)=>{
- const wire=await setup(context,page,w=>w.rows=[]);await expect(page.getByRole('heading',{name:'No files yet.',exact:true})).toBeVisible();wire.rows.push({...row,processing_status:'processing'});await page.reload();const files=page.getByRole('table',{name:'Workspace files',exact:true});await expect(files.getByRole('row').filter({has:page.getByRole('link',{name:'project-notes.md',exact:true})}).getByText('Processing',{exact:true})).toBeVisible();await page.getByRole('link',{name:'project-notes.md',exact:true}).click();await expect(panel(page)).toContainText('still processing');expect(wire.calls.some(c=>c.path.endsWith('/content'))).toBe(false);await expect(panel(page).getByRole('heading',{name:'Details',exact:true})).toBeVisible();await expect(panel(page).getByRole('button',{name:/refresh/i})).toHaveCount(0);wire.rows[0]!.processing_status='ready';wire.rows[0]!.content_preview_truncated=true;await panel(page).getByRole('button',{name:'Close file preview',exact:true}).click();await page.getByRole('link',{name:'project-notes.md',exact:true}).click();await expect(panel(page).getByRole('heading',{name:'Project notes',exact:true})).toBeVisible();await expect(files.getByRole('row').filter({has:page.getByRole('link',{name:'project-notes.md',exact:true})}).getByText('Ready',{exact:true})).toHaveCount(0);await expect(panel(page)).toContainText('preview is truncated');await page.screenshot({path:testInfo.outputPath('files-truncated.png'),fullPage:true});
+ const wire=await setup(context,page,w=>w.rows=[]);await expect(page.getByRole('heading',{name:'No files yet.',exact:true})).toBeVisible();wire.rows.push({...row,processing_status:'processing'});await page.reload();const files=page.getByRole('table',{name:'Workspace files',exact:true});await expect(files.getByRole('row').filter({has:page.getByRole('link',{name:'project-notes.md',exact:true})}).getByText('Processing',{exact:true})).toBeVisible();await page.getByRole('link',{name:'project-notes.md',exact:true}).click();await expect(panel(page)).toContainText('still processing');expect(wire.calls.some(c=>c.path.endsWith('/content'))).toBe(false);await expect(panel(page).getByRole('heading',{name:'Details',exact:true})).toBeVisible();await expect(panel(page).getByRole('button',{name:/refresh/i})).toHaveCount(0);wire.rows[0]!.processing_status='ready';wire.rows[0]!.content_preview_truncated=true;await clickSettledClose(panel(page).getByRole('button',{name:'Close file preview',exact:true}));await page.getByRole('link',{name:'project-notes.md',exact:true}).click();await expect(panel(page).getByRole('heading',{name:'Project notes',exact:true})).toBeVisible();await expect(files.getByRole('row').filter({has:page.getByRole('link',{name:'project-notes.md',exact:true})}).getByText('Ready',{exact:true})).toHaveCount(0);await expect(panel(page)).toContainText('preview is truncated');await page.screenshot({path:testInfo.outputPath('files-truncated.png'),fullPage:true});
 });
 test('Files original owner changes clear the preview and catalog before any download',async({context,page})=>{
  const wire=await setup(context,page);await open(page);wire.owner='other-user';await panel(page).getByRole('button',{name:'Export original file',exact:true}).click();await expect(panel(page)).toContainText('session ended');await expect(panel(page).getByRole('heading',{name:'Project notes',exact:true})).toHaveCount(0);await expect(page.getByRole('link',{name:'project-notes.md',exact:true})).toHaveCount(0);expect(wire.calls.filter(c=>c.path.endsWith('/download'))).toHaveLength(0);
 });
 test('Files saved file-ID deep links restore after authenticated reload and Back closes the preview',async({context,page})=>{
- await setup(context,page);await open(page);await expect(page).toHaveURL(new RegExp(`fileId=${fileId}`));await page.reload();await expect(panel(page).getByRole('heading',{name:'Project notes',exact:true})).toBeVisible({timeout:15000});await panel(page).getByRole('button',{name:'Close file preview',exact:true}).click();await open(page);await page.goBack();await expect(panel(page)).toHaveCount(0);
+ await setup(context,page);await open(page);await expect(page).toHaveURL(new RegExp(`fileId=${fileId}`));await page.reload();await expect(panel(page).getByRole('heading',{name:'Project notes',exact:true})).toBeVisible({timeout:15000});await clickSettledClose(panel(page).getByRole('button',{name:'Close file preview',exact:true}));await open(page);await page.goBack();await expect(panel(page)).toHaveCount(0);
 });
 test('Files narrow RTL preview keeps keyboard actions in the drawer and returns focus',async({context,page},testInfo)=>{
  await setup(context,page);

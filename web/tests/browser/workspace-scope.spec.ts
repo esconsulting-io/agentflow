@@ -4,6 +4,7 @@ import type { Page } from "@playwright/test";
 import { connect } from "./sdk-workspace-fixture";
 import { productId, otherProductId, specialistId } from "../fixtures/sdk-agents-api";
 import { hierarchy } from "../fixtures/sdk-scope-directory";
+import { clickSettledClose } from './drawer-actions';
 
 const trigger = (page: Page) => page.getByRole("button", { name: /^Switch scope\. Current:/ }).filter({ visible: true });
 const picker = (page: Page) => page.locator("[data-acorn-popover-content]:visible").filter({ has: page.getByRole("heading", { name: "Switch scope", exact: true }) });
@@ -184,7 +185,7 @@ test("main-app demo switcher is available expanded, compact and in a short mobil
   await page.getByRole("button", { name: "Open navigation", exact: true }).click();
   await expect(trigger(page)).toHaveAccessibleName(/Atlas \/ Operations \/ Platform$/);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.getByRole("button", { name: "Close navigation", exact: true }).click();await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+  await clickSettledClose(page.getByRole("button", { name: "Close navigation", exact: true }));await page.getByRole("button", { name: "Open navigation", exact: true }).click();
   await expect(trigger(page)).toHaveAccessibleName(/Atlas \/ Operations \/ Platform$/);
 
   await page.setViewportSize({ width: 320, height: 280 });

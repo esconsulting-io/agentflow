@@ -10,6 +10,7 @@ import { edit, installSettings, panel as toolPanel } from './tools-settings-fixt
 import { installMcpSettings, openMcpSettings } from './mcp-settings-fixture';
 import { installIntegrationSettings, revealIntegration } from './integration-settings-fixture';
 import { catalog as mcpCatalog, installMcpCatalog, openMcpCatalog } from './mcp-catalog-fixture';
+import { clickSettledClose } from './drawer-actions';
 
 
 const backdrop = (page: Page) => page.locator('.agents-resource-drawer-backdrop');
@@ -215,7 +216,7 @@ test('clicking outside a dirty guardrail uses its unsaved-changes prompt', async
   await openGuardrail(page, 'Adherence detection');
   await editGuardrail(page);
   await guardrailPanel(page).getByRole('textbox', { name: 'Policy', exact: true }).fill('An unrelated guardrail draft');
-  await guardrailPanel(page).getByRole('button', { name: 'Close guardrail details', exact: true }).click();
+  await clickSettledClose(guardrailPanel(page).getByRole('button', { name: 'Close guardrail details', exact: true }));
   await openGuardrail(page);
   await editGuardrail(page);
   const launcher = page.getByRole('button', { name: 'PII detection', exact: true });

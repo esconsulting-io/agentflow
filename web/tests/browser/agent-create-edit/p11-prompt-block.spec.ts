@@ -8,6 +8,7 @@ import { builderBlock, coreTemplateInputs, renderedRuntime, requiredBlock, requi
 import type { WireTemplateInput } from "../../fixtures/sdk/prompt-builder";
 import { catalogRevision } from "../../fixtures/sdk/state";
 import type { WirePromptBlock } from "../../fixtures/sdk/state";
+import { clickSettledClose } from '../drawer-actions';
 
 // P11 · New or edited prompt block — 20 behaviors, listed in docs/workflows/scenes/p11.json.
 // Every test drives the real app and installed SDK against the synthetic Auth0 and Core boundaries.
@@ -191,7 +192,7 @@ async function expectNothingStaged(page: Page, api: Api, since: number) {
   expectNoWrites(api, since);
 }
 /** Leaves a form that has input: Cancel, then Discard block. */
-async function discardForm(page: Page) { await cancelForm(page).click();await discardBlock(page).click();await expect(form(page)).toHaveCount(0); }
+async function discardForm(page: Page) { await clickSettledClose(cancelForm(page));await discardBlock(page).click();await expect(form(page)).toHaveCount(0); }
 /** A complete `create` mutation as the form stages it. */
 const created = (id: string, body: string, overrides: Record<string, unknown> = {}) => ({ action: "create", block_id: id, block_type: "static", body, description: "", message: "system", mode: "cached", scope: "conversation", tags: [], ...overrides });
 
@@ -818,7 +819,7 @@ test("sdk/config.agents.prompt.block-create.cancel-clean", async ({ page, contex
   const since = mark(api);
   // Untouched: Cancel closes at once, with no question.
   await openForm(page);
-  await cancelForm(page).click();
+  await clickSettledClose(cancelForm(page));
   await expect(form(page)).toHaveCount(0);await expect(discardDialog(page)).toHaveCount(0);
   await expect(createBlock(page)).toBeFocused();
   await expectNothingStaged(page, api, since);
@@ -831,13 +832,13 @@ test("sdk/config.agents.prompt.block-create.cancel-clean", async ({ page, contex
   await openForm(page);
   await idField(page).fill("draft_id");await idField(page).fill("");
   await blockType(page, "Dynamic template").check();await scopeChoice(page, "Every user turn").check();await blockType(page, "Fixed text").check();
-  await cancelForm(page).click();
+  await clickSettledClose(cancelForm(page));
   await expect(form(page)).toHaveCount(0);await expect(discardDialog(page)).toHaveCount(0);
   // A refused Add leaves an empty form empty.
   await openForm(page);
   await addToPrompt(page).click();
   await expect(form(page).getByText(copy.idBlank, { exact: true })).toBeVisible();
-  await cancelForm(page).click();
+  await clickSettledClose(cancelForm(page));
   await expect(form(page)).toHaveCount(0);await expect(discardDialog(page)).toHaveCount(0);
   await expectNothingStaged(page, api, since);
   expect(requests(api, since)).toEqual([]);
@@ -858,7 +859,7 @@ test("sdk/config.agents.prompt.cancel-block", async ({ page, context: browserCon
   for (const [name, change] of changes) {
     await openForm(page);
     await change(page);
-    await cancelForm(page).click();
+    await clickSettledClose(cancelForm(page));
     // Discard new block? Keep editing or Discard block.
     await expect(discardDialog(page), name).toBeVisible();
     await expect(discardDialog(page), name).toContainText(copy.discardMessage);
@@ -869,7 +870,7 @@ test("sdk/config.agents.prompt.cancel-block", async ({ page, context: browserCon
   // Keep editing keeps the input; Discard block closes the form without adding the block.
   await openForm(page);
   await idField(page).fill("kept_block");await textField(page).fill("Kept text.");
-  await cancelForm(page).click();
+  await clickSettledClose(cancelForm(page));
   await keepEditing(page).click();
   await expect(discardDialog(page)).toHaveCount(0);
   await expect(form(page)).toBeVisible();
@@ -897,14 +898,14 @@ test("sdk/config.agents.prompt.block-create.keep", async ({ page, context: brows
   await blockType(page, "Dynamic template").check();
   await advancedSummary(page).click();
   await placement(page, "User-turn context").check();await resolution(page, "Real time").check();
-  await cancelForm(page).click();
+  await clickSettledClose(cancelForm(page));
   await expect(discardDialog(page)).toBeVisible();
   await expect(keepEditing(page)).toBeFocused();
   // Escape in the question is Keep editing: it never discards.
   await page.keyboard.press("Escape");
   await expect(discardDialog(page)).toHaveCount(0);await expect(form(page)).toBeVisible();
   await expect(cancelForm(page)).toBeFocused();
-  await cancelForm(page).click();
+  await clickSettledClose(cancelForm(page));
   await keepEditing(page).click();
   // Only the question is gone. Every input is as it was, and focus is back in the form.
   await expect(discardDialog(page)).toHaveCount(0);
@@ -933,7 +934,7 @@ test("sdk/config.agents.prompt.block-create.discard", async ({ page, context: br
   await openForm(page);
   await idField(page).fill("gone_block");await descriptionField(page).fill("Gone");await textField(page).fill("Gone text.");
   await blockType(page, "Dynamic template").check();await scopeChoice(page, "Every user turn").check();
-  await cancelForm(page).click();
+  await clickSettledClose(cancelForm(page));
   await discardBlock(page).click();
   // The form is closed and nothing of it reached the draft: no block, no selection.
   await expect(discardDialog(page)).toHaveCount(0);await expect(form(page)).toHaveCount(0);
@@ -948,7 +949,7 @@ test("sdk/config.agents.prompt.block-create.discard", async ({ page, context: br
   await expect(idField(page)).toHaveValue("");await expect(descriptionField(page)).toHaveValue("");await expect(textField(page)).toHaveValue("");
   await expect(blockType(page, "Fixed text")).toBeChecked();await expect(appliesTo(page)).toHaveCount(0);
   await expect(form(page).locator("[aria-invalid='true']")).toHaveCount(0);
-  await cancelForm(page).click();await expect(form(page)).toHaveCount(0);
+  await clickSettledClose(cancelForm(page));await expect(form(page)).toHaveCount(0);
   // The save carries the draft's own change and no block.
   const body = await save(page, api, since);
   expect(body).toEqual({ prompt_block_ids: ["instructions", "tone", "account_context", "glossary"], expected_revision: 7, expected_catalog_revision: catalogRevision });
@@ -1440,7 +1441,7 @@ test("p11/a form with input is asked about before the page is left, and is gone 
   await expect(choice(page, "Half Typed")).toHaveCount(0);
   await openForm(page);
   await expect(idField(page)).toHaveValue("");await expect(textField(page)).toHaveValue("");
-  await cancelForm(page).click();
+  await clickSettledClose(cancelForm(page));
   // An untouched open form does not hold a navigation: it closes with the page it belongs to.
   await openForm(page);
   await page.goBack();

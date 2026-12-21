@@ -4,6 +4,7 @@ import {expect,test} from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {installArtifacts,openArtifacts,typesTable,artifactSearch} from './artifacts-fixture';
 import {artifactDeferred} from '../fixtures/artifacts-api';
+import { clickSettledClose } from './drawer-actions';
 
 async function openArtifactCatalog(page: Page) {
  await openArtifacts(page);
@@ -25,7 +26,7 @@ test('local/artifact-type.catalog.ready',{ tag: '@viewport-matrix' }, async({pag
  await page.getByRole('link',{name:'Model Access',exact:true}).focus();
  let reached=false;for(let step=0;step<40&&!reached;step++){await page.keyboard.press('Tab');reached=await record.evaluate(node=>node===document.activeElement);}
  expect(reached,'The catalog record is reachable by Tab from workspace navigation').toBe(true);
- await page.keyboard.press('Enter');await expect(page.getByRole('heading',{name:'Records table',exact:true})).toBeVisible();await page.getByRole('button',{name:'Close artifact details',exact:true}).click();
+ await page.keyboard.press('Enter');await expect(page.getByRole('heading',{name:'Records table',exact:true})).toBeVisible();await clickSettledClose(page.getByRole('button',{name:'Close artifact details',exact:true}));
  for(const width of viewportWidths([1440,390])){await page.setViewportSize({width,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await expect(artifactSearch(page)).toBeVisible();if(process.env.ARTIFACTS_SHOTS)await page.screenshot({path:`${process.env.ARTIFACTS_SHOTS}/at01-${width}.png`});}
 });
 test('local/artifact-type.catalog.source',async({page})=>{

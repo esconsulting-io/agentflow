@@ -3,6 +3,7 @@ import {connect} from './sdk-workspace-fixture';
 import {sdkGuardrailsWire} from '../fixtures/sdk-guardrails-api';
 import {productId} from '../fixtures/sdk-agents-api';
 import {guardrailsDeferred} from '../fixtures/guardrails-api';
+import { clickSettledClose } from './drawer-actions';
 test.use({viewport:{width:1600,height:1000}});
 async function capture(page:any,name:string){if(process.env.GUARDRAILS_SDK_CAPTURE_DIR)await page.screenshot({path:test.info().outputPath(`${name}.png`),fullPage:true});}
 const panel=(page:any)=>page.locator('acorn-panel[label="Guardrail details"]');
@@ -25,7 +26,7 @@ test('SDK Guardrails tenant entry edits, validates, independently confirms Save 
 });
 
 test('SDK tenant enablement preserves an invalid hidden configuration draft and changes only confirmed settings',async({page,context})=>{
- const fixture=sdkGuardrailsWire();fixture.state().records[0].available=true;const {wire}=await live(page,context,false,fixture);await table(page).getByRole('button',{name:'PII detection',exact:true}).click();await panel(page).getByRole('button',{name:'Edit configuration',exact:true}).click();await panel(page).getByRole('textbox',{name:'Policy',exact:true}).fill('');await panel(page).getByRole('button',{name:'Close guardrail details',exact:true}).click();
+ const fixture=sdkGuardrailsWire();fixture.state().records[0].available=true;const {wire}=await live(page,context,false,fixture);await table(page).getByRole('button',{name:'PII detection',exact:true}).click();await panel(page).getByRole('button',{name:'Edit configuration',exact:true}).click();await panel(page).getByRole('textbox',{name:'Policy',exact:true}).fill('');await clickSettledClose(panel(page).getByRole('button',{name:'Close guardrail details',exact:true}));
  const row=table(page).getByRole('row',{name:/PII detection/});await row.getByRole('switch').click();await expect(row.getByRole('switch')).not.toBeChecked();await expect.poll(()=>wire.inspect().records[0].available).toBe(false);expect(wire.inspect().records[0].policy).toBe('Do not disclose personal data.');expect(wire.inspect().records[0].available).toBe(false);
  await row.getByRole('button',{name:'PII detection',exact:true}).click();await expect(panel(page).getByRole('textbox',{name:'Policy',exact:true})).toHaveValue('');expect(wire.calls.filter(c=>c.method==='PATCH').at(-1)!.body).toMatchObject({available:false,policy:'Do not disclose personal data.'});expect(wire.calls.filter(c=>c.method==='PATCH')).toHaveLength(1);
 });

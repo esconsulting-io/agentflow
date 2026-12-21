@@ -6,6 +6,7 @@ import { installMaintenance } from './tools-maintenance-fixture';
 import { installModules, chooseModule, source } from './tools-module-fixture';
 import { installToolAuthoring } from './tool-authoring-fixture';
 import { expectActionMenuIcons } from './table-actions';
+import { clickSettledClose } from './drawer-actions';
 
 test('tool rows open from any ordinary cell and compact switches keep their own action', async ({page}) => {
  await installMaintenance(page);await page.goto('/configuration/tools');
@@ -15,7 +16,7 @@ test('tool rows open from any ordinary cell and compact switches keep their own 
  await expect(row.getByText('Enabled',{exact:true})).toHaveCount(0);
  const toggle=row.getByRole('switch',{name:'Fetch customer availability',exact:true});await expect(toggle).toBeChecked();
  await row.getByRole('cell').first().click();await expect(page.locator('#tool-details-panel')).toBeVisible();
- await page.getByRole('button',{name:'Close tool details',exact:true}).click();await toggle.click();
+ await clickSettledClose(page.getByRole('button',{name:'Close tool details',exact:true}));await toggle.click();
  const confirmation=page.getByRole('dialog',{name:'Disable Fetch customer?',exact:true});await expect(confirmation).toBeVisible();await expect(page.locator('#tool-details-panel')).toHaveCount(0);
  await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();await expect(toggle).toBeChecked();await expect(toggle).toBeFocused();
 });
@@ -84,7 +85,7 @@ test('Create menu supports keyboard selection, return focus and an unavailable c
  await expect(menu).toBeFocused();await expect(menu).toHaveAttribute('aria-activedescendant',(await menu.getByRole('menuitem',{name:'Create via chat',exact:true}).getAttribute('id'))!);
  await page.keyboard.press('ArrowDown');await expect(menu).toHaveAttribute('aria-activedescendant',(await menu.getByRole('menuitem',{name:'Upload tool',exact:true}).getAttribute('id'))!);
  await page.keyboard.press('Enter');await expect(page.locator('#tool-upload-panel').getByRole('heading',{name:'Upload tool',exact:true})).toBeFocused();
- await page.getByRole('button',{name:'Close tool module',exact:true}).click();await expect(create).toBeFocused();
+ await clickSettledClose(page.getByRole('button',{name:'Close tool module',exact:true}));await expect(create).toBeFocused();
  api.host.authoring={send:false,read:true,updateContent:true,updateState:true,validate:true,register:true};await page.reload();await page.setViewportSize({width:390,height:844});
  await create.focus();await create.press('ArrowDown');
  const chat=menu.getByRole('menuitem',{name:'Create via chat',exact:true});await expect(chat).toBeDisabled();await expect(chat).toHaveAccessibleDescription('Tool authoring is unavailable in this workspace.');

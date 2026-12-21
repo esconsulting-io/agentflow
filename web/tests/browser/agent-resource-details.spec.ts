@@ -1,6 +1,7 @@
 import { viewportValues } from './viewport-lanes';
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { clickSettledClose } from './drawer-actions';
 
 const fixture = JSON.parse(await readFile(new URL("../../public/demo/agents.json", import.meta.url), "utf8"));
 const agent = "10000000-0000-4000-8000-000000000002";
@@ -44,7 +45,7 @@ for (const viewport of viewportValues([{ name: "desktop", width: 1440, height: 9
     }).toBe(viewport.width);
 
     if (viewport.name === "desktop") await page.mouse.click(24, 104);
-    else await drawer.getByRole("button", { name: "Close resource details", exact: true }).click();
+    else await clickSettledClose(drawer.getByRole("button", { name: "Close resource details", exact: true }));
     await expect(drawer).toHaveCount(0);
     await expect(trigger).toBeFocused();
     await expect(search).toHaveValue(skill.name);

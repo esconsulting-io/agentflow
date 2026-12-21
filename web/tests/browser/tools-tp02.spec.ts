@@ -1,6 +1,7 @@
 import { viewportWidths } from './viewport-lanes';
 import { expect,test } from '@playwright/test';
 import { deferred,edit,installSettings,openTool,panel } from './tools-settings-fixture';
+import { clickSettledClose } from './drawer-actions';
 
 async function start(page:Parameters<typeof installSettings>[0]){const service=await installSettings(page);await openTool(page);return service;}
 const save=(page:Parameters<typeof panel>[0])=>panel(page).getByRole('button',{name:'Save tool settings',exact:true});
@@ -15,7 +16,7 @@ test('local/tool.metadata.edit.open',async({page})=>{
  await test.step('TP02/tool.metadata.edit.open/01',async()=>{await expect(panel(page).getByText('Loading current tool values…',{exact:true})).toBeVisible();expect(service.calls.map(c=>c.operation)).toEqual(['retrieve']);});
  pending.resolve();
  await test.step('TP02/tool.metadata.edit.open/02',async()=>{await expect(field(page,'Description')).toHaveValue('Authoritative description');await expect(field(page,'Description')).toBeFocused();await expect(field(page,'Group')).toHaveValue('Current group');expect(service.calls.filter(c=>c.operation!=='retrieve')).toHaveLength(0);});
- await panel(page).getByRole('button',{name:'Close tool details',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close tool details',exact:true}));
  await page.getByRole('button',{name:'View Search knowledge',exact:true}).click();await edit(page);
  await test.step('TP02/tool.metadata.edit.open/03',async()=>{await expect(field(page,'Require Approval')).toBeEnabled();expect(await panel(page).getByRole('textbox').evaluateAll(nodes=>nodes.filter(n=>!(n as HTMLInputElement).disabled).length)).toBe(0);});
 });
@@ -65,7 +66,7 @@ test('local/tool.metadata.conflict.reload',async({page})=>{
 test('local/tool.metadata.refresh.retry',async({page})=>{
  const service=await start(page);await expect(panel(page).getByRole('button',{name:'Edit tool',exact:true})).toBeVisible();await edit(page);await field(page,'Description').fill('Committed before refresh');service.beforeOperation=async c=>{if(c.operation==='update')service.api.failures.set('tools',503);};
  await test.step('TP02/tool.metadata.refresh.retry/01',async()=>{await save(page).click();await expect(panel(page).getByRole('alert')).toContainText('saved');expect(service.inspect().description).toBe('Committed before refresh');});
- await test.step('TP02/tool.metadata.refresh.retry/02',async()=>{const retry=panel(page).getByRole('button',{name:'Retry tool refresh',exact:true});await retry.click();await expect(retry).toBeVisible();service.api.failures.delete('tools');await retry.click();await expect(retry).toHaveCount(0);expect(service.calls.filter(c=>c.operation==='update')).toHaveLength(1);await panel(page).getByRole('button',{name:'Close tool details',exact:true}).click();await expect(page.getByRole('table',{name:'Tools',exact:true})).toContainText('Committed before refresh');});
+ await test.step('TP02/tool.metadata.refresh.retry/02',async()=>{const retry=panel(page).getByRole('button',{name:'Retry tool refresh',exact:true});await retry.click();await expect(retry).toBeVisible();service.api.failures.delete('tools');await retry.click();await expect(retry).toHaveCount(0);expect(service.calls.filter(c=>c.operation==='update')).toHaveLength(1);await clickSettledClose(panel(page).getByRole('button',{name:'Close tool details',exact:true}));await expect(page.getByRole('table',{name:'Tools',exact:true})).toContainText('Committed before refresh');});
 });
 
 test('local/tool.availability.toggle',async({page})=>{
@@ -102,7 +103,7 @@ test('tool settings keep native keyboard focus and fit wide and narrow companion
   expect(await panel(page).locator('acorn-form > form').count()).toBe(1);expect(await panel(page).locator('form form').count()).toBe(0);
   await page.screenshot({path:test.info().outputPath(`agentflow-tools-tp02-${width}.png`)});
   await panel(page).getByRole('button',{name:'Discard tool changes',exact:true}).click();await expect(panel(page).getByRole('heading',{name:'Fetch customer',exact:true})).toBeFocused();
-  await page.getByRole('button',{name:'Close tool details',exact:true}).click();
+  await clickSettledClose(page.getByRole('button',{name:'Close tool details',exact:true}));
   const toggle=page.getByRole('switch',{name:'Fetch customer availability',exact:true});await toggle.focus();await toggle.press('Space');await expect(page.getByRole('dialog')).toContainText('tenant');await expect(page.getByRole('dialog')).toContainText('assignments');await expect(page.getByRole('dialog').getByRole('button',{name:'Disable Fetch customer',exact:true})).toBeInViewport();await page.screenshot({path:test.info().outputPath(`agentflow-tools-tp02-confirm-${width}.png`)});await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);await expect(toggle).toBeFocused();await expect(toggle).toBeChecked();
   await page.getByRole('tab',{name:'MCPs',exact:true}).click();await page.getByRole('tab',{name:'Tools',exact:true}).click();await expect(toggle).toBeVisible();
  }
@@ -114,7 +115,7 @@ test('readers retain tool details and a missing MainAgent explains unavailable a
  const service=await installSettings(page);Object.assign(service.api.host.permissions,{manage:false,approval:false});await openTool(page,'Search knowledge');
  await expect(panel(page).getByRole('heading',{name:'Search knowledge',exact:true})).toBeVisible();await expect(panel(page).getByRole('button',{name:'Edit tool',exact:true})).toHaveCount(0);await expect(page.getByRole('switch')).toHaveCount(0);
  Object.assign(service.api.host,{mainAgentId:null});Object.assign(service.api.host.permissions,{manage:true,approval:true});await openTool(page);await edit(page);await expect(panel(page)).toContainText('no MainAgent');await expect(field(page,'Require Approval')).toHaveCount(0);await expect(field(page,'Description')).toBeEnabled();
- await panel(page).getByRole('button',{name:'Close tool details',exact:true}).click();await page.getByRole('button',{name:'View Search knowledge',exact:true}).click();await expect(panel(page)).toContainText('no MainAgent');await expect(panel(page).getByRole('button',{name:'Edit tool',exact:true})).toHaveCount(0);
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close tool details',exact:true}));await page.getByRole('button',{name:'View Search knowledge',exact:true}).click();await expect(panel(page)).toContainText('no MainAgent');await expect(panel(page).getByRole('button',{name:'Edit tool',exact:true})).toHaveCount(0);
 });
 
 test('an availability failure after metadata and approval retries only the remaining write',async({page})=>{

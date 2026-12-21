@@ -2,6 +2,7 @@ import { enterAgentEdit, expectAgentReadState } from "./agent-edit-actions";
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { agentsReady, callsTo, connect, expect, expectBody, expectNoWrites, mark, openSpecialist, reloadAndReadBack, rootId, specialistId, test, wirePaths, writeSequence } from "./agent-create-edit/helpers";
+import { clickSettledClose } from './drawer-actions';
 
 // The agents table hides its Description column below this width, and these seams read that cell.
 test.use({ viewport: { width: 1600, height: 1000 } });
@@ -633,7 +634,7 @@ test("foundation/seams the companion pane has one owner, moves focus, closes on 
   await row.click();
   await expect(resourceDrawer(page)).toBeVisible();await expect(probePanel(page)).toHaveCount(0);
   await expect(resourceDrawer(page).getByRole("heading", { name: skill.name, exact: true })).toBeFocused();
-  await resourceDrawer(page).getByRole("button", { name: "Close resource details", exact: true }).click();
+  await clickSettledClose(resourceDrawer(page).getByRole("button", { name: "Close resource details", exact: true }));
   await expect(resourceDrawer(page)).toHaveCount(0);await expect(scenePanel(page)).toHaveCount(0);
   await expect(page.locator("acorn-split-layout.agents-workspace-split")).toHaveAttribute("view", "primary");
   await expect(row).toHaveAttribute("aria-expanded", "false");

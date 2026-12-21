@@ -2,11 +2,12 @@ import {addMcpVia} from './mcp-add-actions';
 import {test,expect} from '@playwright/test';
 import {installMcpSettings,fillCreate,auth,panel,openMcpSettings} from './mcp-settings-fixture';
 import {connectionResults,confirmRemove,installMcpDiscovery,openServer,testServer} from './mcp-discovery-fixture';
+import { clickSettledClose } from './drawer-actions';
 
 test('saved-state recovery stays with the selected server when another removal is pending',async({page})=>{
  const api=await installMcpDiscovery(page);api.addServer('second-server',{display_name:'Second connector'});api.disconnectAfterDelete=true;
  await openServer(page);await confirmRemove(page);await expect(panel(page)).toContainText(/removal outcome is unknown/i);
- await panel(page).getByRole('button',{name:'Close MCP settings',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close MCP settings',exact:true}));
  await page.getByRole('button',{name:'Manage Second connector',exact:true}).click();
  api.failReadAfterTest=true;await testServer(page).click();await expect(panel(page)).toContainText(/counts.*unconfirmed/i);
  api.settings.api.failures.clear();const writes=api.calls.filter(call=>call.operation!=='read-mcp-catalog').length;
@@ -63,9 +64,9 @@ test('MCP descriptions have their own column and native rows open the matching s
  const description=row.getByRole('cell').filter({hasText:'Synthetic hosted CRM provider.'});
  await expect(description).toBeVisible();await expect(row).toHaveAttribute('tabindex','0');
  await description.click();await expect(panel(page).getByRole('heading',{name:'Static connector',exact:true})).toBeVisible();
- await panel(page).getByRole('button',{name:'Close MCP settings',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close MCP settings',exact:true}));
  await row.focus();await page.keyboard.press('Enter');await expect(panel(page)).toBeVisible();
- await panel(page).getByRole('button',{name:'Close MCP settings',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close MCP settings',exact:true}));
  await row.focus();await page.keyboard.press('Space');await expect(panel(page)).toBeVisible();
 });
 

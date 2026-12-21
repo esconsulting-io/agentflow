@@ -5,6 +5,7 @@ import { connect } from "./sdk-workspace-fixture";
 import { productId } from "../fixtures/sdk-agents-api";
 import { modelInfo } from "../fixtures/sdk/create";
 import type { Attempt, CandidateReport, CaseInput, Environment, Measures, QuestionSet, Run, RunInput } from "../../src/lib/evaluations/contracts";
+import { clickSettledClose } from './drawer-actions';
 
 const path = "/lab/evals", endpoint = "/api/v1/evals";
 const setPage = (page: Page, name: string) => page.getByRole("main", { name, exact: true });
@@ -528,7 +529,7 @@ test("saving a question in the drawer preserves draft edits to other turns and s
   await first.click();
   const firstDrawer = page.getByRole("dialog", { name: "Question 1", exact: true });
   await firstDrawer.getByRole("textbox", { name: "Expected answer" }).fill("In the onboarding workspace.");
-  await firstDrawer.getByRole("button", { name: "Close question settings" }).click();
+  await clickSettledClose(firstDrawer.getByRole("button", { name: "Close question settings" }));
 
   await page.getByRole("button", { name: "Who maintains it?", exact: true }).click();
   const followUp = page.getByRole("dialog", { name: "Follow-up 1 for question 1", exact: true });
@@ -550,11 +551,11 @@ test("saving a question in the drawer preserves draft edits to other turns and s
   expect(server.name).toBe(creator.name);
   expect(server.questions[0]!.turns.map(turn => turn.expected_answer)).toEqual(["In the help center.", "The operations lead."]);
   expect(server.questions[1]!.turns[0]!.expected_answer).toBe("When a case is blocked.");
-  await followUp.getByRole("button", { name: "Close question settings" }).click();
+  await clickSettledClose(followUp.getByRole("button", { name: "Close question settings" }));
   await expect(setHeading(page, "Draft support questions")).toBeVisible();
   await first.click();
   await expect(firstDrawer.getByRole("textbox", { name: "Expected answer" })).toHaveValue("In the onboarding workspace.");
-  await firstDrawer.getByRole("button", { name: "Close question settings" }).click();
+  await clickSettledClose(firstDrawer.getByRole("button", { name: "Close question settings" }));
   await expect(firstDrawer).toBeHidden();
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -762,7 +763,7 @@ test("local/lab.evals.question-sets.manage returning from a question set restore
   await question.click();
   await expect(drawer).toBeVisible();
   await expect(drawer).toHaveCSS("width", "1024px");
-  await drawer.getByRole("button", { name: "Close question settings" }).click();
+  await clickSettledClose(drawer.getByRole("button", { name: "Close question settings" }));
   await expect(question).toBeFocused();
   await backToSets(page).click();
   await expect(detail).toBeHidden();

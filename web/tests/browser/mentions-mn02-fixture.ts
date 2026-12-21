@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { installMentions } from './mentions-fixture';
+import { clickSettledClose } from './drawer-actions';
 
 export async function installMentionDetails(page: Page) {
   const api = await installMentions(page);
@@ -29,7 +30,7 @@ export async function installMentionDetails(page: Page) {
 export const mentionPanel = (page: Page) => page.locator('[data-collection-detail="Mention type details"]');
 export async function openMention(page: Page, name = 'Priority') {
   const current = mentionPanel(page);
-  if (await current.count()) await current.getByRole('button', { name: 'Close mention details', exact: true }).click();
+  if (await current.count()) await clickSettledClose(current.getByRole('button', { name: 'Close mention details', exact: true }));
   const launcher = page.getByRole('button', { name: `View ${name} details`, exact: true });
   await expect(launcher).toBeVisible();
   await launcher.press('Enter');

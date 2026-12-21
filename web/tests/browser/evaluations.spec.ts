@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import type { Locator } from "@playwright/test";
 import { addFirstManualQuestion, chooseSetAction, setActionTrigger } from "./evaluation-set-actions";
+import { clickSettledClose } from './drawer-actions';
 
 const entry = "/lab/evals";
 const headroomRail = (page: import("@playwright/test").Page) => page.getByRole("complementary", { name: "Monthly headroom", exact: true });
@@ -378,7 +379,7 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await expect(environment.getByRole("combobox", { name: "Environment", exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: /Add question|Add follow-up/ })).toHaveCount(0);
   await settings.getByRole("textbox", { name: "Expected answer", exact: true }).fill("In the support handbook.");
-  await settings.getByRole("button", { name: "Close question settings" }).click();
+  await clickSettledClose(settings.getByRole("button", { name: "Close question settings" }));
   await expect(questions.getByRole("cell", { name: "In the support handbook.", exact: true })).toBeVisible();
   await first.click();
   const tools = settings.getByRole("region", { name: "Tool expectations" });
@@ -1808,7 +1809,7 @@ test("local/lab.evals.question-sets.manage imports questions and retains recorde
   await page.getByRole("link", { name: "Tool expectations" }).click();
   await page.getByRole("button", { name: "Where is the onboarding guide?", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Expected tools for turn 1" })).toHaveValue("handbook_search");
-  await page.getByRole("button", { name: "Close question settings" }).click();
+  await clickSettledClose(page.getByRole("button", { name: "Close question settings" }));
   const download = page.waitForEvent("download");
   await chooseSetAction(setHeader(page), "Export JSON");
   expect((await download).suggestedFilename()).toBe("Tool expectations.json");
@@ -1905,7 +1906,7 @@ test("question settings keep mock edits in a responsive companion pane", async (
   const close = drawer.getByRole("button", { name: "Close question settings", exact: true });
   const discard = page.getByRole("alertdialog", { name: "Discard mock response changes?" });
   const unapplied = '{"answer":"A response that was never applied."}';
-  for (const dismiss of [() => page.keyboard.press("Escape"), () => close.click()]) {
+  for (const dismiss of [() => page.keyboard.press("Escape"), () => clickSettledClose(close)]) {
     await edit.click();
     await response.fill(unapplied);
     await dismiss();
@@ -1939,7 +1940,7 @@ test("question settings keep mock edits in a responsive companion pane", async (
   await page.keyboard.press("Escape");
   await discard.getByRole("button", { name: "Discard changes", exact: true }).click();
   await expect(edit).toBeFocused();
-  await close.click();
+  await clickSettledClose(close);
   await expect(drawer).toBeHidden();
   await expect(question).toBeFocused();
   await question.click();

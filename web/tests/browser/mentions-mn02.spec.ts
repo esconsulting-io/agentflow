@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { mentionDeferred, mentionQuery, mentionTable } from './mentions-fixture';
 import { installMentionDetails, mentionPanel, openMention } from './mentions-mn02-fixture';
+import { clickSettledClose } from './drawer-actions';
 
 test('local/mention.detail.open', async ({ page }) => {
   const api = await installMentionDetails(page); await page.goto('/configuration/mentions');
@@ -8,19 +9,19 @@ test('local/mention.detail.open', async ({ page }) => {
   await expect(mentionPanel(page)).toBeVisible();
   await expect(mentionPanel(page).getByRole('heading', { name: 'Priority', exact: true })).toBeFocused();
   expect(api.calls.filter(c => c.view === 'detail').map(c => [c.id, c.includeSourceConfig])).toEqual([['mt-priority-A', 'true']]);
-  await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   const launcher = page.getByRole('button', { name: 'View Priority details', exact: true });
   for (const key of ['Enter', 'Space']) {
     await launcher.press(key); await expect(mentionPanel(page)).toBeVisible();
-    await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+    await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
     await expect(mentionPanel(page)).toHaveCount(0);
   }
   const accountRow = mentionTable(page).getByRole('row', { name: /View Account details/ });
   await accountRow.press('Enter'); await expect(mentionPanel(page).getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
-  await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   await expect(mentionPanel(page)).toHaveCount(0);
   await accountRow.getByRole('cell').first().click(); await expect(mentionPanel(page)).toBeVisible();
-  await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   await expect(accountRow).toBeFocused();
   expect(api.calls.every(c => c.method === 'GET')).toBe(true);
 });
@@ -67,7 +68,7 @@ test('mention search opens beside the complete drawer and returns to its launche
 test('local/mention.detail.load', async ({ page }) => {
   const api = await installMentionDetails(page); await page.goto('/configuration/mentions'); await openMention(page);
   await expect(mentionPanel(page).getByRole('definition')).toHaveText(['Saved definition for Priority.', '@', 'Enabled', 'User', 'Manual choices', 'Static options', 'Default', 'No drawer', 'Provider fields']);
-  await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   await openMention(page, 'Account');
   await expect(mentionPanel(page)).toContainText('System');
   await expect(mentionPanel(page)).toContainText('Customer records resolver');
@@ -115,7 +116,7 @@ test('local/mention.detail.switch', async ({ page }) => {
   await mentionTable(page).getByRole('button', { name: 'Name', exact: true }).click();
   await openMention(page, 'Account'); await expect(mentionPanel(page)).toContainText('Saved definition for Account.');
   await openMention(page, 'Support case'); await expect(mentionPanel(page)).toContainText('Saved definition for Support case.');
-  await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   await expect(mentionQuery(page)).toHaveValue('crm');
   await expect(mentionTable(page).locator('[data-acorn-table-identity]')).toHaveText(['Support case', 'Account']);
 });
@@ -123,7 +124,7 @@ test('local/mention.detail.switch', async ({ page }) => {
 test('local/mention.detail.close', async ({ page }) => {
   await installMentionDetails(page); await page.goto('/configuration/mentions');
   await mentionQuery(page).fill('priority'); await openMention(page);
-  await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   await expect(mentionPanel(page)).toHaveCount(0);
   await expect(mentionQuery(page)).toHaveValue('priority'); await expect(mentionTable(page).locator('[data-acorn-table-identity]')).toHaveText(['Priority']);
   await openMention(page); await expect(mentionPanel(page).getByRole('heading', { name: 'Priority', exact: true })).toBeFocused(); await page.keyboard.press('Escape'); await expect(mentionPanel(page)).toHaveCount(0);
@@ -241,9 +242,9 @@ test('local/mention.detail.identity', async ({ page }) => {
 test('local/mention.detail.return-focus', async ({ page }) => {
   await installMentionDetails(page); await page.goto('/configuration/mentions'); await openMention(page);
   await openMention(page, 'Support case');
-  await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   await expect(mentionPanel(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'View Support case details', exact: true })).toBeFocused();
-  await openMention(page); await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await openMention(page); await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   await expect(mentionQuery(page)).toBeVisible();
 });

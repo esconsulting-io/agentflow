@@ -1,4 +1,4 @@
-import { chooseDrawerAction, drawerActionTrigger } from './drawer-actions';
+import { chooseDrawerAction, drawerActionTrigger, clickSettledClose } from './drawer-actions';
 import { viewportWidths } from './viewport-lanes';
 import {addMcpVia} from './mcp-add-actions';
 import {openSettingsSection} from './settings-sections';
@@ -23,11 +23,11 @@ async function discoverySetup(context:BrowserContext,page:Page){
 
 test('SDK MCP discovery refreshes a Tools collection that was already loaded',async({page,context})=>{
  const {wire,panel}=await discoverySetup(context,page);await panel.getByRole('button',{name:'Test connection',exact:true}).click();await expect(panel).toContainText('Connection succeeded.');expect(wire.inspect().tools.some(tool=>tool.name==='sdk_discovered_lookup')).toBe(true);
- await panel.getByRole('button',{name:'Close MCP settings',exact:true}).click();await page.getByRole('tab',{name:'Tools',exact:true}).click();await expect(page.getByRole('table',{name:'Tools',exact:true})).toContainText('SDK Discovered Lookup');
+ await clickSettledClose(panel.getByRole('button',{name:'Close MCP settings',exact:true}));await page.getByRole('tab',{name:'Tools',exact:true}).click();await expect(page.getByRole('table',{name:'Tools',exact:true})).toContainText('SDK Discovered Lookup');
 });
 test('SDK imported Tools refresh failure stays unconfirmed and recovers without repeating discovery',async({page,context})=>{
  const {wire,panel}=await discoverySetup(context,page);wire.failures.set('GET /api/v1/tools',503);await panel.getByRole('button',{name:'Test connection',exact:true}).click();await expect(panel).toContainText(/unconfirmed/);
- wire.failures.clear();await page.getByRole('button',{name:'Check saved state',exact:true}).click();await expect(panel).not.toContainText(/unconfirmed/);await panel.getByRole('button',{name:'Close MCP settings',exact:true}).click();await page.getByRole('tab',{name:'Tools',exact:true}).click();await expect(page.getByRole('table',{name:'Tools',exact:true})).toContainText('SDK Discovered Lookup');expect(wire.calls.filter(call=>call.method==='POST'&&call.path.endsWith('/test'))).toHaveLength(1);
+ wire.failures.clear();await page.getByRole('button',{name:'Check saved state',exact:true}).click();await expect(panel).not.toContainText(/unconfirmed/);await clickSettledClose(panel.getByRole('button',{name:'Close MCP settings',exact:true}));await page.getByRole('tab',{name:'Tools',exact:true}).click();await expect(page.getByRole('table',{name:'Tools',exact:true})).toContainText('SDK Discovered Lookup');expect(wire.calls.filter(call=>call.method==='POST'&&call.path.endsWith('/test'))).toHaveLength(1);
 });
 
 test('SDK Tools opens the real live catalog without reading demo assets',async({page,context})=>{
@@ -47,7 +47,7 @@ test('SDK Tools deep link saves real metadata and reloads its independent HTTP s
  const wire=await setup(context,page);await page.getByRole('button',{name:'View SDK Echo',exact:true}).click();
  await details(page).getByRole('button',{name:'Edit tool',exact:true}).click();await details(page).getByLabel('Description',{exact:true}).fill('Reviewed through native SDK form');await details(page).getByRole('button',{name:'Save tool settings',exact:true}).click();
  await expect(details(page)).toContainText('Reviewed through native SDK form');await expect.poll(()=>wire.inspect().tools[0]?.description).toBe('Reviewed through native SDK form');expect(wire.calls.filter(call=>call.method==='PATCH')).toHaveLength(1);
- await details(page).getByRole('button',{name:'Close tool details',exact:true}).click();await page.reload();await expect(page.getByRole('table',{name:'Tools',exact:true})).toContainText('Reviewed through native SDK form');
+ await clickSettledClose(details(page).getByRole('button',{name:'Close tool details',exact:true}));await page.reload();await expect(page.getByRole('table',{name:'Tools',exact:true})).toContainText('Reviewed through native SDK form');
 });
 test('SDK MCP creation and saved server metadata use the native form and independent readback',async({page,context})=>{
  const wire=await setup(context,page,'mcp-servers'),panel=page.locator('#mcp-server-panel');await addMcpVia(page,'Custom');
@@ -127,7 +127,7 @@ test('SDK a concurrent built-in credential change adopts the saved key and unloc
  await expect(status).toContainText('Organization key saved');
  await expect(key).toBeEnabled();
  await expect(panel.getByRole('button',{name:'Check saved integration',exact:true})).toHaveCount(0);
- await panel.getByRole('button',{name:'Close integration settings',exact:true}).click();
+ await clickSettledClose(panel.getByRole('button',{name:'Close integration settings',exact:true}));
  await trigger.click();
  await expect(key).toBeEnabled();
  expect(wire.hasSecret('perplexity','fixture-concurrent-key-NEW2')).toBe(true);
@@ -216,7 +216,7 @@ test('SDK native credential form, keyboard leave decisions and focus work at wid
  for(const width of viewportWidths([1440,390])){
   await page.setViewportSize({width,height:900});const add=page.getByRole('button',{name:'Add integration',exact:true});await add.click();await expect(panel.getByRole('heading',{name:'New integration',exact:true})).toBeFocused();await panel.getByLabel('Name',{exact:true}).fill('SDK native form');await panel.getByLabel('API URL',{exact:true}).fill('https://api.example.com');await panel.getByLabel('Header name',{exact:true}).fill('X-API-Key');await panel.getByLabel('API key',{exact:true}).fill('fixture-only-native-key');
   await panel.getByRole('button',{name:/^Save(?: integration)?$/,exact:true}).scrollIntoViewIfNeeded();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:test.info().outputPath(`agentflow-tools-sdk-native-${width}.png`),animations:'disabled'});
-  await panel.getByRole('button',{name:'Close integration settings',exact:true}).click();const decision=page.getByRole('alertdialog',{name:'Unsaved changes',exact:true});await expect(decision.getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();await page.keyboard.press('Escape');await expect(decision).toBeHidden();await expect(panel.getByLabel('API key',{exact:true})).toHaveValue('fixture-only-native-key');await panel.getByRole('button',{name:'Close integration settings',exact:true}).click();await decision.getByRole('button',{name:'Discard changes',exact:true}).click();await expect(panel).toHaveCount(0);await expect(add).toBeFocused();
+  await clickSettledClose(panel.getByRole('button',{name:'Close integration settings',exact:true}));const decision=page.getByRole('alertdialog',{name:'Unsaved changes',exact:true});await expect(decision.getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();await page.keyboard.press('Escape');await expect(decision).toBeHidden();await expect(panel.getByLabel('API key',{exact:true})).toHaveValue('fixture-only-native-key');await clickSettledClose(panel.getByRole('button',{name:'Close integration settings',exact:true}));await decision.getByRole('button',{name:'Discard changes',exact:true}).click();await expect(panel).toHaveCount(0);await expect(add).toBeFocused();
  }
  expect(warnings).toEqual([]);expect(errors).toEqual([]);
 });

@@ -3,6 +3,7 @@ import { expect,test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { installSkillEditor } from '../fixtures/skills/sp04';
 import { skillPackage } from '../fixtures/skills/sp03';
+import { clickSettledClose } from './drawer-actions';
 const saved=(page:Page)=>page.locator('acorn-panel[label="Skill details"]');
 const editor=(page:Page)=>page.locator('acorn-panel[label="Skill editor"]');
 const imported=(page:Page)=>page.getByRole('dialog',{name:'New skill',exact:true});
@@ -57,7 +58,7 @@ test('local/skill.editor.cancel-edit', async ({ page }) => {
 
   await saved(page).getByRole('button', { name: 'Edit', exact: true }).click();
   await editor(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Discard me');
-  await editor(page).getByRole('button', { name: 'Close skill editor', exact: true }).click();
+  await clickSettledClose(editor(page).getByRole('button', { name: 'Close skill editor', exact: true }));
   await discardChanges(page);
   await expect(saved(page)).toContainText('Saved appointment guidance.');
   await expect(editor(page)).toHaveCount(0);
@@ -66,7 +67,7 @@ test('local/skill.editor.cancel-edit', async ({ page }) => {
 });
 
 test('local/skill.editor.cancel-create',async({page})=>{
- const api=await installSkillEditor(page);await create(page);await imported(page).getByRole('textbox',{name:'Description',exact:true}).fill('Discard me');await imported(page).getByRole('button',{name:'Close import',exact:true}).click();await discardChanges(page);await expect(imported(page)).toHaveCount(0);await expect(page.getByRole('button',{name:'Create',exact:true})).toBeFocused();expect(api.creates).toEqual([]);
+ const api=await installSkillEditor(page);await create(page);await imported(page).getByRole('textbox',{name:'Description',exact:true}).fill('Discard me');await clickSettledClose(imported(page).getByRole('button',{name:'Close import',exact:true}));await discardChanges(page);await expect(imported(page)).toHaveCount(0);await expect(page.getByRole('button',{name:'Create',exact:true})).toBeFocused();expect(api.creates).toEqual([]);
 });
 
 test('local/skill.editor.dirty-footer',async({page})=>{
@@ -83,8 +84,8 @@ test('SP04 preserves focus, native footer and readable fields across wide, narro
  await page.emulateMedia({reducedMotion:'reduce'});await page.evaluate(()=>document.documentElement.dir='rtl');await description.fill('RTL local work');await editor(page).getByRole('tab',{name:/^Files/}).click();
  await editor(page).getByRole('treeitem',{name:'SKILL.md',exact:true}).click();
  expect(await editor(page).getByRole('textbox',{name:'Playbook',exact:true}).evaluate(control=>getComputedStyle(control).direction)).toBe('ltr');await page.screenshot({path:info.outputPath('skills-sp04-rtl.png')});
- await editor(page).getByRole('button',{name:'Close skill editor',exact:true}).click();await discardChanges(page);await expect(saved(page)).toContainText('Saved appointment guidance.');await expect(saved(page).getByRole('heading',{name:'appointment-scheduling',exact:true})).toBeFocused();
- await saved(page).getByRole('button',{name:'Close skill details',exact:true}).click();await expect(page.getByRole('button',{name:'Open appointment-scheduling',exact:true})).toBeFocused();expect(api.creates).toEqual([]);
+ await clickSettledClose(editor(page).getByRole('button',{name:'Close skill editor',exact:true}));await discardChanges(page);await expect(saved(page)).toContainText('Saved appointment guidance.');await expect(saved(page).getByRole('heading',{name:'appointment-scheduling',exact:true})).toBeFocused();
+ await clickSettledClose(saved(page).getByRole('button',{name:'Close skill details',exact:true}));await expect(page.getByRole('button',{name:'Open appointment-scheduling',exact:true})).toBeFocused();expect(api.creates).toEqual([]);
 });
 
 test('SP04 keeps System and explicitly noneditable records read-only',async({page})=>{

@@ -4,6 +4,7 @@ import {editIntegration,createIntegration,fillIntegration,integrationPanel as pa
 import {installIntegrationTesting} from './integration-testing-fixture';
 import {installToolAuthoring,openAuthoringDraft,draftPanel} from './tool-authoring-fixture';
 import {openSettingsSection} from './settings-sections';
+import { clickSettledClose } from './drawer-actions';
 
 const route='/configuration/tools?section=integrations';
 const catalog=(page:Page)=>page.locator('[data-acorn-tabs-panel="integrations"]');
@@ -78,7 +79,7 @@ test('phone editing uses the work area and returns to the retained collection se
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await capture(page,'editing-narrow');
  await panel(page).getByRole('button',{name:'Clear',exact:true}).click();
- await panel(page).getByRole('button',{name:'Close integration settings',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close integration settings',exact:true}));
  await expect(search).toHaveValue('Inventory');await expect(collection).toBeVisible();await expect(source).toBeFocused();
 });
 
@@ -101,13 +102,13 @@ test('the create drawer Close returns focus after Keep editing',async({page})=>{
  await installIntegrationTesting(page);await createIntegration(page);
  await panel(page).getByLabel('Name',{exact:true}).fill('Retained draft');
  const close=panel(page).getByRole('button',{name:'Close integration settings',exact:true});
- await close.click();
+ await clickSettledClose(close);
  const decision=page.getByRole('alertdialog',{name:'Unsaved changes',exact:true});
  await expect(decision.getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();
  await decision.getByRole('button',{name:'Keep editing',exact:true}).click();
  await expect(close).toBeFocused();
  await expect(panel(page).getByLabel('Name',{exact:true})).toHaveValue('Retained draft');
- await close.click();await decision.getByRole('button',{name:'Discard changes',exact:true}).click();
+ await clickSettledClose(close);await decision.getByRole('button',{name:'Discard changes',exact:true}).click();
  await expect(page.getByRole('button',{name:'Add integration',exact:true})).toBeFocused();
 });
 
@@ -150,7 +151,7 @@ test('manual test recovery requires review and never sends a request by itself',
  await expect(row).toContainText('Result unknown');
  await expect(panel(page).getByRole('status').filter({hasText:'Connection successful.'})).toHaveCount(0);
  expect(service.calls).toHaveLength(1);
- await panel(page).getByRole('button',{name:'Close integration settings',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close integration settings',exact:true}));
  await page.getByRole('button',{name:'View Inventory API',exact:true}).click();
  await expect(testButton(page)).toBeEnabled();await expect(savedStatus()).toContainText('Result unknown');
  await expect(row).toContainText('Result unknown');
@@ -247,7 +248,7 @@ test('Collection loading and empty states and enlarged forms retain their action
  await expect(save).toBeInViewport();await expect(panel(page).getByRole('combobox',{name:'Auth',exact:true})).toHaveCount(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await capture(page,'enlarged-rtl-forced-colors');
- await panel(page).getByRole('button',{name:'Close integration settings',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close integration settings',exact:true}));
  const decision=page.getByRole('alertdialog',{name:'Unsaved changes',exact:true});
  await expect(decision.getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();
  await decision.getByRole('button',{name:'Discard changes',exact:true}).click();
@@ -267,7 +268,7 @@ test('nested integration creation uses the same recovery and keeps its tool draf
  await expect(recovery.getByRole('checkbox')).toBeEnabled();
  await expect(saved.getByLabel('Name',{exact:true})).toBeEditable();
  await expect(saved.getByRole('button',{name:'Cancel',exact:true})).toHaveCount(0);
- await saved.getByRole('button',{name:'Close integration settings',exact:true}).click();
+ await clickSettledClose(saved.getByRole('button',{name:'Close integration settings',exact:true}));
  await expect(draftPanel(page).getByLabel('Name',{exact:true})).toHaveValue('lookup_account');
  expect(service.integration.calls).toHaveLength(1);
 });
@@ -284,7 +285,7 @@ test('primary integration action uses light text in light theme and stays readab
  const normal=await ratio();expect(contrast(normal.foreground,normal.background)).toBeGreaterThanOrEqual(4.5);
  await add.hover();await page.waitForTimeout(200);const hover=await ratio();expect(contrast(hover.foreground,hover.background)).toBeGreaterThanOrEqual(4.5);
  await page.mouse.down();await page.waitForTimeout(200);const pressed=await ratio();await page.mouse.up();expect(contrast(pressed.foreground,pressed.background)).toBeGreaterThanOrEqual(4.5);
- await panel(page).getByRole('button',{name:'Close integration settings',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close integration settings',exact:true}));
  await page.evaluate(()=>{document.documentElement.dataset.theme='dark';});
  await expect(add).toHaveCSS('color','rgb(23, 23, 23)');
 });

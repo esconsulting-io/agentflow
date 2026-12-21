@@ -4,6 +4,7 @@ import { closeSearch, installMentionSearch, launchSearch, openSearch, runSearch,
 import { mentionDeferred } from './mentions-fixture';
 import { mentionPanel, openMention } from './mentions-mn02-fixture';
 import { mentionEditor } from './mentions-mn03-fixture';
+import { clickSettledClose } from './drawer-actions';
 const shots=process.env.MENTIONS_SHOTS;
 
 test('MN05 native keyboard search and passive long results fit wide, narrow, short and RTL panes',async({page})=>{
@@ -59,7 +60,7 @@ test('MN05 provider failure remains distinct from unsupported and retry can rest
 
 test('MN05 only saved choices feed search before cancel and after confirmed save',async({page})=>{
  const api=await installMentionSearch(page);api.search.response=r=>((api.details[r.id]!.source_config as {options:{id:string;name:string}[]}).options).filter(option=>option.name.toLocaleLowerCase().includes(r.query.toLocaleLowerCase()));
- await page.goto('/configuration/mentions');await openSearch(page);await runSearch(page,'low');await expect(searchSection(page)).toContainText('Low');await closeSearch(page);await mentionPanel(page).getByRole('button',{name:'Edit',exact:true}).click();await mentionEditor(page).getByLabel('Choice 1 name',{exact:true}).fill('Draft only');await expect(searchSection(page)).toHaveCount(0);expect(api.requests).toHaveLength(1);await mentionEditor(page).getByRole('button',{name:'Close mention editor',exact:true}).click();await runSearch(page,'low');await expect(searchSection(page)).toContainText('Low');await expect(searchSection(page)).not.toContainText('Draft only');await closeSearch(page);
+ await page.goto('/configuration/mentions');await openSearch(page);await runSearch(page,'low');await expect(searchSection(page)).toContainText('Low');await closeSearch(page);await mentionPanel(page).getByRole('button',{name:'Edit',exact:true}).click();await mentionEditor(page).getByLabel('Choice 1 name',{exact:true}).fill('Draft only');await expect(searchSection(page)).toHaveCount(0);expect(api.requests).toHaveLength(1);await clickSettledClose(mentionEditor(page).getByRole('button',{name:'Close mention editor',exact:true}));await runSearch(page,'low');await expect(searchSection(page)).toContainText('Low');await expect(searchSection(page)).not.toContainText('Draft only');await closeSearch(page);
  await mentionPanel(page).getByRole('button',{name:'Edit',exact:true}).click();await mentionEditor(page).getByLabel('Choice 1 name',{exact:true}).fill('Saved option');await mentionEditor(page).getByRole('button',{name:'Save',exact:true}).click();await launchSearch(page);await expect(searchQuery(page)).toHaveValue('');await expect(searchSection(page).getByRole('listitem')).toHaveCount(0);await runSearch(page,'saved');await expect(searchSection(page)).toContainText('Saved option');expect(api.writes).toHaveLength(1);expect(api.requests.map(r=>r.id)).toEqual(['mt-priority-A','mt-priority-A','mt-priority-A']);
 });
 
@@ -70,7 +71,7 @@ test('MN05 context change fences old same-ID results and preserves new context i
 });
 
 test('MN05 shipped manual preview searches saved static choices and illustrative provider records',async({page})=>{
- const api=await installMentionSearch(page);await page.unroute('**/*mentions-preview*.json*');await page.goto('/configuration/mentions');await openSearch(page);await runSearch(page,'high');await expect(searchSection(page).getByRole('list',{name:'Search results',exact:true})).toContainText('High');await expect(searchSection(page).getByRole('listitem')).toHaveCount(1);await closeSearch(page);await mentionPanel(page).getByRole('button',{name:'Close mention details',exact:true}).click();await openSearch(page,'Account');await runSearch(page,'acme');await expect(searchSection(page).getByRole('list',{name:'Search results',exact:true})).toContainText('Acme Health');expect(api.requests).toHaveLength(0);expect(api.writes).toHaveLength(0);
+ const api=await installMentionSearch(page);await page.unroute('**/*mentions-preview*.json*');await page.goto('/configuration/mentions');await openSearch(page);await runSearch(page,'high');await expect(searchSection(page).getByRole('list',{name:'Search results',exact:true})).toContainText('High');await expect(searchSection(page).getByRole('listitem')).toHaveCount(1);await closeSearch(page);await clickSettledClose(mentionPanel(page).getByRole('button',{name:'Close mention details',exact:true}));await openSearch(page,'Account');await runSearch(page,'acme');await expect(searchSection(page).getByRole('list',{name:'Search results',exact:true})).toContainText('Acme Health');expect(api.requests).toHaveLength(0);expect(api.writes).toHaveLength(0);
 });
 
 test('MN05 narrow loading, error and empty feedback stay reachable with the retained query',async({page})=>{

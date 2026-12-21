@@ -1,5 +1,6 @@
 import {expect,test,type Locator} from '@playwright/test';
 import {installGuardrails,guardrailsTable,openGuardrails} from './guardrails-fixture';
+import { clickSettledClose } from './drawer-actions';
 
 test.use({viewport:{width:1600,height:1000}});
 
@@ -206,7 +207,7 @@ test('local/guardrail.create.dismiss-returns-focus-without-writing',async({page}
  await expect(page.getByRole('alertdialog',{name:'Unsaved guardrail draft',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Keep editing',exact:true}).click();
  await expect(page.getByRole('textbox',{name:'Guardrail name',exact:true})).toHaveValue('Draft guardrail');
- await close.click();
+ await clickSettledClose(close);
  await expect(page.getByRole('alertdialog',{name:'Unsaved guardrail draft',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Discard changes',exact:true}).click();
  await expect(page.getByRole('dialog',{name:'Create Guardrail',exact:true})).toHaveCount(0);

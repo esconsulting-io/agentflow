@@ -7,6 +7,7 @@ import { hierarchy } from '../fixtures/sdk-scope-directory';
 import { scopeSelectionHeaders } from '../../src/lib/scoped-sdk';
 import { range as chooseCostRange } from './cost-fixture';
 import { chooseUsageRange } from './fixtures/usage';
+import { clickSettledClose } from './drawer-actions';
 
 for (const kind of ['Cost', 'Usage'] as const) {
   test(`${kind} compares direct children and opens a read-only child report`, async ({ context, page }, testInfo) => {
@@ -122,7 +123,7 @@ for (const kind of ['Cost', 'Usage'] as const) {
     await expect(opener).toBeFocused();
     await opener.press('Enter');
     await expect(drawer).toBeVisible();
-    await dismiss.click();
+    await clickSettledClose(dismiss);
     await expect(drawer).toHaveCount(0);
     if (capture) {
       await capture.readText('report-applied-scope', reportRegion.locator('p').first());
@@ -140,7 +141,7 @@ for (const kind of ['Cost', 'Usage'] as const) {
         errorState,
         emptyState: drawer.getByText(kind === 'Cost' ? 'No daily spend available for this range.' : 'No daily requests available for this range.'),
       });
-      await dismiss.click();
+      await clickSettledClose(dismiss);
       await expect(drawer).toHaveCount(0);
       await writeFile(testInfo.outputPath('ui-review.json'), JSON.stringify(await capture.evidence()));
     }
@@ -185,7 +186,7 @@ test('Standalone child rows withhold generic tenant-wide Cost and Usage results'
     await support.getByRole('button', { name: 'Support', exact: true }).click();
     const drawer = page.getByRole('dialog', { name: 'Support', exact: true });
     await expect(drawer.getByText('Scoped reporting is unavailable for this child workspace.')).toBeVisible();
-    await drawer.getByRole('button', { name: 'Close child scope details' }).click();
+    await clickSettledClose(drawer.getByRole('button', { name: 'Close child scope details' }));
   }
   expect(reportedScopes.length).toBeGreaterThan(0);
   expect([...new Set(reportedScopes)]).toEqual([scopes.product.ref.scope_id]);

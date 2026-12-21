@@ -5,6 +5,7 @@ import { addExperimentAgent, experimentConfiguration, experimentsBreadcrumb, ope
 import {
   createUiReviewCapture, createUiReviewProbes,
 } from "../../.agents/skills/review-ui-before-push/probes/bugspray-probes.mjs";
+import { clickSettledClose } from "./drawer-actions";
 
 const path = "/lab/experiments";
 
@@ -58,7 +59,7 @@ test("Experiments rendered review uses synthetic data at desktop and phone width
   await expect(page.getByRole("dialog", { name: "Run settings for Support Guide", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(configure).toBeFocused();
-  await drawer.getByRole("button", { name: "Close Compare settings", exact: true }).click();
+  await clickSettledClose(drawer.getByRole("button", { name: "Close Compare settings", exact: true }));
   await expect(experimentConfiguration(page)).toBeFocused();
   await shared.fill("Outline the support handoff.");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -251,7 +252,7 @@ test("three agents share each prompt and settings differences drill into the sel
   await openRun.click();
   const transcript = page.getByRole("dialog", { name: "Project Assistant · Run 3", exact: true });
   await expect(transcript.getByText("Simulated response from Project Assistant.", { exact: true })).toHaveCount(2);
-  await transcript.getByRole("button", { name: "Close run", exact: true }).click();
+  await clickSettledClose(transcript.getByRole("button", { name: "Close run", exact: true }));
   await expect(openRun).toBeFocused();
 
   const launcher = page.getByRole("button", { name: "Configuration", exact: true, includeHidden: true });
@@ -314,7 +315,7 @@ test("three agents share each prompt and settings differences drill into the sel
   await expect(settings.getByRole("button", { name: "Close Compare settings" })).toBeInViewport();
   expect(await settings.getByRole("region", { name: "Skills comparison" }).evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("settings-mobile.png"), animations: "disabled" });
-  await settings.getByRole("button", { name: "Close Compare settings" }).click();
+  await clickSettledClose(settings.getByRole("button", { name: "Close Compare settings" }));
   await expect(launcher).toBeFocused();
   await page.screenshot({ path: testInfo.outputPath("shared-timeline-mobile.png"), animations: "disabled" });
   await writeFile(testInfo.outputPath("comparison-evidence.json"), JSON.stringify(await capture.evidence()));
@@ -359,7 +360,7 @@ test("saved refund comparisons expose native reasoning, tool details and an arti
   await expect(drawer.getByText("Check the terms for the plan.", { exact: true })).toBeVisible();
   await drawer.getByRole("button", { name: "Close artifact", exact: true }).click();
   await expect(messages.getByRole("button", { name: "Open Refund review checklist", exact: true })).toBeFocused();
-  await drawer.getByRole("button", { name: "Close run", exact: true }).click();
+  await clickSettledClose(drawer.getByRole("button", { name: "Close run", exact: true }));
   await expect(openRun).toBeFocused();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => page.locator("html").evaluate(root => root.scrollWidth <= root.clientWidth + 1)).toBe(true);

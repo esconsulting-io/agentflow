@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { installModelAccess, openModels, providers } from "./model-access-fixture";
+import { clickSettledClose } from './drawer-actions';
 
 const path = "/configuration/agents/10000000-0000-4000-8000-000000000002/tools";
 const split = ".agents-workspace-split";
@@ -186,7 +187,7 @@ test("narrow provider drawer restores focus to its table", { tag: '@responsive-o
   await provider.click();
   const drawer = page.getByRole("dialog", { name: "OpenAI Provider", exact: true });
   await expect(drawer).toBeVisible();
-  await drawer.getByRole("button", { name: "Close provider details", exact: true }).click();
+  await clickSettledClose(drawer.getByRole("button", { name: "Close provider details", exact: true }));
   await expect(drawer).toBeHidden();
   await expect(provider).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

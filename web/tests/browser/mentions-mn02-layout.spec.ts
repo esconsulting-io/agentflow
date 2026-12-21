@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { mentionDeferred, mentionQuery, mentionTable } from './mentions-fixture';
 import { installMentionDetails, mentionPanel, openMention } from './mentions-mn02-fixture';
+import { clickSettledClose } from './drawer-actions';
 
 test('MN02 renders illustrative families as inline citations with hover previews', async ({ page }) => {
   const api = await installMentionDetails(page), baseline = api.data.mention_types[0];
@@ -31,7 +32,7 @@ test('MN02 renders illustrative families as inline citations with hover previews
       await expect(sourcePreview).toBeHidden();
     }
     await expect(preview.locator('article')).toHaveCount(0);
-    await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+    await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
     await expect(mentionPanel(page)).toHaveCount(0);
   }
   expect(api.calls.every(call => call.method === 'GET')).toBe(true);
@@ -45,7 +46,7 @@ test('MN02 dismisses a hover preview before Close and retains settled Escape dis
   await citation.hover(); await expect(sourcePreview).toBeVisible();
   await citation.click(); await expect(sourcePreview).toBeHidden();
   await expect(panel).toBeVisible();
-  await panel.getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(panel.getByRole('button', { name: 'Close mention details', exact: true }));
   await expect(panel).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'View Account details', exact: true })).toBeFocused();
 
@@ -54,7 +55,7 @@ test('MN02 dismisses a hover preview before Close and retains settled Escape dis
   await page.screenshot({ path: test.info().outputPath('mn02-hover-phone.png') });
   await page.mouse.move(4, 4); await expect(sourcePreview).toBeHidden();
   await expect(panel).toBeVisible();
-  await panel.getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(panel.getByRole('button', { name: 'Close mention details', exact: true }));
   await expect(panel).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'View Account details', exact: true })).toBeFocused();
 
@@ -99,7 +100,7 @@ test('MN02 uses the retained root companion across wide, narrow, short, RTL and 
   await expect(advanced.getByText('The saved object.', { exact: true })).toBeInViewport();
   await page.evaluate(() => { document.documentElement.dir = 'rtl'; });
   await expect(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true })).toBeInViewport();
-  await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   await expect(mentionPanel(page)).toHaveCount(0);
   await expect(mentionQuery(page)).toHaveValue('crm');
   await expect(page.getByRole('button', { name: 'View Support case details', exact: true })).toBeFocused();
@@ -145,10 +146,10 @@ test('MN02 retains long saved labels and empty facts without viewport overflow o
   await expect(mentionPanel(page)).toContainText('No description provided.');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath('mn02-long-390.png') });
-  await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   await expect(mentionPanel(page)).toHaveCount(0);
   await page.setViewportSize({ width: 1600, height: 1000 }); await openMention(page);
-  await mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }).click();
+  await clickSettledClose(mentionPanel(page).getByRole('button', { name: 'Close mention details', exact: true }));
   await mentionQuery(page).focus();
   await expect(mentionPanel(page)).toHaveCount(0); await expect(mentionQuery(page)).toBeFocused();
 });

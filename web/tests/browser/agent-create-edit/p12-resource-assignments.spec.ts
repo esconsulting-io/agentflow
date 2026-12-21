@@ -9,6 +9,7 @@ import type { SdkApiFixture } from "./helpers";
 import { creationIds, seedCreationCatalogs, tenantGuardrail } from "../../fixtures/sdk/create";
 import { toolApprovals } from "../../fixtures/sdk/resources";
 import type { WireCatalogItem } from "../../fixtures/sdk/state";
+import { clickSettledClose } from '../drawer-actions';
 
 // P12 · Existing resource assignments and recovery — 54 behaviors, listed in docs/workflows/scenes/p12.json.
 // One test per Behavior ID. Auth0 and Core HTTP are synthetic; the app and the installed SDK are real.
@@ -226,7 +227,7 @@ test("sdk/config.agents.resources.read-only", async ({ page, context }) => {
     await detailsButton(page, kind.a.name).click();
     await expect(detailsButton(page, kind.a.name)).toHaveAttribute("aria-expanded", "true");
     await expect(page.locator("#agent-resource-details-drawer")).toBeVisible();
-    await page.getByRole("button", { name: "Close resource details", exact: true }).click();
+    await clickSettledClose(page.getByRole("button", { name: "Close resource details", exact: true }));
     await expect(detailsButton(page, kind.a.name)).toHaveAttribute("aria-expanded", "false");
   }
   expectNoWrites(api, since);
@@ -621,7 +622,7 @@ test("sdk/config.agents.resources.chooser.cancel", async ({ page, context }) => 
   const since = mark(api);
   for (const dismiss of ["Escape", "Close"] as const) {
     await openPicker(page, kind);
-    if (dismiss === "Escape") await page.keyboard.press("Escape");else await drawer(page, kind).getByRole("button", { name: "Close", exact: true }).click();
+    if (dismiss === "Escape") await page.keyboard.press("Escape");else await clickSettledClose(drawer(page, kind).getByRole("button", { name: "Close", exact: true }));
     await expect(drawer(page, kind)).toBeHidden();
     await expect(addButton(page, kind)).toBeFocused();
     await expect(rows(page, kind)).toHaveCount(1);
@@ -1240,7 +1241,7 @@ test("p12/ the assigned table separates descriptions and keeps a trailing action
     // Details open and Remove is still there to use.
     await detailsButton(page, "Alpha skill").click();
     await expect(detailsButton(page, "Alpha skill")).toHaveAttribute("aria-expanded", "true");
-    await page.getByRole("button", { name: "Close resource details", exact: true }).click();
+    await clickSettledClose(page.getByRole("button", { name: "Close resource details", exact: true }));
     await expect(page.locator("#agent-resource-details-drawer")).toHaveCount(0);
     await expect(detailsButton(page, "Alpha skill")).toBeFocused();
     const since = mark(api);
@@ -1390,7 +1391,7 @@ test("p12/ every assigned row has View <name> details in read mode and in Edit, 
           await view.click();
           await expect(view).toHaveAttribute("aria-expanded", "true");
           await expect(page.locator("#agent-resource-details-drawer")).toBeVisible();
-          await page.getByRole("button", { name: "Close resource details", exact: true }).click();
+          await clickSettledClose(page.getByRole("button", { name: "Close resource details", exact: true }));
           await expect(view).toHaveAttribute("aria-expanded", "false");
           await expect(page.locator("#agent-resource-details-drawer")).toHaveCount(0);
           await expect(page.locator(".agents-workspace-split")).toHaveAttribute("view", "primary");
@@ -1738,7 +1739,7 @@ test("p12/ row details: the opener controls the drawer, unavailable rows show on
   await expect(view).not.toHaveAttribute("aria-controls", /.+/);
   await view.click();
   await expect(view).toHaveAttribute("aria-controls", "agent-resource-details-drawer");await expect(page.locator("#agent-resource-details-drawer")).toBeVisible();
-  await page.getByRole("button", { name: "Close resource details", exact: true }).click();
+  await clickSettledClose(page.getByRole("button", { name: "Close resource details", exact: true }));
   await open(page, context, kinds.tools, { prepare: threeTools });
   const assignment = page.locator("acorn-resource-assignment");
   const before = await assignment.boundingBox();

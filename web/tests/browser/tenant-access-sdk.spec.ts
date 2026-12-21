@@ -3,6 +3,7 @@ import { viewportWidths } from './viewport-lanes';
 import {expect,test,type BrowserContext,type Page} from '@playwright/test';
 import {connect} from './sdk-workspace-fixture';
 import {modelAccessSdkWire} from '../fixtures/sdk-model-access-api';
+import { clickSettledClose } from './drawer-actions';
 
 async function standalone(context:BrowserContext,page:Page,query='provider=standalone&scopeType=tenant',path='/configuration/agents',tenantSwitching=false){
  const wire=modelAccessSdkWire({standalone:true}),guarded:string[]=[];
@@ -62,9 +63,9 @@ test('standalone tenant replacement and guarded browser history clear credential
  await expect(page.getByRole('link',{name:'SDK Specialist',exact:true})).toBeVisible();await navigation().click();await page.getByRole('button',{name:'Expand navigation',exact:true}).click();await openProvider();await panel().getByLabel('API key',{exact:true}).fill('fixture-only-tenant-a-draft');
  const close=panel().getByRole('button',{name:'Close provider details',exact:true});
  await expect(page.getByRole('button',{name:'Change workspace',exact:true})).toHaveCount(0);
- await close.click();const providerDecision=page.getByRole('dialog',{name:'Unsaved provider changes',exact:true});
+ await clickSettledClose(close);const providerDecision=page.getByRole('dialog',{name:'Unsaved provider changes',exact:true});
  await providerDecision.getByRole('button',{name:'Keep editing',exact:true}).click();await expect(panel().getByLabel('API key',{exact:true})).toHaveValue('fixture-only-tenant-a-draft');
- await close.click();await providerDecision.getByRole('button',{name:'Discard changes',exact:true}).click();
+ await clickSettledClose(close);await providerDecision.getByRole('button',{name:'Discard changes',exact:true}).click();
  await page.getByRole('button',{name:'Change workspace',exact:true}).click();
  const decision=page.getByRole('dialog',{name:'Unsaved model access changes',exact:true});
  await page.getByRole('combobox',{name:'Tenant',exact:true}).click();await page.getByRole('option',{name:'standalone_dev_b',exact:true}).click();await page.getByRole('button',{name:'Open tenant',exact:true}).click();

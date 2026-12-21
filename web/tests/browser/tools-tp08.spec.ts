@@ -1,12 +1,13 @@
 import {viewportWidths} from './viewport-lanes';
 import {test,expect} from '@playwright/test';
 import {beginOauth,connectPopup,deferred,installMcpOauth,MCP_ROUTE,oauthCredential,openPersonal,panel,providerReturn} from './mcp-oauth-fixture';
+import { clickSettledClose } from './drawer-actions';
 
 test('local/tool.mcp.oauth.connect',async({page})=>{
  const api=await installMcpOauth(page);await openPersonal(page);
  await expect(panel(page).getByRole('button',{name:'Connect my account',exact:true})).toBeEnabled();
  await expect(panel(page).getByLabel(/token|secret/i)).toHaveCount(0);
- await panel(page).getByRole('button',{name:'Close MCP settings',exact:true}).click();api.self=[oauthCredential({needs_reauth:true})];await page.getByRole('button',{name:'Manage Personal Docs',exact:true}).click();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close MCP settings',exact:true}));api.self=[oauthCredential({needs_reauth:true})];await page.getByRole('button',{name:'Manage Personal Docs',exact:true}).click();
  const connect=panel(page).getByRole('button',{name:'Reconnect my account',exact:true});await expect(connect).toBeEnabled();
  api.failure.set('start-mcp-oauth',503);await connect.click();await expect(panel(page).getByRole('alert')).toContainText(/could not start/i);await expect(connect).toBeEnabled();api.failure.clear();
  await connectPopup(page);expect(api.calls.filter(call=>call.operation==='start-mcp-oauth').at(-1)).toMatchObject({server_id:'oauth-server',options:{credential_scope:'user'}});await expect(page).toHaveURL(/configuration\/tools/);

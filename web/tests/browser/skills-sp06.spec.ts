@@ -1,4 +1,5 @@
 import { openSkillFileChooser } from './upload-dialogs';
+import { clickSettledClose } from './drawer-actions';
 import {expect,test}from'@playwright/test';
 import type{Page}from'@playwright/test';
 import {installSkillSave}from'../fixtures/skills/sp06';
@@ -134,7 +135,7 @@ test('SP06 retains local work when independent readback differs, until deliberat
 
 test('SP06 static demo saves and independently rereads the preview record and file within the workspace',async({page})=>{
  await page.route('**/api/runtime-config',async route=>{const response=await route.fetch(),config=await response.json();await route.fulfill({json:{...config,mode:'preview',agentflow:{...config.agentflow,enabled:false}}});});
- await create(page);await created(page).getByRole('button',{name:'Save',exact:true}).click();await expect(saved(page).getByRole('heading',{name:'appointment-planning',exact:true})).toBeVisible();await saved(page).getByRole('tab',{name:/^Files/}).click();await saved(page).getByRole('treeitem',{name:'guide.md',exact:true}).click();await expect(saved(page).getByRole('heading',{name:'Guide',exact:true})).toBeVisible();await saved(page).getByRole('button',{name:'Close skill details',exact:true}).click();await page.getByRole('button',{name:'Open appointment-planning',exact:true}).click();await expect(saved(page).getByRole('heading',{name:'appointment-planning',exact:true})).toBeVisible();
+ await create(page);await created(page).getByRole('button',{name:'Save',exact:true}).click();await expect(saved(page).getByRole('heading',{name:'appointment-planning',exact:true})).toBeVisible();await saved(page).getByRole('tab',{name:/^Files/}).click();await saved(page).getByRole('treeitem',{name:'guide.md',exact:true}).click();await expect(saved(page).getByRole('heading',{name:'Guide',exact:true})).toBeVisible();await clickSettledClose(saved(page).getByRole('button',{name:'Close skill details',exact:true}));await page.getByRole('button',{name:'Open appointment-planning',exact:true}).click();await expect(saved(page).getByRole('heading',{name:'appointment-planning',exact:true})).toBeVisible();
 });
 
 test('SP06 renders uncertain save recovery with locked fields across wide, narrow and RTL layouts',async({page}, info)=>{

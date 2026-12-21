@@ -2,6 +2,7 @@ import {openSettingsSection} from './settings-sections';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { installKnowledgeBases } from './knowledge-bases-fixture';
+import { clickSettledClose } from './drawer-actions';
 const path='/context/knowledge-bases';
 const create=(page:Page)=>page.getByRole('button',{name:'Create Knowledge Base',exact:true});
 const panel=(page:Page)=>page.getByRole('dialog',{name:'Create Knowledge Base',exact:true});
@@ -14,7 +15,7 @@ const selected=(page:Page)=>panel(page).getByRole('list',{name:'Selected files',
 const selectionCount=(page:Page)=>panel(page).getByText(/^\d+ files? selected$/);
 async function open(page:Page){await page.goto(path);await expect(page.getByRole('rowheader')).toHaveCount(4);await expect(create(page)).toBeEnabled({timeout:1000});await create(page).click();}
 async function choose(page:Page,field:string,label:string){if(field==='Source'){await source(page,label).press('Space');return;}await panel(page).getByRole('combobox',{name:field,exact:true}).click();await page.getByRole('option',{name:label,exact:true}).click();}
-const cancel=(page:Page)=>panel(page).getByRole('button',{name:'Close knowledge base creation',exact:true}).click();
+const cancel=(page:Page)=>clickSettledClose(panel(page).getByRole('button',{name:'Close knowledge base creation',exact:true}));
 const submit=(page:Page)=>panel(page).getByRole('button',{name:'Create knowledge base',exact:true}).click();
 
 test('local/knowledge-base.create.open',async({page})=>{

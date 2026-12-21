@@ -8,6 +8,7 @@ import { productId } from "../fixtures/sdk-agents-api";
 import { grantAccessToken, grantScope } from "./auth0-fixture";
 import { connect } from "./sdk-workspace-fixture";
 import { addExperimentAgent, experimentConfiguration, experimentsBreadcrumb, openRunManagement } from "./experiment-actions";
+import { clickSettledClose } from './drawer-actions';
 
 const path = "/lab/experiments";
 const stamp = "2026-11-20T15:00:00Z";
@@ -558,7 +559,7 @@ test("SDK settings compare authorized assignments, resolved model defaults and s
   await drawer.getByRole("tab", { name: "Tools", exact: true }).click();
   await drawer.getByRole("button", { name: "Account lookup", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Account lookup", exact: true })).toContainText("Find the account.");
-  await page.getByRole("button", { name: "Close resource details" }).click();
+  await clickSettledClose(page.getByRole("button", { name: "Close resource details" }));
   await drawer.getByRole("tab", { name: "Instructions", exact: true }).click();
   await expect(drawer.getByRole("table", { name: "Run instructions" })).toContainText("Ask about the intake request.");
   expect(calls.filter(call => call.path === "/agent-lab/sessions/saved").length).toBeGreaterThan(1);
@@ -625,7 +626,7 @@ test("sdk/lab.experiment.prompt.submit", async ({ context, page }) => {
   await page.getByRole("option", { name: "Support agent", exact: true }).click();
   await page.getByRole("button", { name: "Add run", exact: true }).click();
   await expect(drawer.getByRole("button", { name: "Configure Run 2", exact: true })).toBeVisible();
-  await drawer.getByRole("button", { name: "Close Compare settings", exact: true }).click();
+  await clickSettledClose(drawer.getByRole("button", { name: "Close Compare settings", exact: true }));
   await expect(page.getByText("2 runs", { exact: true })).toBeVisible();
   failRun("beta");
   await page.getByRole("textbox", { name: "Shared prompt", exact: true }).fill("Check the new intake.");
@@ -739,7 +740,7 @@ test("three agents run the same prompt concurrently and reopen with their activi
   await expect(transcript.getByText("Confirm workspace membership before the handoff.", { exact: true })).toBeVisible();
   await transcript.getByRole("button", { name: "Close artifact", exact: true }).click();
   await expect(openNotes).toBeFocused();
-  await transcript.getByRole("button", { name: "Close run", exact: true }).click();
+  await clickSettledClose(transcript.getByRole("button", { name: "Close run", exact: true }));
   await expect(run).toBeFocused();
   await experimentConfiguration(page).click();
   await expect(page.getByRole("table", { name: "Run settings overview" }).getByRole("columnheader")).toHaveCount(4);
@@ -868,7 +869,7 @@ test("sdk/lab.experiment.mode.change defaults to suggestions and keeps the origi
   await page.getByRole("button", { name: "Configure Run 2", exact: true }).click();
   await page.getByRole("textbox", { name: "Temperature", exact: true }).fill("0.75");
   await page.getByRole("button", { name: "Save run settings", exact: true }).click();
-  await drawer.getByRole("button", { name: "Close Compare settings", exact: true }).click();
+  await clickSettledClose(drawer.getByRole("button", { name: "Close Compare settings", exact: true }));
   await page.getByRole("button", { name: "Run candidate", exact: true }).click();
   await expect(page.getByText("Authoritative answer from alpha.", { exact: true })).toBeVisible();
   await expect(page.getByText("Original support answer", { exact: true })).toBeVisible();

@@ -2,6 +2,7 @@ import { viewportWidths } from './viewport-lanes';
 import {expect,test} from '@playwright/test';
 import {installArtifacts,openArtifacts,typesTable,artifactSearch} from './artifacts-fixture';
 import {artifactDeferred} from '../fixtures/artifacts-api';
+import { clickSettledClose } from './drawer-actions';
 const panel=(page:import('@playwright/test').Page)=>page.locator('acorn-panel[label="Artifact type details"]');
 const artifactPreview = (page: import('@playwright/test').Page) => panel(page).getByRole('region', { name: 'Artifact example', exact: true });
 const detailsRail = (page: import('@playwright/test').Page) => panel(page).getByRole('complementary', { name: 'Artifact details', exact: true });
@@ -32,7 +33,7 @@ test('artifact header titles keep programmatic focus while only actions show a f
 });
 test('local/artifact-type.detail.loading',async({page})=>{const api=await installArtifacts(page),hold=artifactDeferred();api.beforeRead=view=>view==='type'?hold.promise:Promise.resolve();await openArtifacts(page);await select(page);await expect(panel(page).getByRole('status')).toContainText('Loading artifact type…',{timeout:2000});await expect(typesTable(page)).toBeVisible();hold.resolve();await expect(panel(page)).toContainText('Summarize renewal risks.');});
 test('local/artifact-type.detail.error',async({page})=>{const api=await installArtifacts(page);api.failures.set('type',503);await openArtifacts(page);await select(page);await expect(panel(page).getByRole('alert')).toContainText('Couldn’t load artifact type.',{timeout:2000});await expect(panel(page).getByRole('button',{name:'Close artifact details',exact:true})).toBeVisible();});
-test('local/artifact-type.detail.reopen',async({page})=>{const api=await installArtifacts(page);api.failures.set('type',503);await openArtifacts(page);await select(page);await expect(panel(page).getByRole('alert')).toBeVisible({timeout:2000});await panel(page).getByRole('button',{name:'Close artifact details',exact:true}).click();api.failures.clear();await select(page);await expect(panel(page)).toContainText('Summarize renewal risks.');});
+test('local/artifact-type.detail.reopen',async({page})=>{const api=await installArtifacts(page);api.failures.set('type',503);await openArtifacts(page);await select(page);await expect(panel(page).getByRole('alert')).toBeVisible({timeout:2000});await clickSettledClose(panel(page).getByRole('button',{name:'Close artifact details',exact:true}));api.failures.clear();await select(page);await expect(panel(page)).toContainText('Summarize renewal risks.');});
 test('artifact drawer shows the description and preview with a responsive details rail', { tag: '@viewport-matrix' }, async ({ page }, info) => {
   await installArtifacts(page);
   for (const width of viewportWidths([1440, 390])) {
@@ -105,7 +106,7 @@ test('local/artifact-type.preview renders a Records table sample and clears it w
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(table.getByRole('rowheader', { name: 'Juniper Labs', exact: true })).toBeVisible();
-  await panel(page).getByRole('button', { name: 'Close artifact details', exact: true }).click();
+  await clickSettledClose(panel(page).getByRole('button', { name: 'Close artifact details', exact: true }));
   await select(page);
 
   await expect(preview.getByText('No example content is registered for this artifact type.')).toBeVisible();
@@ -182,11 +183,11 @@ test('local/artifact-type.preview renders a waterfall sample with data', async (
   await card.getByText('View data', { exact: true }).click();
   await expect(card.getByRole('table')).toContainText('Central');
 });
-test('local/artifact-type.preview.display-mode',async({page})=>{const api=await installArtifacts(page);api.types[1].example_data={title:'Preview'};await openArtifacts(page);await select(page);await expect(artifactPreview(page)).toHaveAttribute('data-preview-chrome','content',{timeout:2000});await expect(panel(page).getByRole('button',{name:'Close artifact preview',exact:true})).toHaveCount(0);await panel(page).getByRole('button',{name:'Close artifact details',exact:true}).click();api.types[1].display_mode='panel';await select(page);await expect(artifactPreview(page)).toHaveAttribute('data-preview-chrome','panel');});
+test('local/artifact-type.preview.display-mode',async({page})=>{const api=await installArtifacts(page);api.types[1].example_data={title:'Preview'};await openArtifacts(page);await select(page);await expect(artifactPreview(page)).toHaveAttribute('data-preview-chrome','content',{timeout:2000});await expect(panel(page).getByRole('button',{name:'Close artifact preview',exact:true})).toHaveCount(0);await clickSettledClose(panel(page).getByRole('button',{name:'Close artifact details',exact:true}));api.types[1].display_mode='panel';await select(page);await expect(artifactPreview(page)).toHaveAttribute('data-preview-chrome','panel');});
 test('local/artifact-type.preview.a2mdx @requires-shared-renderer',async({page})=>{const api=await installArtifacts(page);Object.assign(api.types[1],{mdx_source:'@surface test catalog=basic\n@root\n<Text id="title">{{ /title }}</Text>',example_data:{'/title':'Rendered shared A2MDX'}});await openArtifacts(page);await select(page);await expect(artifactPreview(page).getByText('Rendered shared A2MDX',{exact:true})).toBeVisible({timeout:2000});});
 test('local/artifact-type.preview.invalid @requires-shared-renderer',async({page})=>{const api=await installArtifacts(page);Object.assign(api.types[1],{mdx_source:'invalid source',example_data:{}});await openArtifacts(page);await select(page);await expect(artifactPreview(page).getByRole('alert')).toContainText('A2MDX',{timeout:2000});await expect(typesTable(page)).toBeVisible();});
 test('local/artifact-type.preview.actions-inert @requires-shared-renderer',async({page})=>{const api=await installArtifacts(page);Object.assign(api.types[1],{mdx_source:'@surface test catalog=basic\n@root\n<Button id="act" action="open" label="Open example" />',example_data:{}});await openArtifacts(page);await select(page);await expect(artifactPreview(page).getByRole('button',{name:'Open example',exact:true})).toBeDisabled({timeout:2000});expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
-test('local/artifact-type.detail.close',async({page})=>{await installArtifacts(page);await openArtifacts(page);await artifactSearch(page).fill('Quarterly');await select(page);await expect(panel(page)).toBeVisible({timeout:2000});await panel(page).getByRole('button',{name:'Close artifact details',exact:true}).click();await expect(panel(page)).toHaveCount(0);await expect(artifactSearch(page)).toHaveValue('Quarterly');await expect(typesTable(page).locator('tbody tr')).toHaveCount(1);});
+test('local/artifact-type.detail.close',async({page})=>{await installArtifacts(page);await openArtifacts(page);await artifactSearch(page).fill('Quarterly');await select(page);await expect(panel(page)).toBeVisible({timeout:2000});await clickSettledClose(panel(page).getByRole('button',{name:'Close artifact details',exact:true}));await expect(panel(page)).toHaveCount(0);await expect(artifactSearch(page)).toHaveValue('Quarterly');await expect(typesTable(page).locator('tbody tr')).toHaveCount(1);});
 
 test('artifact editing returns to the preview and saves only changed metadata', async ({ page }, info) => {
   const api = await installArtifacts(page);
@@ -242,7 +243,7 @@ test('artifact item details clears drafts, reconciles a lost save and protects s
   await description.fill('Discard this draft');
   const confirmation = page.getByRole('alertdialog', { name: 'Unsaved artifact changes', exact: true });
   const keepEditing = confirmation.getByRole('button', { name: 'Keep editing', exact: true });
-  await drawer.getByRole('button', { name: 'Close artifact details', exact: true }).click();
+  await clickSettledClose(drawer.getByRole('button', { name: 'Close artifact details', exact: true }));
   await expect(confirmation).toBeVisible();
   await keepEditing.click();
   await expect(description).toHaveValue('Discard this draft');
@@ -264,7 +265,7 @@ test('artifact item details clears drafts, reconciles a lost save and protects s
   await expect(description).toHaveCount(0);
   await expect(drawer).toContainText('Summarize the new renewal risks.');
   expect(api.commands).toHaveLength(1);
-  await drawer.getByRole('button', { name: 'Close artifact details', exact: true }).click();
+  await clickSettledClose(drawer.getByRole('button', { name: 'Close artifact details', exact: true }));
   await select(page, 'Records table');
   await expect(edit).toHaveCount(0);
 });

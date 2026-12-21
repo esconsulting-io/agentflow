@@ -1,4 +1,4 @@
-import { chooseDrawerAction, drawerActionTrigger, expectDrawerActionEnabled } from './drawer-actions';
+import { chooseDrawerAction, drawerActionTrigger, expectDrawerActionEnabled, clickSettledClose } from './drawer-actions';
 import { viewportWidths } from './viewport-lanes';
 import {expect,test,type Page} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
@@ -19,16 +19,16 @@ async function closeRenamedTool(page: Page) {
  const drawer = details(page);
  await expect(drawer.getByRole('heading', { name: 'Renamed Customer', exact: true })).toBeVisible();
  await expect(drawer.getByRole('button', { name: 'Edit tool', exact: true })).toBeVisible();
- await drawer.getByRole('button', { name: 'Close tool details', exact: true }).click();
+ await clickSettledClose(drawer.getByRole('button', { name: 'Close tool details', exact: true }));
  await expect(page.getByRole('button', { name: 'View Renamed Customer', exact: true })).toBeVisible();
 }
 test('local/tool.module.source.read',async({page})=>{
  const service=await installMaintenance(page),pending=deferred();service.before=async call=>{if(call.operation==='list-toolkits')await pending.promise;};await enterMaintenance(page);
  await test.step('TP05/tool.module.source.read/01',async()=>{await expect(details(page).getByRole('status').filter({hasText:'Loading module source'})).toBeVisible();});pending.resolve();
  await test.step('TP05/tool.module.source.read/02',async()=>{await expect(sourceSection(page)).toContainText('customer_tools');await expect(sourceSection(page)).toContainText('export function lookup');});
- await details(page).getByRole('button',{name:'Close tool details',exact:true}).click();service.owner=false;await enterMaintenance(page);
- await test.step('TP05/tool.module.source.read/03',async()=>{await expect(sourceSection(page)).toHaveCount(0);await details(page).getByRole('button',{name:'Close tool details',exact:true}).click();const count=service.calls.filter(c=>c.operation==='list-toolkits').length;await page.getByRole('button',{name:'View Search knowledge',exact:true}).click();await expect(details(page)).toBeVisible();expect(service.calls.filter(c=>c.operation==='list-toolkits')).toHaveLength(count);});
- await details(page).getByRole('button',{name:'Close tool details',exact:true}).click();service.failures.set('list-toolkits',{status:503,message:'Archived module lookup unavailable.'});await enterMaintenance(page);
+ await clickSettledClose(details(page).getByRole('button',{name:'Close tool details',exact:true}));service.owner=false;await enterMaintenance(page);
+ await test.step('TP05/tool.module.source.read/03',async()=>{await expect(sourceSection(page)).toHaveCount(0);await clickSettledClose(details(page).getByRole('button',{name:'Close tool details',exact:true}));const count=service.calls.filter(c=>c.operation==='list-toolkits').length;await page.getByRole('button',{name:'View Search knowledge',exact:true}).click();await expect(details(page)).toBeVisible();expect(service.calls.filter(c=>c.operation==='list-toolkits')).toHaveLength(count);});
+ await clickSettledClose(details(page).getByRole('button',{name:'Close tool details',exact:true}));service.failures.set('list-toolkits',{status:503,message:'Archived module lookup unavailable.'});await enterMaintenance(page);
  await test.step('TP05/tool.module.source.read/04',async()=>{await expect(details(page).getByRole('alert').filter({hasText:'Archived module lookup unavailable'})).toBeVisible();});
 });
 test('local/tool.module.source.download-edit',async({page})=>{
@@ -41,7 +41,7 @@ test('local/tool.module.rename',async({page})=>{
  const service=await installMaintenance(page);await editName(page);await details(page).getByLabel('Description',{exact:true}).fill('Changed after rename');const pending=deferred();service.before=async call=>{if(call.operation==='import-toolkit')await pending.promise;};
  await test.step('TP05/tool.module.rename/01',async()=>{await details(page).getByRole('button',{name:'Save tool settings',exact:true}).click();await expect(details(page).getByRole('button',{name:'Save tool settings',exact:true})).toBeDisabled();await expect.poll(()=>service.calls.filter(c=>c.operation==='validate-toolkit').length).toBe(1);expect(service.calls.find(c=>c.operation==='validate-toolkit')?.source).toContain('@name renamed_customer');});pending.resolve();
  await test.step('TP05/tool.module.rename/02',async()=>{await closeRenamedTool(page);expect(service.calls.filter(c=>c.operation==='import-toolkit').map(c=>c.agent_id)).toEqual(['agent-a','agent-b','agent-main']);expect([...service.assignments.get('renamed-lookup')!].sort()).toEqual(['agent-a','agent-b','agent-main']);expect(service.records.get('renamed-lookup')?.description).toBe('Changed after rename');await page.reload();await page.getByRole('button',{name:'View Renamed Customer',exact:true}).click();await expect(details(page)).toContainText('Changed after rename');});
- service.owner=false;await details(page).getByRole('button',{name:'Close tool details',exact:true}).click();await page.getByRole('button',{name:'View Renamed Customer',exact:true}).click();await details(page).getByRole('button',{name:'Edit tool',exact:true}).click();
+ service.owner=false;await clickSettledClose(details(page).getByRole('button',{name:'Close tool details',exact:true}));await page.getByRole('button',{name:'View Renamed Customer',exact:true}).click();await details(page).getByRole('button',{name:'Edit tool',exact:true}).click();
  await test.step('TP05/tool.module.rename/03',async()=>{await expect(details(page).getByLabel('API name',{exact:true})).toBeDisabled();await expect(details(page)).toContainText('uploaded module');});
 });
 test('local/tool.module.rename.partial',async({page})=>{
@@ -89,7 +89,7 @@ test('module source and destructive confirmation retain native wide/narrow keybo
   await expect(menu).toBeFocused();
   await expect(menu).toHaveAttribute('aria-activedescendant',(await deleteItem.getAttribute('id'))!);
   await page.keyboard.press('Enter');
-  const confirm=page.getByRole('dialog',{name:'Delete tool',exact:true});await expect(confirm).toBeVisible();await expect(confirm.getByRole('button',{name:'Cancel',exact:true})).toBeFocused();await page.screenshot({path:test.info().outputPath(`agentflow-tools-tp05-delete-${width}.png`),animations:'disabled'});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.keyboard.press('Escape');await expect(confirm).toBeHidden();await expect(remove).toBeFocused();await sourceSection(page).getByRole('button',{name:'Edit module',exact:true}).click();await expect(page.locator('#tool-upload-panel').getByRole('heading')).toBeFocused();await page.locator('#tool-upload-panel').getByRole('button',{name:'Close tool module',exact:true}).click();await expect(page.getByRole('button',{name:'View Fetch customer',exact:true})).toBeFocused();
+  const confirm=page.getByRole('dialog',{name:'Delete tool',exact:true});await expect(confirm).toBeVisible();await expect(confirm.getByRole('button',{name:'Cancel',exact:true})).toBeFocused();await page.screenshot({path:test.info().outputPath(`agentflow-tools-tp05-delete-${width}.png`),animations:'disabled'});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.keyboard.press('Escape');await expect(confirm).toBeHidden();await expect(remove).toBeFocused();await sourceSection(page).getByRole('button',{name:'Edit module',exact:true}).click();await expect(page.locator('#tool-upload-panel').getByRole('heading')).toBeFocused();await clickSettledClose(page.locator('#tool-upload-panel').getByRole('button',{name:'Close tool module',exact:true}));await expect(page.getByRole('button',{name:'View Fetch customer',exact:true})).toBeFocused();
  }
  expect(warnings).toEqual([]);expect(errors).toEqual([]);
 });

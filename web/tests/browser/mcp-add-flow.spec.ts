@@ -3,6 +3,7 @@ import type {Page} from '@playwright/test';
 import {installMcpCatalog,card,install,deferred} from './mcp-catalog-fixture';
 import {installMcpSettings,panel} from './mcp-settings-fixture';
 import {addMcpVia} from './mcp-add-actions';
+import { clickSettledClose } from './drawer-actions';
 
 async function addMcpWithKeyboard(page: Page, method: 'From catalog' | 'Custom') {
  await page.getByRole('button', { name: 'Add MCP', exact: true }).press('Enter');
@@ -33,7 +34,7 @@ test('MCP management defers catalog browsing to Add and retains the saved list o
  await page.keyboard.press('Escape');
  await expect(table).toBeVisible();await expect(search).toHaveValue('repository');await expect(table.getByRole('columnheader',{name:'Server',exact:true})).toHaveAttribute('aria-sort','descending');
  await expect(add).toBeFocused();await expect(page.getByRole('region',{name:'MCP Catalog',exact:true})).toHaveCount(0);
- await addMcpVia(page,'From catalog');await expect(card(page)).toBeVisible();await page.setViewportSize({width:390,height:844});await expect(table).toBeHidden();await page.getByRole('button',{name:'Close MCP catalog',exact:true}).click();await expect(table).toBeVisible();await expect(add).toBeFocused();
+ await addMcpVia(page,'From catalog');await expect(card(page)).toBeVisible();await page.setViewportSize({width:390,height:844});await expect(table).toBeHidden();await clickSettledClose(page.getByRole('button',{name:'Close MCP catalog',exact:true}));await expect(table).toBeVisible();await expect(add).toBeFocused();
 });
 
 test('Custom opens the server form without reading the provider catalog',async({page})=>{
@@ -42,7 +43,7 @@ test('Custom opens the server form without reading the provider catalog',async({
  const menu=page.getByRole('menu',{name:'Add MCP',exact:true});await expect(menu.getByRole('menuitem',{name:'From catalog',exact:true})).toBeDisabled();
  await menu.getByRole('menuitem',{name:'Custom',exact:true}).click();await expect(panel(page)).toBeVisible();
  await expect(panel(page).getByLabel('Endpoint URL',{exact:true})).toBeVisible();expect(api.calls).toHaveLength(0);
- await panel(page).getByRole('button',{name:'Close MCP settings',exact:true}).click();await expect(add).toBeFocused();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close MCP settings',exact:true}));await expect(add).toBeFocused();
 });
 
 test('returning from the catalog retains the saved table position at narrow widths',async({page})=>{
@@ -51,16 +52,16 @@ test('returning from the catalog retains the saved table position at narrow widt
  const scrollPosition=()=>table.evaluate(element=>{let node=element.parentElement;while(node&&node.scrollWidth<=node.clientWidth)node=node.parentElement;return node?.scrollLeft??0;});
  await table.evaluate(element=>{let node=element.parentElement;while(node&&node.scrollWidth<=node.clientWidth)node=node.parentElement;if(node)node.scrollLeft=160;});
  const saved=await scrollPosition();expect(saved).toBeGreaterThan(0);
- await addMcpVia(page,'From catalog');await expect(card(page)).toBeVisible();await page.getByRole('button',{name:'Close MCP catalog',exact:true}).click();
+ await addMcpVia(page,'From catalog');await expect(card(page)).toBeVisible();await clickSettledClose(page.getByRole('button',{name:'Close MCP catalog',exact:true}));
  await expect(table).toBeVisible();await expect(page.getByRole('button',{name:'Add MCP',exact:true})).toBeFocused();expect(await scrollPosition()).toBe(saved);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 
 test('catalog installation blocks leaving while pending and returns to the new saved MCP',async({page})=>{
  const api=await installMcpCatalog(page),pending=deferred();api.before=async call=>{if(call.operation==='install-mcp-catalog')await pending.promise;};
  await page.goto('/configuration/tools?section=mcp-servers');await page.getByRole('button',{name:'Add MCP',exact:true}).click();await page.getByRole('menuitem',{name:'From catalog',exact:true}).click();
- await install(page).click();const back=page.getByRole('button',{name:'Close MCP catalog',exact:true});await back.click();await expect(page.locator('#mcp-catalog-panel')).toBeVisible();
+ await install(page).click();const back=page.getByRole('button',{name:'Close MCP catalog',exact:true});await clickSettledClose(back);await expect(page.locator('#mcp-catalog-panel')).toBeVisible();
  await page.getByRole('tab',{name:'MCPs',exact:true}).press('Home');await expect(page.getByRole('tab',{name:'MCPs',exact:true})).toHaveAttribute('aria-selected','true');
- pending.resolve();await expect(card(page).getByRole('button',{name:'Installed',exact:true})).toBeDisabled();await expect(back).toBeEnabled();await back.click();
+ pending.resolve();await expect(card(page).getByRole('button',{name:'Installed',exact:true})).toBeDisabled();await expect(back).toBeEnabled();await clickSettledClose(back);
  await expect(page.getByRole('table',{name:'MCPs',exact:true})).toContainText('Example CRM');expect(api.calls.filter(call=>call.operation==='install-mcp-catalog')).toHaveLength(1);
 });
 
@@ -68,7 +69,7 @@ test('catalog and custom creation share one drawer',async({page})=>{
  const catalog=await installMcpCatalog(page);await installMcpSettings(page,catalog.api);catalog.api.host.mcpCatalog=catalog.capabilities;
  await page.goto('/configuration/tools?section=mcp-servers');await addMcpVia(page,'From catalog');await expect(card(page)).toBeVisible();
  await addMcpWithKeyboard(page,'Custom');await expect(panel(page)).toBeVisible();await expect(page.locator('#mcp-catalog-panel')).toHaveCount(0);
- await panel(page).getByRole('button',{name:'Close MCP settings',exact:true}).click();await expect(page.getByRole('button',{name:'Add MCP',exact:true})).toBeFocused();
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close MCP settings',exact:true}));await expect(page.getByRole('button',{name:'Add MCP',exact:true})).toBeFocused();
  await addMcpVia(page,'From catalog');await expect(card(page)).toBeVisible();await page.getByRole('tab',{name:'MCPs',exact:true}).press('Home');await expect(page.locator('#mcp-catalog-panel')).toHaveCount(0);
  await page.getByRole('tab',{name:'MCPs',exact:true}).click();await expect(page.getByRole('table',{name:'MCPs',exact:true})).toBeVisible();await expect(page.locator('#mcp-catalog-panel')).toHaveCount(0);
 });

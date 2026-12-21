@@ -2,11 +2,12 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { installKnowledgeBases } from './knowledge-bases-fixture';
 import { deferred } from '../fixtures/knowledge-bases-api';
+import { clickSettledClose } from './drawer-actions';
 const path = '/context/knowledge-bases';
 const panel = (page: Page) => page.locator('acorn-drawer[open] [data-collection-detail="Knowledge base details"]');
 const select = (page: Page, name = 'Alpha handbook') => page.getByRole('button', { name: `Open ${name}`, exact: true });
 async function open(page: Page, name = 'Alpha handbook') { await page.goto(path);await select(page, name).click(); }
-const close = (page: Page) => panel(page).getByRole('button', { name: 'Close knowledge base details', exact: true }).click();
+const close = (page: Page) => clickSettledClose(panel(page).getByRole('button', { name: 'Close knowledge base details', exact: true }));
 test('local/knowledge-base.find-assess', async ({ page }) => {
  const api = await installKnowledgeBases(page);await open(page);
  await expect(page.locator('acorn-drawer[open] [data-collection-detail="Knowledge base details"]')).toHaveCount(1);

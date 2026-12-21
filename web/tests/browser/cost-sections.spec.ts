@@ -2,6 +2,7 @@ import {expect,test} from '@playwright/test';
 import {installCaps,budget,cap,save,edit,openBudget,openEditor} from './cost-cap-fixture';
 import {range,selectTrendMode,showDailySpend,showCostOverview,showTrendTable,trendTable,budgetMetrics} from './cost-fixture';
 import {costDeferred} from '../fixtures/cost-api';
+import { clickSettledClose } from './drawer-actions';
 
 test('Cost Overview and Budget show their calendar-month and selected-range metrics on separate tabs', async ({ page }) => {
  await page.setViewportSize({ width: 1600, height: 1100 });
@@ -69,7 +70,7 @@ test('Cost metrics open details from a wide card and a narrow row, and restore f
  await page.setViewportSize({ width: 390, height: 844 });
  await action.press('Space');
  await expect(details.getByRole('heading', { name: 'Total spend details' })).toBeFocused();
- await details.getByRole('button', { name: 'Close Total spend details' }).click();
+ await clickSettledClose(details.getByRole('button', { name: 'Close Total spend details' }));
  await expect(details).toBeHidden();
  await expect(action).toBeFocused();
 });

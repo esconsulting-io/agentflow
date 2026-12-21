@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { installSkillImport, skillPackage } from '../fixtures/skills/sp03';
 import { openSkillFileChooser, openSkillUpload, skillUploadDialog } from './upload-dialogs';
+import { clickSettledClose } from './drawer-actions';
 const panel = (page:Page) => page.getByRole('dialog',{name:'New skill',exact:true});
 async function choose(page:Page, drawerOpen = false) {
   const create = page.getByRole('button',{name:'Create',exact:true});
@@ -132,7 +133,7 @@ test('SP03 static demo can review a package without a connected preview service'
 test('SP03 close preserves newer outside focus',async({page})=>{
   await installSkillImport(page);await page.setViewportSize({width:1440,height:1000});await page.goto('/configuration/skills');
   const chooser=await choose(page);await chooser.setFiles(skillPackage);await expect(panel(page).getByRole('textbox',{name:'Name',exact:true})).toHaveValue('appointment-planning');
-  await panel(page).getByRole('button',{name:'Close import',exact:true}).click();
+  await clickSettledClose(panel(page).getByRole('button',{name:'Close import',exact:true}));
   const search=page.getByRole('searchbox',{name:'Search skills',exact:true});await search.focus();
   await expect(panel(page)).toHaveCount(0);await expect(search).toBeFocused();
 });

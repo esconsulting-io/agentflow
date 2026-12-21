@@ -2,6 +2,7 @@ import { viewportWidths } from './viewport-lanes';
 import {expect,test,type Page} from '@playwright/test';
 import {providerDrawer, installModelAccess,providers,openModels, keyMode} from './model-access-fixture';
 import {modelAccessDeferred,modelOption} from '../fixtures/model-access-api';
+import { clickSettledClose } from './drawer-actions';
 type Api=Awaited<ReturnType<typeof installModelAccess>>;
 const picker=(p:Page)=>p.locator('acorn-model-picker').getByRole('button',{name:'Choose embedding model',exact:true}),save=(p:Page)=>p.getByRole('button',{name:'Save settings',exact:true}),search=(p:Page)=>p.getByRole('combobox',{name:'Search embedding models',exact:true});
 const small='Text Embedding 3 Small',large='Text Embedding 3 Large';
@@ -54,7 +55,7 @@ test('local/model.embedding.invalid-selection', async ({page}) => {
  await providers(page).getByRole('button', {name:'Open Amazon Bedrock',exact:true}).click();
  await providerDrawer(page).getByRole('button', {name:'Discover models',exact:true}).click();
  await expect(page.getByText('Bedrock models discovered.', {exact:true})).toBeVisible();
- await page.getByRole('button', {name:'Close provider details',exact:true}).click();
+ await clickSettledClose(page.getByRole('button', {name:'Close provider details',exact:true}));
  const help = 'This model helps people in your organization find relevant knowledge base content, even when their searches use different words.';
  const message = 'Selected embedding model is unavailable. Choose an available embedding model before saving.';
  const warning = page.getByText(message, {exact:true});

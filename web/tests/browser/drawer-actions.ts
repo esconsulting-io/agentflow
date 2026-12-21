@@ -21,3 +21,19 @@ export async function expectDrawerActionEnabled(drawer: Locator, label: string, 
   await drawer.page().keyboard.press('Escape');
   await expect(item).toBeHidden();
 }
+
+function slideState(close: Element) {
+  const sliding = '[data-acorn-drawer-content], [data-workspace-drawer-entry], .agents-workspace-companion';
+  let state = 'outside a sliding surface';
+  for (let node: Element | null = close; node; node = node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null) {
+    if (!node.matches(sliding)) continue;
+    if (getComputedStyle(node).transform !== 'none') return 'sliding';
+    state = 'settled';
+  }
+  return state;
+}
+
+export async function clickSettledClose(close: Locator) {
+  await expect.poll(() => close.evaluate(slideState)).toBe('settled');
+  await close.click();
+}

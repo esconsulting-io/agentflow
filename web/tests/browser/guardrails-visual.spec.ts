@@ -1,5 +1,6 @@
 import {expect,test,type Page} from '@playwright/test';
 import {installGuardrails,guardrailsTable,guardrailPanel,openGuardrails,openGuardrail,editGuardrail} from './guardrails-fixture';
+import { clickSettledClose } from './drawer-actions';
 test.use({viewport:{width:1600,height:1000}});
 async function capture(page:Page,name:string){if(process.env.GUARDRAILS_CAPTURE_DIR)await page.screenshot({path:test.info().outputPath(`${name}.png`),fullPage:true});}
 
@@ -128,8 +129,8 @@ test('Guardrails native composition, keyboard and rendered evidence',async({page
  const api=await installGuardrails(page);await openGuardrails(page);await expect(guardrailsTable(page).locator('tbody tr')).toHaveCount(3);await capture(page,'gp01-collection-wide');
  await openGuardrail(page);await editGuardrail(page);await guardrailPanel(page).getByRole('textbox',{name:'Policy',exact:true}).fill('Preview policy changes');await expect(guardrailPanel(page).getByRole('button',{name:'Save',exact:true})).toBeEnabled();await capture(page,'gp04-tenant-draft-wide');
  for(const dir of ['ltr','rtl']){await page.setViewportSize({width:390,height:844});await page.emulateMedia({reducedMotion:'reduce'});await page.locator('html').evaluate((el,d)=>el.setAttribute('dir',d),dir);await expect(guardrailPanel(page).getByRole('button',{name:'Save',exact:true})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await guardrailPanel(page).getByRole('button',{name:'Save',exact:true}).scrollIntoViewIfNeeded();await expect(guardrailPanel(page).getByRole('button',{name:'Save',exact:true})).toBeInViewport({ratio:1});await expect(guardrailPanel(page).getByRole('button',{name:'Clear changes',exact:true})).toBeInViewport({ratio:1});await capture(page,`gp04-tenant-draft-narrow-${dir}`);}
- await page.setViewportSize({width:1600,height:1000});await page.locator('html').evaluate(el=>el.setAttribute('dir','ltr'));await guardrailPanel(page).getByRole('button',{name:'Close guardrail details',exact:true}).click();await expect(guardrailsTable(page).getByRole('button',{name:'PII detection',exact:true})).toBeFocused();
- const mentions=page.getByRole('navigation',{name:'Area pages',exact:true}).getByRole('link',{name:'Mentions',exact:true});await mentions.press('Enter');await expect(page.getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();await capture(page,'gp06-keep-discard');await page.getByRole('button',{name:'Keep editing',exact:true}).press('Enter');await expect(mentions).toBeFocused();await openGuardrail(page);await guardrailPanel(page).getByRole('button',{name:'Clear changes',exact:true}).click();await guardrailPanel(page).getByRole('button',{name:'Close guardrail details',exact:true}).click();
+ await page.setViewportSize({width:1600,height:1000});await page.locator('html').evaluate(el=>el.setAttribute('dir','ltr'));await clickSettledClose(guardrailPanel(page).getByRole('button',{name:'Close guardrail details',exact:true}));await expect(guardrailsTable(page).getByRole('button',{name:'PII detection',exact:true})).toBeFocused();
+ const mentions=page.getByRole('navigation',{name:'Area pages',exact:true}).getByRole('link',{name:'Mentions',exact:true});await mentions.press('Enter');await expect(page.getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();await capture(page,'gp06-keep-discard');await page.getByRole('button',{name:'Keep editing',exact:true}).press('Enter');await expect(mentions).toBeFocused();await openGuardrail(page);await guardrailPanel(page).getByRole('button',{name:'Clear changes',exact:true}).click();await clickSettledClose(guardrailPanel(page).getByRole('button',{name:'Close guardrail details',exact:true}));
  api.effective.resource_bindings=[{resource_type:'guardrail',resource_id:'pii_detection',scope_type:'product',scope_id:'atlas',binding_document:{enabled:true}},{resource_type:'guardrail',resource_id:'maximum_response_length',scope_type:'department',scope_id:'customer-success',binding_document:{enabled:false}}];await openGuardrails(page,false);await expect(guardrailsTable(page).getByRole('row',{name:/PII detection/})).toContainText('Product override');await capture(page,'gp05-scoped-provenance');await openGuardrail(page);await expect(guardrailPanel(page).getByRole('button',{name:'Edit configuration',exact:true})).toHaveCount(0);await capture(page,'gp05-scoped-readonly');
 });
 
@@ -156,6 +157,6 @@ test('Long multilingual guardrail identity and description remain usable on a ph
  await expect(save).toBeInViewport({ ratio: 1 });
  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
  await capture(page, 'gp04-long-description-narrow');
- await details.getByRole('button', { name: 'Close guardrail details', exact: true }).click();
+ await clickSettledClose(details.getByRole('button', { name: 'Close guardrail details', exact: true }));
  await expect(guardrailsTable(page).getByRole('button', { name, exact: true })).toBeFocused();
 });

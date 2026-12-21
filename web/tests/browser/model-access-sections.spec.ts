@@ -3,6 +3,7 @@ import {expect,test} from '@playwright/test';
 import type {Page} from '@playwright/test';
 import {providerDrawer, installModelAccess,openModels,providers, keyMode, chooseKeyMode} from './model-access-fixture';
 import {modelAccessDeferred} from '../fixtures/model-access-api';
+import { clickSettledClose } from './drawer-actions';
 
 const source=(page:Page)=>page.getByRole('region',{name:'Model source settings',exact:true});
 const embedding=(page:Page)=>page.getByRole('region',{name:'Embedding settings',exact:true});
@@ -134,7 +135,7 @@ test('closing provider details restores the selected row focus',async({page})=>{
  await page.setViewportSize({width:1600,height:1000});await setup(page);
  const trigger=providers(page).getByRole('button',{name:'Open OpenAI',exact:true});await trigger.click();
  await expect(providers(page)).toHaveCount(0);
- await page.getByRole('button',{name:'Close provider details',exact:true}).click();
+ await clickSettledClose(page.getByRole('button',{name:'Close provider details',exact:true}));
  await expect(providers(page)).toBeVisible();await expect(trigger).toBeFocused();
 });
 
@@ -144,12 +145,12 @@ test('discarding a provider draft preserves the source draft and restores row fo
  const trigger=providers(page).getByRole('button',{name:'Open OpenAI',exact:true});await trigger.click();
  const key=page.getByLabel('API key',{exact:true});await key.fill('fixture-only-source-cancel');
  const close=providerDrawer(page).getByRole('button',{name:'Close provider details',exact:true});
- await close.click();
+ await clickSettledClose(close);
  const decision=page.getByRole('dialog',{name:'Unsaved provider changes',exact:true});
  await decision.getByRole('button',{name:'Keep editing',exact:true}).click();
  await expect(key).toHaveValue('fixture-only-source-cancel');
  await expect(keyMode(page,true)).toHaveText('Bring your own keys');
- await close.click();
+ await clickSettledClose(close);
  await decision.getByRole('button',{name:'Discard changes',exact:true}).click();
  await expect(providerDrawer(page)).toHaveCount(0);await expect(trigger).toBeFocused();
  await expect(keyMode(page)).toHaveText('Bring your own keys');

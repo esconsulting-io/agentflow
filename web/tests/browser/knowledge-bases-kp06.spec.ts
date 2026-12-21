@@ -6,6 +6,7 @@ import type { sdkApiFixture } from '../fixtures/sdk-agents-api';
 import { productId } from '../fixtures/sdk-agents-api';
 import { deferred } from '../fixtures/knowledge-bases-api';
 import { openSettingsSection } from './settings-sections';
+import { clickSettledClose } from './drawer-actions';
 type Api = ReturnType<typeof sdkApiFixture>;
 const endpoint = '/api/v1/knowledge-bases';
 const panel = (p:Page) => p.getByRole('dialog',{name:'Create Knowledge Base',exact:true});
@@ -15,7 +16,7 @@ const posts = (api:Api) => api.calls.filter(c=>c.method==='POST'&&c.path.startsW
 const submit = (p:Page) => panel(p).getByRole('button',{name:'Create knowledge base',exact:true}).click();
 async function start(context:Parameters<typeof connect>[0],page:Page,prepare?:(api:Api)=>void){const {api}=await connect(context,page,undefined,prepare);await expect(page.getByRole('link',{name:'SDK Specialist',exact:true})).toBeVisible();await page.getByRole('navigation',{name:'Product areas',exact:true}).getByRole('link',{name:'Agent Context',exact:true}).click();await page.getByRole('navigation',{name:'Area pages',exact:true}).getByRole('link',{name:'Knowledge Bases',exact:true}).click();await page.getByRole('button',{name:'Create Knowledge Base',exact:true}).click();return api;}
 async function draft(p:Page,name='Created guide'){await panel(p).getByLabel('Source files',{exact:true}).setInputFiles([{name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('Actual retained source bytes')},{name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('Second occurrence')}]);await panel(p).getByRole('textbox',{name:'Name',exact:true}).fill(name);}
-async function close(p:Page){await panel(p).getByRole('button',{name:'Close knowledge base creation',exact:true}).click();}
+async function close(p:Page){await clickSettledClose(panel(p).getByRole('button',{name:'Close knowledge base creation',exact:true}));}
 
 test('local/knowledge-base.create.invalid-submit',async({context,page})=>{const api=await start(context,page);await panel(page).getByLabel('Source files',{exact:true}).setInputFiles({name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('Guide')});await panel(page).getByRole('textbox',{name:'Name',exact:true}).fill('   ');await submit(page);await expect(panel(page).getByText('Name is required',{exact:true})).toBeVisible();await expect(panel(page).getByRole('textbox',{name:'Name',exact:true})).toBeFocused();expect(posts(api)).toHaveLength(0);await expect(panel(page).getByRole('button',{name:'Create knowledge base',exact:true})).toBeEnabled();});
 test('local/knowledge-base.create.busy', async ({ context, page }) => {
@@ -75,7 +76,7 @@ test('local/knowledge-base.create.files', async ({ context, page }) => {
 
  api.knowledgeBases[0]!.description = 'Independent saved reload';
  const closeDetails = created.getByRole('button', { name: 'Close knowledge base details', exact: true });
- await closeDetails.click();
+ await clickSettledClose(closeDetails);
  await expect(activity(page).getByRole('article').filter({ hasText: 'Created guide' })).toContainText('Accepted');
  await page.getByRole('button', { name: 'Open Created guide', exact: true }).click();
  await expect(created.getByText('Independent saved reload', { exact: true })).toBeVisible();
@@ -136,8 +137,7 @@ test('local/knowledge-base.create.capabilities', async ({ context, page }) => {
     await submit(page);
     await expect(details).toBeVisible();
     expect(posts(api).at(-1)!.headers.has('idempotency-key')).toBe(false);
-    await expect(details).toHaveCSS('transform', 'none');
-    await details.getByRole('button', { name: 'Close knowledge base details', exact: true }).click();
+    await clickSettledClose(details.getByRole('button', { name: 'Close knowledge base details', exact: true }));
     await expect(details).toBeHidden();
   }
 });
@@ -184,7 +184,7 @@ test('local/knowledge-base.creation.deduplicate', async ({ context, page }) => {
   const statistics = overview.locator('section').filter({ has: page.getByRole('heading', { name: 'Statistics', exact: true }) });
   await expect(statistics.locator('dd').filter({ hasText: /^1$/ })).toHaveCount(2);
   await expect(overview.getByText('This knowledge base is processing.', { exact: true })).toHaveCount(0);
-  await overview.getByRole('button', { name: 'Close knowledge base details', exact: true }).click();
+  await clickSettledClose(overview.getByRole('button', { name: 'Close knowledge base details', exact: true }));
   await expect(banner.getByText('Ready', { exact: true })).toBeVisible();
   await expect(banner).not.toContainText('Indexing may still be in progress.');
   const row = page.getByRole('row').filter({ has: listed });
@@ -203,7 +203,7 @@ test('local/knowledge-base.creation.pending-context',async({context,page})=>{
  await page.getByRole('navigation',{name:'Product areas',exact:true}).getByRole('link',{name:'Agent Configuration',exact:true}).click();await expect(activity(page)).toContainText('Original tenant request');hold.resolve();await expect(activity(page)).toContainText('Accepted');await expect(detail(page)).toHaveCount(0);await expect(page).toHaveURL(/configuration\/agents/);expect(posts(api)[0]!.headers.has('x-agentflow-scope-id')).toBe(false);
  await page.getByRole('navigation',{name:'Product areas',exact:true}).getByRole('link',{name:'Agent Context',exact:true}).click();await page.getByRole('navigation',{name:'Area pages',exact:true}).getByRole('link',{name:'Knowledge Bases',exact:true}).click();await expect(page.getByRole('button',{name:'Open Original tenant request',exact:true})).toBeVisible();
  hold=deferred();await page.getByRole('button',{name:'Create Knowledge Base',exact:true}).click();await draft(page,'Later tenant request');await submit(page);await expect(panel(page).locator('input[name="name"]')).toBeDisabled();await close(page);await page.getByRole('button',{name:'Open Original tenant request',exact:true}).click();await expect(detail(page).getByRole('heading',{name:'Original tenant request',exact:true})).toBeVisible();hold.resolve();await expect(page.getByRole('region',{name:'Knowledge base creation activity',exact:true,includeHidden:true}).getByRole('article',{includeHidden:true}).filter({hasText:'Later tenant request'})).toContainText('Accepted');await expect(detail(page).getByRole('heading',{name:'Original tenant request',exact:true})).toBeVisible();
- await detail(page).getByRole('button',{name:'Close knowledge base details',exact:true}).click();hold=deferred();await page.getByRole('button',{name:'Create Knowledge Base',exact:true}).click();await draft(page,'Scope-bound tenant request');await submit(page);await expect(panel(page).locator('input[name="name"]')).toBeDisabled();await close(page);
+ await clickSettledClose(detail(page).getByRole('button',{name:'Close knowledge base details',exact:true}));hold=deferred();await page.getByRole('button',{name:'Create Knowledge Base',exact:true}).click();await draft(page,'Scope-bound tenant request');await submit(page);await expect(panel(page).locator('input[name="name"]')).toBeDisabled();await close(page);
  await page.getByRole('button',{name:/^Switch scope\. Current:/}).filter({visible:true}).click();const picker=page.locator('[data-acorn-popover-content]:visible');await picker.getByRole('combobox',{name:'Product',exact:true}).click();await page.getByRole('option',{name:'Connected product',exact:true}).click();await picker.getByRole('button',{name:'Apply context',exact:true}).click();await expect(page).toHaveURL(new RegExp(productId));hold.resolve();await expect(activity(page).getByRole('article').filter({hasText:'Scope-bound tenant request'})).toContainText('Accepted');await expect(detail(page)).toHaveCount(0);await expect(page.getByRole('button',{name:'Open Scope-bound tenant request',exact:true})).toHaveCount(0);expect(posts(api).at(-1)!.headers.has('x-agentflow-scope-id')).toBe(false);
 });
 
