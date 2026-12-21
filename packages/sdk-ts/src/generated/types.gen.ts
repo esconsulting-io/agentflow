@@ -3378,7 +3378,7 @@ export type AgentToolSummary = {
     /**
      * Required For
      *
-     * Agent capabilities that require the tool.
+     * Display labels for the capabilities that require this tool.
      */
     required_for: Array<string>;
     /**
@@ -3389,6 +3389,12 @@ export type AgentToolSummary = {
      * Required Tools
      */
     required_tools: Array<string>;
+    /**
+     * Required When
+     *
+     * Any listed condition requires this tool. Use saved baseline assignments on existing agents.
+     */
+    required_when: Array<'baseline' | 'sub_agents' | 'parent_agents' | 'knowledge_bases' | 'skills' | 'authored_artifacts' | 'mcp_servers'>;
     /**
      * Revision
      */
@@ -28570,7 +28576,7 @@ export type ToolDetail = {
     /**
      * Required For
      *
-     * Agent capabilities that require the tool.
+     * Display labels for the capabilities that require this tool.
      */
     required_for: Array<string>;
     /**
@@ -28581,6 +28587,12 @@ export type ToolDetail = {
      * Required Tools
      */
     required_tools: Array<string>;
+    /**
+     * Required When
+     *
+     * Any listed condition requires this tool. Use saved baseline assignments on existing agents.
+     */
+    required_when: Array<'baseline' | 'sub_agents' | 'parent_agents' | 'knowledge_bases' | 'skills' | 'authored_artifacts' | 'mcp_servers'>;
     /**
      * Revision
      */
@@ -29184,7 +29196,7 @@ export type ToolSummary = {
     /**
      * Required For
      *
-     * Agent capabilities that require the tool.
+     * Display labels for the capabilities that require this tool.
      */
     required_for: Array<string>;
     /**
@@ -29195,6 +29207,12 @@ export type ToolSummary = {
      * Required Tools
      */
     required_tools: Array<string>;
+    /**
+     * Required When
+     *
+     * Any listed condition requires this tool. Use saved baseline assignments on existing agents.
+     */
+    required_when: Array<'baseline' | 'sub_agents' | 'parent_agents' | 'knowledge_bases' | 'skills' | 'authored_artifacts' | 'mcp_servers'>;
     /**
      * Revision
      */

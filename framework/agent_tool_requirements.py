@@ -33,20 +33,12 @@ from framework.tool_catalog import (
     BASELINE_TOOL_LABELS,
     KB_CAPABILITY_TOOL_NAMES,
     MCP_RESOURCE_TOOL_NAMES,
+    PARENT_AGENT_TOOL_NAMES,
     SKILL_LOADER_TOOL_NAME,
+    SUB_AGENT_CONTROL_TOOL_NAMES,
     baseline_tool_exclusions_view,
 )
 from framework.utils.db_session import session_scope
-
-SUB_AGENT_CONTROL_TOOL_NAMES = (
-    "message_agent",
-    "get_agent_progress",
-    "stop_agent",
-    "message_sub_agent",
-    "get_sub_agent_progress",
-    "stop_sub_agent",
-)
-PARENT_AGENT_TOOL_NAMES = ("message_agent", "message_parent", "wait_for_event")
 
 REQUIREMENT_CONFIG_KEY = "_managed_by_tool_requirement"
 USER_DISABLED_CONFIG_KEY = "_user_disabled_before_requirement"

@@ -65,6 +65,7 @@ _SUMMARY_FIELDS = {
     "mcp_server_id",
     "mcp_server_name",
     "required_for",
+    "required_when",
     "required_tools",
     "required_skills",
     "required_artifacts",
@@ -332,6 +333,19 @@ async def test_assignment_body_sets_overrides_and_bodyless_put_keeps_them(
         tool["id"] for tool in (await tool_contract_client.get(f"/api/v1/agents/{tool_contract_agent}/tools")).json()
     }
     assert created["name"] not in await _runtime_tool_names(tool_contract_agent)
+
+
+async def test_catalog_exposes_draft_requirements_independently_of_display_labels(
+    tool_contract_client: AsyncClient,
+) -> None:
+    response = await tool_contract_client.get("/api/v1/tools")
+    assert response.status_code == 200
+    conditions = {tool["name"]: set(tool["required_when"]) for tool in response.json()}
+    assert conditions["get_cached_result"] == {"baseline"}
+    assert conditions["message_agent"] == {"sub_agents", "parent_agents"}
+    assert conditions["load_skill"] == {"skills"}
+    assert conditions["read_artifact"] == conditions["update_artifact"] == {"authored_artifacts"}
+    assert conditions["calculator"] == set()
 
 
 async def test_system_tool_accepts_only_availability_and_approval(tool_contract_client: AsyncClient) -> None:

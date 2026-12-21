@@ -137,17 +137,41 @@ RUN_RESOURCE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     **dict.fromkeys(GOAL_RUNTIME_TOOL_NAMES, ("Active goal",)),
 }
 
+SUB_AGENT_CONTROL_TOOL_NAMES = (
+    "message_agent",
+    "get_agent_progress",
+    "stop_agent",
+    "message_sub_agent",
+    "get_sub_agent_progress",
+    "stop_sub_agent",
+)
+PARENT_AGENT_TOOL_NAMES = ("message_agent", "message_parent", "wait_for_event")
+
+# Stable editor inputs. The same tool sets drive tenant convergence. Labels
+# are display text only: a single tool can have several independent owners.
+ToolRequirementSource = Literal[
+    "baseline", "sub_agents", "parent_agents", "knowledge_bases", "skills", "authored_artifacts", "mcp_servers"
+]
+_REQUIREMENT_GROUPS: dict[ToolRequirementSource, tuple[tuple[str, ...], str]] = {
+    "sub_agents": (SUB_AGENT_CONTROL_TOOL_NAMES, "Sub-agents"),
+    "parent_agents": (PARENT_AGENT_TOOL_NAMES, "Parent agents"),
+    "knowledge_bases": (KB_CAPABILITY_TOOL_NAMES, "Knowledge bases"),
+    "skills": ((SKILL_LOADER_TOOL_NAME,), "Skills"),
+    "authored_artifacts": ((ARTIFACT_LOADER_TOOL_NAME, *ARTIFACT_EDITOR_TOOL_NAMES), "Artifacts"),
+    "mcp_servers": (MCP_RESOURCE_TOOL_NAMES, "MCP servers"),
+}
+
+
+def tool_requirement_sources(name: str) -> list[ToolRequirementSource]:
+    if name in BASELINE_TOOL_LABELS:
+        return ["baseline"]
+    return [key for key, (names, _) in _REQUIREMENT_GROUPS.items() if name in names]
+
+
 RESOURCE_REQUIRED_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     **BASELINE_TOOL_LABELS,
+    **{name: (label,) for names, label in _REQUIREMENT_GROUPS.values() for name in names},
     AGENT_MESSAGE_TOOL_NAME: ("Agent collaboration",),
-    "get_agent_progress": ("Sub-agents",),
-    "stop_agent": ("Sub-agents",),
-    "message_parent": ("Parent agents",),
-    "wait_for_event": ("Parent agents",),
-    **dict.fromkeys(KB_CAPABILITY_TOOL_NAMES, ("Knowledge bases",)),
-    SKILL_LOADER_TOOL_NAME: ("Skills",),
-    ARTIFACT_LOADER_TOOL_NAME: ("Artifacts",),
-    **dict.fromkeys(MCP_RESOURCE_TOOL_NAMES, ("MCP servers",)),
 }
 
 

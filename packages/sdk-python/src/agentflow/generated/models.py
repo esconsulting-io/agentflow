@@ -955,6 +955,16 @@ class Kind5(StrEnum):
     custom = 'custom'
 
 
+class RequiredWhenEnum(StrEnum):
+    baseline = 'baseline'
+    sub_agents = 'sub_agents'
+    parent_agents = 'parent_agents'
+    knowledge_bases = 'knowledge_bases'
+    skills = 'skills'
+    authored_artifacts = 'authored_artifacts'
+    mcp_servers = 'mcp_servers'
+
+
 class RuntimeIssueEnum(StrEnum):
     tool_unloadable = 'tool_unloadable'
 
@@ -23608,11 +23618,16 @@ class ToolSummary(BaseModel):
     required_artifacts: list[str] = Field(..., title='Required Artifacts')
     required_for: list[str] = Field(
         ...,
-        description='Agent capabilities that require the tool.',
+        description='Display labels for the capabilities that require this tool.',
         title='Required For',
     )
     required_skills: list[str] = Field(..., title='Required Skills')
     required_tools: list[str] = Field(..., title='Required Tools')
+    required_when: list[RequiredWhenEnum] = Field(
+        ...,
+        description='Any listed condition requires this tool. Use saved baseline assignments on existing agents.',
+        title='Required When',
+    )
     revision: int = Field(..., title='Revision')
     runtime_issue: RuntimeIssue2 | None = Field(None, title='Runtime Issue')
     source: Source23 = Field(
@@ -23832,11 +23847,16 @@ class AgentToolSummary(BaseModel):
     required_artifacts: list[str] = Field(..., title='Required Artifacts')
     required_for: list[str] = Field(
         ...,
-        description='Agent capabilities that require the tool.',
+        description='Display labels for the capabilities that require this tool.',
         title='Required For',
     )
     required_skills: list[str] = Field(..., title='Required Skills')
     required_tools: list[str] = Field(..., title='Required Tools')
+    required_when: list[RequiredWhenEnum] = Field(
+        ...,
+        description='Any listed condition requires this tool. Use saved baseline assignments on existing agents.',
+        title='Required When',
+    )
     revision: int = Field(..., title='Revision')
     runtime_issue: RuntimeIssue | None = Field(None, title='Runtime Issue')
     source: Source1 = Field(
@@ -24056,11 +24076,16 @@ class ToolDetail(BaseModel):
     required_artifacts: list[str] = Field(..., title='Required Artifacts')
     required_for: list[str] = Field(
         ...,
-        description='Agent capabilities that require the tool.',
+        description='Display labels for the capabilities that require this tool.',
         title='Required For',
     )
     required_skills: list[str] = Field(..., title='Required Skills')
     required_tools: list[str] = Field(..., title='Required Tools')
+    required_when: list[RequiredWhenEnum] = Field(
+        ...,
+        description='Any listed condition requires this tool. Use saved baseline assignments on existing agents.',
+        title='Required When',
+    )
     revision: int = Field(..., title='Revision')
     runtime_issue: RuntimeIssue1 | None = Field(None, title='Runtime Issue')
     runtime_visibility: RuntimeVisibility = Field(..., title='Runtime Visibility')

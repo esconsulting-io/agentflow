@@ -54,6 +54,7 @@ from app.endpoints.shared import (
     invalidate_agent_resource_runtime_cache,
     invalidate_tenant_runtime_caches,
 )
+from app.endpoints.tool_models import ToolIntegrationAvailabilityInfo
 from app.endpoints.tool_permissions import has_tool_scope_for_machine
 from app.middleware.auth import get_current_user
 from config.settings import DEFAULT_TOOL_TIMEOUT
@@ -117,9 +118,11 @@ from framework.tool_catalog import (
     MCP_SERVER_TOOL_SOURCE,
     RUN_RESOURCE_TOOL_LABELS,
     SYSTEM_TOOL_SOURCE,
+    ToolRequirementSource,
     ToolSource,
     is_default_for_new_agent,
     required_for_resource_labels,
+    tool_requirement_sources,
 )
 from framework.tools.approval_manager import get_approval_manager
 from framework.tools.approval_policy import (
@@ -178,47 +181,6 @@ ToolIdPath = Annotated[UUID, Path(description="The tool id")]
 # =============================================================================
 
 
-class ToolIntegrationDependencyFieldAvailabilityInfo(BaseModel):
-    """Non-secret configuration state for one integration credential field."""
-
-    field_id: str
-    required: bool
-    configured: bool
-    source: Literal["tenant", "platform", "default", "shared", "none"]
-
-
-class ToolIntegrationDependencyAvailabilityInfo(BaseModel):
-    """Non-secret availability state for one tool integration dependency."""
-
-    provider_id: str | None
-    display_name: str | None = Field(
-        description=(
-            "The integration's display name; null for a capability dependency (provider_id null) and for a custom "
-            "API reference this workspace does not define."
-        )
-    )
-    required: bool
-    visibility: Literal["catalog", "runtime"]
-    configured: bool
-    available: bool
-    source: Literal["tenant", "platform", "default", "shared", "mixed", "none"]
-    missing_fields: list[str] = Field(default_factory=list)
-    missing_capabilities: list[str] = Field(default_factory=list)
-    fields: list[ToolIntegrationDependencyFieldAvailabilityInfo] = Field(default_factory=list)
-    capability: str | None = None
-    reason_code: str | None = None
-    reason: str | None = None
-
-
-class ToolIntegrationAvailabilityInfo(BaseModel):
-    """Non-secret availability state for a tool's catalog-visible integration dependencies."""
-
-    tool_name: str
-    available: bool
-    missing_required_provider_ids: list[str] = Field(default_factory=list)
-    dependencies: list[ToolIntegrationDependencyAvailabilityInfo] = Field(default_factory=list)
-
-
 class ToolAssignment(BaseModel):
     """One agent's assignment of a tool: its overrides and how it was attached."""
 
@@ -233,8 +195,6 @@ class ToolAssignment(BaseModel):
 
 class _ToolFields(CatalogResourceBase):
     runtime_issue: Literal["tool_unloadable"] | None = None
-
-    """Fields every tool model carries."""
 
     kind: ToolSource = Field(description="Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.")
     display_name: str
@@ -252,7 +212,10 @@ class _ToolFields(CatalogResourceBase):
     )
     mcp_server_id: str | None = Field(description="The MCP server an ``mcp_server`` tool comes from.")
     mcp_server_name: str | None
-    required_for: list[str] = Field(description="Agent capabilities that require the tool.")
+    required_for: list[str] = Field(description="Display labels for the capabilities that require this tool.")
+    required_when: list[ToolRequirementSource] = Field(
+        description="Any listed condition requires this tool. Use saved baseline assignments on existing agents."
+    )
     required_tools: list[str]
     required_skills: list[str]
     required_artifacts: list[str]
@@ -777,6 +740,7 @@ def _tool_fields(
         "mcp_server_id": server_id,
         "mcp_server_name": None if server_id is None else server_names.get(server_id),
         "required_for": list(required_for_resource_labels(row.name)),
+        "required_when": tool_requirement_sources(row.name),
         "required_tools": list(tool_companions().get(row.name, ())),
         "required_skills": required_resource_names("tool", row.name, "skill", graph=graph),
         "required_artifacts": required_resource_names("tool", row.name, "artifact", graph=graph),

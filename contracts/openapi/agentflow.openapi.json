@@ -6353,7 +6353,7 @@
             "type": "array"
           },
           "required_for": {
-            "description": "Agent capabilities that require the tool.",
+            "description": "Display labels for the capabilities that require this tool.",
             "items": {
               "type": "string"
             },
@@ -6372,6 +6372,23 @@
               "type": "string"
             },
             "title": "Required Tools",
+            "type": "array"
+          },
+          "required_when": {
+            "description": "Any listed condition requires this tool. Use saved baseline assignments on existing agents.",
+            "items": {
+              "enum": [
+                "baseline",
+                "sub_agents",
+                "parent_agents",
+                "knowledge_bases",
+                "skills",
+                "authored_artifacts",
+                "mcp_servers"
+              ],
+              "type": "string"
+            },
+            "title": "Required When",
             "type": "array"
           },
           "revision": {
@@ -6446,6 +6463,7 @@
           "mcp_server_id",
           "mcp_server_name",
           "required_for",
+          "required_when",
           "required_tools",
           "required_skills",
           "required_artifacts",
@@ -54269,7 +54287,7 @@
             "type": "array"
           },
           "required_for": {
-            "description": "Agent capabilities that require the tool.",
+            "description": "Display labels for the capabilities that require this tool.",
             "items": {
               "type": "string"
             },
@@ -54288,6 +54306,23 @@
               "type": "string"
             },
             "title": "Required Tools",
+            "type": "array"
+          },
+          "required_when": {
+            "description": "Any listed condition requires this tool. Use saved baseline assignments on existing agents.",
+            "items": {
+              "enum": [
+                "baseline",
+                "sub_agents",
+                "parent_agents",
+                "knowledge_bases",
+                "skills",
+                "authored_artifacts",
+                "mcp_servers"
+              ],
+              "type": "string"
+            },
+            "title": "Required When",
             "type": "array"
           },
           "revision": {
@@ -54394,6 +54429,7 @@
           "mcp_server_id",
           "mcp_server_name",
           "required_for",
+          "required_when",
           "required_tools",
           "required_skills",
           "required_artifacts",
@@ -55393,7 +55429,7 @@
             "type": "array"
           },
           "required_for": {
-            "description": "Agent capabilities that require the tool.",
+            "description": "Display labels for the capabilities that require this tool.",
             "items": {
               "type": "string"
             },
@@ -55412,6 +55448,23 @@
               "type": "string"
             },
             "title": "Required Tools",
+            "type": "array"
+          },
+          "required_when": {
+            "description": "Any listed condition requires this tool. Use saved baseline assignments on existing agents.",
+            "items": {
+              "enum": [
+                "baseline",
+                "sub_agents",
+                "parent_agents",
+                "knowledge_bases",
+                "skills",
+                "authored_artifacts",
+                "mcp_servers"
+              ],
+              "type": "string"
+            },
+            "title": "Required When",
             "type": "array"
           },
           "revision": {
@@ -55486,6 +55539,7 @@
           "mcp_server_id",
           "mcp_server_name",
           "required_for",
+          "required_when",
           "required_tools",
           "required_skills",
           "required_artifacts",
