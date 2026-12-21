@@ -48775,6 +48775,57 @@
         "title": "SkillDraftContent",
         "type": "object"
       },
+      "SkillDraftPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/SkillPreviewCase"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Cases",
+            "type": "array"
+          },
+          "max_cost_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 10.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,2}|(?=[\\d.]{1,11}0*$)\\d{0,2}\\.\\d{0,8}0*$)",
+                "type": "string"
+              }
+            ],
+            "title": "Max Cost Usd"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "reviewed_definition": {
+            "$ref": "#/components/schemas/SkillDraftContent"
+          }
+        },
+        "required": [
+          "request_id",
+          "reviewed_definition",
+          "agent_id",
+          "cases",
+          "max_cost_usd"
+        ],
+        "title": "SkillDraftPreviewRequest",
+        "type": "object"
+      },
       "SkillFile": {
         "description": "One support file of a skill.",
         "properties": {
@@ -49408,6 +49459,24 @@
           }
         },
         "title": "SkillUpdateRequest",
+        "type": "object"
+      },
+      "SkillUploadPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "minProperties": 1,
+            "title": "Files",
+            "type": "object"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "SkillUploadPreviewRequest",
         "type": "object"
       },
       "SkillUsageResponse": {
@@ -61348,75 +61417,6 @@
           "monthly_cap_usd"
         ],
         "title": "WritableBudgetPolicyDocument",
-        "type": "object"
-      },
-      "app__endpoints__skill_draft_preview__SkillPreviewRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "agent_id": {
-            "maxLength": 255,
-            "minLength": 1,
-            "title": "Agent Id",
-            "type": "string"
-          },
-          "cases": {
-            "items": {
-              "$ref": "#/components/schemas/SkillPreviewCase"
-            },
-            "maxItems": 3,
-            "minItems": 1,
-            "title": "Cases",
-            "type": "array"
-          },
-          "max_cost_usd": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "maximum": 10.0,
-                "type": "number"
-              },
-              {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,2}|(?=[\\d.]{1,11}0*$)\\d{0,2}\\.\\d{0,8}0*$)",
-                "type": "string"
-              }
-            ],
-            "title": "Max Cost Usd"
-          },
-          "request_id": {
-            "format": "uuid",
-            "title": "Request Id",
-            "type": "string"
-          },
-          "reviewed_definition": {
-            "$ref": "#/components/schemas/SkillDraftContent"
-          }
-        },
-        "required": [
-          "request_id",
-          "reviewed_definition",
-          "agent_id",
-          "cases",
-          "max_cost_usd"
-        ],
-        "title": "SkillPreviewRequest",
-        "type": "object"
-      },
-      "app__endpoints__skills__SkillPreviewRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "files": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "minProperties": 1,
-            "title": "Files",
-            "type": "object"
-          }
-        },
-        "required": [
-          "files"
-        ],
-        "title": "SkillPreviewRequest",
         "type": "object"
       }
     },
@@ -96293,6 +96293,7 @@
         ]
       },
       "post": {
+        "description": "Start an asynchronous evaluation of the reviewed skill draft against the supplied test cases.",
         "operationId": "start_skill_preview_api_v1_skills_drafts__draft_id__preview_post",
         "parameters": [
           {
@@ -96309,7 +96310,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/app__endpoints__skill_draft_preview__SkillPreviewRequest"
+                "$ref": "#/components/schemas/SkillDraftPreviewRequest"
               }
             }
           },
@@ -96472,7 +96473,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/app__endpoints__skills__SkillPreviewRequest"
+                "$ref": "#/components/schemas/SkillUploadPreviewRequest"
               }
             }
           },

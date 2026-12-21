@@ -53,6 +53,9 @@ def test_build_openapi_schema_exports_the_served_schema() -> None:
     }
     assert set(schema["components"]["schemas"]) <= set(served["components"]["schemas"])
     assert "ApiErrorBody" in schema["components"]["schemas"]
+    # FastAPI qualifies duplicate model names with module paths, leaking package moves into SDK types.
+    # Generated Body_ names also contain "__" around route parameters.
+    assert not [name for name in schema["components"]["schemas"] if "__" in name and not name.startswith("Body_")]
 
     # Generated consumers must retain nested JSON values, rather than an opaque
     # unknown that cannot satisfy their existing frontmatter contracts.

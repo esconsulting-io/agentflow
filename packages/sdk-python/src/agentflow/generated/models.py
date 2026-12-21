@@ -8552,6 +8552,13 @@ class SkillUpdateRequest(BaseModel):
     tags: list[str] | None = Field(None, title='Tags')
 
 
+class SkillUploadPreviewRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    files: dict[str, str] = Field(..., min_length=1, title='Files')
+
+
 class SkillUsageRow(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -10816,29 +10823,6 @@ class WritableBudgetPolicyDocument(BaseModel):
         | constr(pattern=r'^(?!^[-+.]*$)[+-]?0*\d*\.?\d{0,8}0*$')
         | None
     ) = Field(None, title='User Monthly Cap Usd')
-
-
-class AppEndpointsSkillDraftPreviewSkillPreviewRequest(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-        regex_engine="python-re",
-    )
-    agent_id: constr(min_length=1, max_length=255) = Field(..., title='Agent Id')
-    cases: list[SkillPreviewCase] = Field(
-        ..., max_length=3, min_length=1, title='Cases'
-    )
-    max_cost_usd: confloat(le=10.0, gt=0.0) | constr(
-        pattern=r'^(?!^[-+.]*$)[+-]?0*(?:\d{0,2}|(?=[\d.]{1,11}0*$)\d{0,2}\.\d{0,8}0*$)'
-    ) = Field(..., title='Max Cost Usd')
-    request_id: UUID = Field(..., title='Request Id')
-    reviewed_definition: SkillDraftContent
-
-
-class AppEndpointsSkillsSkillPreviewRequest(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    files: dict[str, str] = Field(..., min_length=1, title='Files')
 
 
 ApiV1AdminAuditEventsGetQueryResourceTypeParameter = TypeAliasType(
@@ -22114,6 +22098,22 @@ class SkillDetail(BaseModel):
         description='Null only for code-defined resources without a stored row.',
         title='Updated At',
     )
+
+
+class SkillDraftPreviewRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        regex_engine="python-re",
+    )
+    agent_id: constr(min_length=1, max_length=255) = Field(..., title='Agent Id')
+    cases: list[SkillPreviewCase] = Field(
+        ..., max_length=3, min_length=1, title='Cases'
+    )
+    max_cost_usd: confloat(le=10.0, gt=0.0) | constr(
+        pattern=r'^(?!^[-+.]*$)[+-]?0*(?:\d{0,2}|(?=[\d.]{1,11}0*$)\d{0,2}\.\d{0,8}0*$)'
+    ) = Field(..., title='Max Cost Usd')
+    request_id: UUID = Field(..., title='Request Id')
+    reviewed_definition: SkillDraftContent
 
 
 class SkillPreviewReceipt(BaseModel):

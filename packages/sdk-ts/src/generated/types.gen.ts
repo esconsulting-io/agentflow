@@ -25795,6 +25795,29 @@ export type SkillDraftContent = {
 };
 
 /**
+ * SkillDraftPreviewRequest
+ */
+export type SkillDraftPreviewRequest = {
+    /**
+     * Agent Id
+     */
+    agent_id: string;
+    /**
+     * Cases
+     */
+    cases: Array<SkillPreviewCase>;
+    /**
+     * Max Cost Usd
+     */
+    max_cost_usd: number | string;
+    /**
+     * Request Id
+     */
+    request_id: string;
+    reviewed_definition: SkillDraftContent;
+};
+
+/**
  * SkillFile
  *
  * One support file of a skill.
@@ -26134,6 +26157,18 @@ export type SkillUpdateRequest = {
      * Tags
      */
     tags?: Array<string> | null;
+};
+
+/**
+ * SkillUploadPreviewRequest
+ */
+export type SkillUploadPreviewRequest = {
+    /**
+     * Files
+     */
+    files: {
+        [key: string]: string;
+    };
 };
 
 /**
@@ -32372,41 +32407,6 @@ export type WritableBudgetPolicyDocument = {
      * User Monthly Cap Usd
      */
     user_monthly_cap_usd?: number | string | null;
-};
-
-/**
- * SkillPreviewRequest
- */
-export type AppEndpointsSkillDraftPreviewSkillPreviewRequest = {
-    /**
-     * Agent Id
-     */
-    agent_id: string;
-    /**
-     * Cases
-     */
-    cases: Array<SkillPreviewCase>;
-    /**
-     * Max Cost Usd
-     */
-    max_cost_usd: number | string;
-    /**
-     * Request Id
-     */
-    request_id: string;
-    reviewed_definition: SkillDraftContent;
-};
-
-/**
- * SkillPreviewRequest
- */
-export type AppEndpointsSkillsSkillPreviewRequest = {
-    /**
-     * Files
-     */
-    files: {
-        [key: string]: string;
-    };
 };
 
 /**
@@ -51537,7 +51537,7 @@ export type GetSkillPreviewApiV1SkillsDraftsDraftIdPreviewGetResponses = {
 export type GetSkillPreviewApiV1SkillsDraftsDraftIdPreviewGetResponse = GetSkillPreviewApiV1SkillsDraftsDraftIdPreviewGetResponses[keyof GetSkillPreviewApiV1SkillsDraftsDraftIdPreviewGetResponses];
 
 export type StartSkillPreviewApiV1SkillsDraftsDraftIdPreviewPostData = {
-    body: AppEndpointsSkillDraftPreviewSkillPreviewRequest;
+    body: SkillDraftPreviewRequest;
     path: {
         /**
          * Draft Id
@@ -51620,7 +51620,7 @@ export type CreateSkillFromDraftApiV1SkillsFromDraftPostResponses = {
 export type CreateSkillFromDraftApiV1SkillsFromDraftPostResponse = CreateSkillFromDraftApiV1SkillsFromDraftPostResponses[keyof CreateSkillFromDraftApiV1SkillsFromDraftPostResponses];
 
 export type PreviewSkillApiV1SkillsPreviewPostData = {
-    body: AppEndpointsSkillsSkillPreviewRequest;
+    body: SkillUploadPreviewRequest;
     path?: never;
     query?: never;
     url: '/api/v1/skills/preview';

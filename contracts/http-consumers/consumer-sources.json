@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "wire_sha256": "bbb99e7548b85570c4eb63d5beaac096bfccca000ac1b5a55a18151b2e09d919",
+  "wire_sha256": "5e8f1eb6906af590ade8931a13debd4f5c384ddb5c2a45ebf3b3bbd6c8908b7a",
   "sources": [
     {
       "consumer": "Sdk",

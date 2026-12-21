@@ -6188,6 +6188,8 @@ export const getSkillPreviewApiV1SkillsDraftsDraftIdPreviewGet = <ThrowOnError e
 
 /**
  * Start Skill Preview
+ *
+ * Start an asynchronous evaluation of the reviewed skill draft against the supplied test cases.
  */
 export const startSkillPreviewApiV1SkillsDraftsDraftIdPreviewPost = <ThrowOnError extends boolean = false>(options: Options<StartSkillPreviewApiV1SkillsDraftsDraftIdPreviewPostData, ThrowOnError>): RequestResult<StartSkillPreviewApiV1SkillsDraftsDraftIdPreviewPostResponses, StartSkillPreviewApiV1SkillsDraftsDraftIdPreviewPostErrors, ThrowOnError> => (options.client ?? client).post<StartSkillPreviewApiV1SkillsDraftsDraftIdPreviewPostResponses, StartSkillPreviewApiV1SkillsDraftsDraftIdPreviewPostErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],

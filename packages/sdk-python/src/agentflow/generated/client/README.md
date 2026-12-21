@@ -7109,7 +7109,7 @@ def get_skill_preview_api_v1_skills_drafts__draft_id__preview_get(
 def start_skill_preview_api_v1_skills_drafts__draft_id__preview_post(
     *,
     draft_id: str,
-    body: models.AppEndpointsSkillDraftPreviewSkillPreviewRequest,
+    body: models.SkillDraftPreviewRequest,
     media_type: Literal['application/json'] | None = None,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
@@ -7137,7 +7137,7 @@ def create_skill_from_draft_api_v1_skills_from_draft_post(
 ```python
 def preview_skill_api_v1_skills_preview_post(
     *,
-    body: models.AppEndpointsSkillsSkillPreviewRequest,
+    body: models.SkillUploadPreviewRequest,
     media_type: Literal['application/json'] | None = None,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,

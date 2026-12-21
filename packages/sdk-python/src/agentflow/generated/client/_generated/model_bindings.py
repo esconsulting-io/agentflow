@@ -12703,9 +12703,9 @@ codec_2309: Final[
 ] = PydanticCodec(models.ApiV1SkillsDraftsDraftIdPreviewPostPathDraftIdParameter)
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/post parameter (request path draft_id)."""
 
-codec_2310: Final[
-    PydanticCodec[models.AppEndpointsSkillDraftPreviewSkillPreviewRequest]
-] = PydanticCodec(models.AppEndpointsSkillDraftPreviewSkillPreviewRequest)
+codec_2310: Final[PydanticCodec[models.SkillDraftPreviewRequest]] = PydanticCodec(
+    models.SkillDraftPreviewRequest
+)
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/post request_body (request application/json)."""
 
 codec_2311: Final[PydanticCodec[models.SkillPreviewState]] = PydanticCodec(
@@ -12766,8 +12766,8 @@ codec_2322: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
 )
 """Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 503 application/json)."""
 
-codec_2323: Final[PydanticCodec[models.AppEndpointsSkillsSkillPreviewRequest]] = (
-    PydanticCodec(models.AppEndpointsSkillsSkillPreviewRequest)
+codec_2323: Final[PydanticCodec[models.SkillUploadPreviewRequest]] = PydanticCodec(
+    models.SkillUploadPreviewRequest
 )
 """Codec of /paths/~1api~1v1~1skills~1preview/post request_body (request application/json)."""
 

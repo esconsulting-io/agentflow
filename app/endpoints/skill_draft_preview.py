@@ -37,7 +37,7 @@ router = APIRouter(tags=["skills"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_principal)]
 
 
-class SkillPreviewRequest(BaseModel):
+class SkillDraftPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_id: UUID
@@ -86,10 +86,11 @@ async def get_skill_preview(
 )
 async def start_skill_preview(
     draft_id: str,
-    body: SkillPreviewRequest,
+    body: SkillDraftPreviewRequest,
     http_request: Request,
     current_user: CurrentUser,
 ) -> SkillPreviewState:
+    """Start an asynchronous evaluation of the reviewed skill draft against the supplied test cases."""
     try:
         draft = await require_catalog_draft(draft_id, "skill", current_user.user_id)
         definition = SkillDraftContent.model_validate(draft.content)

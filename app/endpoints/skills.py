@@ -184,7 +184,7 @@ class SkillUpdateRequest(BaseModel):
         )
 
 
-class SkillPreviewRequest(BaseModel):
+class SkillUploadPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     files: dict[SkillUploadPath, StrictStr] = Field(min_length=1)
@@ -474,7 +474,7 @@ async def review_skill(request: SkillDraftContent, current_user: SkillWriter) ->
     response_model=SkillDraftContent,
     responses=api_error_responses(403),
 )
-async def preview_skill(request: SkillPreviewRequest, current_user: SkillWriter) -> SkillDraftContent:
+async def preview_skill(request: SkillUploadPreviewRequest, current_user: SkillWriter) -> SkillDraftContent:
     """Parse one uploaded skill directory or Markdown file without persisting it.
 
     An upload that does not parse returns 422 ``skill_import_invalid``; malformed request bodies keep FastAPI's 422.
