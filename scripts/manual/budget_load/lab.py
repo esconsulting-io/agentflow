@@ -699,7 +699,7 @@ def owned_environment(tenants: tuple[str, ...], *, qa: bool) -> dict[str, str]:
     environment = {
         "PATH": str(Path(sys.executable).parent) + ":/usr/local/bin:/usr/bin:/bin",
         "BUDGET_ACCOUNTING_INTERNAL_NETWORK": "true",
-        "HOME": "/tmp",
+        "HOME": "/tmp",  # nosec B108: the lab container's own scratch home
         "PYTHONPATH": str(Path(__file__).resolve().parents[3]),
         "PYTHON_DOTENV_DISABLED": "1",
         "ENVIRONMENT": "development",
@@ -976,14 +976,25 @@ async def run_owned(scenario: str) -> dict[str, Any]:
                 "SELECT DISTINCT llm_config->>'model' AS model FROM agents "
                 "WHERE archived_at IS NULL AND llm_config->>'model' IS NOT NULL"
             )
+            # Core also refuses to remove access to a model the workspace defaults name.
+            defaults = await conn.fetchrow(
+                "SELECT default_council_models, default_image_generation_model, default_decision_model "
+                "FROM tenant_config"
+            )
         finally:
             await conn.close()
+        default_models = [
+            *json.loads(defaults["default_council_models"] or "[]"),
+            defaults["default_image_generation_model"],
+            defaults["default_decision_model"],
+        ]
         needed_models = set(lab.models)
-        for row in pinned_models:
-            model = row["model"]
+        for model in (row["model"] for row in pinned_models):
             if not isinstance(model, str) or not model.startswith(("openai/", "anthropic/")):
-                raise RuntimeError("Bootstrapped agent model is outside this lab's controlled provider profile")
+                raise RuntimeError("An agent model is outside the lab's provider profile")
             needed_models.add(model)
+        # A default from another provider (the seeded Gemini models) cannot block these providers' key setup.
+        needed_models.update(model for model in default_models if model and model.startswith(("openai/", "anthropic/")))
         # Real encrypted BYO storage and mode, rather than a fake provider label.
         async with await client(tenants["byo"], "lab-admin") as api:
             for provider_id in ("openai", "anthropic"):

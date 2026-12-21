@@ -43,6 +43,9 @@ services:
       RESERVE_POOL_SIZE: 5
       SERVER_RESET_QUERY: DISCARD ALL
       AUTH_TYPE: scram-sha-256
+      # Migrations send lock_timeout and statement_timeout as the `options` startup parameter, which PgBouncer
+      # otherwise refuses. Ignoring it here only drops those limits; nothing else runs while the lab migrates.
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,options
     ports:
       - "55432:5432"
     networks: [budget-lab]
@@ -110,11 +113,10 @@ services:
       ENVIRONMENT: development
       LOCAL_DEVELOPMENT: "true"
       BUDGET_TEST_REDIS_URL: redis://redis:6379/15
-      # The pytest session creates and migrates its own database directly on
-      # PostgreSQL (POSTGRES_HOST), then reaches it through PgBouncer.
+      PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://redis:6379/14
+      # Provisioning, migrations and the tests all reach PostgreSQL through PgBouncer: Core refuses a provisioning
+      # endpoint (POSTGRES_HOST) that differs from the runtime one.
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@pgbouncer:5432/postgres
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
       DB_PGBOUNCER_MODE: "true"
       BUDGET_FAKE_PROVIDER_URL: http://fake-provider:8080
       BUDGET_REQUIRE_EGRESS_DENIED: "1"

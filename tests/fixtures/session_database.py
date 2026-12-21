@@ -209,6 +209,12 @@ async def clone_migrated_tenant(tenant: str) -> None:
 async def _clone_database(tenant: str, template: str) -> None:
     connection = await TenantProvisioner()._connect_admin_database()
     try:
+        # A template must have no sessions. Nothing uses it after migrating, but a connection pooler such as the budget
+        # lab's PgBouncer keeps its idle server connection open; close it.
+        await connection.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+            (template,),
+        )
         await connection.execute(
             psycopg_sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
                 psycopg_sql.Identifier(tenant), psycopg_sql.Identifier(template)
