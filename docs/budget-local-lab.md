@@ -28,7 +28,10 @@ calls through real API and worker processes and checks every financial
 invariant against PostgreSQL attempt evidence, the Redis funder and user
 counters, the controlled provider's request log, and the public API reports.
 Scenarios: `smoke`, `matrix`, `ledger`, `load`, `kill`, `rpm`,
-`user-cap-eval`, `fresh-unestimated`, `funder-lost`, `withdrawn`.
+`user-cap-eval`, `funder-lost`, `withdrawn`. The former `fresh-unestimated`
+scenario is retired: every supported catalog model now has reviewed pricing, so
+it has no real target, and an invented model would only exercise model
+validation.
 
 Both commands reject proxy use, verify external egress is unavailable, and use
 an isolated Redis database. They never publish an image, change a source lock,

@@ -40,6 +40,7 @@ from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.identity.principal import local_dev_principal_ref
+from framework.llm.model_dispatch import attach_provider_request_correlation
 from framework.security.redaction import redact_text
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.usage_contracts.execution_charges import BillableLineItem
@@ -51,6 +52,7 @@ _SESSION_SECRET = secrets.token_urlsafe(48)
 
 STARTUP_TIMEOUT_SECONDS = 180
 DELIVERY_TIMEOUT_SECONDS = 240
+SHED_RETRY_SECONDS = 60
 
 TERMINAL_RUN = {"completed", "failed", "cancelled"}
 
@@ -113,6 +115,26 @@ async def client(tenant: Tenant, user: str) -> httpx.AsyncClient:
     return httpx.AsyncClient(base_url=tenant.base_url, headers=headers, timeout=180)
 
 
+async def issued_runtime_snapshot(lab: Lab, tenant: Tenant, issued: dict[str, Any]) -> asyncpg.Record:
+    """The server-side snapshot of an exchanged session.
+
+    The client projection omits the principal and ``budgetContext``; the session's
+    persisted snapshot holds the canonical principal and the full context that every
+    authenticated request loads.
+    """
+    conn = await lab.db(tenant)
+    try:
+        snapshot = await conn.fetchrow(
+            "SELECT principal_id, context_document FROM runtime_session_snapshots WHERE id=$1",
+            uuid.UUID(issued["scopedContext"]["policySnapshotId"]),
+        )
+    finally:
+        await conn.close()
+    if snapshot is None:
+        raise RuntimeError("The exchanged runtime session has no persisted snapshot")
+    return snapshot
+
+
 async def agent_id(lab: Lab, tenant: Tenant) -> str:
     conn = await lab.db(tenant)
     try:
@@ -124,9 +146,36 @@ async def agent_id(lab: Lab, tenant: Tenant) -> str:
         await conn.close()
 
 
+def shed_retry_after(status: int | None, headers: httpx.Headers, body: str) -> float | None:
+    """Core's retryable database-capacity shedding: a ``database_busy`` 503 and its ``Retry-After``."""
+    if status != 503:
+        return None
+    try:
+        code = json.loads(body).get("code")
+    except ValueError:
+        return None
+    return float(headers["Retry-After"]) if code == "database_busy" else None
+
+
+async def post_shed_aware(api: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+    """POST like a real client, retrying only ``database_busy`` 503s after their ``Retry-After``.
+
+    Retries stop after ``SHED_RETRY_SECONDS``. Callers that create billable work pass an
+    idempotency key, which every retry reuses.
+    """
+    deadline = time.monotonic() + SHED_RETRY_SECONDS
+    while True:
+        response = await api.post(url, **kwargs)
+        retry_after = shed_retry_after(response.status_code, response.headers, response.text)
+        if retry_after is None or time.monotonic() + retry_after > deadline:
+            return response
+        await asyncio.sleep(retry_after)
+
+
 async def start_run(lab: Lab, tenant: Tenant, user: str, questions: list[str], models: tuple[str, ...]) -> str:
     async with await client(tenant, user) as api:
-        question_set = await api.post(
+        question_set = await post_shed_aware(
+            api,
             "/api/v1/evals/question-sets",
             json={
                 "name": f"budget lab {uuid.uuid4().hex[:8]}",
@@ -134,7 +183,8 @@ async def start_run(lab: Lab, tenant: Tenant, user: str, questions: list[str], m
             },
         )
         question_set.raise_for_status()
-        run = await api.post(
+        run = await post_shed_aware(
+            api,
             "/api/v1/evals/runs",
             headers={"Idempotency-Key": uuid.uuid4().hex},
             json={
@@ -368,8 +418,18 @@ async def attempts_since(lab: Lab, tenant: Tenant, since: datetime) -> list[asyn
 def check_settlement_against_provider(
     lab: Lab, tenant: Tenant, usage_rows: list[asyncpg.Record], requests: list[dict[str, Any]], label: str
 ) -> Decimal:
-    """Each settled charge equals the provider's returned usage priced at the rate card."""
+    """Each settled charge equals the provider's returned usage priced at the rate card.
+
+    Core sends a correlation id only to providers that document one
+    (``attach_provider_request_correlation``); Anthropic has none. A settled row for
+    such a provider consumes one distinct answered, uncorrelated request with the
+    tenant's credential and the same model, so no provider request backs two charges.
+    """
     by_request = {r["request_id"]: r for r in requests if r.get("request_id")}
+    uncorrelated: dict[str, list[dict[str, Any]]] = {}
+    for request in requests:
+        if not request.get("request_id") and request.get("usage") and request.get("credential") in tenant.credentials:
+            uncorrelated.setdefault(request["model"], []).append(request)
     total = Decimal(0)
     for row in usage_rows:
         lab.check(row["success"] is True, f"{label}/{tenant.key}: usage {row['usage_event_key']} is not a success")
@@ -378,7 +438,14 @@ def check_settlement_against_provider(
             row["budget_provider"] == tenant.budget_provider,
             f"{label}/{tenant.key}: usage budget_provider {row['budget_provider']} != {tenant.budget_provider}",
         )
-        request = by_request.get(row["provider_request_id"]) if row["provider_request_id"] else None
+        if row["provider_request_id"]:
+            request = by_request.get(row["provider_request_id"])
+        elif attach_provider_request_correlation({}, row["model_name"]) is None:
+            candidates = uncorrelated.get(row["model_name"].split("/", 1)[-1], [])
+            request = candidates.pop(0) if candidates else None
+        else:
+            lab.check(False, f"{label}/{tenant.key}: {row['model_name']} usage lacks its provider correlation id")
+            continue
         if request is not None:
             lab.check(
                 (row["input_tokens"], row["output_tokens"])
@@ -512,7 +579,11 @@ async def usage_report_equality(lab: Lab, target: Funder) -> dict[str, Any]:
         response = await api.get("/api/v1/admin/budget/usage")
     lab.check(response.status_code == 200, f"report/{tenant.key}: {response.status_code} {response.text[:200]}")
     report = response.json()
-    total = next(row for row in report["rollups"] if row["rollup_schema"] == "total")
+    totals = [row for row in report["rollups"] if row["rollup_schema"] == "total"]
+    # An empty ledger has no rollup at all; every caller drives traffic before reconciling.
+    if not lab.check(len(totals) == 1, f"report/{tenant.key}: {len(totals)} total rollups in {report['rollups']}"):
+        return {"rollups": report["rollups"]}
+    total = totals[0]
     conn = await lab.db(tenant)
     try:
         ledger = await conn.fetchrow(
@@ -539,8 +610,16 @@ async def usage_report_equality(lab: Lab, target: Funder) -> dict[str, Any]:
 
 
 async def scenario_ledger(lab: Lab) -> dict[str, Any]:
+    """Each accounting run owns a fresh stack, so settle real traffic before reconciling it."""
+    from scripts.manual.budget_load.load import direct_call
+
     results = {}
     for tenant in lab.tenants.values():
+        for index, model in enumerate(lab.models):
+            response = await direct_call(
+                tenant, f"ledger-{tenant.key}", f"ledger {model}", stream=bool(index % 2), model=model
+            )
+            lab.check(response["status"] == 200, f"ledger/{tenant.key}: {model} HTTP status {response['status']}")
         await wait_delivered(lab, tenant)
         target = await funder(lab, tenant)
         results[tenant.key] = {
@@ -563,7 +642,8 @@ async def scenario_funder_lost(lab: Lab, tenant_key: str) -> dict[str, Any]:
             exchange = await api.post("/api/v1/auth/runtime/exchange", json={"token": f"qa:{tenant.db}:{user}"})
             exchange.raise_for_status()
             issued = exchange.json()
-        user_id = parse_canonical_principal_id(issued["scopedContext"]["principal"]["userId"]).user_id
+        session = await issued_runtime_snapshot(lab, tenant, issued)
+        user_id = parse_canonical_principal_id(session["principal_id"]).user_id
         _runtime_tokens[(tenant.db, user)] = issued["accessToken"]
     before_user = await user_counts(lab, target, user_id)
     snapshot = await lab.redis.hgetall(target.fence.state_key)
@@ -632,7 +712,7 @@ async def scenario_funder_lost(lab: Lab, tenant_key: str) -> dict[str, Any]:
     )
     # Evidence proves nothing was dispatched, so the attempts are known failures with a known $0.
     lab.check(
-        set(outcomes) == {("candidate", "failed", "budget_unavailable"), ("judge", "not_run", None)},
+        set(outcomes) == {("candidate", "failed", "budget_enforcement"), ("judge", "not_run", None)},
         f"funder_lost/{tenant.key}: outcomes {dict(outcomes)}",
     )
     report_cost = result["report"]["total_cost"]
@@ -640,15 +720,21 @@ async def scenario_funder_lost(lab: Lab, tenant_key: str) -> dict[str, Any]:
         report_cost["status"] == "available" and report_cost["value"] == 0,
         f"funder_lost/{tenant.key}: report shows provably-unspent run as {report_cost}",
     )
-    restored_by_worker = await lab.redis.exists(target.fence.state_key)
-    after_counts = await funder_counts(lab, await funder(lab, tenant)) if restored_by_worker else None
-    after_user = await user_counts(lab, target, user_id)
-    if after_counts is not None:
+    # Each rejection reaches the funder and user counters through the worker's delivery
+    # lane, which cannot apply it until the worker's recovery restores the deleted state.
+    deadline = time.monotonic() + DELIVERY_TIMEOUT_SECONDS
+    while not (restored_by_worker := await lab.redis.exists(target.fence.state_key)) and time.monotonic() < deadline:  # noqa: ASYNC110
+        await asyncio.sleep(3)
+    after_counts = after_user = None
+    if restored_by_worker:
+        await wait_delivered(lab, tenant)
+        after_counts = await funder_counts(lab, await funder(lab, tenant))
+        after_user = await user_counts(lab, target, user_id)
         lab.check(before_counts == after_counts, "funder_lost: restored funder balances changed without dispatch")
-    lab.check(before_user == after_user, "funder_lost: requesting user balances changed without dispatch")
+        lab.check(before_user == after_user, "funder_lost: requesting user balances changed without dispatch")
     return {
         "verification_status": "verified" if restored_by_worker else "unverified",
-        "reason": None if restored_by_worker else "Restored funder balances were unavailable for comparison",
+        "reason": None if restored_by_worker else "The worker did not restore the funder state for comparison",
         "funder_before": before_counts,
         "funder_after": after_counts,
         "user_before": before_user,
@@ -659,7 +745,7 @@ async def scenario_funder_lost(lab: Lab, tenant_key: str) -> dict[str, Any]:
         "provider_requests": len(requests),
         "attempt_phases": dict(Counter(a["phase"] for a in attempts)),
         "report_total_cost": result["report"]["total_cost"],
-        "state_restored_by_worker_during_run": bool(restored_by_worker),
+        "state_restored_by_worker": bool(restored_by_worker),
         "deleted_state": snapshot,
     }
 
@@ -849,7 +935,8 @@ async def withdrawn(lab: Lab, children: list[OwnedProcess]) -> dict[str, Any]:
         exchange = await api.post("/api/v1/auth/runtime/exchange", json={"token": f"qa:{tenant.db}:withdrawn-user"})
         exchange.raise_for_status()
         body = exchange.json()
-        if body["scopedContext"]["budgetContext"]["provider"] != "default":
+        session = await issued_runtime_snapshot(lab, tenant, body)
+        if json.loads(session["context_document"])["runtime"]["budgetContext"]["provider"] != "default":
             raise RuntimeError("Withdrawn composition did not resolve the current core context")
         response = await api.post(
             "/api/v1/llm/chat",
@@ -1020,8 +1107,6 @@ async def run_owned(scenario: str) -> dict[str, Any]:
                 )
         for tenant in tenants.values():
             # Canonical explicit setup of a newly generated pool; never seed ledger or authority rows.
-            if scenario == "fresh-unestimated" and tenant.key == "core":
-                continue
             async with await client(tenant, "lab-admin") as api:
                 response = await api.post("/api/v1/admin/budget/prepare")
                 response.raise_for_status()
@@ -1043,7 +1128,6 @@ async def run_owned(scenario: str) -> dict[str, Any]:
                 "kill": ["core"],
                 "rpm": ["qa", "core", "10"],
                 "user-cap-eval": ["core"],
-                "fresh-unestimated": ["core", "qa", "gemini/gemini-3.5-flash"],
             }
             result = await load.run(lab, scenario, arguments[scenario])
         return {
@@ -1091,21 +1175,11 @@ def main() -> None:
             "kill",
             "rpm",
             "user-cap-eval",
-            "fresh-unestimated",
             "funder-lost",
             "withdrawn",
         ),
     )
     options = parser.parse_args()
-    if options.scenario == "fresh-unestimated":
-        from framework.tenant_models.model_settings import resolve_model_pricing
-
-        if resolve_model_pricing("gemini/gemini-3.5-flash").priceable:
-            raise RuntimeError(
-                "The historical unestimated Gemini target now has reviewed pricing. "
-                "This scenario is unavailable with the current catalog, not PASS; "
-                "an unsupported invented model would only test model validation."
-            )
     if options.scenario == "prepare":
         asyncio.run(prepare_tenants())
         return

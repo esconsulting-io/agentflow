@@ -7,7 +7,7 @@ COMPOSE_FILE="${ROOT_DIR}/scripts/manual/budget_load/compose.yml"
 if [[ "${1:-local}" == "accounting" ]]; then
   SCENARIO="${2:-smoke}"
   case "$SCENARIO" in
-    smoke|matrix|ledger|load|kill|rpm|user-cap-eval|fresh-unestimated|funder-lost|withdrawn) ;;
+    smoke|matrix|ledger|load|kill|rpm|user-cap-eval|funder-lost|withdrawn) ;;
     *) echo "unsupported accounting scenario" >&2; exit 2 ;;
   esac
   [[ $# -le 2 ]] || { echo "accounting accepts only a named scenario" >&2; exit 2; }

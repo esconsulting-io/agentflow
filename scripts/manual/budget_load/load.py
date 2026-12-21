@@ -16,6 +16,7 @@ from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.identity.principal import local_dev_principal_ref
 from scripts.manual.budget_load.lab import (
     DELIVERY_TIMEOUT_SECONDS,
+    SHED_RETRY_SECONDS,
     STARTUP_TIMEOUT_SECONDS,
     Funder,
     Lab,
@@ -29,6 +30,7 @@ from scripts.manual.budget_load.lab import (
     funder_counts,
     ledger_equality,
     run_conversations,
+    shed_retry_after,
     start_run,
     usage_since,
     user_counts,
@@ -84,6 +86,7 @@ class Watcher:
 async def direct_call(
     tenant: Tenant, user: str, text: str, *, stream: bool, model: str = DIRECT_MODEL
 ) -> dict[str, Any]:
+    """One chat as a real client sends it: a ``database_busy`` shed is retried after its ``Retry-After``."""
     started = time.monotonic()
     async with await client(tenant, user) as api:
         body = {
@@ -93,16 +96,22 @@ async def direct_call(
             "stream": stream,
             "temperature": 0,
         }
-        try:
-            if stream:
-                async with api.stream("POST", "/api/v1/llm/chat", json=body, timeout=400) as response:
-                    payload = (await response.aread()).decode()
-                    status = response.status_code
-            else:
-                response = await api.post("/api/v1/llm/chat", json=body, timeout=400)
-                payload, status = response.text, response.status_code
-        except httpx.HTTPError as exc:
-            payload, status = f"{type(exc).__name__}: {exc}", None
+        while True:
+            headers = httpx.Headers()
+            try:
+                if stream:
+                    async with api.stream("POST", "/api/v1/llm/chat", json=body, timeout=400) as response:
+                        payload = (await response.aread()).decode()
+                        status, headers = response.status_code, response.headers
+                else:
+                    response = await api.post("/api/v1/llm/chat", json=body, timeout=400)
+                    payload, status, headers = response.text, response.status_code, response.headers
+            except httpx.HTTPError as exc:
+                payload, status = f"{type(exc).__name__}: {exc}", None
+            retry_after = shed_retry_after(status, headers, payload)
+            if retry_after is None or time.monotonic() + retry_after > started + SHED_RETRY_SECONDS:
+                break
+            await asyncio.sleep(retry_after)
     return {"status": status, "body": payload[:400], "seconds": round(time.monotonic() - started, 2), "text": text}
 
 
@@ -150,7 +159,10 @@ async def scenario_load(lab: Lab, args: list[str]) -> dict[str, Any]:
     hang_user = f"hang-{tag}"
     qa_user = f"qa-direct-{tag}"
     direct_calls = int(args[0]) if args else 40
-    admit_budget = int(args[1]) if len(args) > 1 else 25
+    # Holds the user cap admits at once. Per-user streaming capacity (10) lets at most 30 of the
+    # 40 direct calls reach admission, and settled calls release their holds, so observed peaks
+    # stay near 25 ceilings. 15 makes the cap deny on every run instead of by a margin of one.
+    admit_budget = int(args[1]) if len(args) > 1 else 15
     qa_direct_calls = 15
 
     ceiling = await probe_ceiling(lab, core, f"probe-{tag}")
@@ -443,50 +455,6 @@ async def scenario_rpm(lab: Lab, args: list[str]) -> dict[str, Any]:
     }
 
 
-async def scenario_fresh_unestimated(lab: Lab, args: list[str]) -> dict[str, Any]:
-    """#1580 class: first chats on a fresh tenant use a model admission cannot estimate."""
-    fresh, other = lab.tenants[args[0]], lab.tenants[args[1]]
-    model = args[2]
-    tag = uuid.uuid4().hex[:6]
-
-    async def authority_state() -> list[dict[str, Any]]:
-        conn = await lab.db(fresh)
-        try:
-            rows = await conn.fetch("SELECT status, cap_usd, policy_template_id FROM funder_authorities")
-        finally:
-            await conn.close()
-        return [dict(row) for row in rows]
-
-    before_requests = len(fake_requests(lab))
-    steps: list[dict[str, Any]] = [{"step": "before", "authority": await authority_state()}]
-    first = await direct_call(fresh, f"fresh-{tag}", f"fresh first {tag}", stream=False, model=model)
-    steps.append({"step": "first unestimated chat", "http": first["status"], "body": first["body"][:200]})
-    steps.append({"step": "after first", "authority": await authority_state()})
-    deadline = time.monotonic() + 180
-    while not any(row["status"] == "active" for row in await authority_state()) and time.monotonic() < deadline:  # noqa: ASYNC110
-        await asyncio.sleep(3)
-    steps.append({"step": "enrolled", "authority": await authority_state()})
-    second = await direct_call(fresh, f"fresh-{tag}", f"fresh second {tag}", stream=False, model=model)
-    steps.append({"step": "unestimated chat after enrollment", "http": second["status"], "body": second["body"][:200]})
-    steps.append({"step": "after second", "authority": await authority_state()})
-    flowing = await asyncio.gather(
-        direct_call(fresh, f"fresh-{tag}", f"fresh estimated {tag}", stream=False),
-        direct_call(other, f"fresh-{tag}", f"other tenant {tag}", stream=False),
-    )
-    steps.append({"step": "estimated chats", "http": [r["status"] for r in flowing]})
-    steps.append({"step": "final", "authority": await authority_state()})
-    requests = fake_requests(lab)[before_requests:]
-    unestimated_texts = {f"fresh first {tag}", f"fresh second {tag}"}
-    unestimated_dispatches = [r for r in requests if r["api"] == "unrouted" or r.get("text") in unestimated_texts]
-    lab.check(not unestimated_dispatches, f"fresh: unestimated chats reached the provider {unestimated_dispatches}")
-    lab.check([r["status"] for r in flowing] == [200, 200], f"fresh: enforced dispatch stopped flowing {flowing}")
-    lab.check(
-        [row["status"] for row in await authority_state()] == ["active"],
-        f"fresh: funder authority {await authority_state()}",
-    )
-    return {"model": model, "steps": steps, "provider_requests": len(requests)}
-
-
 async def scenario_user_cap_eval(lab: Lab, args: list[str]) -> dict[str, Any]:
     """An evaluation denied by its user's cap reports the user cap, and dispatches nothing."""
     tenant = lab.tenants[args[0]]
@@ -525,6 +493,4 @@ async def run(lab: Lab, scenario: str, args: list[str]) -> dict[str, Any]:
         return await scenario_rpm(lab, args)
     if scenario == "user-cap-eval":
         return await scenario_user_cap_eval(lab, args)
-    if scenario == "fresh-unestimated":
-        return await scenario_fresh_unestimated(lab, args)
     raise SystemExit(f"unknown scenario {scenario}")

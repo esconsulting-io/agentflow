@@ -374,7 +374,8 @@ async def anthropic_messages(request: Request) -> Response:
         for m in messages
     )
     tools = body.get("tools") or []
-    structured = bool(body.get("output_format")) or any(
+    output_config = body.get("output_config") or {}
+    structured = (output_config.get("format") or {}).get("type") == "json_schema" or any(
         isinstance(tool, dict) and tool.get("name") in {"json_tool_call", "response_format"} for tool in tools
     )
     user_text = ""
