@@ -23,13 +23,16 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core._migration_imports import migration_imports
 from app.asgi import app
 from app.middleware.auth import get_current_user
 from framework.database.connection import get_async_session
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
-from migrations import kb_cache_fingerprint_v1
+
+with migration_imports():
+    from agentflow_core.migrations import kb_cache_fingerprint_v1
 from tests.fixtures.legacy_kb_rows import DEFAULT_EMBEDDING_MODEL, insert_legacy_kb, legacy_config, legacy_fingerprint
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.vector_store import ranked_chunks
@@ -46,7 +49,7 @@ _STALE = "e" * 64
 
 def _alembic(tenant: str) -> Config:
     config = Config(str(_ROOT / "alembic.ini"))
-    config.set_main_option("script_location", str(_ROOT / "migrations"))
+    config.set_main_option("script_location", str(_ROOT / "agentflow_core" / "migrations"))
     config.attributes["database_url"] = (
         TenantProvisioner()._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False)
     )
@@ -128,13 +131,14 @@ async def _stored_kb(
     """A KB row stored with ``fields``/``alphas`` and the fingerprint the runtime computed while it loaded them as
     ``loaded_fields``/``loaded_alphas``. Returns the KB id and that fingerprint."""
     base = legacy_config(tenant=tenant, default_title_alpha=0.3)
-    stored_fingerprint = fingerprint or kb_cache_fingerprint_v1.fingerprint_of(
-        {
-            **kb_cache_fingerprint_v1.payload(base, {}, DEFAULT_EMBEDDING_MODEL),
-            "multi_vector_fields": loaded_fields,
-            "default_field_alphas": loaded_alphas,
-        }
-    )
+    with migration_imports():
+        stored_fingerprint = fingerprint or kb_cache_fingerprint_v1.fingerprint_of(
+            {
+                **kb_cache_fingerprint_v1.payload(base, {}, DEFAULT_EMBEDDING_MODEL),
+                "multi_vector_fields": loaded_fields,
+                "default_field_alphas": loaded_alphas,
+            }
+        )
     kb_id = await insert_legacy_kb(
         {**base, "multi_vector_fields": fields, "default_field_alphas": alphas, "cache_fingerprint": stored_fingerprint}
     )

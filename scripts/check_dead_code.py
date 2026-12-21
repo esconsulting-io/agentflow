@@ -56,7 +56,13 @@ PATHS = (
     "tools",
 )
 # migration_models.py declares ORM classes to register tables in metadata (DATA-6 owns table liveness).
-EXCLUDE = ("*/tests/*", "*/__pycache__/*", "framework/extensions/alembic/*", "framework/database/migration_models.py")
+EXCLUDE = (
+    "*/agentflow_core/migrations/*",
+    "*/tests/*",
+    "*/__pycache__/*",
+    "framework/extensions/alembic/*",
+    "framework/database/migration_models.py",
+)
 IGNORE_DECORATORS = (
     "@*router.*",
     "@*_route",

@@ -71,7 +71,7 @@ async def _isolated_budget_database(monkeypatch, clean_test_environment, require
             ):
                 await conn.run_sync(lambda sync, table=table: table.create(sync))
             for revision in ("0214_budget_change_audit",):
-                migration = importlib.import_module(f"migrations.versions.{revision}")
+                migration = importlib.import_module(f"agentflow_core.migrations.versions.{revision}")
 
                 def upgrade(sync, migration=migration):
                     with Operations.context(MigrationContext.configure(sync)):
@@ -474,7 +474,7 @@ async def test_saved_tenant_intent_distinguishes_explicit_default_from_clear(bud
 
 
 async def test_cap_intent_migration_preserves_policy_and_unknown_stays_read_only(budget_authed_client):
-    migration = importlib.import_module("migrations.versions.0346_budget_cap_intent")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0346_budget_cap_intent")
     db = await get_database()
     async with db.async_session_factory() as session:
         before = (

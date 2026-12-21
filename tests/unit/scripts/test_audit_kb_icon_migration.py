@@ -120,7 +120,7 @@ def test_audit_reports_unsupported_persisted_icons_and_uses_only_selects() -> No
 
 
 def test_audit_accepts_every_canonical_migration_target() -> None:
-    migration = importlib.import_module("migrations.versions.0128_canonical_ui_icon_keys")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0128_canonical_ui_icon_keys")
     target_icons = sorted(set(migration._ICON_RENAMES.values()))
     connector = _Connector(
         {

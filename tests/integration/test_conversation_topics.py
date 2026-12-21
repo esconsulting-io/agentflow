@@ -620,7 +620,7 @@ async def test_forward_migration_preserves_assignments_and_disables_unsafe_rollb
         ._build_connection_url(processing_tenant, drivername="postgresql+psycopg")
         .render_as_string(hide_password=False)
     )
-    migration = importlib.import_module("migrations.versions.0323_topic_collection_cycles")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0323_topic_collection_cycles")
 
     def apply(operation):
         engine = create_engine(database_url)

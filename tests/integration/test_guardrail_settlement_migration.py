@@ -42,7 +42,7 @@ _RESPONSE = {"status": "flagged", "stage": "response", "execution_mode": "backgr
 
 
 def _migration():
-    return importlib.import_module("migrations.versions.0361_guardrail_settlement_into_evaluations")
+    return importlib.import_module("agentflow_core.migrations.versions.0361_guardrail_settlement_into_evaluations")
 
 
 def _engine() -> sa.Engine:

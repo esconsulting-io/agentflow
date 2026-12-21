@@ -8,8 +8,11 @@ import uuid
 
 import sqlalchemy as sa
 
+from agentflow_core._migration_imports import migration_imports
 from framework.database.connection import get_async_session
-from migrations import kb_cache_fingerprint_v1
+
+with migration_imports():
+    from agentflow_core.migrations import kb_cache_fingerprint_v1
 
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 
@@ -48,6 +51,7 @@ def legacy_config(**overrides: Any) -> dict[str, Any]:
     return config
 
 
+@migration_imports()
 def legacy_fingerprint(
     config: dict[str, Any], model: str = DEFAULT_EMBEDDING_MODEL, extra_metadata: dict[str, Any] | None = None
 ) -> str:

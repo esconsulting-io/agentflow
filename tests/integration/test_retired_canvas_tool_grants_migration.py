@@ -20,8 +20,12 @@ from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_AS
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_MIGRATION = importlib.import_module("migrations.versions.0378_grant_canvas_artifacts_from_retired_tools")
-_SKILL_MIGRATION = importlib.import_module("migrations.versions.0382_migrate_retired_canvas_skill_requirements")
+_MIGRATION = importlib.import_module(
+    "agentflow_core.migrations.versions.0378_grant_canvas_artifacts_from_retired_tools"
+)
+_SKILL_MIGRATION = importlib.import_module(
+    "agentflow_core.migrations.versions.0382_migrate_retired_canvas_skill_requirements"
+)
 
 
 async def _tool_id(session, name: str) -> str:

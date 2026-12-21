@@ -32,7 +32,7 @@ def test_upgrade_records_a_judge_for_every_run_including_runs_that_predate_judge
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the upgrade refuses, or leaves without a judge, the runs created before judge attempts existed."""
-    migration = importlib.import_module("migrations.versions.0306_evaluation_judges")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0306_evaluation_judges")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     try:
@@ -82,7 +82,7 @@ async def test_historical_references_survive_turn_migration_and_read_but_cannot_
     """Keep known NULL distinct from already-empty history; neither is a new executable reference."""
     db = await get_database()
     engine = sa.create_engine(db.engine.url.set(drivername="postgresql+psycopg"))
-    migration = importlib.import_module("migrations.versions.0306_evaluation_judges")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0306_evaluation_judges")
     try:
         with engine.begin() as connection:
             for table in (

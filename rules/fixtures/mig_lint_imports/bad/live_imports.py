@@ -1,4 +1,4 @@
-# path: migrations/versions/0900_widget_flags.py
+# path: agentflow_core/migrations/versions/0900_widget_flags.py
 from alembic import op
 
 from framework.database import models  # expect: MIG-5/imports

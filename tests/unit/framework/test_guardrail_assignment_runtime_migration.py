@@ -7,7 +7,9 @@ from sqlalchemy import create_engine, text
 
 
 def _record_actions(direction: str) -> list[tuple[str, Any]]:
-    migration = importlib.reload(importlib.import_module("migrations.versions.0158_guardrail_assignment_owns_runtime"))
+    migration = importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0158_guardrail_assignment_owns_runtime")
+    )
     actions: list[tuple[str, Any]] = []
 
     class _FakeOp:

@@ -1,4 +1,4 @@
-# path: migrations/versions/0901_part_kind_fill.py
+# path: agentflow_core/migrations/versions/0901_part_kind_fill.py
 from alembic import op
 
 from migrations import backfill_v1

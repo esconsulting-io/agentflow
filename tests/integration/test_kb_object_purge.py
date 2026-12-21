@@ -228,7 +228,7 @@ async def test_object_receipt_migration_preserves_populated_sources_and_refuses_
 
     kb, database = source_kb
     await database.add_document_chunk_batches([_batch(kb, "preserved")])
-    revision = importlib.import_module("migrations.versions.0404_kb_object_deletion_receipts")
+    revision = importlib.import_module("agentflow_core.migrations.versions.0404_kb_object_deletion_receipts")
     db = await get_database()
 
     def migrate(connection, method):

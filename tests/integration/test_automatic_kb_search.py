@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 def test_preferences_migration_preserves_existing_modes_and_defaults(requires_database, monkeypatch):
-    migration = importlib.import_module("migrations.versions.0281_agent_kb_retrieval_options")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0281_agent_kb_retrieval_options")
     sync_url = parse_database_url(requires_database).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(sync_url)
     try:

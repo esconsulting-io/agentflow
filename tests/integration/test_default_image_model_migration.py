@@ -50,7 +50,7 @@ def test_seed_stores_the_first_enabled_image_model_and_keeps_a_chosen_default(
     """Fails when the seed picks an image model out of catalog order, one the tenant's model settings do not enable
     (disabled provider or model, not in the platform selection, or not allowed by an active BYO tenant key), invents a
     default for a tenant with no enabled image model, or overwrites a default an admin chose."""
-    migration = importlib.import_module("migrations.versions.0370_seed_default_image_model")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0370_seed_default_image_model")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     try:

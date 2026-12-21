@@ -33,7 +33,7 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     migration = importlib.reload(
-        importlib.import_module("migrations.versions.0203_collapse_legacy_agent_lab_lane_origin")
+        importlib.import_module("agentflow_core.migrations.versions.0203_collapse_legacy_agent_lab_lane_origin")
     )
     engine = sa.create_engine(_sync_url())
     prefix = f"migration-{uuid4().hex}"
@@ -111,7 +111,7 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
         )
         constraint = connection.execute(sa.text(_CONSTRAINT_DEF_QUERY)).scalar_one()
 
-        experiment_migration = importlib.import_module("migrations.versions.0301_experiment_origin")
+        experiment_migration = importlib.import_module("agentflow_core.migrations.versions.0301_experiment_origin")
         monkeypatch.setattr(experiment_migration, "op", Operations(MigrationContext.configure(connection)))
         experiment_migration.upgrade()
         connection.execute(
@@ -167,7 +167,7 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
 
 def test_upgrade_rejects_malformed_legacy_lane_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     migration = importlib.reload(
-        importlib.import_module("migrations.versions.0203_collapse_legacy_agent_lab_lane_origin")
+        importlib.import_module("agentflow_core.migrations.versions.0203_collapse_legacy_agent_lab_lane_origin")
     )
     engine = sa.create_engine(_sync_url())
     conversation_id = f"migration-{uuid4().hex}-malformed"

@@ -27,7 +27,7 @@ def _identity(old_first: bool) -> None:
     tool_registry.add_tool_registration_hook(tools.append)
     for item in pkgutil.walk_packages(agentflow_core.__path__, "agentflow_core."):
         new = item.name
-        if new in {"agentflow_core.bundled", "agentflow_core._legacy_names"}:
+        if new in {"agentflow_core.bundled", "agentflow_core._legacy_names", "agentflow_core._migration_imports"}:
             continue
         old = old_name(new)
         assert old != new

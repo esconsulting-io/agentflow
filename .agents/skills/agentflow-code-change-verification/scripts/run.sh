@@ -23,7 +23,7 @@ case "$profile" in
     run uv run ruff check .
     run uv run ruff format --check .
     run uv run pyright
-    run uv run alembic heads
+    run uv run python -m scripts.alembic_cli heads
     run uv run bash scripts/run_ci_tests.sh
     ;;
   lint)

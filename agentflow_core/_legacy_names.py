@@ -21,7 +21,7 @@ PREFIXES = {
 }
 # Product scripts will get exact entries when split from repository tooling.
 EXACT = {"main": "agentflow_core.main"}
-MOVED = frozenset({"agents", "connection_providers"})
+MOVED = frozenset({"agents", "connection_providers", "migrations"})
 
 
 def new_name(name: str) -> str:
@@ -31,7 +31,7 @@ def new_name(name: str) -> str:
 
 def old_name(name: str) -> str:
     # The bootstrap and content container have no legacy equivalents.
-    if name in {__package__, __name__, f"{__package__}.bundled"}:
+    if name in {__package__, __name__, f"{__package__}.bundled", f"{__package__}._migration_imports"}:
         return name
     for old, new in EXACT.items():
         if name == new:

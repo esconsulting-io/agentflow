@@ -18,7 +18,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 def test_upgrade_preserves_catalog_and_draft_data(monkeypatch: pytest.MonkeyPatch) -> None:
-    migration = importlib.import_module("migrations.versions.0273_a2mdx_single_data_source")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0273_a2mdx_single_data_source")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     root = '<Text id="health">{{/health}} {{/priority}}</Text>'

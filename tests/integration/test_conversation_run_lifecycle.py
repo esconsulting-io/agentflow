@@ -1122,7 +1122,7 @@ async def test_marker_repair_keeps_questions_from_live_runs(run_row) -> None:
         source_id=RealTestDataFactory.create_unique_id("question"),
         value={"run_id": other_run.id},
     )
-    migration = import_module("migrations.versions.0392_repair_stopped_question_markers")
+    migration = import_module("agentflow_core.migrations.versions.0392_repair_stopped_question_markers")
 
     def apply_repair(session: Session) -> None:
         with Operations.context(MigrationContext.configure(session.connection())):

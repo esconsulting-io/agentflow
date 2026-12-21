@@ -24,7 +24,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_populated_successor_upgrade_keeps_waiting_and_completed_checkpoint_evidence(
     processing_tenant, monkeypatch
 ):
-    migration = importlib.import_module("migrations.versions.0426_foreground_approval_successors")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0426_foreground_approval_successors")
     db = await get_database()
     async with db.engine.begin() as connection:
         await connection.execute(

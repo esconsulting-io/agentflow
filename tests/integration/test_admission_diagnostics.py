@@ -59,7 +59,7 @@ async def test_diagnostics_equal_admission_across_funders_legacy_users_and_live_
         authority,
     ):
         async with database.begin() as conn:
-            migration = importlib.import_module("migrations.versions.0214_budget_change_audit")
+            migration = importlib.import_module("agentflow_core.migrations.versions.0214_budget_change_audit")
 
             def upgrade(sync):
                 with Operations.context(MigrationContext.configure(sync)):

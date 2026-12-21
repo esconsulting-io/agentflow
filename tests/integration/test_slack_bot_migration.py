@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 @pytest.mark.parametrize("outbox_only", [False, True])
 async def test_populated_slack_upgrade_preserves_app_and_conversation_identity(processing_tenant, outbox_only):
     database = await get_database()
-    migration = importlib.import_module("migrations.versions.0313_slack_bots")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0313_slack_bots")
     schema = "slack_migration_" + uuid.uuid4().hex
     async with database.engine.connect() as connection:
         transaction = await connection.begin()

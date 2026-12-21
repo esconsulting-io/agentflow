@@ -23,7 +23,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_concurrent_cursor_index_migration_recovers_interrupted_builds(
     processing_tenant, failure, _legacy_lifecycle_database
 ):
-    migration = importlib.import_module("migrations.versions.0268_conversation_cursor_indexes")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0268_conversation_cursor_indexes")
     db = await get_database()
 
     def apply(connection, *, downgrade=False, interrupt=False):

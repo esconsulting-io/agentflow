@@ -37,7 +37,7 @@ class _AliasFinder:
     @staticmethod
     def find_spec(fullname: str, _path=None, _target=None) -> ModuleSpec | None:
         root = fullname.partition(".")[0]
-        if root not in MOVED and root != __name__:
+        if root == "migrations" or (root not in MOVED and root != __name__):
             return None
         real = runtime_name(fullname)
         if real == fullname:

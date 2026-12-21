@@ -381,7 +381,7 @@ async def test_memory_cursor_seek_avoids_deep_offset_scan_with_matching_index(te
         from alembic.migration import MigrationContext
         from alembic.operations import Operations
 
-        revision = import_module("migrations.versions.0429_memory_management_cursor")
+        revision = import_module("agentflow_core.migrations.versions.0429_memory_management_cursor")
 
         def apply(connection):
             with Operations.context(MigrationContext.configure(connection)):

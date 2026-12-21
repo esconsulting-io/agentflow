@@ -44,7 +44,7 @@ async def wake_schema(owned_database_url):
     async def upgrade():
         def apply(sync):
             with Operations.context(MigrationContext.configure(sync)):
-                importlib.import_module("migrations.versions.0391_conversation_wake_budget").upgrade()
+                importlib.import_module("agentflow_core.migrations.versions.0391_conversation_wake_budget").upgrade()
 
         async with engine.begin() as conn:
             await conn.run_sync(apply)

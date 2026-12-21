@@ -68,7 +68,9 @@ def _run_migration(
     *,
     index_state: dict[str, object] | None = None,
 ) -> list[tuple[str, bool]]:
-    migration = importlib.reload(importlib.import_module("migrations.versions.0211_exact_provider_cost_precision"))
+    migration = importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0211_exact_provider_cost_precision")
+    )
     fake_op = _FakeOp(index_state=index_state)
     original_op = migration.op
     migration.op = fake_op  # type: ignore[attr-defined]
@@ -141,7 +143,9 @@ def test_upgrade_replaces_any_non_exact_existing_index(index_state: dict[str, ob
 
 
 def test_duplicate_batch_identity_preflight_runs_before_every_upgrade_mutation() -> None:
-    migration = importlib.reload(importlib.import_module("migrations.versions.0211_exact_provider_cost_precision"))
+    migration = importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0211_exact_provider_cost_precision")
+    )
     fake_op = _FakeOp()
 
     class _DuplicateResult:
@@ -175,7 +179,9 @@ def test_duplicate_batch_identity_preflight_runs_before_every_upgrade_mutation()
 
 
 def test_incompatible_downgrade_preserves_batch_identity_index() -> None:
-    migration = importlib.reload(importlib.import_module("migrations.versions.0211_exact_provider_cost_precision"))
+    migration = importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0211_exact_provider_cost_precision")
+    )
     fake_op = _FakeOp()
 
     class _IncompatibleResult:
@@ -200,7 +206,9 @@ def test_incompatible_downgrade_preserves_batch_identity_index() -> None:
 
 
 def _alterations(direction: str) -> list[tuple[tuple[object, ...], dict[str, object]]]:
-    migration = importlib.reload(importlib.import_module("migrations.versions.0211_exact_provider_cost_precision"))
+    migration = importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0211_exact_provider_cost_precision")
+    )
     fake_op = _FakeOp()
     original_op = migration.op
     migration.op = fake_op  # type: ignore[attr-defined]

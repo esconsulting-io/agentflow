@@ -28,7 +28,7 @@ def _check_constraint_names(model: type) -> set[str]:
 
 
 def test_scoped_storage_migration_extends_current_head() -> None:
-    migration = import_module("migrations.versions.0106_scoped_storage_primitives")
+    migration = import_module("agentflow_core.migrations.versions.0106_scoped_storage_primitives")
 
     assert migration.revision == "0106_scoped_storage_primitives"
     assert migration.down_revision == "0105_repair_goal_foundation_schema"

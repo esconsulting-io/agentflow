@@ -27,7 +27,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 def test_configuration_migration_preserves_old_rows_and_refuses_to_discard_saved_baselines(monkeypatch):
-    migration = importlib.import_module("migrations.versions.0307_evaluation_lab_configurations")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0307_evaluation_lab_configurations")
     engine = sa.create_engine(
         parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     )

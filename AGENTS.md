@@ -94,7 +94,7 @@ Follow the [verification skill](.agents/skills/agentflow-code-change-verificatio
 # Database
 make db-migrate                    # Run migrations
 uv run python scripts/migrate_tenants.py  # Tenant-aware runner
-uv run alembic heads                   # Check for conflicts
+uv run python -m scripts.alembic_cli heads                   # Check for conflicts
 
 # Docker
 make dev          # Development

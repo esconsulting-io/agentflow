@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 
 from rules._ast import call_name
-from rules.engine.api import PRODUCTION, Rule, SourceFile, Visitor
+from rules.engine.api import PRODUCTION, Rule, Scope, SourceFile, Visitor
 
 _ENGINE_FACTORIES = frozenset({"create_engine", "create_async_engine", "engine_from_config"})
 
@@ -25,7 +25,11 @@ RULE = Rule(
     mode="block",
     waivers="none",
     detector=Visitor(check),
-    scope=PRODUCTION.but(include=["migrations/env.py", "migrations/connection_envelope.py"]),
+    scope=Scope(
+        include=PRODUCTION.include,
+        exclude=tuple(pattern for pattern in PRODUCTION.exclude if pattern != "agentflow_core/migrations/**")
+        + ("agentflow_core/migrations/versions/**",),
+    ),
     fix=(
         "Pass `hide_parameters=True` to `create_async_engine(...)` / `create_engine(...)`. SQLAlchemy otherwise "
         "copies every bound parameter (row content, prompts, tokens) into DBAPIError text, which reaches logs and "

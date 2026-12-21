@@ -10,7 +10,10 @@ from alembic.operations import Operations
 import sqlalchemy as sa
 from sqlalchemy.engine import URL, make_url
 
+from agentflow_core._migration_imports import migration_imports
 
+
+@migration_imports()
 def apply_revision_operation(
     database_url: str | URL, revision: str, operation: Literal["upgrade", "downgrade"]
 ) -> None:
@@ -18,8 +21,8 @@ def apply_revision_operation(
         raise ValueError("Expected a migration upgrade or downgrade")
     engine = sa.create_engine(make_url(database_url).set(drivername="postgresql+psycopg"))
     try:
-        migration = importlib.import_module(f"migrations.versions.{revision}")
-        from migrations.reconciled_history import frozen_upgrade_for_revision
+        migration = importlib.import_module(f"agentflow_core.migrations.versions.{revision}")
+        from agentflow_core.migrations.reconciled_history import frozen_upgrade_for_revision
 
         operation_fn = getattr(migration, operation)
         if operation == "upgrade":

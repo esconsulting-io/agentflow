@@ -21,7 +21,7 @@ import tomllib
 
 from scripts.build_alpha import REPOSITORY, build_wheel, resolve_commit
 
-MIGRATIONS = "migrations/versions"
+MIGRATIONS = "agentflow_core/migrations/versions"
 
 
 def preview_version(base: str, run: int, sha: str) -> str:
@@ -38,7 +38,17 @@ def off_branch_migrations(source_sha: str, release_branch: str) -> list[str]:
         ["git", "merge-base", source_sha, release_branch], cwd=REPOSITORY, text=True
     ).strip()
     added = subprocess.check_output(
-        ["git", "diff", "--name-only", "--diff-filter=A", merge_base, source_sha, "--", MIGRATIONS],
+        [
+            "git",
+            "diff",
+            "--name-only",
+            "--diff-filter=A",
+            merge_base,
+            source_sha,
+            "--",
+            MIGRATIONS,
+            "migrations/versions",
+        ],
         cwd=REPOSITORY,
         text=True,
     ).split()

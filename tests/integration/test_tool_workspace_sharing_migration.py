@@ -10,12 +10,14 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import text
 
+from agentflow_core._migration_imports import migration_imports
+from agentflow_core.migrations.irreversible import IrreversibleMigration
 from framework.database.connection import get_database
-from migrations.irreversible import IrreversibleMigration
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_MIGRATION = importlib.import_module("migrations.versions.0508_tool_workspace_sharing")
+with migration_imports():
+    _MIGRATION = importlib.import_module("agentflow_core.migrations.versions.0508_tool_workspace_sharing")
 
 
 def _apply(connection, *, downgrade: bool = False) -> None:

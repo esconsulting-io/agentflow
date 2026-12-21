@@ -23,7 +23,9 @@ def _sync_url() -> str:
 
 
 def test_upgrade_removes_only_unsupported_top_p_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    migration = importlib.reload(importlib.import_module("migrations.versions.0200_remove_unsupported_agent_top_p"))
+    migration = importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0200_remove_unsupported_agent_top_p")
+    )
     engine = sa.create_engine(_sync_url())
 
     with engine.begin() as connection:
@@ -108,7 +110,7 @@ def test_upgrade_removes_only_unsupported_top_p_values(monkeypatch: pytest.Monke
 
 
 def test_gemini_sampling_correction_preserves_saved_agent_hydration_and_other_models(monkeypatch):
-    migration = importlib.import_module("migrations.versions.0284_gemini_flash_lite_sampling")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0284_gemini_flash_lite_sampling")
     previous = {
         "model": "gemini/gemini-3.5-flash-lite",
         "top_p": 0.8,

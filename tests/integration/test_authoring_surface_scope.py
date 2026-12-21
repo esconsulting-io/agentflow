@@ -129,7 +129,7 @@ async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_
 
 async def test_populated_0425_keeps_unknown_and_old_writer_intent_user_owned(processing_tenant, monkeypatch):
     db = await get_database()
-    migration = importlib.import_module("migrations.versions.0425_authoring_assignment_provenance")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0425_authoring_assignment_provenance")
     async with db.engine.begin() as connection:
         await connection.execute(
             text("CREATE TEMP TABLE agent_skills(agent_id text,skill_id uuid,is_active boolean) ON COMMIT DROP")
@@ -173,7 +173,7 @@ async def test_populated_author_cutover_preserves_user_grants_and_old_history(
                 {"agent": main.id, "skill": skill_id_for(name), "source": source},
             )
     conversation = await ConversationService.create_conversation(owner_user_id="old-author", agent_id=legacy_id)
-    migration = importlib.import_module("migrations.versions.0453_resource_author")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0453_resource_author")
     async with db.engine.begin() as connection:
 
         def upgrade(sync):

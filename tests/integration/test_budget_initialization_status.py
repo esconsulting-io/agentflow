@@ -106,7 +106,7 @@ async def test_completed_template_cap_edit_uses_transition_fence_not_document_di
 
                 def create_audit(sync):
                     with Operations.context(MigrationContext.configure(sync)):
-                        importlib.import_module("migrations.versions.0214_budget_change_audit").upgrade()
+                        importlib.import_module("agentflow_core.migrations.versions.0214_budget_change_audit").upgrade()
 
                 await conn.run_sync(create_audit)
             async with sessions() as session:

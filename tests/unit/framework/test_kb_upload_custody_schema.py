@@ -34,14 +34,14 @@ class _DowngradeOp:
 
 
 def test_upload_custody_migration_extends_current_tenant_head() -> None:
-    migration = import_module("migrations.versions.0248_kb_upload_custody_lease")
+    migration = import_module("agentflow_core.migrations.versions.0248_kb_upload_custody_lease")
 
     assert migration.revision == "0248_kb_upload_custody_lease"
     assert migration.down_revision == "0247_merge_kb_topic_heads"
 
 
 def test_upload_custody_downgrade_refuses_data_loss_before_writes(monkeypatch: pytest.MonkeyPatch) -> None:
-    migration = import_module("migrations.versions.0248_kb_upload_custody_lease")
+    migration = import_module("agentflow_core.migrations.versions.0248_kb_upload_custody_lease")
     fake_op = _DowngradeOp()
     monkeypatch.setattr(migration, "op", fake_op)
     monkeypatch.delenv("ALLOW_DESTRUCTIVE_KB_UPLOAD_CUSTODY_DOWNGRADE", raising=False)

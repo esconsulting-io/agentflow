@@ -7,11 +7,13 @@ from alembic import command
 import psycopg
 import pytest
 
+from agentflow_core._migration_imports import migration_imports
 from framework.tenant_discovery import build_tenant_database_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-MIGRATION = importlib.import_module("migrations.versions.0483_drop_tenant_columns")
+with migration_imports():
+    MIGRATION = importlib.import_module("agentflow_core.migrations.versions.0483_drop_tenant_columns")
 _LABEL_COLUMNS = (
     ("scheduled_jobs", "tenant_id"),
     ("client_request_cancellation_fences", "tenant_id"),

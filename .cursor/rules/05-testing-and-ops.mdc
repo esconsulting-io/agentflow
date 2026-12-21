@@ -1,7 +1,7 @@
 ---
 description: Testing standards, test runner profiles, dev workflow, Docker, and database operations
-globs: ["tests/**", "scripts/**", "migrations/**", "Makefile", "Dockerfile", "docker-compose*.yml", ".github/workflows/**"]
-paths: ["tests/**", "scripts/**", "migrations/**", "Makefile", "Dockerfile", "docker-compose*.yml", ".github/workflows/**"]
+globs: ["tests/**", "scripts/**", "agentflow_core/migrations/**", "Makefile", "Dockerfile", "docker-compose*.yml", ".github/workflows/**"]
+paths: ["tests/**", "scripts/**", "agentflow_core/migrations/**", "Makefile", "Dockerfile", "docker-compose*.yml", ".github/workflows/**"]
 alwaysApply: false
 ---
 # Testing & Operations
@@ -309,14 +309,14 @@ make debug                # Debug info
 ## Database Operations
 
 ### Migrations (Alembic)
-Migrations are in `migrations/versions/`, starting from `0001_baseline_schema.py`.
+Migrations are in `agentflow_core/migrations/versions/`, starting from `0001_baseline_schema.py`.
 
 ```bash
 alembic upgrade head                # Apply all
 alembic downgrade -1                # Rollback one
 alembic revision --autogenerate -m "description"  # New migration
-alembic heads                       # Check for conflicts
-alembic merge -m "merge" rev1 rev2  # Resolve conflicts
+python -m scripts.alembic_cli heads                       # Check for conflicts
+python -m scripts.alembic_cli merge -m "merge" rev1 rev2  # Resolve conflicts
 alembic current                     # Show current revision
 ```
 
@@ -328,7 +328,7 @@ uv run python scripts/migrate_tenants.py
 
 ### Before Creating Migrations
 1. Update your branch from the default branch
-2. `alembic heads` — must show single head
+2. `python -m scripts.alembic_cli heads` — must show single head
 3. If multiple heads, merge before creating new migration
 4. Always review auto-generated migrations
 5. Test both upgrade and downgrade paths locally
@@ -338,7 +338,7 @@ Every revision declares module-level `backward_compatible = True | False` (enfor
 `tests/unit/framework/test_alembic_revision_graph.py`). `True` means the previous release's code still works on the
 upgraded schema, so a deployment migrates while that release serves and rolls the new one in without downtime; any pending
 `False` revision keeps the maintenance hold. Ship renames, drops, type changes, and new constraints as expand/contract:
-add + dual-write in one release, remove in a later one. Full rules: `migrations/README.md`.
+add + dual-write in one release, remove in a later one. Full rules: `agentflow_core/migrations/README.md`.
 
 ### Drift Repair Migrations
 Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intentionally inert downgrade when reversing would drop a column that legitimately exists in correctly migrated databases. `0042_repair_kb_enrichment_completed_at.py` is the current example: it only ensures `knowledge_bases.enrichment_completed_at` exists after drifted stamps.
@@ -494,4 +494,4 @@ Dashboard API docs: `POST /api/runs` with `{dataset_id, tag, commit_sha, scores[
 - **Tool not found**: Check tool discovery, `agents/tool_defaults.py` for bundled defaults, and active `agent_tools` rows
 - **KB issues**: Verify PostgreSQL running and PGVector extension installed
 - **Streaming**: Check CORS settings, use `framework/streaming/response.py` helper
-- **Migration conflicts**: `alembic heads` then merge if multiple
+- **Migration conflicts**: `python -m scripts.alembic_cli heads` then merge if multiple

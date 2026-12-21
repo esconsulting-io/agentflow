@@ -7,10 +7,12 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 import pytest
 
-from migrations.reconciled_history import reconciled_steps
+from agentflow_core._migration_imports import migration_imports
+from agentflow_core.migrations.reconciled_history import reconciled_steps
 
 
 @pytest.mark.parametrize("target", ["base", "0384_drop_retired_tool_skill_requirements"])
+@migration_imports()
 def test_shared_downgrade_is_preflighted_before_any_step(target: str) -> None:
     root = Path(__file__).resolve().parents[3]
     script = ScriptDirectory.from_config(Config(str(root / "alembic.ini")))

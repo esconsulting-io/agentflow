@@ -24,7 +24,7 @@ def _configs(connection: sa.Connection) -> dict[str, dict]:
 
 def test_upgrade_removes_the_key_and_downgrade_restores_an_empty_one() -> None:
     """Fails when the upgrade leaves the key, touches any other key or row, or the downgrade leaves a row without it."""
-    migration = importlib.import_module("migrations.versions.0380_drop_kb_query_processor_config")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0380_drop_kb_query_processor_config")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     with_key, without_key = str(uuid.uuid4()), str(uuid.uuid4())

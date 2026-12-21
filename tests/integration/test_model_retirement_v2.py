@@ -1,4 +1,4 @@
-"""``migrations/model_retirement_v2.py`` retires models on a schema migrated to head (after 0480).
+"""``agentflow_core/migrations/model_retirement_v2.py`` retires models on a schema migrated to head (after 0480).
 
 The frozen ``migrations/model_retirement.py`` reads ``llm_configurations.deleted_at``, which 0480 replaced with
 ``archived_at``; these tests run its successor against the current schema so a later retirement revision can rely on it.
@@ -16,8 +16,8 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core.migrations import model_retirement_v2
 from framework.database.migration_models import Agent
-from migrations import model_retirement_v2
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

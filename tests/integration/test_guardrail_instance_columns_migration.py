@@ -16,8 +16,8 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core.migrations.model_retirement import ModelRetirement, retire_models
 from framework.database.migration_models import AgentGuardrails, GuardrailModel
-from migrations.model_retirement import ModelRetirement, retire_models
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

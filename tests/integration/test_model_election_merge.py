@@ -240,7 +240,7 @@ def _seed_then_migrate(
         connection.execute(sa.text("DELETE FROM tools WHERE name = 'model_council'"))
         connection.execute(sa.text("DELETE FROM artifacts WHERE id = :id"), {"id": council_artifact_id})
 
-    migration = importlib.import_module("migrations.versions.0372_merge_model_election_into_council")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0372_merge_model_election_into_council")
     monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
     migration.upgrade()
 

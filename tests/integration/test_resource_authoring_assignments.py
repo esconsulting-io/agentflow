@@ -111,7 +111,7 @@ async def test_exclusions_and_restoration_are_targeted_and_idempotent(monkeypatc
                     )
                     assert counts == {"main": 1, "other": 3, "custom": 2}
                     assert (await connection.execute(text(f"SELECT COUNT(*) FROM {table}"))).scalar_one() == 11
-            migration = importlib.import_module("migrations.versions.0268_restore_main_authoring")
+            migration = importlib.import_module("agentflow_core.migrations.versions.0268_restore_main_authoring")
             for _ in range(2):
 
                 def restore(sync_connection):

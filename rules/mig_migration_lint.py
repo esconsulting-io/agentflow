@@ -35,7 +35,7 @@ import re
 from rules.engine.api import Finding, Rule, Scope, Script, SourceFile, Visitor
 from rules.engine.repo import Repo
 
-VERSIONS = "migrations/versions"
+VERSIONS = "agentflow_core/migrations/versions"
 # Revisions numbered at or below this are frozen history and are not linted.
 WATERMARK = 453
 # Tables that grow with traffic (framework/database/table_lifecycle.py growth classes; see migrations/README.md).
@@ -80,8 +80,8 @@ SCOPE = Scope(include=(f"{VERSIONS}/*.py",))
 # metadata for autogenerate. No revision or helper imports them, so their imports never change a revision's effect.
 RUNNER_MODULES = ("env.py", "connection_envelope.py", "schema_contract.py")
 IMPORTS_SCOPE = Scope(
-    include=(f"{VERSIONS}/*.py", "migrations/*.py"),
-    exclude=tuple(f"migrations/{name}" for name in RUNNER_MODULES),
+    include=(f"{VERSIONS}/*.py", "agentflow_core/migrations/*.py"),
+    exclude=tuple(f"agentflow_core/migrations/{name}" for name in RUNNER_MODULES),
 )
 
 _NUMBER = re.compile(r"^(\d{4})")
@@ -378,7 +378,7 @@ def retired_helper_findings(repo: Repo) -> Iterator[Finding]:
         for revision in sorted(_descendants(chain, cut_over)):
             path, tree = trees[revision]
             for line, module in _imported_modules(tree):
-                if module == helper:
+                if module.removeprefix("agentflow_core.") == helper:
                     yield Finding(
                         RETIRED_HELPER,
                         path,
@@ -403,7 +403,7 @@ RULES = [
             "Create revisions with `make db-new-migration MSG=...` (scripts/new_migration.py): `NNNN_<slug>.py`, "
             "stem == revision id, next number after the single head, one string down_revision."
         ),
-        example="migrations/versions/0455_question_set_create_keys.py",
+        example="agentflow_core/migrations/versions/0455_question_set_create_keys.py",
         rationale=(
             "One numbered file per revision, named after its id, with one parent keeps history linear: two heads or "
             "a reused number strand tenants mid-upgrade. " + _HISTORY
@@ -416,10 +416,10 @@ RULES = [
         scope=SCOPE,
         fixtures="mig_lint_downgrade",
         fix=(
-            'Write the inverse, or `raise IrreversibleMigration("<why>")` from migrations.irreversible. A bare `pass` '
-            "downgrade strands self-hosters who roll back."
+            'Write the inverse, or `raise IrreversibleMigration("<why>")` from agentflow_core.migrations.irreversible. '
+            "A bare `pass` downgrade strands self-hosters who roll back."
         ),
-        example="migrations/versions/0455_question_set_create_keys.py:28",
+        example="agentflow_core/migrations/versions/0455_question_set_create_keys.py:28",
         rationale=(
             "A silent no-op downgrade reports success while leaving the schema at the newer revision. There is no "
             "case to waive: an irreversible revision says so with IrreversibleMigration. " + _HISTORY
@@ -441,7 +441,7 @@ RULES = [
             "Build indexes on existing tables online: "
             "`online_index_v1.create_index_concurrently(name, 'CREATE INDEX CONCURRENTLY ...')`."
         ),
-        example="migrations/online_index_v1.py:28",
+        example="agentflow_core/migrations/online_index_v1.py:28",
         rationale=(
             "A plain CREATE INDEX holds a SHARE lock that blocks every write to the table for the whole build. "
             + _HISTORY
@@ -455,9 +455,9 @@ RULES = [
         fixtures="mig_lint_timeout",
         fix=(
             "Remove the SET; migrations/env.py applies the operator's lock and statement timeouts. Online index "
-            "builds get their lock budget from migrations.online_index_v1."
+            "builds get their lock budget from agentflow_core.migrations.online_index_v1."
         ),
-        example="migrations/env.py",
+        example="agentflow_core/migrations/env.py",
         rationale=(
             "The operator owns the lock and statement budget for a deploy; a revision that sets its own overrides "
             "it for every tenant. No case to waive. " + _HISTORY
@@ -474,7 +474,7 @@ RULES = [
             "framework/app/config/tools code. A helper revisions already import is hash-locked: freeze it in a new "
             "_v2 module, or change it under the migration-history-change label with an upgrade proof."
         ),
-        example="migrations/frozen_0366_kb_vectors_v1.py",
+        example="agentflow_core/migrations/frozen_0366_kb_vectors_v1.py",
         rationale=(
             "A revision must replay identically forever; importing live code changes what an old revision does "
             "whenever that code changes. The same holds for every helper under migrations/ that revisions import, "
@@ -516,7 +516,7 @@ RULES = [
             "migrations.model_retirement_v2). A frozen helper is hash-locked, so it is never edited to fit the newer "
             "schema."
         ),
-        example="migrations/model_retirement_v2.py",
+        example="agentflow_core/migrations/model_retirement_v2.py",
         rationale=(
             "A frozen helper is replayed byte for byte by the revisions that already import it, so it keeps reading "
             "the schema of its time. A later revision that changes that schema (0480 replaced "

@@ -26,7 +26,7 @@ USER = canonical_test_user_id("mcp-migration-user")
 
 
 def _migration(connection, revision: str, direction: str) -> None:
-    module = import_module(f"migrations.versions.{revision}")
+    module = import_module(f"agentflow_core.migrations.versions.{revision}")
     original = module.op
     module.op = Operations(MigrationContext.configure(connection))
     try:

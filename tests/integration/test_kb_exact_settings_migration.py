@@ -42,7 +42,7 @@ _STALE = "e" * 64
 
 def _alembic(tenant: str) -> Config:
     config = Config(str(_ROOT / "alembic.ini"))
-    config.set_main_option("script_location", str(_ROOT / "migrations"))
+    config.set_main_option("script_location", str(_ROOT / "agentflow_core" / "migrations"))
     config.attributes["database_url"] = (
         TenantProvisioner()._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False)
     )

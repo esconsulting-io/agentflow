@@ -6,7 +6,7 @@ customer's AgentFlowExtension.
 The denylist is ``verification/customer_name_denylist.txt``: one SHA-256 of a lowercase name per line (``<sha256>
 <length>``), so the open-source tree does not itself disclose who the customers are. A name matches at the start of
 any letter run, case ignored: for a customer "acme" it catches ``ACME_TOKEN``, ``acme_persisted`` and ``AcmeUS``, but
-not a name inside a longer word. Immutable migration revisions (``migrations/versions/``) are exempt.
+not a name inside a longer word. Immutable migration revisions (``agentflow_core/migrations/versions/``) are exempt.
 
 Existing hits are ratcheted per file in verification/rules_baseline.json; each baselined file has its reviewed
 reason in ``REASONS`` below. Add a name to the denylist with ``python scripts/check_customer_names.py --hash NAME``.
@@ -47,7 +47,7 @@ SCOPE = (
     "web",
 )
 EXEMPT_PREFIXES = (
-    "migrations/versions/",  # Hash-locked history: bytes never change.
+    "agentflow_core/migrations/versions/",  # Hash-locked history: bytes never change.
 )
 _WORD = re.compile(r"[A-Za-z]+")
 

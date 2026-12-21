@@ -20,7 +20,7 @@ UPDATED_AT = dt.datetime(2026, 11, 5, 20, 48, 58)
 
 
 def test_upgrade_splits_every_inactive_row_shape(monkeypatch: pytest.MonkeyPatch) -> None:
-    migration = importlib.import_module("migrations.versions.0329_tool_available")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0329_tool_available")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     rows = {

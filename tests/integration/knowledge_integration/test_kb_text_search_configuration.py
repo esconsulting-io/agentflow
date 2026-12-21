@@ -28,7 +28,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 
 
 async def _migrate(db, operation):
-    migration = importlib.import_module("migrations.versions.0420_kb_text_search_configuration")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0420_kb_text_search_configuration")
 
     def run(sync):
         context = MigrationContext.configure(sync)

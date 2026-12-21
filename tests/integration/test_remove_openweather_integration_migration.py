@@ -61,8 +61,8 @@ async def test_stored_openweather_dependencies_and_credentials_are_removed_and_e
 ) -> None:
     """Fails when a stored tool naming OpenWeather still cannot load after the upgrade, when the upgrade drops a
     dependency on another integration, or when an OpenWeather credential survives or another one is deleted."""
-    migration = importlib.import_module("migrations.versions.0373_remove_openweather_integration")
-    drop_migration = importlib.import_module("migrations.versions.0437_drop_tenant_integrations")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0373_remove_openweather_integration")
+    drop_migration = importlib.import_module("agentflow_core.migrations.versions.0437_drop_tenant_integrations")
     monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     async with disposable_guardrail_tenant("remove-openweather") as (tenant, db):

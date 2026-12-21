@@ -1,4 +1,4 @@
-# path: migrations/leaky_helper_v1.py
+# path: agentflow_core/migrations/leaky_helper_v1.py
 """A shared helper revisions import: it must not read live code either."""
 
 

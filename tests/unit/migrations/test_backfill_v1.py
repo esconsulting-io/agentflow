@@ -8,7 +8,7 @@ from typing import Any, Iterator
 
 import pytest
 
-from migrations import backfill_v1
+from agentflow_core.migrations import backfill_v1
 
 _STATEMENT = (
     "WITH batch AS (SELECT id FROM conversation_parts WHERE id > :after AND kind IS NULL ORDER BY id "

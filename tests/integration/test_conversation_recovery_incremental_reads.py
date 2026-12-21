@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete
 
+from agentflow_core._migration_imports import migration_imports
 from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints import (
     conversation_stream_projection as stream_projection,
@@ -264,8 +265,9 @@ async def test_recovery_populated_upgrade_preserves_rows_and_indexes(processing_
     from framework.database.migration_models import ConversationRecoveryChange
 
     schema = "recovery_upgrade_" + uuid4().hex
-    script = ScriptDirectory.from_config(Config(str(Path(__file__).resolve().parents[2] / "alembic.ini")))
-    migration = script.get_revision("0409_conversation_recovery_changes").module
+    with migration_imports():
+        script = ScriptDirectory.from_config(Config(str(Path(__file__).resolve().parents[2] / "alembic.ini")))
+        migration = script.get_revision("0409_conversation_recovery_changes").module
     db = await get_database()
 
     def exercise(connection):
@@ -831,7 +833,7 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
     await ConversationPartStore(db).upsert_trace_phase_payloads(
         [TracePhasePayloadWrite(part_id=phase_response, payload=payload)]
     )
-    migration = importlib.import_module("migrations.versions.0417_recovery_trace_changes")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0417_recovery_trace_changes")
 
     def migrate(connection, operation):
         monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
@@ -1046,8 +1048,8 @@ async def test_run_recovery_populated_upgrade_late_commit_rollback_and_delete(pr
     owner = canonical_test_user_id("run-recovery")
     conversation = await ConversationService.create_conversation(owner_user_id=owner)
     first, second, part_id, root = (uuid4().hex for _ in range(4))
-    migration = importlib.import_module("migrations.versions.0421_conversation_run_recovery_changes")
-    artifact_migration = importlib.import_module("migrations.versions.0423_artifact_control_recovery")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0421_conversation_run_recovery_changes")
+    artifact_migration = importlib.import_module("agentflow_core.migrations.versions.0423_artifact_control_recovery")
 
     async def migrate(operation, *, artifacts=False):
         def run(connection):
@@ -1197,7 +1199,7 @@ async def test_artifact_controls_populated_upgrade_late_decision_rollback_and_de
         call_id=uuid4().hex,
     )
     tail, interaction, root = (uuid4().hex for _ in range(3))
-    migration = importlib.import_module("migrations.versions.0423_artifact_control_recovery")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0423_artifact_control_recovery")
 
     async def migrate(operation):
         def run(connection):

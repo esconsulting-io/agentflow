@@ -24,7 +24,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
     ],
 )
 def test_consolidation_preserves_choices_or_refuses_conflict(monkeypatch, choices, default, conflict):
-    migration = importlib.import_module("migrations.versions.0325_tool_owned_image_model")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0325_tool_owned_image_model")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     try:

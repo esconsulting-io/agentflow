@@ -186,7 +186,7 @@ async def test_artifact_history_upgrade_is_metadata_only_and_retains_populated_s
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
-    migration = importlib.import_module("migrations.versions.0408_artifact_definition_versions")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0408_artifact_definition_versions")
     db = await get_database()
     schema = "artifact_history_upgrade_" + uuid4().hex
     async with db.engine.connect() as connection:

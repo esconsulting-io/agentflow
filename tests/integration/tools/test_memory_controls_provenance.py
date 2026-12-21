@@ -9,6 +9,7 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import event
 
+from agentflow_core._migration_imports import migration_imports
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, get_database, tenant_context
@@ -197,7 +198,8 @@ async def test_migration_preserves_opt_outs_and_explicit_independent_preferences
             "INSERT INTO user_settings (user_id, settings) VALUES (:user, CAST(:settings AS jsonb))",
             {"user": tenant.user_id, "settings": document},
         )
-    migration = importlib.import_module("migrations.versions.0457_memory_controls")
+    with migration_imports():
+        migration = importlib.import_module("agentflow_core.migrations.versions.0457_memory_controls")
     async with tenant_context(tenant.name), get_async_session() as session:
         connection = await session.connection()
 

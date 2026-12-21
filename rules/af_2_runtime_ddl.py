@@ -39,7 +39,7 @@ RULE = Rule(
         "Move schema DDL to migrations/versions/ and use the migrated schema at runtime; build indexes on hot tables "
         "with Alembic autocommit and CONCURRENTLY."
     ),
-    example="migrations/versions/0001_baseline_schema.py",
+    example="agentflow_core/migrations/versions/0001_baseline_schema.py",
     rationale=(
         "A database-per-tenant schema has one owner, the migration chain. DDL issued by the application drifts "
         "tenants apart and takes locks on hot tables during requests."

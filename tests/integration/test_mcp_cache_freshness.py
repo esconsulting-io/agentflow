@@ -170,7 +170,7 @@ async def test_freshness_migration_preserves_populated_legacy_credentials(monkey
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
-    migration = importlib.import_module("migrations.versions.0444_mcp_cache_freshness")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0444_mcp_cache_freshness")
     # Never committed: later tests on this worker share the database, and 0444 alone restores the column without 0460's
     # time zone.
     async with (

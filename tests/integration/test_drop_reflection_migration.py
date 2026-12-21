@@ -13,11 +13,11 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core.migrations import model_retirement_v2
 from app.endpoints.shared import AgentRuntimeOverrides
 from framework.catalog import evaluation_config_integrity as integrity
 from framework.database.migration_models import Agent, EvaluationCandidateAttempt, EvaluationQuestion, EvaluationRun
 from framework.models.agent_lab_recommendations import AgentLabStoredProposal
-from migrations import model_retirement_v2
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -55,7 +55,7 @@ async def test_stored_agent_lab_settings_drop_the_reflection_choice_and_still_va
     """Fails when a stored Agent Lab candidate, recommendation or message keeps an ``enable_reflection`` choice that
     the current settings models reject, when a recommendation that only toggled reflection survives, or when another
     stored choice is lost."""
-    migration = importlib.import_module("migrations.versions.0381_drop_reflection")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0381_drop_reflection")
     conversation_id = f"conv_{uuid.uuid4().hex}"
     part_id = f"part_{uuid.uuid4().hex}"
     session_metadata = {
@@ -184,7 +184,7 @@ async def test_saved_comparisons_still_run_again_and_adopt_and_lab_sources_must_
     before the drop is accepted instead of refused as changed; when the evaluation tables keep an
     ``enable_reflection`` choice; when the downgrade does not restore the columns; or when a later model retirement
     cannot run on the dropped schema."""
-    migration = importlib.import_module("migrations.versions.0381_drop_reflection")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0381_drop_reflection")
     agent_id = f"agent_{uuid.uuid4().hex}"
     run_id, question_id, attempt_id = (f"{kind}_{uuid.uuid4().hex}" for kind in ("run", "question", "attempt"))
     conversation_id = f"conv_{uuid.uuid4().hex}"

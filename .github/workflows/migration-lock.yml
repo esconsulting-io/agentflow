@@ -1,7 +1,7 @@
 name: Migration history lock
 
 # MIG-2: merged migration revisions (and the helpers they import) are append-only. This compares the PR's
-# migrations/versions.lock with the base branch's: a changed or removed entry needs the
+# agentflow_core/migrations/versions.lock with the base branch's: a changed or removed entry needs the
 # `migration-history-change` label (plus a migrations CODEOWNER review). Runs on label changes too, so adding the
 # label re-evaluates without a new push. The ci.yml lint job separately checks that the tree matches the lock.
 on:
@@ -37,10 +37,14 @@ jobs:
           ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'migration-history-change') }}
         run: |
           set -euo pipefail
-          if ! git show "refs/remotes/origin/${BASE_REF}:migrations/versions.lock" > "$RUNNER_TEMP/base.lock" 2>/dev/null; then
-            echo "Base branch has no migrations/versions.lock yet; nothing to compare."
-            exit 0
+          base="refs/remotes/origin/${BASE_REF}"
+          if git cat-file -e "$base:agentflow_core/migrations/versions.lock" 2>/dev/null; then
+            path=agentflow_core/migrations/versions.lock
+          else
+            path=migrations/versions.lock
           fi
+          echo "Comparing against $base:$path"
+          git show "$base:$path" > "$RUNNER_TEMP/base.lock"
           args=(--base-lock "$RUNNER_TEMP/base.lock")
           if [[ "$ALLOW" == "true" ]]; then
             args+=(--allow-history-change)

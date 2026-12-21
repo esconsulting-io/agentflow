@@ -39,4 +39,4 @@ def test_only_migration_history_is_exempt() -> None:
     exempt = listed - set(rule.scoped_files(repo))
 
     assert exempt
-    assert {path for path in exempt if not path.startswith("migrations/versions/")} == set()
+    assert {path for path in exempt if not path.startswith("agentflow_core/migrations/versions/")} == set()

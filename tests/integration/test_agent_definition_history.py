@@ -271,7 +271,7 @@ async def test_programmatic_agent_edits_and_idempotent_upserts_retain_exact_prio
 async def test_agent_history_upgrade_preserves_populated_source_without_rewrite_and_refuses_loss(
     history_api, monkeypatch
 ):
-    migration = importlib.import_module("migrations.versions.0411_agent_definition_versions")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0411_agent_definition_versions")
     db = await get_database()
     schema = "agent_history_upgrade_" + uuid4().hex
     async with db.engine.connect() as connection:

@@ -31,7 +31,7 @@ async def test_pending_goal_turn_reviews_fail_and_other_jobs_keep_their_status(
 ) -> None:
     """Fails when a queued or processing goal review is left for a worker that no longer handles it, or when the
     upgrade changes a finished review or a job of another operation."""
-    migration = importlib.import_module("migrations.versions.0377_fail_goal_turn_review_jobs")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0377_fail_goal_turn_review_jobs")
     async with disposable_guardrail_tenant("fail-goal-turn-review") as (_tenant, db):
         async with db.async_session_factory() as session:
             for job_id, (operation, status) in _JOBS.items():

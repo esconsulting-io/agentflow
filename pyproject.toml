@@ -205,8 +205,6 @@ include = [
     "framework.*",
     "knowledge_bases",
     "knowledge_bases.*",
-    "migrations",
-    "migrations.*",
     "prompts",
     "prompts.*",
     "sandbox",
@@ -235,7 +233,7 @@ eval_environments = ["*/ENVIRONMENT.json"]
 artifacts = ["**/*.md", "**/*.py"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 framework = ["**/*.yaml", "**/*.json", "**/*.md", "**/*.j2", "llm/catalog/PI_LICENSE", "services/fonts/**/*.ttf", "services/fonts/**/LICENSE.txt"]
-migrations = ["**/*.py", "reconciled_history_manifest.json"]
+"agentflow_core.migrations" = ["**/*.py", "script.py.mako", "versions.lock", "reconciled_history_manifest.json"]
 prompts = ["**/*.md", "**/*.py"]
 skills = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz"]
 sandbox = ["**/*.ts", "**/*.json", "sugarbun.ref", "pyodide/packages/*.whl", "pyodide/packages/*.zip", "pyodide/packages/NOTICE.md", "pyodide/packages/PYTHON_LICENSE.txt"]
@@ -364,11 +362,11 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "config/settings.py" = ["TID251"]
 "scripts/**/*.py" = ["TID251"]
 "benchmarks/**/*.py" = ["TID251"]
-"migrations/env.py" = ["TID251"]
+"agentflow_core/migrations/env.py" = ["TID251"]
 "tests/unit/test_pytest_environment_isolation.py" = ["TID251"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["agentflow_core", "framework", "app", "tools", "agents", "connection_providers", "config"]
+known-first-party = ["migrations", "agentflow_core", "framework", "app", "tools", "agents", "connection_providers", "config"]
 force-sort-within-sections = true
 combine-as-imports = true
 

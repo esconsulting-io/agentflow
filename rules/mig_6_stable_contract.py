@@ -47,9 +47,9 @@ from rules.engine.repo import Repo
 DROP = "MIG-6/drop-before-stable"
 REASON = "MIG-6/incompatible-reason"
 
-VERSIONS = "migrations/versions"
+VERSIONS = "agentflow_core/migrations/versions"
 SCOPE = Scope(include=(f"{VERSIONS}/*.py",))
-CONTRACT = "migrations/schema_contract.py"
+CONTRACT = "agentflow_core/migrations/schema_contract.py"
 SQL_MANAGED = "framework/database/sql_managed_schema.py"
 RETIRED_TABLES = "RETIRED_TABLES"
 STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -587,7 +587,11 @@ def stable_schema(root: Path, tag: str) -> StableSchema:
         for path in paths:
             if PRODUCTION.matches(path):
                 trees.append(ast.parse(_git(root, "show", f"{tag}:{path}"), filename=f"{tag}:{path}"))
-        contract = ast.parse(_git(root, "show", f"{tag}:{CONTRACT}"), filename=f"{tag}:{CONTRACT}")
+        try:
+            source = _git(root, "show", f"{tag}:{CONTRACT}")
+        except subprocess.CalledProcessError:
+            source = _git(root, "show", f"{tag}:migrations/schema_contract.py")
+        contract = ast.parse(source, filename=f"{tag}:{CONTRACT}")
     except subprocess.CalledProcessError as error:
         raise StableTagError(f"cannot read {tag}: {error.stderr.strip()}") from error
     if not trees:
@@ -661,7 +665,15 @@ def reason_findings_for(path: str, tree: ast.Module) -> Iterator[Finding]:
 
 def new_revisions(repo: Repo) -> list[str]:
     """Revision files this branch adds (merged history is exempt)."""
-    return sorted(path for path in repo.branch_files().new if SCOPE.matches(path) and (repo.root / path).is_file())
+    changes = repo.branch_files()
+    # MIG-2 still checks every byte when the locked lineage moves under the package.
+    return sorted(
+        path
+        for path in changes.new
+        if SCOPE.matches(path)
+        and (repo.root / path).is_file()
+        and path.removeprefix("agentflow_core/") not in changes.other
+    )
 
 
 class CompatibleAfterError(ValueError):
@@ -675,7 +687,7 @@ class _RevisionFile:
 
 
 def _revision_files(root: Path) -> dict[str, _RevisionFile]:
-    """Every revision under ``migrations/versions`` in the working tree, by id, with its parents."""
+    """Every revision under ``agentflow_core/migrations/versions`` in the working tree, by id, with its parents."""
     found: dict[str, _RevisionFile] = {}
     for file in sorted((root / VERSIONS).glob("*.py")):
         assignments = module_assignments(ast.parse(file.read_text(encoding="utf-8"), filename=str(file)))
@@ -774,9 +786,7 @@ def reason_findings(repo: Repo) -> Iterator[Finding]:
         yield from reason_findings_for(path, repo.source(path).tree)
 
 
-_NEW_ONLY = (
-    "Only revisions the branch adds are read: merged history is exempt (it is hash-locked in migrations/versions.lock)."
-)
+_NEW_ONLY = "Merged revisions are exempt. Their bytes are locked in agentflow_core/migrations/versions.lock."
 
 RULES = [
     Rule(
@@ -792,7 +802,7 @@ RULES = [
             "it has applied that revision, and in strict maintenance before. See migrations/README.md, 'How to drop "
             "a column'."
         ),
-        example="migrations/README.md",
+        example="agentflow_core/migrations/README.md",
         rationale=(
             "The previous release serves during a deploy, and self-hosters upgrade from the latest stable release: "
             "a drop of anything it maps breaks it mid-deploy. #3276 (0480) dropped six columns v0.8.0 still mapped, "
@@ -811,7 +821,7 @@ RULES = [
             'Make the revision compatible (expand/contract), or declare `incompatible_reason = "<why expand/contract '
             'is not possible here>; approved by <name>"` next to `backward_compatible = False`.'
         ),
-        example="migrations/README.md",
+        example="agentflow_core/migrations/README.md",
         rationale=(
             "An incompatible revision forces maintenance downtime on every deploy that carries it, and most were "
             "drops that one more release would have made compatible. Saying why, and who agreed, makes it a decision "

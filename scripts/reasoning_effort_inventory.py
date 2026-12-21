@@ -29,7 +29,7 @@ import psycopg
 from framework.tenant_discovery import build_tenant_database_url, resolve_tenants
 
 MIGRATION = "0342_reasoning_config_canonical"
-_migration = importlib.import_module(f"migrations.versions.{MIGRATION}")
+_migration = importlib.import_module(f"agentflow_core.migrations.versions.{MIGRATION}")
 
 REWRITE_TARGETS = (
     "agent_llm_config",

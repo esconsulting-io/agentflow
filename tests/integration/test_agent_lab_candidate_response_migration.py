@@ -21,7 +21,7 @@ def _sync_url() -> str:
 def test_upgrade_embeds_candidate_conversations_and_renames_responses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    migration = importlib.import_module("migrations.versions.0300_agent_lab_candidate_response_contract")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0300_agent_lab_candidate_response_contract")
     engine = sa.create_engine(_sync_url())
 
     with engine.begin() as connection:
@@ -178,7 +178,7 @@ def test_upgrade_carries_legacy_target_sessions_into_the_candidate_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Pre-candidate sessions (targets/target_id/approved_target_id/target) migrate instead of blocking the upgrade."""
-    migration = importlib.import_module("migrations.versions.0300_agent_lab_candidate_response_contract")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0300_agent_lab_candidate_response_contract")
     engine = sa.create_engine(_sync_url())
 
     with engine.begin() as connection:

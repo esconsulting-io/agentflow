@@ -317,7 +317,9 @@ async def test_conversation_info_counts_only_active_visible_messages_and_tools()
             def migrate(sync):
                 context = MigrationContext.configure(sync, opts={"transaction_per_migration": True})
                 with context.begin_transaction(_per_migration=True), Operations.context(context):
-                    migration = importlib.import_module("migrations.versions.0319_conversation_usage_index")
+                    migration = importlib.import_module(
+                        "agentflow_core.migrations.versions.0319_conversation_usage_index"
+                    )
                     with context.autocommit_block():
                         sync.execute(sa.text("DROP INDEX llm_usage_events_conversation_contract_idx"))
                         sync.execute(

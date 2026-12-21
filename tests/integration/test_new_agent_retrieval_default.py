@@ -47,7 +47,7 @@ async def test_new_api_service_defaults_and_saved_modes_survive_updates_and_boot
 
 
 async def test_default_migration_preserves_all_saved_modes_and_changes_only_future_omissions(processing_tenant):
-    migration = importlib.import_module("migrations.versions.0415_new_agent_retrieval_default")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0415_new_agent_retrieval_default")
     db = await get_database()
     engine = sa.create_engine(db.engine.url.set(drivername="postgresql+psycopg"))
     schema = f"retrieval_default_{uuid4().hex}"

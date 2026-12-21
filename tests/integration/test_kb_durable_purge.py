@@ -294,7 +294,7 @@ async def test_additive_purge_migration_preserves_populated_kb_and_refuses_pendi
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
-    revision = importlib.import_module("migrations.versions.0389_knowledge_base_purge_receipts")
+    revision = importlib.import_module("agentflow_core.migrations.versions.0389_knowledge_base_purge_receipts")
     db = await get_database()
     kb_id, receipt_id = uuid4(), uuid4()
 

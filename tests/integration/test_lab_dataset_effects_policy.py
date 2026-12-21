@@ -274,7 +274,7 @@ async def test_populated_effects_upgrade_keeps_unknown_history_and_refuses_polic
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
-    migration = importlib.import_module("migrations.versions.0428_evaluation_tool_effects_mode")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0428_evaluation_tool_effects_mode")
     schema = "effects_upgrade_" + uuid4().hex
     db = await get_database()
 

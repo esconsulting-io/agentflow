@@ -11,7 +11,7 @@ from sqlalchemy import create_engine
 
 
 def _migration(name: str) -> Any:
-    return importlib.reload(importlib.import_module(f"migrations.versions.{name}"))
+    return importlib.reload(importlib.import_module(f"agentflow_core.migrations.versions.{name}"))
 
 
 class _ScalarResult:

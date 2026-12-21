@@ -320,7 +320,7 @@ class Selector:
                         add(unpack(tests), f"read files beside {path}")
             if not path.endswith(".py") or _is_test_module(path):
                 continue
-            if path.startswith("migrations/versions/"):
+            if path.startswith("agentflow_core/migrations/versions/"):
                 self._migration(path, before, after)
             try:
                 old, new = (read_path(path, text or "") for text in (before, after))

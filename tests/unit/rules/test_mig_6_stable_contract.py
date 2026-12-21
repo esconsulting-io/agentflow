@@ -495,7 +495,7 @@ def test_an_incomplete_reason_fails(tree: GitTree, reason: str, message: str) ->
 # --------------------------------------------------------------------------- #3276 replayed against v0.8.0
 
 
-_0480 = ROOT / "migrations/versions/0480_drop_legacy_lifecycle_columns.py"
+_0480 = ROOT / "agentflow_core/migrations/versions/0480_drop_legacy_lifecycle_columns.py"
 
 
 @pytest.mark.release_history

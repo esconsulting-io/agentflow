@@ -4,12 +4,16 @@ import importlib
 
 import pytest
 
-from migrations import frozen_0367_kb_settings_v1, frozen_kb_fingerprint_v1, kb_cache_fingerprint_v1
+from agentflow_core._migration_imports import migration_imports
+
+with migration_imports():
+    from agentflow_core.migrations import frozen_0367_kb_settings_v1, frozen_kb_fingerprint_v1, kb_cache_fingerprint_v1
 from tests.fixtures.legacy_kb_rows import legacy_config
 
 
+@migration_imports()
 def test_frozen_kb_contract_matches_reviewed_fingerprint_graph():
-    original = importlib.import_module("migrations.versions.0367_kb_exact_settings")
+    original = importlib.import_module("agentflow_core.migrations.versions.0367_kb_exact_settings")
     enrichments = [None, {"fields": [{"name": "approved", "type": "boolean", "prompt": "Approved?"}]}]
     for source_type in ("file", "pdf", "docx", "powerpoint", "excel", "website", "url"):
         for strategy in (None, "recursive", "semantic", "token", "not-a-strategy"):

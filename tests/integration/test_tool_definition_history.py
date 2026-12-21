@@ -245,7 +245,7 @@ async def test_history_migration_preserves_populated_definitions_and_legacy_gran
     created = await create(client)
     tool = await ToolService.get_tool(created["id"])
     assert tool is not None
-    migration = importlib.import_module("migrations.versions.0407_tool_definition_versions")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0407_tool_definition_versions")
     schema = "history_upgrade_" + uuid4().hex
     db = await get_database()
     async with db.engine.connect() as connection:

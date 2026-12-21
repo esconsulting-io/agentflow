@@ -87,7 +87,7 @@ async def credential_stack(monkeypatch, *, pool_size=3):
 
         def upgrade(sync):
             with Operations.context(MigrationContext.configure(sync)):
-                importlib.import_module("migrations.versions.0393_sandbox_credential_cutover").upgrade()
+                importlib.import_module("agentflow_core.migrations.versions.0393_sandbox_credential_cutover").upgrade()
 
         await connection.run_sync(upgrade)
         tenant = await connection.scalar(text("SELECT current_database()"))

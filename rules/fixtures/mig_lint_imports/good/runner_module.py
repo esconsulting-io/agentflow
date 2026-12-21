@@ -1,4 +1,4 @@
-# path: migrations/env.py
+# path: agentflow_core/migrations/env.py
 """The Alembic runner reads operator settings; no revision imports it, so it is out of MIG-5/imports scope."""
 
 from config.settings import settings

@@ -18,7 +18,9 @@ class _FakeOp:
 
 
 def test_runtime_session_generation_migration_creates_standalone_opaque_tables() -> None:
-    module = importlib.reload(importlib.import_module("migrations.versions.0197_opaque_runtime_session_generations"))
+    module = importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0197_opaque_runtime_session_generations")
+    )
     fake_op = _FakeOp()
     original_op = module.op
     module.op = fake_op  # type: ignore[attr-defined]

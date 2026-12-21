@@ -24,7 +24,7 @@ class _FakeOp:
 
 
 def _upgrade_sql(revision: str = "0195_provider_extensible_budgets") -> tuple[object, str]:
-    module = importlib.reload(importlib.import_module(f"migrations.versions.{revision}"))
+    module = importlib.reload(importlib.import_module(f"agentflow_core.migrations.versions.{revision}"))
     fake_op = _FakeOp()
     original_op = module.op
     module.op = fake_op  # type: ignore[attr-defined]
@@ -220,7 +220,7 @@ def test_0199_unfences_legacy_writes_without_queueing_for_locks() -> None:
     import importlib.util
     from pathlib import Path
 
-    path = Path("migrations/versions/0199_retire_budget_capture_fence.py")
+    path = Path("agentflow_core/migrations/versions/0199_retire_budget_capture_fence.py")
     source = path.read_text(encoding="utf-8")
     spec = importlib.util.spec_from_file_location("revision_0199", path)
     assert spec is not None and spec.loader is not None

@@ -24,7 +24,7 @@ UV := uv
 UV_RUN := $(UV) run --locked
 UV_SYNC := $(UV) sync --locked
 PYTHON_BIN := $(UV_RUN) python
-ALEMBIC_CMD := $(UV_RUN) alembic
+ALEMBIC_CMD := $(UV_RUN) python -m scripts.alembic_cli
 DOCTOR_BASE_URL ?= http://localhost:8001
 # Test targets. SHARD=i/N picks the i-th of N database-security shards (1-based, as CI names the jobs).
 SHARD ?= 1/1
@@ -249,7 +249,7 @@ security: ## Run security tooling locally via uv
 	@set -eu; audit_requirements=$$(mktemp); trap 'rm -f "$$audit_requirements"' EXIT; \
 		uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$$audit_requirements"; \
 		$(UV_RUN) pip-audit --strict --no-deps --disable-pip --format json --requirement "$$audit_requirements"
-	@$(UV_RUN) bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high \
+	@$(UV_RUN) bandit -r . -x './tests,./agentflow_core/migrations,./.venv' --severity-level high --confidence-level high \
 		-f json -o bandit-report.json
 
 # Database commands
@@ -307,7 +307,7 @@ db-heads: ## Show migration heads (detect conflicts)
 	@HEAD_COUNT=$$($(ALEMBIC_CMD) heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0"); \
 	if [ "$$HEAD_COUNT" -gt 1 ]; then \
 		echo -e "$(RED)❌ Multiple heads detected! Migration conflict exists.$(NC)"; \
-		echo -e "$(YELLOW)Run: uv run alembic merge -m 'merge heads' <rev1> <rev2>$(NC)"; \
+		echo -e "$(YELLOW)Run: uv run python -m scripts.alembic_cli merge -m 'merge heads' <rev1> <rev2>$(NC)"; \
 	elif [ "$$HEAD_COUNT" -eq 1 ]; then \
 		echo -e "$(GREEN)✓ Single head - no conflicts$(NC)"; \
 	fi

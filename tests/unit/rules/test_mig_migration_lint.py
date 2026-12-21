@@ -10,8 +10,8 @@ import textwrap
 
 import pytest
 
-from migrations.irreversible import IrreversibleMigration
-from migrations.online_index_v1 import create_index_concurrently, drop_index_concurrently
+from agentflow_core.migrations.irreversible import IrreversibleMigration
+from agentflow_core.migrations.online_index_v1 import create_index_concurrently, drop_index_concurrently
 from rules import mig_migration_lint as mig
 from rules.engine import core
 from rules.engine.repo import Repo
@@ -23,7 +23,7 @@ from alembic import op
 import sqlalchemy as sa
 
 from migrations import online_index_v1
-from migrations.irreversible import IrreversibleMigration
+from agentflow_core.migrations.irreversible import IrreversibleMigration
 
 revision = "0454_widget_flags"
 down_revision = "0453_resource_author"
@@ -169,7 +169,7 @@ def test_history_at_or_below_the_watermark_is_not_linted(tmp_path: Path) -> None
         },
     )
 
-    assert _findings(repo) == [("migrations/versions/0455_b.py", 1, "MIG-2/naming")]
+    assert _findings(repo) == [("agentflow_core/migrations/versions/0455_b.py", 1, "MIG-2/naming")]
 
 
 def test_a_waiver_must_name_a_declared_case(tmp_path: Path) -> None:
@@ -231,9 +231,9 @@ def test_a_revision_after_the_cut_over_must_not_import_the_frozen_retirement_hel
     found = core.collect(repo, [RULES[mig.RETIRED_HELPER]])
 
     assert sorted((finding.path, finding.line) for finding in found) == [
-        ("migrations/versions/0481_module.py", 5),
-        ("migrations/versions/0482_name.py", 5),
-        ("migrations/versions/0483_dotted.py", 5),
+        ("agentflow_core/migrations/versions/0481_module.py", 5),
+        ("agentflow_core/migrations/versions/0482_name.py", 5),
+        ("agentflow_core/migrations/versions/0483_dotted.py", 5),
     ]
     assert all("use migrations.model_retirement_v2" in finding.message for finding in found)
 
@@ -251,7 +251,7 @@ def test_the_retired_helper_rule_follows_the_chain_not_the_file_number(tmp_path:
         },
     )
 
-    assert found == [("migrations/versions/0475_late.py", 5, mig.RETIRED_HELPER)]
+    assert found == [("agentflow_core/migrations/versions/0475_late.py", 5, mig.RETIRED_HELPER)]
 
 
 def test_the_repository_revisions_pass() -> None:
@@ -259,7 +259,7 @@ def test_the_repository_revisions_pass() -> None:
 
 
 def test_helpers_are_linted_for_live_imports_and_runner_modules_are_not(tmp_path: Path) -> None:
-    migrations = tmp_path / "migrations"
+    migrations = tmp_path / "agentflow_core" / "migrations"
     (migrations / "versions").mkdir(parents=True)
     (migrations / "frozen_v1.py").write_text("import json\n", encoding="utf-8")
     (migrations / "leaky_v1.py").write_text(
@@ -268,7 +268,7 @@ def test_helpers_are_linted_for_live_imports_and_runner_modules_are_not(tmp_path
     for runner in mig.RUNNER_MODULES:
         (migrations / runner).write_text("from config.settings import settings\n", encoding="utf-8")
 
-    assert _findings(Repo(tmp_path)) == [("migrations/leaky_v1.py", 2, "MIG-5/imports")]
+    assert _findings(Repo(tmp_path)) == [("agentflow_core/migrations/leaky_v1.py", 2, "MIG-5/imports")]
 
 
 def test_no_revision_above_the_watermark_carries_a_legacy_pragma() -> None:

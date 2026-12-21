@@ -36,7 +36,9 @@ class _Op:
 
 
 def _migration() -> Any:
-    return importlib.reload(importlib.import_module("migrations.versions.0242_memory_embedding_provenance"))
+    return importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0242_memory_embedding_provenance")
+    )
 
 
 def test_upgrade_adds_nullable_provenance_without_guessing_historical_models() -> None:

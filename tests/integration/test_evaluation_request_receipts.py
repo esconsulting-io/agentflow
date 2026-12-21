@@ -137,7 +137,7 @@ async def test_populated_old_jobs_upgrade_in_bounded_pages_and_refuse_conflictin
     url = db.engine.url.set(drivername="postgresql+psycopg")
     engine = create_engine(url)
     schema = "eval_request_upgrade_" + uuid4().hex
-    revision = importlib.import_module("migrations.versions.0419_eval_request_receipts")
+    revision = importlib.import_module("agentflow_core.migrations.versions.0419_eval_request_receipts")
     try:
         with engine.connect() as connection:
             connection.execute(text(f'CREATE SCHEMA "{schema}"'))

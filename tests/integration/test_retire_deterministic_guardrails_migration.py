@@ -50,7 +50,7 @@ async def test_a_tenant_holding_the_retired_guardrails_lists_resolves_and_review
     """Fails when a tenant that assigned a retired built-in cannot list its guardrails or resolve an agent turn after
     the upgrade, when the upgrade touches a guardrail that still ships, or when a stored evaluation naming a retired
     guardrail stops rendering."""
-    migration = importlib.import_module("migrations.versions.0371_retire_deterministic_guardrails")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0371_retire_deterministic_guardrails")
     async with disposable_guardrail_tenant("retire-builtins") as (_tenant, db), legacy_lifecycle_schema(db):
         agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Retired Guardrails {uuid.uuid4().hex}"})
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="retire-test")

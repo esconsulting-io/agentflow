@@ -5,14 +5,14 @@ from typing import Any
 
 
 def test_mcp_projection_refresh_revision_chain() -> None:
-    module = importlib.import_module("migrations.versions.0191_mcp_projection_refresh")
+    module = importlib.import_module("agentflow_core.migrations.versions.0191_mcp_projection_refresh")
 
     assert module.revision == "0191_mcp_projection_refresh"
     assert module.down_revision == "0189_mcp_user_tool_access"
 
 
 def test_mcp_projection_refresh_adds_a_dedicated_credential_timestamp() -> None:
-    module = importlib.reload(importlib.import_module("migrations.versions.0191_mcp_projection_refresh"))
+    module = importlib.reload(importlib.import_module("agentflow_core.migrations.versions.0191_mcp_projection_refresh"))
     actions: list[tuple[str, Any]] = []
 
     class _FakeOp:

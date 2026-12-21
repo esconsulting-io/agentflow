@@ -53,7 +53,7 @@ LIFECYCLE_EXEMPT_CASES: dict[str, str] = {
 _EXEMPT_CASE = re.compile(r"(?P<case>[a-z-]+):\s*\S")
 
 # What the metadata is built from: the model modules and the schema contract.
-SCOPE = Scope(include=("framework/**", "migrations/schema_contract.py"))
+SCOPE = Scope(include=("framework/**", "agentflow_core/migrations/schema_contract.py"))
 EXAMPLE = "framework/database/migration_models.py"
 
 
@@ -138,7 +138,9 @@ def load_metadata(repo: Repo) -> MetaData:
     if root not in _METADATA:
         if root not in sys.path:
             sys.path.insert(0, root)
-        from migrations import schema_contract  # noqa: PLC0415  # LAYER-1: imports the app's models, only when run
+        from agentflow_core.migrations import (
+            schema_contract,  # noqa: PLC0415  # LAYER-1: imports the app's models, only when run
+        )
 
         _METADATA[root] = schema_contract.load_target_metadata()
     return _METADATA[root]

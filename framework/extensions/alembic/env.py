@@ -14,9 +14,10 @@ from alembic import context
 from alembic.runtime.migration import MigrationContext, MigrationInfo
 from sqlalchemy.schema import CreateSchema
 
+from agentflow_core._migration_imports import migration_imports
+from agentflow_core.migrations.connection_envelope import create_migration_engine, migration_context_options
+from agentflow_core.migrations.schema_contract import get_database_url
 from framework.extensions.public_ddl_guard import assert_public_schema_unchanged, snapshot_public_schema
-from migrations.connection_envelope import create_migration_engine, migration_context_options
-from migrations.schema_contract import get_database_url
 
 config = context.config
 
@@ -67,7 +68,8 @@ def run_migrations_online() -> None:
         connectable.dispose()
 
 
-if context.is_offline_mode():
-    run_migrations_offline()
-else:
-    run_migrations_online()
+with migration_imports(extension=True):
+    if context.is_offline_mode():
+        run_migrations_offline()
+    else:
+        run_migrations_online()

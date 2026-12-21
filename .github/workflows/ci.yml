@@ -117,7 +117,7 @@ jobs:
 
       - name: Static security scan
         if: steps.receipt.outputs.covered != 'true'
-        run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
+        run: uv run bandit -r . -x './tests,./agentflow_core/migrations,./.venv' --severity-level high --confidence-level high
 
   lint:
     # The code rules, most of this job, use up to 8 cores.
@@ -208,7 +208,7 @@ jobs:
           base_sha="$(git rev-parse "refs/remotes/origin/${BASE_REF}")"
           merge_base="$(git merge-base "$base_sha" "$HEAD_SHA")"
 
-          lineages=('migrations/versions')
+          lineages=('agentflow_core/migrations/versions' 'migrations/versions')
 
           touched_any=0
           conflicting_lineages=()

@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.fixture
 def migration_connection(monkeypatch):
-    migration = importlib.import_module("migrations.versions.0282_kb_processing_status")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0282_kb_processing_status")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     with engine.connect() as connection:

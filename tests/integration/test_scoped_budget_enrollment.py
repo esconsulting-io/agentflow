@@ -287,7 +287,9 @@ async def test_application_rollback_retains_pending_enrollment(monkeypatch):
         async with database.begin() as conn:
 
             def rollback_and_upgrade(sync):
-                migration = importlib.import_module("migrations.versions.0258_funder_enrollment_requests")
+                migration = importlib.import_module(
+                    "agentflow_core.migrations.versions.0258_funder_enrollment_requests"
+                )
                 with Operations.context(MigrationContext.configure(sync)):
                     migration.downgrade()
                     migration.upgrade()

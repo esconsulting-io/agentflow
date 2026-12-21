@@ -1056,7 +1056,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M28-month-spend-counter-narrow",
-        "migrations/versions/0211_exact_provider_cost_precision.py",
+        "agentflow_core/migrations/versions/0211_exact_provider_cost_precision.py",
         '    ("tenant_month_spend", "total_cost_usd", 20, 8),\n',
         "",
         "The month-spend counter stays NUMERIC(20, 8) while the ledger it copies goes unconstrained, so "
@@ -1229,7 +1229,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M43-maintenance-enrollment-utc",
-        "migrations/versions/0462_conversation_timestamptz.py",
+        "agentflow_core/migrations/versions/0462_conversation_timestamptz.py",
         '    _clock_defaults("clock_timestamp()")\n',
         "    _clock_defaults(\"(clock_timestamp() AT TIME ZONE 'UTC')\")\n",
         "A non-UTC database session shifts the historical enrollment boundary.",
@@ -1832,7 +1832,7 @@ def _run_suite(tests, *, root, env, label, server, mutation: Mutation | None = N
         if database:
             # A schema edit changes the template itself. Replay the migration
             # from this mutant's private source and discard its template afterwards.
-            if mutation and mutation.path.startswith("migrations/"):
+            if mutation and mutation.path.startswith("agentflow_core/migrations/"):
                 env = stack.enter_context(_template(root, env, server))
             env = stack.enter_context(_redis(env, directory))
             env = stack.enter_context(_prepared_session(server, root, env, prepare_environ or {}, directory))

@@ -1,4 +1,4 @@
-# path: migrations/versions/0901_widget_flags.py
+# path: agentflow_core/migrations/versions/0901_widget_flags.py
 from alembic import op
 
 revision = "0901_widget_flags"

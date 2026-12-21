@@ -148,7 +148,7 @@ def _run(
     *operations: str,
     revision: str = "0434_workspace_key_connections",
 ) -> None:
-    migration = importlib.import_module(f"migrations.versions.{revision}")
+    migration = importlib.import_module(f"agentflow_core.migrations.versions.{revision}")
     engine = sa.create_engine(connection_string.replace("+asyncpg", "+psycopg"))
     try:
         for operation in operations:

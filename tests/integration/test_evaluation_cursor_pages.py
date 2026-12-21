@@ -108,7 +108,7 @@ async def test_evaluation_seek_index_bounds_deep_page_without_changing_rows(proc
     ]
     async with db.async_session_factory() as session, session.begin():
         await session.execute(insert(EvaluationRun), rows)
-    migration = importlib.import_module("migrations.versions.0432_evaluation_cursor_index")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0432_evaluation_cursor_index")
 
     def round_trip(connection):
         context = MigrationContext.configure(connection)

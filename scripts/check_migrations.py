@@ -4,7 +4,7 @@ The checks are rules `MIG-2/naming`, `MIG-3/downgrade`, `MIG-4/online-index`, `M
 `MIG-5/hot-table` in rules/mig_migration_lint.py. Run them with `make rules`, or
 `python -m scripts.af_rules --rule MIG-2 --rule MIG-3 --rule MIG-4 --rule MIG-5`; `--explain MIG-4` describes them.
 
-    python -m scripts.check_migrations            # lint migrations/versions
+    python -m scripts.check_migrations            # lint agentflow_core/migrations/versions
     python -m scripts.check_migrations PATH...    # lint specific revision files
 """
 

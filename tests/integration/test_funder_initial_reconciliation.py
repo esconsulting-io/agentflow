@@ -13,6 +13,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core._migration_imports import migration_imports
 from config import settings as config
 from framework.budget.funder_delivery import fence_from_row
 from framework.budget.funder_runtime import load_runtime_fence
@@ -132,7 +133,7 @@ async def test_enrollment_preserves_authority_after_saved_cap_edit(monkeypatch, 
 
             def upgrade(sync):
                 with Operations.context(MigrationContext.configure(sync)):
-                    importlib.import_module("migrations.versions.0214_budget_change_audit").upgrade()
+                    importlib.import_module("agentflow_core.migrations.versions.0214_budget_change_audit").upgrade()
 
             await conn.run_sync(upgrade)
         async with sessions() as session:
@@ -247,15 +248,17 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
         async with database.begin() as conn:
 
             def upgrade(sync):
-                with Operations.context(MigrationContext.configure(sync)):
-                    importlib.import_module("migrations.versions.0227_reconciliation_recovery_role").upgrade()
+                with Operations.context(MigrationContext.configure(sync)), migration_imports():
+                    importlib.import_module(
+                        "agentflow_core.migrations.versions.0227_reconciliation_recovery_role"
+                    ).upgrade()
 
             await conn.run_sync(upgrade)
             await conn.run_sync(upgrade)
 
             def cutoff(sync):
-                with Operations.context(MigrationContext.configure(sync)):
-                    importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff").upgrade()
+                with Operations.context(MigrationContext.configure(sync)), migration_imports():
+                    importlib.import_module("agentflow_core.migrations.versions.0231_legacy_attempt_cutoff").upgrade()
 
             await conn.run_sync(cutoff)
         async with sessions() as session:
@@ -402,7 +405,9 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
 
                     def upgrade_audit(sync):
                         with Operations.context(MigrationContext.configure(sync)):
-                            importlib.import_module("migrations.versions.0214_budget_change_audit").upgrade()
+                            importlib.import_module(
+                                "agentflow_core.migrations.versions.0214_budget_change_audit"
+                            ).upgrade()
 
                     await conn.run_sync(upgrade_audit)
                 async with sessions() as session:

@@ -11,8 +11,9 @@ from alembic.script import ScriptDirectory
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core._migration_imports import migration_imports
+from agentflow_core.migrations.reconciled_history import reconciled_steps
 from framework.database.connection import get_database
-from migrations.reconciled_history import reconciled_steps
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,12 +23,14 @@ REVISION = "0131_prompt_builder_authoring"
 @pytest.mark.parametrize("consumer_head", ["0280_eval_lab_configurations", "0373_remove_openweather_integration"])
 @pytest.mark.parametrize("invalid", [False, True])
 async def test_frozen_prompt_upgrade_preserves_populated_original_effects(processing_tenant, consumer_head, invalid):
-    script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert REVISION in {revision.revision for revision in script.iterate_revisions(consumer_head, "base")}
-    revision = script.get_revision(REVISION)
+    with migration_imports():
+        script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
+        assert REVISION in {revision.revision for revision in script.iterate_revisions(consumer_head, "base")}
+        revision = script.get_revision(REVISION)
     schemas = ["prompt_original_" + uuid4().hex, "prompt_frozen_" + uuid4().hex]
     db = await get_database()
 
+    @migration_imports()
     def exercise(connection):
         snapshots, errors = [], []
         for index, schema in enumerate(schemas):
@@ -64,7 +67,7 @@ async def test_frozen_prompt_upgrade_preserves_populated_original_effects(proces
                 )
                 assert selected[0].revision.revision == REVISION
                 upgrade = selected[0].migration_fn
-                assert upgrade.__module__ == "migrations.frozen_0131_prompt_builder_v1"
+                assert upgrade.__module__ == "agentflow_core.migrations.frozen_0131_prompt_builder_v1"
             with Operations.context(context):
                 if invalid:
                     with pytest.raises(RuntimeError, match="not valid user templates") as error:

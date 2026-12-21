@@ -67,7 +67,9 @@ def _insert_grant(
 
 
 def _migration_operations(connection, monkeypatch: pytest.MonkeyPatch):
-    migration = importlib.import_module("migrations.versions.0322_repair_legacy_evaluation_conversation_access")
+    migration = importlib.import_module(
+        "agentflow_core.migrations.versions.0322_repair_legacy_evaluation_conversation_access"
+    )
     monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
     return migration
 

@@ -10,6 +10,7 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import text
 
+from agentflow_core._migration_imports import migration_imports
 from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.database.conversation_read_store import ConversationReadStore
@@ -105,10 +106,11 @@ async def test_migration_backfills_archived_at_from_the_flag(
 ) -> None:
     """Fails when the expand migrations lose an archived conversation or archive a live one on upgrade, or the
     downgrade does not leave is_active as the record of which conversations are archived (ES-1021)."""
-    migrations = [
-        importlib.import_module("migrations.versions.0502_conversation_archived_at"),
-        importlib.import_module("migrations.versions.0503_conversation_archived_at_fill"),
-    ]
+    with migration_imports():
+        migrations = [
+            importlib.import_module("agentflow_core.migrations.versions.0502_conversation_archived_at"),
+            importlib.import_module("agentflow_core.migrations.versions.0503_conversation_archived_at_fill"),
+        ]
     db = await get_database()
     live_id, archived_id = f"conv_{uuid4().hex[:12]}", f"conv_{uuid4().hex[:12]}"
 

@@ -22,8 +22,8 @@ pytestmark = pytest.mark.integration
 
 @pytest.mark.asyncio
 async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale(requires_database, monkeypatch):
-    migration = importlib.import_module("migrations.versions.0450_usage_ledger_reporting_indexes")
-    maintenance = importlib.import_module("migrations.versions.0451_usage_ledger_visibility")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0450_usage_ledger_reporting_indexes")
+    maintenance = importlib.import_module("agentflow_core.migrations.versions.0451_usage_ledger_visibility")
     db = PostgreSQLSessionPool(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
     await db.initialize()
     assert db.engine is not None

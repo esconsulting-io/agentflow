@@ -25,7 +25,7 @@ _DROPPED = {"embedding_dim", "file_modified_at", "s3_etag", "uploaded_by_user_id
 @pytest.fixture
 def legacy_kb_documents(monkeypatch):
     """A schema holding the pre-0365 ``kb_documents`` table with two chunks, plus the migration module."""
-    migration = importlib.import_module("migrations.versions.0365_kb_documents_fixed_schema")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0365_kb_documents_fixed_schema")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     schema = f"m0365_{uuid.uuid4().hex[:12]}"

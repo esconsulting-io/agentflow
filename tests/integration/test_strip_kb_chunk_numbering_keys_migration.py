@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 def test_upgrade_strips_numbering_keys_keeps_identity_and_other_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
-    migration = importlib.import_module("migrations.versions.0368_strip_kb_chunk_numbering_keys")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0368_strip_kb_chunk_numbering_keys")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     rows = {

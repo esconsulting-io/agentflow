@@ -8,6 +8,8 @@ from typing import Any
 
 import pytest
 
+from agentflow_core._migration_imports import migration_imports
+
 
 class _Result:
     def __init__(
@@ -138,7 +140,7 @@ class _Op:
 
 
 def _migration() -> Any:
-    return importlib.reload(importlib.import_module("migrations.versions.0212_execution_charges"))
+    return importlib.reload(importlib.import_module("agentflow_core.migrations.versions.0212_execution_charges"))
 
 
 def test_downgrade_refuses_to_delete_exact_charge_evidence_before_schema_changes(
@@ -323,6 +325,7 @@ def test_migration_constraint_fences_legacy_and_current_success_contracts(
     assert sql.count("success IS FALSE") == 1
 
 
+@migration_imports()
 def test_runtime_schema_metadata_matches_current_charge_constraint() -> None:
     from sqlalchemy import CheckConstraint
 
@@ -336,7 +339,9 @@ def test_runtime_schema_metadata_matches_current_charge_constraint() -> None:
         if isinstance(constraint, CheckConstraint)
         and constraint.name == "llm_usage_events_execution_charge_envelope_check"
     )
-    migration_constraint = importlib.import_module("migrations.versions.0240_optional_installation").charge_constraint()
+    migration_constraint = importlib.import_module(
+        "agentflow_core.migrations.versions.0240_optional_installation"
+    ).charge_constraint()
 
     def normalize(value: object) -> str:
         return "".join(str(value).split())
@@ -345,7 +350,9 @@ def test_runtime_schema_metadata_matches_current_charge_constraint() -> None:
 
 
 def test_0215_scopes_timeouts_and_installs_adjustment_invariants(monkeypatch: pytest.MonkeyPatch) -> None:
-    migration = importlib.reload(importlib.import_module("migrations.versions.0215_attempt_price_snapshots"))
+    migration = importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0215_attempt_price_snapshots")
+    )
     fake_op = _Op(has_charge_evidence=False)
     monkeypatch.setattr(migration, "op", fake_op)
 

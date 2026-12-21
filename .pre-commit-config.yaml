@@ -13,9 +13,9 @@ repos:
       # web/ (the standalone web app) owns its own lint and format toolchain.
       - id: ruff
         args: [--fix, --exit-non-zero-on-fix]
-        exclude: ^(\.venv/|venv/|build/|dist/|\.git/|migrations/|web/)
+        exclude: ^(\.venv/|venv/|build/|dist/|\.git/|agentflow_core/migrations/|web/)
       - id: ruff-format
-        exclude: ^(\.venv/|venv/|build/|dist/|\.git/|migrations/|web/)
+        exclude: ^(\.venv/|venv/|build/|dist/|\.git/|agentflow_core/migrations/|web/)
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
@@ -24,28 +24,28 @@ repos:
       # carries vendored assets (fonts, icons) and generated baselines. The
       # detectors below (keys, conflicts, large files, JSON/YAML) still cover it.
       - id: trailing-whitespace
-        exclude: ^(\.venv/|venv/|migrations/|web/|.*\.md$)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/|web/|.*\.md$)
       - id: end-of-file-fixer
-        exclude: ^(\.venv/|venv/|migrations/|web/)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/|web/)
       - id: check-yaml
-        exclude: ^(\.venv/|venv/|migrations/|docker-compose\.yml$)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/|docker-compose\.yml$)
       # tsconfig and Wrangler config are JSONC (comments, trailing commas).
       - id: check-json
-        exclude: ^(\.venv/|venv/|migrations/|web/(.*/)?tsconfig[^/]*\.json$|web/wrangler\.jsonc$)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/|web/(.*/)?tsconfig[^/]*\.json$|web/wrangler\.jsonc$)
       - id: check-added-large-files
         args: [--maxkb=1000]
-        exclude: ^(\.venv/|venv/|migrations/|datasets/|knowledge_bases/|contracts/openapi/agentflow\.openapi\.json$|docs/openapi\.json$|packages/sdk-ts/tests/contract/backend-openapi-contract\.json$|framework/services/fonts/droid_sans_fallback/DroidSansFallback\.ttf$|sandbox/pyodide/packages/.*\.(whl|zip)$)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/|datasets/|knowledge_bases/|contracts/openapi/agentflow\.openapi\.json$|docs/openapi\.json$|packages/sdk-ts/tests/contract/backend-openapi-contract\.json$|framework/services/fonts/droid_sans_fallback/DroidSansFallback\.ttf$|sandbox/pyodide/packages/.*\.(whl|zip)$)
       - id: check-case-conflict
-        exclude: ^(\.venv/|venv/|migrations/)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/)
       - id: check-merge-conflict
-        exclude: ^(\.venv/|venv/|migrations/)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/)
       - id: detect-private-key
-        exclude: ^(\.venv/|venv/|migrations/|\.env\.sample$)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/|\.env\.sample$)
       - id: mixed-line-ending
         args: [--fix=lf]
-        exclude: ^(\.venv/|venv/|migrations/|web/)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/|web/)
       - id: check-ast
-        exclude: ^(\.venv/|venv/|migrations/)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/)
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1
@@ -57,7 +57,7 @@ repos:
     hooks:
       - id: bandit
         args: [-ll, "--skip=B101,B601,B602,B607"]
-        exclude: ^(\.venv/|venv/|migrations/|tests/|test_.*\.py$)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/|tests/|test_.*\.py$)
 
   - repo: https://github.com/igorshubovych/markdownlint-cli
     rev: v0.49.1
@@ -87,7 +87,7 @@ repos:
         entry: uv run --locked python -m scripts.af_rules
         language: system
         pass_filenames: false
-        files: ^((agents|app|artifacts|config|connection_providers|content_packs|examples|framework|rules|tests|toolkits|tools)/.*\.py|(content_packs|examples|knowledge_bases)/.*\.ya?ml|main\.py|scripts/(af_rules|check_[a-z_]+|gen_settings_docs)\.py|verification/(rules_baseline|protected_security_tests|extension_api_v1)\.json|docs/.*\.md|[A-Za-z_]+\.md|examples/.*\.md|verification/customer_name_denylist\.txt|\.github/.*|\.env\.sample|pyproject\.toml|prompts/.*|migrations/.*)$
+        files: ^((agents|app|artifacts|config|connection_providers|content_packs|examples|framework|rules|tests|toolkits|tools)/.*\.py|(content_packs|examples|knowledge_bases)/.*\.ya?ml|main\.py|scripts/(af_rules|check_[a-z_]+|gen_settings_docs)\.py|verification/(rules_baseline|protected_security_tests|extension_api_v1)\.json|docs/.*\.md|[A-Za-z_]+\.md|examples/.*\.md|verification/customer_name_denylist\.txt|\.github/.*|\.env\.sample|pyproject\.toml|prompts/.*|agentflow_core/migrations/.*)$
 
       - id: check-table-lifecycle
         name: Every table declares how it stops growing (DATA-7)
@@ -103,7 +103,7 @@ repos:
           - -c
           - |
             if command -v uv > /dev/null; then
-              HEAD_COUNT=$(uv run alembic heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0")
+              HEAD_COUNT=$(uv run python -m scripts.alembic_cli heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0")
               if [ "$HEAD_COUNT" -gt 1 ]; then
                 echo "❌ Multiple migration heads detected. Run: make db-heads"
                 exit 1
@@ -111,7 +111,7 @@ repos:
             fi
         language: system
         pass_filenames: false
-        files: ^migrations/versions/.*\.py$
+        files: ^agentflow_core/migrations/versions/.*\.py$
         stages: [pre-commit]
 
       - id: validate-migration-syntax
@@ -119,7 +119,7 @@ repos:
         entry: python
         args: [-m, py_compile]
         language: python
-        files: ^migrations/versions/.*\.py$
+        files: ^agentflow_core/migrations/versions/.*\.py$
         stages: [pre-commit]
 
 exclude: |

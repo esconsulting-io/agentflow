@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 
-from migrations import schema_contract
+from agentflow_core.migrations import schema_contract
 
 # table.column -> why a binary float is right for it.
 NOT_MONEY_FLOAT_COLUMNS: dict[str, str] = {

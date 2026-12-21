@@ -42,7 +42,7 @@ _HANDLER_ROOTS = ("framework", "app", "agentflow_core", "agents", "tools")
 
 
 def load_metadata() -> MetaData:
-    from migrations import schema_contract
+    from agentflow_core.migrations import schema_contract
 
     return schema_contract.load_target_metadata()
 

@@ -29,7 +29,7 @@ class OldClock(datetime):
 
 
 async def upgrade(database):
-    migration = importlib.import_module("migrations.versions.0394_funder_receipt_retention")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0394_funder_receipt_retention")
 
     def run(sync):
         context = MigrationContext.configure(sync)
@@ -39,7 +39,7 @@ async def upgrade(database):
     async with database.connect() as connection:
         await connection.run_sync(run)
         await connection.commit()
-        migration = importlib.import_module("migrations.versions.0418_member_journal_retention")
+        migration = importlib.import_module("agentflow_core.migrations.versions.0418_member_journal_retention")
         await connection.run_sync(run)
         await connection.commit()
 
@@ -131,7 +131,7 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
             assert await reconcile_runs(sessions, authority, tenant_id=attempt.tenant_id, shard=fence.shard)
         async with sessions() as session:
             original_completed = await session.scalar(sa.text("SELECT completed_at FROM funder_period_retirements"))
-        migration = importlib.import_module("migrations.versions.0418_member_journal_retention")
+        migration = importlib.import_module("agentflow_core.migrations.versions.0418_member_journal_retention")
 
         def migrate(sync, operation):
             context = MigrationContext.configure(sync)

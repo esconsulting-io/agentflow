@@ -68,7 +68,7 @@ from framework.models.tool_data import ToolData
 from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 from tests.fixtures.principals import authenticated_principal_fixture
 
-agent_lab_origin_migration = importlib.import_module("migrations.versions.0104_agent_lab_origin_types")
+agent_lab_origin_migration = importlib.import_module("agentflow_core.migrations.versions.0104_agent_lab_origin_types")
 
 
 def _http_request() -> Request:

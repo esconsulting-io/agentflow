@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from agentflow_core.migrations import connection_envelope
+from agentflow_core.migrations.connection_envelope import migration_connection_options, migration_context_options
 from framework.extensions.public_ddl_guard import diff_public_schema
-from migrations import connection_envelope
-from migrations.connection_envelope import migration_connection_options, migration_context_options
 
 _REPO = Path(__file__).resolve().parents[3]
 # Every Alembic environment in the repository. A new env.py must join this list and use the envelope.
-_ENVIRONMENTS = ("migrations/env.py", "framework/extensions/alembic/env.py")
+_ENVIRONMENTS = ("agentflow_core/migrations/env.py", "framework/extensions/alembic/env.py")
 
 
 def _calls(tree: ast.AST) -> list[ast.Call]:
@@ -28,7 +28,7 @@ def _name(call: ast.Call) -> str:
 def test_the_environment_list_is_complete():
     found = {
         path.relative_to(_REPO).as_posix()
-        for root in ("migrations", "framework")
+        for root in ("agentflow_core/migrations", "framework")
         for path in (_REPO / root).rglob("env.py")
     }
     assert found == set(_ENVIRONMENTS)

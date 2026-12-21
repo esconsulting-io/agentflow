@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
+from agentflow_core._migration_imports import migration_imports
 from app.endpoints import agent_lab_evaluations, agent_lab_evidence
 from framework.catalog.evaluation_config_integrity import capture_configuration
 from framework.conversation_management.conversation_service import ConversationService
@@ -341,8 +342,9 @@ async def test_parameter_receipt_migration_preserves_populated_conversations_and
     from alembic.operations import Operations
     from alembic.script import ScriptDirectory
 
-    script = ScriptDirectory.from_config(Config(str(Path(__file__).resolve().parents[2] / "alembic.ini")))
-    migration = script.get_revision("0402_llm_parameter_receipts").module
+    with migration_imports():
+        script = ScriptDirectory.from_config(Config(str(Path(__file__).resolve().parents[2] / "alembic.ini")))
+        migration = script.get_revision("0402_llm_parameter_receipts").module
     schema = "parameter_receipt_upgrade_" + uuid4().hex
 
     def exercise(connection):

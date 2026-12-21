@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from zipfile import ZipFile
 
-# Shrink only. ES-1223 removes migrations, ES-1224 empties this set (step 2).
+# Shrink only. ES-1224 empties this set (step 2).
 # ES-1229 removes the placeholders too, leaving only agentflow_core (step 4).
 UNMOVED = {
     "app",
@@ -16,7 +16,6 @@ UNMOVED = {
     "framework",
     "knowledge_bases",
     "main.py",
-    "migrations",
     "prompts",
     "sandbox",
     "scripts",

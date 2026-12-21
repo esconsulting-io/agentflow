@@ -895,7 +895,7 @@ async def test_custody_migration_refuses_data_loss_and_reverses_only_empty_inven
     kb, _database = source_kb
     source = _source(kb.id, "retained")
     await _register(kb.id, [source])
-    migration = importlib.import_module("migrations.versions.0252_kb_source_file_custody")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0252_kb_source_file_custody")
     async with get_async_session() as session:
         connection = await session.connection()
 
@@ -934,7 +934,7 @@ async def test_empty_index_migration_preserves_recovery_and_does_not_infer_legac
     await database.publish_empty_source(
         version=version, s3_key=source.object_key, source_file=source.source_file, file_hash="a" * 64
     )
-    migration = importlib.import_module("migrations.versions.0253_kb_empty_index_management")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0253_kb_empty_index_management")
     async with get_async_session() as session:
         connection = await session.connection()
 
@@ -990,7 +990,7 @@ async def test_replacement_migration_refuses_to_discard_pending_or_failed_intent
             )
         )[0]
         await session.commit()
-    migration = importlib.import_module("migrations.versions.0255_kb_source_replacement")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0255_kb_source_replacement")
     for state in ("queued", "failed"):
         async with get_async_session() as session:
             await session.execute(

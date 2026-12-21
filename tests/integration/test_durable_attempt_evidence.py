@@ -15,6 +15,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from agentflow_core._migration_imports import migration_imports
 from framework.budget import provider_dispatch_attempt as dispatch, provider_dispatch_attempt as dispatch_attempts
 from framework.budget.attempt_evidence import transition_attempt_in_session
 from framework.budget.attempt_funding import AttemptFundingEvidence
@@ -56,7 +57,7 @@ def defer_usage_projection(monkeypatch):
 
 def upgrade_opening_ledger(sync):
     with Operations.context(MigrationContext.configure(sync)):
-        importlib.import_module("migrations.versions.0388_budget_opening_ledger").upgrade()
+        importlib.import_module("agentflow_core.migrations.versions.0388_budget_opening_ledger").upgrade()
 
 
 @asynccontextmanager
@@ -88,14 +89,14 @@ async def isolated_attempts(
             LLMUsageAdjustment.__table__,
         ):
             await conn.run_sync(lambda sync, table=table: table.create(sync))
-        migration = importlib.import_module("migrations.versions.0218_durable_attempt_evidence")
+        migration = importlib.import_module("agentflow_core.migrations.versions.0218_durable_attempt_evidence")
 
         def upgrade(sync):
             with Operations.context(MigrationContext.configure(sync)):
                 migration.upgrade()
 
         await conn.run_sync(upgrade)
-        link_migration = importlib.import_module("migrations.versions.0219_usage_attempt_link")
+        link_migration = importlib.import_module("agentflow_core.migrations.versions.0219_usage_attempt_link")
 
         def upgrade_link(sync):
             with Operations.context(MigrationContext.configure(sync)):
@@ -103,28 +104,30 @@ async def isolated_attempts(
 
         if link:
             await conn.run_sync(upgrade_link)
-        recovery_migration = importlib.import_module("migrations.versions.0220_funder_recovery")
+        recovery_migration = importlib.import_module("agentflow_core.migrations.versions.0220_funder_recovery")
 
         def upgrade_recovery(sync):
             with Operations.context(MigrationContext.configure(sync)):
                 recovery_migration.upgrade()
 
         await conn.run_sync(upgrade_recovery)
-        policy_migration = importlib.import_module("migrations.versions.0224_funder_policy_changes")
+        policy_migration = importlib.import_module("agentflow_core.migrations.versions.0224_funder_policy_changes")
 
         def upgrade_policy(sync):
             with Operations.context(MigrationContext.configure(sync)):
                 policy_migration.upgrade()
 
         await conn.run_sync(upgrade_policy)
-        cutover_migration = importlib.import_module("migrations.versions.0225_funder_ledger_cutover")
+        cutover_migration = importlib.import_module("agentflow_core.migrations.versions.0225_funder_ledger_cutover")
 
         def upgrade_cutover(sync):
             with Operations.context(MigrationContext.configure(sync)):
                 cutover_migration.upgrade()
 
         await conn.run_sync(upgrade_cutover)
-        retirement_migration = importlib.import_module("migrations.versions.0237_non_dispatch_retirement_fence")
+        retirement_migration = importlib.import_module(
+            "agentflow_core.migrations.versions.0237_non_dispatch_retirement_fence"
+        )
 
         def upgrade_retirement(sync):
             with Operations.context(MigrationContext.configure(sync)):
@@ -134,31 +137,34 @@ async def isolated_attempts(
 
         def upgrade_first_use(sync):
             with Operations.context(MigrationContext.configure(sync)):
-                importlib.import_module("migrations.versions.0238_funder_first_use_barrier").upgrade()
+                importlib.import_module("agentflow_core.migrations.versions.0238_funder_first_use_barrier").upgrade()
 
         await conn.run_sync(upgrade_first_use)
 
         def upgrade_zero_priced_bindings(sync):
             with Operations.context(MigrationContext.configure(sync)):
-                importlib.import_module("migrations.versions.0241_zero_priced_funder_bindings").upgrade()
+                importlib.import_module("agentflow_core.migrations.versions.0241_zero_priced_funder_bindings").upgrade()
 
         await conn.run_sync(upgrade_zero_priced_bindings)
 
         def upgrade_funding_provider(sync):
             with Operations.context(MigrationContext.configure(sync)):
-                importlib.import_module("migrations.versions.0290_budget_funding_provider").upgrade()
+                importlib.import_module("agentflow_core.migrations.versions.0290_budget_funding_provider").upgrade()
 
         await conn.run_sync(upgrade_funding_provider)
 
         def upgrade_hold_expiry(sync):
             with Operations.context(MigrationContext.configure(sync)):
-                importlib.import_module("migrations.versions.0291_funder_hold_expiry").upgrade()
-                importlib.import_module("migrations.versions.0385_estimated_budget_expiry").upgrade()
+                importlib.import_module("agentflow_core.migrations.versions.0291_funder_hold_expiry").upgrade()
+                importlib.import_module("agentflow_core.migrations.versions.0385_estimated_budget_expiry").upgrade()
 
         await conn.run_sync(upgrade_hold_expiry)
 
         if legacy_cutoff:
-            cutoff_migration = importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff")
+            with migration_imports():
+                cutoff_migration = importlib.import_module(
+                    "agentflow_core.migrations.versions.0231_legacy_attempt_cutoff"
+                )
 
             def upgrade_cutoff(sync):
                 with Operations.context(MigrationContext.configure(sync)):
@@ -168,14 +174,14 @@ async def isolated_attempts(
 
         def upgrade_historical_exposure(sync):
             with Operations.context(MigrationContext.configure(sync)):
-                importlib.import_module("migrations.versions.0252_historical_exposure_holds").upgrade()
-                importlib.import_module("migrations.versions.0253_historical_exclusions").upgrade()
+                importlib.import_module("agentflow_core.migrations.versions.0252_historical_exposure_holds").upgrade()
+                importlib.import_module("agentflow_core.migrations.versions.0253_historical_exclusions").upgrade()
 
         await conn.run_sync(upgrade_historical_exposure)
 
         def upgrade_enrollment_requests(sync):
             with Operations.context(MigrationContext.configure(sync)):
-                importlib.import_module("migrations.versions.0258_funder_enrollment_requests").upgrade()
+                importlib.import_module("agentflow_core.migrations.versions.0258_funder_enrollment_requests").upgrade()
 
         await conn.run_sync(upgrade_enrollment_requests)
         # Current recovery also inspects retirement certificates, even when this
@@ -403,7 +409,7 @@ async def test_attempt_link_upgrade_preserves_history_and_legacy_delivery(monkey
             await session.commit()
             before = await session.scalar(sa.text("SELECT to_jsonb(e) FROM llm_usage_events e"))
 
-        migration = importlib.import_module("migrations.versions.0219_usage_attempt_link")
+        migration = importlib.import_module("agentflow_core.migrations.versions.0219_usage_attempt_link")
 
         def upgrade(sync):
             with Operations.context(MigrationContext.configure(sync)):
@@ -742,7 +748,7 @@ async def test_application_rollback_and_migration_retry_retain_populated_evidenc
             before = (
                 await session.execute(sa.text("SELECT evidence, evidence_digest, phase FROM provider_attempt_evidence"))
             ).all()
-        migration = importlib.import_module("migrations.versions.0218_durable_attempt_evidence")
+        migration = importlib.import_module("agentflow_core.migrations.versions.0218_durable_attempt_evidence")
 
         def retry(sync):
             with Operations.context(MigrationContext.configure(sync)):

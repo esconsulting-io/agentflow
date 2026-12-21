@@ -26,7 +26,7 @@ class PreviewTest(unittest.TestCase):
             output = Path(temporary)
             (output / "agentflow_backend-0.3.0.dev1+gabc-py3-none-any.whl").write_bytes(b"wheel")
             (output / "core-requirements.txt").write_text("httpx==0.28.1\n")
-            migrations = ["migrations/versions/0395_experiment.py"]
+            migrations = ["agentflow_core/migrations/versions/0395_experiment.py"]
             write_preview_manifest(
                 output,
                 version="0.3.0.dev1+gabc",

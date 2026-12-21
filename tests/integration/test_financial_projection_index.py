@@ -18,7 +18,7 @@ def test_financial_queue_index_repairs_interrupted_build_and_bounds_foreign_back
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url, isolation_level="AUTOCOMMIT")
     schema = "projection_index_" + uuid4().hex
-    migration = importlib.import_module("migrations.versions.0445_financial_projection_queue")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0445_financial_projection_queue")
     try:
         with engine.connect() as connection:
             connection.exec_driver_sql(f"CREATE SCHEMA {schema}")

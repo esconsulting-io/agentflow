@@ -18,7 +18,9 @@ pytestmark = [
 
 
 def test_question_set_migration_downgrade_preserves_deleted_run_snapshots(monkeypatch: pytest.MonkeyPatch) -> None:
-    migration = importlib.reload(importlib.import_module("migrations.versions.0303_evaluation_question_sets"))
+    migration = importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0303_evaluation_question_sets")
+    )
     database_url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(database_url)
     schema = f"test_eval_question_set_migration_{uuid4().hex}"

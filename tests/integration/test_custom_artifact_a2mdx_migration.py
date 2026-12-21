@@ -24,7 +24,7 @@ from framework.database.connection import get_database, tenant_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
-MIGRATION = importlib.import_module("migrations.versions.0431_custom_artifact_a2mdx")
+MIGRATION = importlib.import_module("agentflow_core.migrations.versions.0431_custom_artifact_a2mdx")
 FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures/semantic_artifact.json").read_text())
 
 

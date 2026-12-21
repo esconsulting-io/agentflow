@@ -108,7 +108,7 @@ async def test_reader_code_examples_remain_source_data_when_a_cited_page_is_copi
     ],
 )
 async def test_page_citation_upgrade_releases_replacement_lock_before_validating(monkeypatch, revision, new_type):
-    migration = importlib.import_module(f"migrations.versions.{revision}")
+    migration = importlib.import_module(f"agentflow_core.migrations.versions.{revision}")
     db = await get_database()
     engine = sa.create_engine(db.engine.url.set(drivername="postgresql+psycopg"))
     schema = f"page_citations_{uuid4().hex}"
@@ -454,7 +454,7 @@ async def test_admitted_sources_survive_stream_and_reload_without_disclosing_gue
 
         # A populated map is the sole durable association for raw stored refs;
         # downgrade must fail without dropping or rewriting those associations.
-        migration = importlib.import_module("migrations.versions.0318_conversation_citation_handles")
+        migration = importlib.import_module("agentflow_core.migrations.versions.0318_conversation_citation_handles")
         async with db.engine.begin() as connection:
             await connection.run_sync(
                 lambda bind: monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(bind)))

@@ -11,6 +11,7 @@ from alembic.script import ScriptDirectory
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core._migration_imports import migration_imports
 from framework.database.connection import get_async_session, get_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -21,7 +22,8 @@ async def test_migration_contention_preserves_prior_revision_and_resumes_with_ex
     processing_tenant, tmp_path
 ):
     db = await get_database()
-    base = ScriptDirectory.from_config(Config(str(PROJECT_ROOT / "alembic.ini"))).get_current_head()
+    with migration_imports():
+        base = ScriptDirectory.from_config(Config(str(PROJECT_ROOT / "alembic.ini"))).get_current_head()
     first, last = "data26a_" + uuid4().hex[:12], "data26b_" + uuid4().hex[:12]
     (tmp_path / "first.py").write_text(f"""
 from alembic import op
@@ -42,7 +44,7 @@ def upgrade():
     op.execute("SELECT pg_sleep(2)")
     op.execute("INSERT INTO data26_committed VALUES (2)")
 """)
-    version_locations = os.pathsep.join((str(PROJECT_ROOT / "migrations/versions"), str(tmp_path)))
+    version_locations = os.pathsep.join((str(PROJECT_ROOT / "agentflow_core/migrations/versions"), str(tmp_path)))
     script = """
 import sys
 from alembic import command

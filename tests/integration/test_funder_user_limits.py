@@ -10,6 +10,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core._migration_imports import migration_imports
 from framework.budget.funder_admission import admit_prepared_attempt
 from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
 from framework.budget.funder_delivery import deliver_funder_events
@@ -91,8 +92,8 @@ async def test_accepted_opening_attempt_preserves_user_cap_and_late_receipt(monk
             await connection.run_sync(UserBudgetConfig.__table__.create)
 
             def upgrade(sync):
-                with Operations.context(MigrationContext.configure(sync)):
-                    importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff").upgrade()
+                with Operations.context(MigrationContext.configure(sync)), migration_imports():
+                    importlib.import_module("agentflow_core.migrations.versions.0231_legacy_attempt_cutoff").upgrade()
 
             await connection.run_sync(upgrade)
         from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger

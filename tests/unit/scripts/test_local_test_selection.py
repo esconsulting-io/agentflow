@@ -44,7 +44,7 @@ FILES = {
         "try:\n    from framework.extra.late import LATE\nexcept ImportError:\n    LATE = 0\n"
         "class Order:\n    __tablename__ = 'orders'\ndef load():\n    return Order\n"
     ),
-    "migrations/versions/0001.py": "def upgrade():\n    run('ALTER TABLE orders ADD note text')\n",
+    "agentflow_core/migrations/versions/0001.py": "def upgrade():\n    run('ALTER TABLE orders ADD note text')\n",
     "framework/rates.json": "{}",
     LOG: "def note():\n    return 1\n",
     "tests/unit/test_shop.py": "".join(
@@ -150,7 +150,13 @@ def picked(choice: selection.Choice) -> set[str]:
         pytest.param(CART, "limit = 3", "limit = 4", {"room"}, id="class attribute"),
         pytest.param(CART, "def size", "def cost", {"small"}, id="method that becomes an override"),
         pytest.param("framework/rates.json", "{}", "[]", {"rates"}, id="file a test reads"),
-        pytest.param("migrations/versions/0001.py", "note", "memo", {"load", "sql"}, id="table a migration changes"),
+        pytest.param(
+            "agentflow_core/migrations/versions/0001.py",
+            "note",
+            "memo",
+            {"load", "sql"},
+            id="table a migration changes",
+        ),
         pytest.param(PRICES, "def label", "# a comment\ndef label", set(), id="comment"),
         pytest.param(CART, "as price", "as price, RATE", set(), id="name added to an import"),
         pytest.param(CONFTEST, "[1]", "[2]", {"rates", "sql"}, id="session fixture that other fixtures ask for"),

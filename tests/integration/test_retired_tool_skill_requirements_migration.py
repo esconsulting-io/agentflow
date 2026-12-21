@@ -10,6 +10,7 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import func, text
 
+from agentflow_core._migration_imports import migration_imports
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, SkillModel
@@ -17,7 +18,7 @@ from framework.runtime_resources.skills import list_runtime_skills
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_MIGRATION = importlib.import_module("migrations.versions.0384_drop_retired_tool_skill_requirements")
+_MIGRATION = importlib.import_module("agentflow_core.migrations.versions.0384_drop_retired_tool_skill_requirements")
 
 
 async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_converges(
@@ -81,11 +82,12 @@ async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_conve
         async with db.async_session_factory() as session:
             connection = await session.connection()
 
+            @migration_imports()
             def apply(sync_connection):
                 monkeypatch.setattr(_MIGRATION, "op", Operations(MigrationContext.configure(sync_connection)))
                 _MIGRATION.upgrade()
                 for revision in ("0512_retire_create_artifact", "0514_retire_current_time"):
-                    retire = importlib.import_module(f"migrations.versions.{revision}")
+                    retire = importlib.import_module(f"agentflow_core.migrations.versions.{revision}")
                     monkeypatch.setattr(retire, "op", Operations(MigrationContext.configure(sync_connection)))
                     retire.upgrade()
 

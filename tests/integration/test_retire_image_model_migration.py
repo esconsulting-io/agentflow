@@ -15,7 +15,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 def test_retirement_moves_only_saved_image_choices_and_preserves_denials(monkeypatch):
-    migration = importlib.import_module("migrations.versions.0446_retire_gpt_image_15")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0446_retire_gpt_image_15")
     old, new, other = "openai/gpt-image-1.5", "openai/gpt-image-2.6-flare", "gemini/gemini-3.1-flash-image"
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)

@@ -11,6 +11,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core._migration_imports import migration_imports
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentTools, ToolModel
@@ -23,8 +24,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 async def test_migration_archives_python_function_code_tools_and_the_catalog_loads(processing_tenant, monkeypatch):
     monkeypatch.setattr(registry_module, "AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
-    migration = importlib.import_module("migrations.versions.0337_archive_python_function_code_tools")
-    sandbox_mode_rename = importlib.import_module("migrations.versions.0501_sandbox_mode_sugarbun")
+    with migration_imports():
+        migration = importlib.import_module(
+            "agentflow_core.migrations.versions.0337_archive_python_function_code_tools"
+        )
+    with migration_imports():
+        sandbox_mode_rename = importlib.import_module("agentflow_core.migrations.versions.0501_sandbox_mode_sugarbun")
     suffix = uuid.uuid4().hex[:8]
     agent_id = f"agent-{suffix}"
     python_id, javascript_id = uuid.uuid4(), uuid.uuid4()

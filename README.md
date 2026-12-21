@@ -350,7 +350,7 @@ agentflow/
 ├── skills/                  # Built-in operational playbooks (SKILL.md)
 ├── connection_providers/    # Personal OAuth 2.0 providers (GitHub, Google Drive, Notion)
 ├── sandbox/                 # SugarBun JS/TS runtime config + vendored Pyodide Python 3.14 wasm32 assets
-├── migrations/              # Alembic database-per-tenant migrations
+├── agentflow_core/migrations/              # Alembic database-per-tenant migrations
 ├── eval_datasets/           # Built-in evaluation datasets and fixtures
 ├── eval_environments/       # Built-in evaluation environments (demo, generic, tool_selection)
 ├── examples/                # Runnable extensions (hello_extension, northwind_extension)
@@ -376,7 +376,7 @@ uv run pytest tests/integration tests/security -m "not real_api and not live" --
 # Migrations (Alembic)
 make db-migrate                           # Migrate database in DATABASE_URL
 uv run python scripts/migrate_tenants.py  # Migrate all configured tenant databases
-uv run alembic heads                      # Check for migration head conflicts
+uv run python -m scripts.alembic_cli heads                      # Check for migration head conflicts
 
 # Dependencies (pinned to uv 0.13.4)
 uv lock --check

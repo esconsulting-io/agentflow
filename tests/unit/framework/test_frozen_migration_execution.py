@@ -8,7 +8,8 @@ from alembic.runtime.migration import RevisionStep
 from alembic.script import ScriptDirectory
 import pytest
 
-from migrations import reconciled_history
+from agentflow_core._migration_imports import migration_imports
+from agentflow_core.migrations import reconciled_history
 
 
 @pytest.mark.parametrize(
@@ -22,6 +23,7 @@ from migrations import reconciled_history
     ],
 )
 @pytest.mark.parametrize("changed", ["historical_source", "frozen_dependency"])
+@migration_imports()
 def test_frozen_migration_planner_rejects_unreviewed_execution_bytes(monkeypatch, changed, revision_id):
     script = ScriptDirectory.from_config(Config(str(Path(__file__).resolve().parents[3] / "alembic.ini")))
     revision = script.get_revision(revision_id)

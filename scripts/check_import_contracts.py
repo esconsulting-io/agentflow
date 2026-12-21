@@ -286,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
         write_baseline({name: edges & current.get(name, set()) for name, edges in baseline.items()})
 
     modules = first_party_modules()
-    for folder in ("prompts", "migrations"):
+    for folder in ("prompts", "agentflow_core/migrations"):
         for path in (_ROOT / folder).rglob("*.py"):
             modules[str(path.relative_to(_ROOT))] = path
     failed = not check_core_paths(modules)

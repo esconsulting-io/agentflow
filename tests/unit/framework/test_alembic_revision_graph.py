@@ -4,6 +4,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 import pytest
 
+from agentflow_core._migration_imports import migration_imports
 from framework.database.migration_plan import _target_script_directory
 from framework.extensions.migrations import (
     ExtensionMigrationError,
@@ -36,7 +37,10 @@ _MEMORY_EMBEDDING_PROVENANCE_REVISION = "0242_memory_embedding_provenance"
 
 
 def _script_directory() -> ScriptDirectory:
-    return ScriptDirectory.from_config(Config("alembic.ini"))
+    script = ScriptDirectory.from_config(Config("alembic.ini"))
+    with migration_imports():
+        script.get_heads()  # Populate Alembic's lazy revision map.
+    return script
 
 
 def _down_revisions(revision) -> tuple[str, ...]:
@@ -127,7 +131,8 @@ _COMPATIBLE_AFTER_REVISION = "0497_knowledge_base_published_archived_at"
 def _with_compatible_after(monkeypatch: pytest.MonkeyPatch, value: object) -> None:
     """Declare ``compatible_after`` on a real core revision, in the script directory the planner reads."""
     planner_directory = _target_script_directory(build_migration_plan([]).targets[0])
-    module = planner_directory.get_revision(_CONTRACT_REVISION).module
+    with migration_imports():
+        module = planner_directory.get_revision(_CONTRACT_REVISION).module
     monkeypatch.setattr(module, "compatible_after", value, raising=False)
 
 

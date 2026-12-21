@@ -8,6 +8,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core._migration_imports import migration_imports
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 
 
@@ -79,8 +80,10 @@ async def test_mixed_cutoff_versions_converge_without_reopening_cohort(monkeypat
             if already_cut_off:
 
                 def initial_cutoff(sync):
-                    with Operations.context(MigrationContext.configure(sync)):
-                        importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff").upgrade()
+                    with Operations.context(MigrationContext.configure(sync)), migration_imports():
+                        importlib.import_module(
+                            "agentflow_core.migrations.versions.0231_legacy_attempt_cutoff"
+                        ).upgrade()
 
                 await connection.run_sync(initial_cutoff)
                 await connection.execute(
@@ -106,12 +109,17 @@ async def test_mixed_cutoff_versions_converge_without_reopening_cohort(monkeypat
                 with Operations.context(context):
                     if migration_state != "applied":
                         with context.begin_transaction(_per_migration=True):
-                            cutoff = importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff")
+                            with migration_imports():
+                                cutoff = importlib.import_module(
+                                    "agentflow_core.migrations.versions.0231_legacy_attempt_cutoff"
+                                )
                             if migration_state == "rolled_back":
                                 cutoff.downgrade()
                             cutoff.upgrade()
-                    with context.begin_transaction(_per_migration=True):
-                        importlib.import_module("migrations.versions.0232_budget_lookup_indexes").upgrade()
+                    with context.begin_transaction(_per_migration=True), migration_imports():
+                        importlib.import_module(
+                            "agentflow_core.migrations.versions.0232_budget_lookup_indexes"
+                        ).upgrade()
 
             await connection.run_sync(upgrade)
         async with sessions() as session:
@@ -187,7 +195,10 @@ async def test_failed_concurrent_index_build_is_repaired_on_retry(monkeypatch):
                     # Session-level values survive the autocommit boundary.
                     sync.execute(sa.text("SET statement_timeout='17s'"))
                     sync.execute(sa.text("SET lock_timeout='3s'"))
-                    importlib.import_module("migrations.versions.0232_budget_lookup_indexes").upgrade()
+                    with migration_imports():
+                        importlib.import_module(
+                            "agentflow_core.migrations.versions.0232_budget_lookup_indexes"
+                        ).upgrade()
                     assert sync.scalar(sa.text("SHOW statement_timeout")) == "17s"
                     assert sync.scalar(sa.text("SHOW lock_timeout")) == "3s"
                     assert sync.scalar(
@@ -251,8 +262,8 @@ async def test_cutoff_failure_after_indexes_can_retry_without_partial_cohort(mon
 
         def upgrade(sync):
             context = MigrationContext.configure(sync)
-            with context.begin_transaction(), Operations.context(context):
-                importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff").upgrade()
+            with context.begin_transaction(), Operations.context(context), migration_imports():
+                importlib.import_module("agentflow_core.migrations.versions.0231_legacy_attempt_cutoff").upgrade()
 
         sa.event.listen(engine.sync_engine, "before_cursor_execute", interrupt)
         try:

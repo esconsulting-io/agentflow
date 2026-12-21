@@ -22,7 +22,7 @@ _KB_MARKER = {"_managed_by_kb_capability": True}
 def test_upgrade_moves_every_assignment_and_tenant_availability(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when an assignment is dropped or rewritten, an existing view_file choice is overwritten, a view_slides
     assignment is left behind, the tools row is deleted, tenant availability is lost, or a rerun changes anything."""
-    migration = importlib.import_module("migrations.versions.0348_view_slides_to_view_file")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0348_view_slides_to_view_file")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     view_slides = uuid.uuid4()
@@ -97,7 +97,7 @@ def test_upgrade_moves_every_assignment_and_tenant_availability(monkeypatch: pyt
 
 def test_an_existing_view_file_choice_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a view_file assignment that already exists is overwritten by the retired tool's row."""
-    migration = importlib.import_module("migrations.versions.0348_view_slides_to_view_file")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0348_view_slides_to_view_file")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     view_slides, view_file = uuid.uuid4(), uuid.uuid4()

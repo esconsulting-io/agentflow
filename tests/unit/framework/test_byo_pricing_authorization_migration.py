@@ -54,7 +54,9 @@ class _Op:
 
 
 def _migration() -> Any:
-    return importlib.reload(importlib.import_module("migrations.versions.0213_byo_pricing_authorization"))
+    return importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0213_byo_pricing_authorization")
+    )
 
 
 def _upgraded() -> _Op:

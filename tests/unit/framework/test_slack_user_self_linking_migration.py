@@ -8,7 +8,7 @@ from framework.utils.principal_ref import PrincipalRef
 
 
 def _migration():
-    return importlib.reload(importlib.import_module("migrations.versions.0271_slack_user_self_linking"))
+    return importlib.reload(importlib.import_module("agentflow_core.migrations.versions.0271_slack_user_self_linking"))
 
 
 def test_slack_link_migration_canonical_format_matches_runtime() -> None:

@@ -658,7 +658,7 @@ async def test_legacy_grant_migration_preserves_current_capabilities_and_offline
                     scope=scope,
                 )
             )
-    migration = import_module("migrations.versions.0440_snapshot_agent_mcp_grant_scopes")
+    migration = import_module("agentflow_core.migrations.versions.0440_snapshot_agent_mcp_grant_scopes")
 
     def upgrade(connection):
         previous = migration.op
@@ -784,7 +784,7 @@ async def test_run_lease_upgrade_gives_existing_workers_grace_without_failing_th
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
-    module = import_module("migrations.versions.0443_agent_mcp_run_leases")
+    module = import_module("agentflow_core.migrations.versions.0443_agent_mcp_run_leases")
 
     def migration(connection, direction):
         original = module.op

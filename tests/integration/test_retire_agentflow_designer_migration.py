@@ -15,7 +15,7 @@ from framework.database.migration_models import Agent
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_MIGRATION = importlib.import_module("migrations.versions.0511_retire_agentflow_designer")
+_MIGRATION = importlib.import_module("agentflow_core.migrations.versions.0511_retire_agentflow_designer")
 _DESIGNER_ID = "35e3fbd6-e145-46f2-b091-8db7e53b4ea2"
 _DESIGNER_NAME = "AgentflowDesigner"
 

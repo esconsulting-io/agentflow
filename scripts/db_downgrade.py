@@ -24,8 +24,8 @@ from alembic.runtime.migration import MigrationContext
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, pool
 
+from agentflow_core.migrations.schema_contract import get_database_url
 from framework.core_paths import REPO_ROOT
-from migrations.schema_contract import get_database_url
 from rules.mig_migration_lint import WATERMARK
 
 _NUMBER = re.compile(r"^(\d{4})_")

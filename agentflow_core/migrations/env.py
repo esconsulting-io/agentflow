@@ -5,13 +5,14 @@ from logging.config import fileConfig
 from alembic import context
 from dotenv import load_dotenv
 
-from migrations.connection_envelope import (
+from agentflow_core._migration_imports import migration_imports
+from agentflow_core.migrations.connection_envelope import (
     create_migration_engine,
     migration_context_options,
     offline_session_statements,
 )
-from migrations.reconciled_history import reconciled_steps
-from migrations.schema_contract import (
+from agentflow_core.migrations.reconciled_history import reconciled_steps
+from agentflow_core.migrations.schema_contract import (
     comparison_options,
     get_database_url,
     load_target_metadata,
@@ -76,7 +77,8 @@ def run_migrations_online() -> None:
     connectable.dispose()
 
 
-if context.is_offline_mode():
-    run_migrations_offline()
-else:
-    run_migrations_online()
+with migration_imports():
+    if context.is_offline_mode():
+        run_migrations_offline()
+    else:
+        run_migrations_online()

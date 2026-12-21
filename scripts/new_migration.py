@@ -20,8 +20,10 @@ import re
 import subprocess
 import sys
 
+from agentflow_core._migration_imports import migration_imports
+
 ROOT = Path(__file__).resolve().parents[1]
-VERSIONS_DIR = ROOT / "migrations" / "versions"
+VERSIONS_DIR = ROOT / "agentflow_core" / "migrations" / "versions"
 
 
 def _slugify(message: str) -> str:
@@ -32,6 +34,7 @@ def _slugify(message: str) -> str:
     return msg or "migration"
 
 
+@migration_imports()
 def _single_head() -> str:
     from alembic.config import Config
     from alembic.script import ScriptDirectory
@@ -67,7 +70,7 @@ def main() -> int:
     prefix = _next_revision_prefix(head)
     rev_id = f"{prefix}_{slug}"
 
-    cmd = [sys.executable, "-m", "alembic", "revision", "--rev-id", rev_id, "--head", head, "-m", message]
+    cmd = [sys.executable, "-m", "scripts.alembic_cli", "revision", "--rev-id", rev_id, "--head", head, "-m", message]
     print(f"Creating migration: {rev_id}")
     result = subprocess.run(cmd, cwd=str(ROOT))
     if result.returncode == 0:

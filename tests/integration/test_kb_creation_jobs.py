@@ -403,7 +403,7 @@ async def test_migration_finishes_inflight_web_process_creations(
     source_kb, processing_tenant, monkeypatch, _legacy_lifecycle_database
 ):
     """Rows stranded by the previous web-process creation paths are published or kept as visible failures."""
-    path = Path(__file__).parents[2] / "migrations/versions/0357_finish_inflight_kb_creations.py"
+    path = Path(__file__).parents[2] / "agentflow_core/migrations/versions/0357_finish_inflight_kb_creations.py"
     spec = importlib.util.spec_from_file_location("finish_inflight_kb_creations", path)
     assert spec is not None and spec.loader is not None
     migration = importlib.util.module_from_spec(spec)

@@ -32,7 +32,7 @@ from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_MIGRATION = importlib.import_module("migrations.versions.0390_merge_chart_types_into_chart")
+_MIGRATION = importlib.import_module("agentflow_core.migrations.versions.0390_merge_chart_types_into_chart")
 _OWNER = canonical_test_user_id("auth0|chart-owner")
 _BAR_ID = "art_barchart0001"
 _COMBO_ID = "art_combochart01"

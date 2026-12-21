@@ -14,6 +14,7 @@ from alembic.script import Script, ScriptDirectory
 from alembic.script.revision import ResolutionError
 from alembic.util import CommandError
 
+from agentflow_core._migration_imports import migration_imports
 from config.settings import settings as config_settings
 from framework.content_sources.descriptors import _KEBAB_NAME_RE
 from framework.content_sources.discovery import discover_extensions
@@ -118,9 +119,10 @@ def _extension_script_directory(versions_root: Path) -> ScriptDirectory:
 def _extension_target(extension_id: str, versions_root: Path) -> MigrationTarget:
     resolved_root = versions_root.resolve()
     try:
-        script = _extension_script_directory(resolved_root)
-        heads = tuple(script.get_heads())
-        revisions = tuple(script.walk_revisions())
+        with migration_imports(extension=True):
+            script = _extension_script_directory(resolved_root)
+            heads = tuple(script.get_heads())
+            revisions = tuple(script.walk_revisions())
     except (ResolutionError, KeyError, ValueError) as exc:
         raise ExtensionMigrationError(f"Extension {extension_id!r} has an invalid Alembic lineage: {exc}") from exc
     if len(heads) != 1:
@@ -151,11 +153,14 @@ def _extension_target(extension_id: str, versions_root: Path) -> MigrationTarget
 
 @lru_cache(maxsize=16)
 def _build_migration_plan(module_names: tuple[str, ...]) -> MigrationPlan:
-    core_script = ScriptDirectory.from_config(_core_config())
-    core_heads = tuple(core_script.get_heads())
-    if len(core_heads) != 1:
-        raise ExtensionMigrationError(f"AgentFlow core must have exactly one Alembic head; found {list(core_heads)}")
-    core_revisions = frozenset(revision.revision for revision in core_script.walk_revisions())
+    with migration_imports():
+        core_script = ScriptDirectory.from_config(_core_config())
+        core_heads = tuple(core_script.get_heads())
+        if len(core_heads) != 1:
+            raise ExtensionMigrationError(
+                f"AgentFlow core must have exactly one Alembic head; found {list(core_heads)}"
+            )
+        core_revisions = frozenset(revision.revision for revision in core_script.walk_revisions())
 
     try:
         discovered = discover_extensions(module_names)
@@ -208,7 +213,7 @@ def revision_backward_compatible(script: Script) -> bool:
     declared = getattr(script.module, "backward_compatible", None)
     if declared is None:
         # Bundled `migrations` content must stay unloaded for extension-only workers.
-        from migrations.reconciled_history import (  # noqa: PLC0415  # LAYER-1[bundled-content]: bundled migrations content loads only for legacy revisions
+        from agentflow_core.migrations.reconciled_history import (  # noqa: PLC0415  # LAYER-1[bundled-content]: bundled migrations content loads only for legacy revisions
             legacy_backward_compatible,
         )
 
@@ -277,7 +282,8 @@ def pending_revisions(target: MigrationTarget, recorded_revisions: Sequence[str]
     script = _target_script_directory(target)
     try:
         # Alembic passes a tuple of current heads to this planner in command.upgrade, despite its str annotation.
-        steps = script._upgrade_revs(target.head, tuple(recorded_revisions))  # pyright: ignore[reportArgumentType]
+        with migration_imports(extension=not target.is_core):
+            steps = script._upgrade_revs(target.head, tuple(recorded_revisions))  # pyright: ignore[reportArgumentType]
     except CommandError as exc:
         raise ExtensionMigrationError(
             f"Migration target {target.target_id!r} cannot plan an upgrade from {list(recorded_revisions)}: {exc}"

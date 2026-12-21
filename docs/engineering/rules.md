@@ -79,7 +79,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [LAYER-3/public-imports](#layer_3_public_imports) | example or extension doc imports a non-public first-party module | block | script |
 | [LAYER-3/private-reexport](#layer_3_private_reexport) | public extension root imports a private module or name | block | script |
 | [MIG-1/schema-drift](#mig_1_schema_drift) | migrated schema differs from the model metadata | external | external |
-| [MIG-2/immutable-history](#mig_2_immutable_history) | merged migration history differs from migrations/versions.lock | block | script |
+| [MIG-2/immutable-history](#mig_2_immutable_history) | merged migration history differs from agentflow_core/migrations/versions.lock | block | script |
 | [MIG-6/drop-before-stable](#mig_6_drop_before_stable) | revision drops a table or column the latest stable release still maps | block | script |
 | [MIG-6/incompatible-reason](#mig_6_incompatible_reason) | backward_compatible = False without an approved incompatible_reason | block | script |
 | [MIG-2/naming](#mig_2_naming) | revision file name, id and parent | block | script |
@@ -136,11 +136,11 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 
 - Mode: block
 - Detector: visitor in `rules/af_2_runtime_ddl.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: A database-per-tenant schema has one owner, the migration chain. DDL issued by the application drifts tenants apart and takes locks on hot tables during requests.
 - Fix: Move schema DDL to migrations/versions/ and use the migrated schema at runtime; build indexes on hot tables with Alembic autocommit and CONCURRENTLY.
-- Good example in the tree: `migrations/versions/0001_baseline_schema.py`
+- Good example in the tree: `agentflow_core/migrations/versions/0001_baseline_schema.py`
 
 Violation (`framework/rules_fixture.py`):
 
@@ -390,7 +390,7 @@ def test_harness_client_app(harness, principal):
 
 - Mode: block
 - Detector: ruff `ASYNC`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# noqa: ASYNC  # ASYNC-1[<case>]: <reason>`; allowed cases: `admission-poll`: capacity admission must be re-evaluated with fairness or shared Redis state on each poll; `cancellation-cleanup`: local temporary-file cleanup runs synchronously during unwinding so re-cancellation cannot skip it; `owned-deadline`: the function implements its own bounded wait, drain, or per-chunk idle deadline; `path-absolutization`: Path.absolute only reads the process working directory and builds a path; it does not access the file; `transport-timeout`: the timeout parameter is required by an async transport protocol or passed to its client. A waiver without an allowed case is debt (a violation).
 - Fix: Keep the event loop free: `await asyncio.to_thread(...)` for blocking file/SDK work, async clients for network I/O, `asyncio.sleep` instead of `time.sleep`.
 - Good example in the tree: `framework/knowledge/upload_staging.py:440`
@@ -431,7 +431,7 @@ async def wait() -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_1_asyncio_run.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/tenant_provisioning*, framework/workers/tenant_provisioning_worker.py, framework/knowledge/parser_worker.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/tenant_provisioning*, framework/workers/tenant_provisioning_worker.py, framework/knowledge/parser_worker.py
 - Waiver: `# allow[ASYNC-1/asyncio-run:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A second event loop in a worker thread blocks that thread for the whole coroutine and cannot use any loop-bound resource (DB pools, Redis, httpx clients) of the application loop.
 - Fix: Library code is called from a running loop: make the function async and await it; a worker thread hands work back with `asyncio.run_coroutine_threadsafe(coro, app_loop)`. Only process entrypoints start a loop: an `if __name__ == "__main__":` block, the tenant provisioning and parser child processes (excluded above), or a sync teardown that first checked `asyncio.get_running_loop()` raised RuntimeError (no loop is running).
@@ -571,7 +571,7 @@ async def head(client) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_2_cancel_swallow.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ASYNC-2/cancel-swallow:<case>]: <reason>` on the line or the comment line above; allowed cases: `process-boundary`: the last step of a detached shutdown-drained task, where cancellation means shutdown and the handler records what it has and returns. A waiver without an allowed case is debt (a violation).
 - Why: A swallowed CancelledError turns a user stop, a client disconnect or a shutdown into a silent no-op: the task keeps running, TaskGroup and timeout() lose track of it, and the caller never learns it was cancelled.
 - Fix: Let cancellation propagate: catch `asyncio.CancelledError` in its own clause, do the cleanup, then `raise`. A write that must finish even when cancelled goes through `await_cancellation_safe(...)`; owned child tasks are stopped with `cancel_and_drain(...)` (framework.utils.async_tasks). To carry the exception across a task or generator boundary, bind it (`as exc`) and hand it to the owner that re-raises it.
@@ -672,7 +672,7 @@ def sync_callback(future) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_2_cancelled_error.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ASYNC-2/cancelled-with-others:<case>]: <reason>` on the line or the comment line above; allowed cases: `process-boundary`: the outermost loop of a process or supervised worker, where cancellation means shutdown and the handler logs and returns. A waiver without an allowed case is debt (a violation).
 - Why: Swallowing CancelledError turns a user's Stop or a client disconnect into a silent no-op: the request keeps running and the task can never be cancelled.
 - Fix: Catch `asyncio.CancelledError` in its own `except` clause and end it with `raise` (run cleanup that must finish through `await_cancellation_safe(...)` from framework.utils.async_tasks first). Catch ordinary errors in a separate clause. A `raise OtherError(...) from e` does not count as re-raising.
@@ -848,7 +848,7 @@ async def close(pump_task, source):
 
 - Mode: block
 - Detector: visitor in `rules/async_3_create_task.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ASYNC-3/create-task:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Detached work goes through `fire_and_forget(coro, description=...)` (framework.utils.async_tasks); sibling lifetimes use `asyncio.TaskGroup`; otherwise keep and await the task.
 - Good example in the tree: `framework/llm/litellm_service.py:1616`
@@ -886,7 +886,7 @@ async def start(work) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_3_module_global_state.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ASYNC-3/module-global-state:<case>]: <reason>` on the line or the comment line above; allowed cases: `import-time-registry`: filled only while modules import (decorators or registration calls at import time) and read-only after startup; `locked-bounded-cache`: a process-wide cache whose every mutation holds an explicit lock and whose size is bounded or pruned; `process-singleton`: a `global` holding one process-wide object (a thread pool, a backend) that is not bound to an event loop and carries no per-request state; the waiver names its reset hook (`reset=<function>`) and ASYNC-3/process-singleton-contract checks the hook resets it and that creation cannot race. A waiver without an allowed case is debt (a violation).
 - Why: Module state outlives requests and tenants: it leaks data across tenants, grows without bound (the OAuth refresh-lock map), races between coroutines and threads, and makes tests order-dependent because nothing resets it.
 - Fix: Give the state an owner with a lifetime: an instance created in the app lifespan and passed in (or held on `app.state`), a `ContextVar` for per-request/per-task values, or a bounded cache object (`cachetools.TTLCache`/`LRUCache`) owned by a class, with a lock when coroutines or threads share it. A registry filled by decorators at import time should freeze after import. Never `global` from a function.
@@ -976,7 +976,7 @@ def lookup(name: str) -> str:
 
 - Mode: block
 - Detector: visitor in `rules/async_3_process_singleton.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: A process-singleton waiver is only safe when tests and shutdown can put the module back to its initial state and two coroutines cannot both create the object; the waiver text alone proves neither.
 - Fix: Name the hook that tears the singleton down (`reset=close_thing`) and make it assign every waived name back to `None` (or close it). In an `async def`, create the object under a lock or at startup, before any `await`. If the object belongs to one event loop or carries per-request state, it is not a process singleton: give it a lifespan owner instead of a waiver.
@@ -1155,7 +1155,7 @@ async def lane(pending, poll) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_3_unbounded_gather.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/async_tasks.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/async_tasks.py
 - Waiver: `# allow[ASYNC-3/unbounded-gather:<case>]: <reason>` on the line or the comment line above; allowed cases: `capped-upstream`: the input is already capped by an admission limit the gather cannot see (claimed job capacity, a validated maximum list length); the waiver names the limit. A waiver without an allowed case is debt (a violation).
 - Why: A gather over data-sized input starts one coroutine per row at once: one database connection, provider call or socket each, so a large tenant exhausts the connection pool or trips provider rate limits for everyone.
 - Fix: Bound the fan-out: `await bounded_gather(*(load(r) for r in rows), max_concurrent=N)` (framework.utils.async_tasks; N defaults to settings.SEMAPHORE_LIMIT), or wrap each call in `async with semaphore:` with a named `asyncio.Semaphore(<CONSTANT>)`. If the input is fixed by code, iterate a literal tuple or an UPPER_CASE constant. If the work is a per-row query, batch it into one query instead (QRY-4): a gather does not fix an N+1.
@@ -1394,7 +1394,7 @@ async def drain(queue) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/cfg_1_env_access.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/**, framework/tenant_discovery.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/**, framework/tenant_discovery.py
 - Waiver: `# allow[CFG-1/env-access:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Read the environment only through config/: a typed `settings` field for startup configuration, or an `EnvVar` declared with a description in config/environment.py (`envvars.NAME.get()`, read at call time). Data-chosen names use `envvars.read_env(name)`; whole-environment forwarding uses `envvars.process_environment()`. Tenant scope goes through framework.tenant_discovery.resolve_tenants().
 - Good example in the tree: `config/environment.py:25`
@@ -1434,7 +1434,7 @@ TOKEN = envvars.GITHUB_TOKEN.get()
 
 - Mode: block
 - Detector: visitor in `rules/cfg_1_settings_module_import.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[CFG-1/settings-module-import:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Import the validated object: `from config.settings import settings`, then read `settings.NAME`. The module also holds import-time constants that bypass validation and test overrides. `from config import environment as envvars` stays the accessor for EnvVar reads.
 - Good example in the tree: `framework/cancellation.py:29`
@@ -1463,7 +1463,7 @@ TOKEN = envvars.GITHUB_TOKEN.get()
 
 - Mode: block
 - Detector: visitor in `rules/cfg_2_env_bool_parse.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/env_types.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/env_types.py
 - Waiver: none
 - Why: Each hand-written truthy set accepts a different spelling, and the ones that compare with `== 'true'` turn every typo into false, so a deployment can believe a switch is on while it is off.
 - Fix: Declare the flag once and use the one dialect: a `StrictEnvBool` field on `Settings` (`from config.env_types import StrictEnvBool`), or `env_bool(NAME, default=...)` from config/env_types.py for a value read at call time. Unknown values raise instead of silently meaning false.
@@ -1504,7 +1504,7 @@ def has_endpoint() -> bool:
 
 - Mode: block
 - Detector: visitor in `rules/cfg_2_env_numeric_parse.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: A bare int(os.getenv(...)) accepts negatives, zero and (for float) inf/nan, so a typo becomes a disabled limit or an instant timeout instead of a startup error.
 - Fix: Give the setting bounds: a `Settings` field with `Field(ge=..., le=...)` (and `allow_inf_nan=False` for floats), or in config/settings.py `_int_env(NAME, default, ge=..., le=...)` / `_float_env(...)`. Model a limit where 0 means off as `int | None` (`_optional_positive_int_env`).
@@ -1538,7 +1538,7 @@ COUNT = int("3")
 
 - Mode: block
 - Detector: visitor in `rules/cfg_3_master_key_read.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/master_key.py, config/settings.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/master_key.py, config/settings.py
 - Waiver: none
 - Why: Each reader re-implemented the hex and length checks with its own error, and one signed OAuth state with the unvalidated string. One reader keeps the key's format and its error messages in one place.
 - Fix: Call `config.master_key.master_key_bytes()`: it reads ENCRYPTION_KEY at call time, validates it (64 hex characters) and returns the 32-byte key. Derive purpose keys from those bytes; never read or re-parse the variable yourself.
@@ -1571,7 +1571,7 @@ MESSAGE = "ENCRYPTION_KEY environment variable must be set to store Slack instal
 
 - Mode: block
 - Detector: visitor in `rules/conn_2_redis_client.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/redis_pool.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/redis_pool.py
 - Waiver: none
 - Why: redis.asyncio defaults to an unbounded pool with no socket timeout: one stalled Redis hangs every request that touches it and a burst opens connections without limit.
 - Fix: Use get_shared_redis() for ordinary commands and get_blocking_redis() for BLPOP / XREAD BLOCK / pub-sub waits. A dedicated pool (the budget clients) calls build_redis_client(url, RedisClientLimits(...)), which always sets a bounded BlockingConnectionPool and socket, connect and health-check timeouts.
@@ -1632,7 +1632,7 @@ CLIENT = redis.Redis.from_pool(POOL)
 
 - Mode: block
 - Detector: visitor in `rules/conn_2_redis_eval.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[CONN-2/redis-eval:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Register Lua once with `redis.register_script(SCRIPT)` at module level and call the returned script object; it uses EVALSHA and reloads on NOSCRIPT.
 - Good example in the tree: `framework/utils/rate_limit.py:16`
@@ -1667,7 +1667,7 @@ def evaluate(model, batch):
 
 - Mode: block
 - Detector: visitor in `rules/conn_2_redis_incr.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[CONN-2/redis-incr:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Create the counter and its TTL atomically: `pipeline.incr(key).expire(key, ttl)` in one transaction (or a registered Lua script). A bare INCR leaves a key without TTL if the process dies.
 - Good example in the tree: `framework/memory/sleep_time.py:469`
@@ -1694,7 +1694,7 @@ async def hit(redis, key: str, ttl: int) -> int:
 
 - Mode: block
 - Detector: visitor in `rules/conn_3_http_client.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/http_client.py, framework/llm/http_client.py, framework/llm/providers/bedrock_identity.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/http_client.py, framework/llm/http_client.py, framework/llm/providers/bedrock_identity.py
 - Waiver: `# allow[CONN-3/http-client:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Get the client from a factory that sets timeouts, limits and lifetime: framework.utils.http_client for caller-owned HTTP clients, framework.llm.http_client for the shared LLM pool, framework.llm.providers.bedrock_identity for boto3. Do not construct httpx.AsyncClient/httpx.Client, aiohttp.ClientSession or boto3.client/resource per call.
 - Good example in the tree: `framework/llm/http_client.py:164`
@@ -1740,7 +1740,7 @@ async def fetch(url: str, client: httpx.AsyncClient | None = None) -> bytes:
 
 - Mode: block
 - Detector: visitor in `rules/conn_3_per_call_validator.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: TypeAdapter construction builds a pydantic-core schema, and mcp_schema_validator re-runs the JSON-Schema metaschema check: both cost far more than the validation itself and repeated on every request or tool call.
 - Fix: Build a TypeAdapter over a static type once at module level (`_X_ADAPTER = TypeAdapter(X)`), or behind @functools.cache when the type must be imported lazily. Compile an MCP tool's JSON-Schema validators once where the tool is loaded (McpTool.__init__), not per call.
@@ -1815,7 +1815,7 @@ class Tool:
 
 - Mode: block
 - Detector: visitor in `rules/data_2_naive_clock.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/clock.py, framework/utils/datetime_utils.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/clock.py, framework/utils/datetime_utils.py
 - Waiver: `# allow[DATA-2/naive-clock:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Naive and aware datetimes raise TypeError when compared, and asyncpg encodes a naive value bound to timestamptz in the client's local zone, so mixing the two stores the wrong instant on a non-UTC host.
 - Fix: Store timestamptz (sa.DateTime(timezone=True)) and bind aware UTC values: `utc_now_aware()` / `as_utc_aware()` from framework.utils.datetime_utils. The naive helpers exist only for the columns still listed under DATA-2/naive-timestamp in verification/rules_baseline.json; never define another.
@@ -1871,7 +1871,7 @@ def utc_now_naive() -> datetime:
 
 - Mode: block
 - Detector: visitor in `rules/data_3_jsonb_gin_index.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-3/jsonb-gin-index:<case>]: <reason>` on the line or the comment line above; allowed cases: `containment-query`: a query filters the column with @> and names it in the waiver. A waiver without an allowed case is debt (a violation).
 - Why: A jsonb_ops GIN index stores every key and value of every row, so each insert pays for it, but the planner only uses it for @>, ?, ?| and ?& predicates. kb_documents.chunk_metadata carried one that no query used.
 - Fix: Filter on a typed, indexed column instead. If a containment query (`col @> $1::jsonb`) really needs the index, build it with `postgresql_ops={col: 'jsonb_path_ops'}` and name that query in the waiver: `# allow[DATA-3/jsonb-gin-index:containment-query]: <file:line of the @> query>`.
@@ -1916,7 +1916,7 @@ class ChunkModel(Base):
 
 - Mode: block
 - Detector: visitor in `rules/data_3_kb_chunk_embedding_model.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-3/kb-chunk-embedding-model:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Cosine scores of vectors from different embedding models are meaningless. A row that does not record its model cannot be kept out of another model's probe, and no per-model partial HNSW index is possible.
 - Fix: Write chunks through `PGVectorDB(kb_id=..., embedding_model=...)`, which records the model (and the build's `kb_cache_fingerprint`) on every row; a hand-written insert lists `embedding_model` too.
@@ -1942,7 +1942,7 @@ SELECT = "SELECT id FROM kb_documents WHERE kb_id = $1"
 
 - Mode: block
 - Detector: visitor in `rules/data_3_kb_probe_embedding_space.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-3/kb-probe-embedding-space:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A distance between vectors of different embedding models is meaningless. A probe that does not filter on the chunk's recorded model can rank another model's rows by that distance.
 - Fix: Add `AND embedding_model = <bound space>` to the probe's WHERE, binding the target's `embedding_space` (see `_semantic_chunk_cte` in framework/knowledge/vectordb/pgvector_db.py).
@@ -1975,7 +1975,7 @@ KEYWORD = "SELECT id FROM kb_documents WHERE content_tsvector @@ $1"
 
 - Mode: block
 - Detector: visitor in `rules/data_3_promoted_jsonb_key.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
 - Waiver: `# allow[DATA-3/promoted-jsonb-key:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Filters, uniqueness and optimistic locks on JSONB keys bypass the typed columns' CHECKs and indexes (CQ-034). Migration 0476 made each key a generated column; reading the key again reintroduces the drift.
 - Fix: Read the generated column: batch_jobs.operation / batch_jobs.idempotency_key (BatchJob.operation), tools.revision, conversation_runs.agent_id and conversation_runs.retained_stop_* (job_id, tenant_id, authority, requested_by, scope_partition_key, has_scope_partition_key, started_at).
@@ -2031,7 +2031,7 @@ def by_agent(agent_id: str, config: dict):
 
 - Mode: block
 - Detector: script in `rules/data_4_tenant_identity.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-4/tenant-column:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: The database name is the tenant (docs/architecture.md section 3). A tenant column that selects rows duplicates that routing. After a restore or clone under a new name, every row keeps the old label and stops matching, so scheduled jobs, batch jobs and fences silently disappear.
 - Fix: Drop the column: the tenant database is the tenant. If the row really is provenance (ledger, evidence, audit) that leaves this database, add it to PROVENANCE in rules/data_4_tenant_identity.py with one of its cases, and never filter on it.
@@ -2043,7 +2043,7 @@ def by_agent(agent_id: str, config: dict):
 
 - Mode: block
 - Detector: visitor in `rules/data_4_tenant_identity.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py
 - Waiver: `# allow[DATA-4/tenant-filter:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: The database name is the tenant (docs/architecture.md section 3). A tenant column that selects rows duplicates that routing. After a restore or clone under a new name, every row keeps the old label and stops matching, so scheduled jobs, batch jobs and fences silently disappear.
 - Fix: Delete the predicate: the session is already bound to the tenant's database. Keep a tenant check only where a value from outside the database (a token, a job payload) must match, and compare it with current_database() or get_current_tenant(), not with a stored column.
@@ -2148,7 +2148,7 @@ def summary(bounded: str):
 
 - Mode: block
 - Detector: visitor in `rules/data_5_raw_liveness_predicate.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
 - Waiver: `# allow[DATA-5/raw-liveness-predicate:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Two columns spell one state; readers that test one of them, or both differently, disagree about which rows are live (CQ-093).
 - Fix: Filter with `<Model>.live()`, or `archived_at IS NULL` in raw SQL; `archived_at` is the one lifecycle column (the legacy flag and timestamp are derived from it by a trigger until they are dropped).
@@ -2270,7 +2270,7 @@ MESSAGE = "a guardrail removed from guardrails is no longer is_active"  # prose,
 
 - Mode: block
 - Detector: visitor in `rules/data_6_table.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py
 - Waiver: `# allow[DATA-6/table:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Declare the table once, as a mapped class in framework/database/migration_models.py (or in sql_managed_schema.py for SQL-managed tables), and import it from there.
 - Good example in the tree: `framework/database/sql_managed_schema.py:11`
@@ -2300,7 +2300,7 @@ QUERY_TABLE = Job.__table__
 
 - Mode: block
 - Detector: script in `rules/data_6_unreferenced_table.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py, scripts/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py, framework/database/table_lifecycle.py, framework/database/closed_vocabularies.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py, scripts/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py, framework/database/table_lifecycle.py, framework/database/closed_vocabularies.py
 - Waiver: none
 - Why: Dead tables ship in every tenant database, cost migrations and backups, and read as live: a reader of a dead table silently returns nothing (CQ-011).
 - Fix: Delete the table (ORM model or Table() and a DROP migration). If it must stay until a DROP migration, list it in RETIRED_TABLES; if it is kept as evidence, list it in RETAINED_EVIDENCE_TABLES; if database triggers maintain it, list it in UNREFERENCED_TABLE_ALLOWLIST. All three live in framework/database/sql_managed_schema.py and need a reason.
@@ -2312,7 +2312,7 @@ QUERY_TABLE = Job.__table__
 
 - Mode: block
 - Detector: visitor in `rules/data_7_oauth_flow_state_store.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-7/oauth-flow-state-store:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Four OAuth flow-state tables had four expiry conventions, clock types and delete-expired paths (CQ-094). One table, one consume helper and one sweeper keep single-use and expiry semantics identical everywhere.
 - Fix: Use framework/oauth/flow_states.py: new_flow_state() to start a flow, consume_flow_state() to use it, and the oauth_flow_state_reaper job for expiry. Add a flow_kind there rather than a new table.
@@ -2371,7 +2371,7 @@ def key(state_hash: str):
 
 - Mode: block
 - Detector: visitor in `rules/data_7_outbox_overload.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-7/outbox-overload:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: One text column that is at once a diagnostic, a lease token and an operator flag cannot be constrained, and a LIKE over it is a protocol nobody can see in the schema (CQ-033).
 - Fix: Read and write persistence_outbox.state ('pending'|'claimed'|'retry_exhausted'|'terminal'), claim_token/claimed_at for the LLM-usage lease and operator_retried_at for an operator retry; keep last_error as the redacted diagnostic. Put handler-specific typed columns on persistence_outbox_llm_usage (or a sibling table).
@@ -2414,7 +2414,7 @@ class PersistenceOutboxLlmUsage:
 
 - Mode: block
 - Detector: visitor in `rules/data_7_raw_skip_locked.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/queue_claim.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/queue_claim.py
 - Waiver: `# allow[DATA-7/raw-skip-locked:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A hand-written SKIP LOCKED claim without ORDER BY starves old rows, one without LIMIT locks a whole backlog in one transaction, and one over a join without OF locks rows it does not own (CQ-033).
 - Fix: Wrap the SQL in `skip_locked_claim(...)` (`by_key=True` for a claim of one row by its key), or lock a SQLAlchemy select with `skip_locked_select(stmt, of=Model)`; both live in framework/database/queue_claim.py.
@@ -2460,7 +2460,7 @@ def claim(model, table: str):
 
 - Mode: block
 - Detector: visitor in `rules/data_7_reaper_batch.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-7/reaper-batch:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A retention delete runs over a backlog that, after an outage or on first deploy, is the whole table. One unbounded statement holds row locks and builds WAL in proportion to it, and two replicas running the same reaper block each other instead of splitting the work.
 - Fix: Select at most `:limit` keys `FOR UPDATE SKIP LOCKED` in a CTE and delete those, then run the statement through `framework.database.batched_reaper.reap_in_batches` (one transaction per batch, a run limit, `backlog_may_remain`).
@@ -2500,7 +2500,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, migrations/schema_contract.py
+- Scope: framework/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: A free-text state column accepts typos and values no code handles; the database should reject them.
 - Fix: add a CHECK (<column> IN (...)) generated from one Python tuple (_sql_string_values), or info={"open_vocabulary": True} if extensions may add values
@@ -2512,7 +2512,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, migrations/schema_contract.py
+- Scope: framework/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: Naive timestamps are read in whatever zone the session happens to use; timestamptz is unambiguous.
 - Fix: use sa.DateTime(timezone=True) and timezone-aware UTC values
@@ -2524,7 +2524,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, migrations/schema_contract.py
+- Scope: framework/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: Plain JSON cannot be indexed or compared and is re-parsed on every read.
 - Fix: use postgresql.JSONB
@@ -2536,7 +2536,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, migrations/schema_contract.py
+- Scope: framework/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: A reference without a foreign key dangles silently when its row is deleted.
 - Fix: add sa.ForeignKey(..., ondelete=...) (CASCADE for owned rows, SET NULL for provenance) or info={"fk_exempt": "<case>: <why>"} with a case from FK_EXEMPT_CASES (evidence, runtime-identity, backfill-state)
@@ -2548,7 +2548,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, migrations/schema_contract.py
+- Scope: framework/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: Several overlapping lifecycle flags drift apart; one archived_at timestamp is the single soft-delete state.
 - Fix: soft delete is archived_at timestamptz; one flag per state (a flag that is not lifecycle state declares info={"lifecycle_exempt": "<case>: <why>"} with a case from LIFECYCLE_EXEMPT_CASES (operational-toggle))
@@ -2560,7 +2560,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, migrations/schema_contract.py
+- Scope: framework/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: Binary floating point cannot represent cents exactly, so sums of costs drift.
 - Fix: money is exact sa.Numeric(precision, scale), never Float
@@ -2572,7 +2572,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: visitor in `rules/err_1_detail_code_dict.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: Clients parse one envelope; a second shape inside `detail` breaks them and splits the code space.
 - Fix: Raise `ApiError(status_code, code, message, details)` from app.api_errors instead of a coded `detail=`.
@@ -2617,7 +2617,7 @@ def plain(name: str):
 
 - Mode: block
 - Detector: visitor in `rules/err_1_detail_code_dict.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/asgi.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/asgi.py
 - Waiver: none
 - Why: Treating an output header as input lets any upstream response forge the error code.
 - Fix: Read the envelope `code` instead; the header is an output copy that only app/asgi.py builds from.
@@ -2665,7 +2665,7 @@ def build(code: str):
 
 - Mode: block
 - Detector: visitor in `rules/err_1_generic_code.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-1/generic-code:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A generic code says no more than the HTTP status, so clients branch on the message text instead. Each site gets a stable, documented code (x-error-codes in OpenAPI).
 - Fix: Give the raise site its own registered code (`ErrorCode.AGENT_NOT_FOUND`, not `ErrorCode.NOT_FOUND`): add a member to framework/error_codes.py with its owner and description. The per-status codes in TRANSITIONAL_GENERIC_CODES are reserved for fallback handlers. See docs/api-errors.md.
@@ -2704,7 +2704,7 @@ def missing(agent_id: str) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/err_1_http_exception.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-1/HTTPException:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Do not add HTTPException. Raise `ApiError(status_code, ErrorCode.<CODE>, message, details)` from app.api_errors with a specific code registered in framework/error_codes.py, e.g. ErrorCode.AGENT_NOT_FOUND. Extensions use `define_error_code` from app.extension_api. See docs/api-errors.md.
 - Good example in the tree: `app/endpoints/document_viewer.py:102`
@@ -2739,7 +2739,7 @@ def get(agent_id: str, agents: dict):
 
 - Mode: block
 - Detector: visitor in `rules/err_2_error_frame.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/streaming/event_json.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/streaming/event_json.py
 - Waiver: `# allow[ERR-2/error-frame:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Build error frames with `create_error_event(...)` in framework/streaming/event_json.py so live, replayed and saved frames share one redacted, public shape.
 - Good example in the tree: `framework/streaming/event_json.py:230`
@@ -2767,7 +2767,7 @@ def on_failure(exc: Exception) -> dict:
 
 - Mode: block
 - Detector: visitor in `rules/err_3_http_error_below_app.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/**, main.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/**, main.py
 - Waiver: `# allow[ERR-3/http-error-below-app:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Services and framework code are reused by workers, CLIs and other transports that have no HTTP status.
 - Fix: Raise a domain error (framework/domain_errors.py or the module's own error type) and map it to ApiError in an app/ endpoint or exception handler.
@@ -2817,7 +2817,7 @@ def get_thing(thing_id: str) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/err_4_engine_hide_parameters.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py, migrations/env.py, migrations/connection_envelope.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/migrations/versions/**
 - Waiver: none
 - Why: Exception text from a database error is logged and sometimes returned. With parameters hidden it names the statement and the failure, never the values.
 - Fix: Pass `hide_parameters=True` to `create_async_engine(...)` / `create_engine(...)`. SQLAlchemy otherwise copies every bound parameter (row content, prompts, tokens) into DBAPIError text, which reaches logs and error reports.
@@ -2851,7 +2851,7 @@ def build(url: str):
 
 - Mode: block
 - Detector: visitor in `rules/err_4_exception_text.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-4/exception-text-response:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Exception text (pydantic dumps, provider and driver errors, SQL) leaks internals, row values and secrets to clients, and is not a stable message they can show.
 - Fix: Send an authored message: `ApiError(status, ErrorCode.X, "The upload could not be parsed.")`. Put diagnostic context in details through `redact_text(...)` / `redact_value(...)`, and log the exception server-side.
@@ -3047,7 +3047,7 @@ class ProviderError(Exception):
 
 - Mode: block
 - Detector: visitor in `rules/err_4_exception_text.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-4/exception-text-log:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Raw exception text can carry row values, prompts and tokens into log storage, and a message that varies per failure cannot be grouped or alerted on.
 - Fix: Log an authored message with `event=` and put the exception in `data=`: `data={"error_type": type(exc).__name__, "error": redact_text(str(exc), max_chars=500)}`, or pass `exc_info=True`. Or wrap the interpolation in `redact_text(...)`.
@@ -3198,7 +3198,7 @@ class ProviderError(Exception):
 
 - Mode: block
 - Detector: visitor in `rules/err_5_broad_catch.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-5/broad-catch-4xx:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Catch the specific exceptions that mean the client is wrong and map only those to 4xx. An outage or bug behind a broad catch is a 503 (or re-raised), never 401/403/404: a 401 makes clients re-authenticate in a loop.
 - Good example in the tree: `app/middleware/auth/routing.py:125`
@@ -3241,7 +3241,7 @@ def verify(token: str, verifier) -> dict:
 
 - Mode: block
 - Detector: visitor in `rules/err_5_broad_catch.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-5/broad-catch-no-traceback:<case>]: <reason>` on the line or the comment line above; allowed cases: `sandbox-envelope`: a resource-limited worker process that loads no framework logging and reports every failure to its parent as a fixed error envelope; `sensitive-message`: the exception text may carry user or secret data that must stay out of logs (a test asserts it); the handler logs the exception type and the failure event without the traceback. A waiver without an allowed case is debt (a violation).
 - Fix: A broad handler re-raises (`raise ... from exc`) or logs with the traceback: `logger.exception(...)` or `exc_info=True`. Keep the `# noqa: BLE001  — <reason>` on the except line.
 - Good example in the tree: `framework/observability/metrics.py:78`
@@ -3282,7 +3282,7 @@ def emit(metric) -> None:
 
 - Mode: external
 - Detector: CI job `cold imports 1/4..4/4`: `uv run python scripts/check_cold_imports.py` (state: `verification/import_cycles.json`)
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: Two PRs can each pass CI and break main together by closing an import cycle: `from a import name` fails when `a` is only partly initialised, depending on which module of the cycle is imported first.
 - Fix: Break the cycle: move the shared name to a leaf module, or import the module rather than the name. For a broken layer contract, import the content lazily where it is used or register it through an extension. `python scripts/check_cold_imports.py --update` drops modules that left a cycle.
@@ -3342,7 +3342,7 @@ def emit(metric) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/layer_1_module_identity.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py, scripts/**, agentflow_core/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py, scripts/**, agentflow_core/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[LAYER-1/module-identity:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Compare module objects or derive names from the imported module's `__name__`.
 - Good example in the tree: `framework/agents/discovery.py`
@@ -3377,7 +3377,7 @@ if fn.__module__.startswith(f"{package.__name__}.") or path == "prompts.blockIds
 
 - Mode: block
 - Detector: ruff `PLC0415`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# noqa: PLC0415  # LAYER-1[<case>]: <reason>`; allowed cases: `bundled-content`: an installation can omit the bundled tools or migration history; `optional-sdk`: a feature loads its optional or heavyweight SDK only when used; `optional-telemetry`: reporting dropped log batches must not initialize request context at startup; `parser-worker`: the parser process must apply resource limits first and load only the selected reader; `provider-runtime`: native providers and extension discovery must work without the fallback LLM runtime; `public-export`: package exports must not start the execution or database runtime; `registration`: an explicitly selected extension or discovery step owns registration side effects; `worker-dispatch`: post-commit cancellation dispatch optionally starts the full agent worker in this process. A waiver without an allowed case is debt (a violation).
 - Why: A function-level import hides a dependency (often a cycle) and moves import failures to run time.
 - Fix: Move imports to module scope and put type-only dependencies under TYPE_CHECKING. Break cycles by moving shared definitions into a lower module. For intentional lazy loading, name an allowed case and explain why the dependency must stay deferred at this site.
@@ -3430,7 +3430,7 @@ def render(rows: list["Event"]) -> str:
 
 - Mode: external
 - Detector: CI job `schema drift`: `uv run python scripts/check_startup_imports.py` (state: `verification/startup_imports.json`)
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: Every process pays for what startup imports at module scope: the app, each worker and every pytest run (the mutation gate starts one per suite). A feature's SDK imported eagerly costs seconds per process.
 - Fix: Import the package where the feature uses it, with a `LAYER-1[optional-sdk]` waiver, or move the code that needs it out of the modules startup imports (an exception class or data type into a leaf module). `python scripts/check_startup_imports.py --update` drops allowed packages that left startup.
@@ -3489,24 +3489,24 @@ def render(rows: list["Event"]) -> str:
 ## MIG-1/schema-drift: migrated schema differs from the model metadata
 
 - Mode: external
-- Detector: CI job `schema drift`: `uv run python scripts/check_alembic_autogenerate.py` (state: `migrations/schema_contract.py`)
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Detector: CI job `schema drift`: `uv run python scripts/check_alembic_autogenerate.py` (state: `agentflow_core/migrations/schema_contract.py`)
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: The model metadata is the schema people read and the tests build. If it drifts from the migrations, production runs a schema nobody reviewed.
 - Fix: Add the missing revision with `make db-new-migration` (or change the model to match the migrations), so autogenerate against a database migrated to head reports nothing.
-- Good example in the tree: `migrations/schema_contract.py`
+- Good example in the tree: `agentflow_core/migrations/schema_contract.py`
 
 <a id="mig_2_immutable_history"></a>
 
-## MIG-2/immutable-history: merged migration history differs from migrations/versions.lock
+## MIG-2/immutable-history: merged migration history differs from agentflow_core/migrations/versions.lock
 
 - Mode: block
 - Detector: script in `rules/mig_2_immutable_history.py`
-- Scope: migrations/**
+- Scope: agentflow_core/migrations/**
 - Waiver: none
 - Why: Tenants that already ran a revision never see an edit to it, while new or lagging tenants run the edited code, so an edit to merged history makes tenant schemas diverge. Merged history is append-only.
 - Fix: new revision or helper: `python scripts/check_migration_lock.py --update`. Edited merged history: revert it and write a new revision.
-- Good example in the tree: `migrations/README.md`
+- Good example in the tree: `agentflow_core/migrations/README.md`
 
 <a id="mig_6_drop_before_stable"></a>
 
@@ -3514,11 +3514,11 @@ def render(rows: list["Event"]) -> str:
 
 - Mode: block
 - Detector: script in `rules/mig_6_stable_contract.py`
-- Scope: migrations/versions/*.py
+- Scope: agentflow_core/migrations/versions/*.py
 - Waiver: none
-- Why: The previous release serves during a deploy, and self-hosters upgrade from the latest stable release: a drop of anything it maps breaks it mid-deploy. #3276 (0480) dropped six columns v0.8.0 still mapped, seven hours after they fell out of use; one release later the same drop would have been compatible. Without compatible_after the latest stable tag is the reference; with it, the commit that added the named revision is, and the deploy-time plan keeps the safety per database. No case to waive. Only revisions the branch adds are read: merged history is exempt (it is hash-locked in migrations/versions.lock).
+- Why: The previous release serves during a deploy, and self-hosters upgrade from the latest stable release: a drop of anything it maps breaks it mid-deploy. #3276 (0480) dropped six columns v0.8.0 still mapped, seven hours after they fell out of use; one release later the same drop would have been compatible. Without compatible_after the latest stable tag is the reference; with it, the commit that added the named revision is, and the deploy-time plan keeps the safety per database. No case to waive. Merged revisions are exempt. Their bytes are locked in agentflow_core/migrations/versions.lock.
 - Fix: Ship the drop as expand/contract: (1) stop mapping, reading and writing the column or table, and merge that; (2) drop it in a revision that declares backward_compatible = True and compatible_after = "<a revision merged after step 1>". Each database then runs the drop rolling once it has applied that revision, and in strict maintenance before. See migrations/README.md, 'How to drop a column'.
-- Good example in the tree: `migrations/README.md`
+- Good example in the tree: `agentflow_core/migrations/README.md`
 
 <a id="mig_6_incompatible_reason"></a>
 
@@ -3526,11 +3526,11 @@ def render(rows: list["Event"]) -> str:
 
 - Mode: block
 - Detector: script in `rules/mig_6_stable_contract.py`
-- Scope: migrations/versions/*.py
+- Scope: agentflow_core/migrations/versions/*.py
 - Waiver: none
-- Why: An incompatible revision forces maintenance downtime on every deploy that carries it, and most were drops that one more release would have made compatible. Saying why, and who agreed, makes it a decision rather than a default. Only revisions the branch adds are read: merged history is exempt (it is hash-locked in migrations/versions.lock).
+- Why: An incompatible revision forces maintenance downtime on every deploy that carries it, and most were drops that one more release would have made compatible. Saying why, and who agreed, makes it a decision rather than a default. Merged revisions are exempt. Their bytes are locked in agentflow_core/migrations/versions.lock.
 - Fix: Make the revision compatible (expand/contract), or declare `incompatible_reason = "<why expand/contract is not possible here>; approved by <name>"` next to `backward_compatible = False`.
-- Good example in the tree: `migrations/README.md`
+- Good example in the tree: `agentflow_core/migrations/README.md`
 
 <a id="mig_2_naming"></a>
 
@@ -3538,11 +3538,11 @@ def render(rows: list["Event"]) -> str:
 
 - Mode: block
 - Detector: script in `rules/mig_migration_lint.py`
-- Scope: migrations/versions/*.py
+- Scope: agentflow_core/migrations/versions/*.py
 - Waiver: none
 - Why: One numbered file per revision, named after its id, with one parent keeps history linear: two heads or a reused number strand tenants mid-upgrade. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
 - Fix: Create revisions with `make db-new-migration MSG=...` (scripts/new_migration.py): `NNNN_<slug>.py`, stem == revision id, next number after the single head, one string down_revision.
-- Good example in the tree: `migrations/versions/0455_question_set_create_keys.py`
+- Good example in the tree: `agentflow_core/migrations/versions/0455_question_set_create_keys.py`
 
 <a id="mig_3_downgrade"></a>
 
@@ -3550,13 +3550,13 @@ def render(rows: list["Event"]) -> str:
 
 - Mode: block
 - Detector: visitor in `rules/mig_migration_lint.py`
-- Scope: migrations/versions/*.py
+- Scope: agentflow_core/migrations/versions/*.py
 - Waiver: `# allow[MIG-3/downgrade:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A silent no-op downgrade reports success while leaving the schema at the newer revision. There is no case to waive: an irreversible revision says so with IrreversibleMigration. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
-- Fix: Write the inverse, or `raise IrreversibleMigration("<why>")` from migrations.irreversible. A bare `pass` downgrade strands self-hosters who roll back.
-- Good example in the tree: `migrations/versions/0455_question_set_create_keys.py:28`
+- Fix: Write the inverse, or `raise IrreversibleMigration("<why>")` from agentflow_core.migrations.irreversible. A bare `pass` downgrade strands self-hosters who roll back.
+- Good example in the tree: `agentflow_core/migrations/versions/0455_question_set_create_keys.py:28`
 
-Violation (`migrations/versions/0900_widget_flags.py`):
+Violation (`agentflow_core/migrations/versions/0900_widget_flags.py`):
 
 ```python
 from alembic import op
@@ -3573,7 +3573,7 @@ def downgrade() -> None:
     pass
 ```
 
-Violation (`migrations/versions/0901_widget_flags.py`):
+Violation (`agentflow_core/migrations/versions/0901_widget_flags.py`):
 
 ```python
 from alembic import op
@@ -3590,7 +3590,7 @@ def downgrade() -> None:
     raise NotImplementedError("Write the inverse")
 ```
 
-Compliant (`migrations/versions/0100_old_revision.py`):
+Compliant (`agentflow_core/migrations/versions/0100_old_revision.py`):
 
 ```python
 revision = "0100_old_revision"
@@ -3605,7 +3605,7 @@ def downgrade() -> None:
     pass
 ```
 
-Compliant (`migrations/versions/0900_widget_flags.py`):
+Compliant (`agentflow_core/migrations/versions/0900_widget_flags.py`):
 
 ```python
 from alembic import op
@@ -3630,13 +3630,13 @@ def downgrade() -> None:
 
 - Mode: block
 - Detector: visitor in `rules/mig_migration_lint.py`
-- Scope: migrations/versions/*.py
+- Scope: agentflow_core/migrations/versions/*.py
 - Waiver: `# allow[MIG-4/online-index:<case>]: <reason>` on the line or the comment line above; allowed cases: `empty-table`: the table was created by an earlier revision of the same unreleased change and holds no rows yet, so a plain build cannot block writers (the detector only sees tables created in this revision). A waiver without an allowed case is debt (a violation).
 - Why: A plain CREATE INDEX holds a SHARE lock that blocks every write to the table for the whole build. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
 - Fix: Build indexes on existing tables online: `online_index_v1.create_index_concurrently(name, 'CREATE INDEX CONCURRENTLY ...')`.
-- Good example in the tree: `migrations/online_index_v1.py:28`
+- Good example in the tree: `agentflow_core/migrations/online_index_v1.py:28`
 
-Violation (`migrations/versions/0900_widget_index.py`):
+Violation (`agentflow_core/migrations/versions/0900_widget_index.py`):
 
 ```python
 from alembic import op
@@ -3655,7 +3655,7 @@ def downgrade() -> None:
     op.drop_index("ix_conv_raw")
 ```
 
-Compliant (`migrations/versions/0900_widget_index.py`):
+Compliant (`agentflow_core/migrations/versions/0900_widget_index.py`):
 
 ```python
 from alembic import op
@@ -3688,13 +3688,13 @@ def downgrade() -> None:
 
 - Mode: block
 - Detector: visitor in `rules/mig_migration_lint.py`
-- Scope: migrations/versions/*.py
+- Scope: agentflow_core/migrations/versions/*.py
 - Waiver: `# allow[MIG-4/timeout:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: The operator owns the lock and statement budget for a deploy; a revision that sets its own overrides it for every tenant. No case to waive. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
-- Fix: Remove the SET; migrations/env.py applies the operator's lock and statement timeouts. Online index builds get their lock budget from migrations.online_index_v1.
-- Good example in the tree: `migrations/env.py`
+- Fix: Remove the SET; migrations/env.py applies the operator's lock and statement timeouts. Online index builds get their lock budget from agentflow_core.migrations.online_index_v1.
+- Good example in the tree: `agentflow_core/migrations/env.py`
 
-Violation (`migrations/versions/0900_widget_flags.py`):
+Violation (`agentflow_core/migrations/versions/0900_widget_flags.py`):
 
 ```python
 from alembic import op
@@ -3712,7 +3712,7 @@ def downgrade() -> None:
     op.drop_column("widgets", "flag")
 ```
 
-Compliant (`migrations/versions/0900_widget_flags.py`):
+Compliant (`agentflow_core/migrations/versions/0900_widget_flags.py`):
 
 ```python
 from alembic import op
@@ -3735,13 +3735,13 @@ def downgrade() -> None:
 
 - Mode: block
 - Detector: visitor in `rules/mig_migration_lint.py`
-- Scope: migrations/versions/*.py, migrations/*.py; excluding migrations/env.py, migrations/connection_envelope.py, migrations/schema_contract.py
+- Scope: agentflow_core/migrations/versions/*.py, agentflow_core/migrations/*.py; excluding agentflow_core/migrations/env.py, agentflow_core/migrations/connection_envelope.py, agentflow_core/migrations/schema_contract.py
 - Waiver: `# allow[MIG-5/imports:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A revision must replay identically forever; importing live code changes what an old revision does whenever that code changes. The same holds for every helper under migrations/ that revisions import, at any revision number (the Alembic runner modules env.py, connection_envelope.py and schema_contract.py are out of scope: no revision imports them). No case to waive. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
 - Fix: Copy the logic into a versioned, frozen migrations/<name>_v1.py module instead of importing live framework/app/config/tools code. A helper revisions already import is hash-locked: freeze it in a new _v2 module, or change it under the migration-history-change label with an upgrade proof.
-- Good example in the tree: `migrations/frozen_0366_kb_vectors_v1.py`
+- Good example in the tree: `agentflow_core/migrations/frozen_0366_kb_vectors_v1.py`
 
-Violation (`migrations/leaky_helper_v1.py`):
+Violation (`agentflow_core/migrations/leaky_helper_v1.py`):
 
 ```python
 """A shared helper revisions import: it must not read live code either."""
@@ -3753,7 +3753,7 @@ def chunker_identity() -> dict[str, str]:
     return {"semantic_chunking": chunking.semantic_chunking_fingerprint()}
 ```
 
-Violation (`migrations/versions/0900_widget_flags.py`):
+Violation (`agentflow_core/migrations/versions/0900_widget_flags.py`):
 
 ```python
 from alembic import op
@@ -3774,7 +3774,7 @@ def downgrade() -> None:
     op.drop_column("widgets", "flag")
 ```
 
-Compliant (`migrations/versions/0900_widget_flags.py`):
+Compliant (`agentflow_core/migrations/versions/0900_widget_flags.py`):
 
 ```python
 from alembic import op
@@ -3795,7 +3795,7 @@ def downgrade() -> None:
     raise IrreversibleMigration("keeps the flag")
 ```
 
-Compliant (`migrations/env.py`):
+Compliant (`agentflow_core/migrations/env.py`):
 
 ```python
 """The Alembic runner reads operator settings; no revision imports it, so it is out of MIG-5/imports scope."""
@@ -3811,13 +3811,13 @@ LOCK_TIMEOUT = settings.AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS
 
 - Mode: block
 - Detector: visitor in `rules/mig_migration_lint.py`
-- Scope: migrations/versions/*.py
+- Scope: agentflow_core/migrations/versions/*.py
 - Waiver: `# allow[MIG-5/hot-table:<case>]: <reason>` on the line or the comment line above; allowed cases: `bounded-rows`: the WHERE clause selects a fixed, known-small set of rows (a handful of keys, or rows this release just inserted), so the statement cannot hold the DDL transaction's locks for long. A waiver without an allowed case is debt (a violation).
 - Why: llm_usage_events, llm_request_snapshots, provider_attempt_evidence, provider_attempt_transitions, funder_attempt_bindings, conversations, conversation_parts, conversation_runs, execution_metrics, memories, tool_operation_receipts, scheduled_job_executions, batch_jobs, batch_job_items, kb_documents, kb_chunks, slack_event_receipts, attachments grow without bound per tenant; one UPDATE/DELETE over them inside the DDL transaction locks every row it touches until the whole deploy commits. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
 - Fix: Pass the statement to `backfill_v1.run_batched(name, statement, start_after=...)` (migrations/backfill_v1.py: keyset batches committed one by one, resumable), in its own revision after the DDL.
 - Good example in the tree: `rules/fixtures/mig_lint_hot_table/good/run_batched.py`
 
-Violation (`migrations/versions/0901_part_kind_fill.py`):
+Violation (`agentflow_core/migrations/versions/0901_part_kind_fill.py`):
 
 ```python
 from alembic import op
@@ -3843,7 +3843,7 @@ def downgrade() -> None:
     raise IrreversibleMigration("the filled kinds are indistinguishable from written ones")
 ```
 
-Violation (`migrations/versions/0900_part_status.py`):
+Violation (`agentflow_core/migrations/versions/0900_part_status.py`):
 
 ```python
 from alembic import op
@@ -3861,7 +3861,7 @@ def downgrade() -> None:
     op.execute("SELECT 1")
 ```
 
-Violation (`migrations/versions/0900_part_status.py`):
+Violation (`agentflow_core/migrations/versions/0900_part_status.py`):
 
 ```python
 from alembic import op
@@ -3879,7 +3879,7 @@ def downgrade() -> None:
     op.execute("SELECT 1")
 ```
 
-Compliant (`migrations/versions/0900_part_status.py`):
+Compliant (`agentflow_core/migrations/versions/0900_part_status.py`):
 
 ```python
 from alembic import op
@@ -3897,7 +3897,7 @@ def downgrade() -> None:
     op.drop_column("conversation_parts", "status")
 ```
 
-Compliant (`migrations/versions/0901_part_kind_fill.py`):
+Compliant (`agentflow_core/migrations/versions/0901_part_kind_fill.py`):
 
 ```python
 from migrations import backfill_v1
@@ -3927,11 +3927,11 @@ def downgrade() -> None:
 
 - Mode: block
 - Detector: script in `rules/mig_migration_lint.py`
-- Scope: migrations/versions/*.py
+- Scope: agentflow_core/migrations/versions/*.py
 - Waiver: none
 - Why: A frozen helper is replayed byte for byte by the revisions that already import it, so it keeps reading the schema of its time. A later revision that changes that schema (0480 replaced llm_configurations.deleted_at with archived_at) leaves the helper failing on any revision after it, and only a run against a migrated database would notice. The chain, not the file number, decides what comes after. No case to waive.
 - Fix: Import the successor the message names (migrations.model_retirement -> use migrations.model_retirement_v2). A frozen helper is hash-locked, so it is never edited to fit the newer schema.
-- Good example in the tree: `migrations/model_retirement_v2.py`
+- Good example in the tree: `agentflow_core/migrations/model_retirement_v2.py`
 
 <a id="neut_1_customer_names"></a>
 
@@ -3951,7 +3951,7 @@ def downgrade() -> None:
 
 - Mode: block
 - Detector: visitor in `rules/obs_1_expected_error_level.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[OBS-1/expected-error-level:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Model retries and tolerated missing rows at ERROR dilute error-rate alerting, so real outages hide.
 - Fix: ERROR means a request failed because of us or an operator must act. Log tolerated missing rows and bad model or client input at WARNING, and count recurring ones: `safe_increment("tool.parameter_validation_failed")`.
@@ -3998,7 +3998,7 @@ def invalidate() -> None:
 
 - Mode: block
 - Detector: visitor in `rules/obs_1_log_and_reraise.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[OBS-1/log-and-reraise:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Log an exception once, where it is handled. Code that re-raises adds context to the exception (`raise DomainError(...) from exc`, or `exc.add_note(...)`) instead of logging; the handler that finally catches it logs it with the traceback.
 - Good example in the tree: `framework/database/postgresql.py:724`
@@ -4039,7 +4039,7 @@ def save(row) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/obs_2_stdlib_logger.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/logging/**, app/asgi.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/logging/**, app/asgi.py
 - Waiver: `# allow[OBS-2/stdlib-logger:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Use `get_logger()` from framework.observability.enhanced_logger: a stdlib logger skips the JSON and redaction formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures stdlib loggers.
 - Good example in the tree: `framework/bootstrap/database_registry.py:50`
@@ -4066,7 +4066,7 @@ logger = get_logger()
 
 - Mode: block
 - Detector: visitor in `rules/obs_2_warning_event.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[OBS-2/warning-event:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Give the call a stable dotted event name and put identifiers in data=: `logger.warning("Tenant poll timed out", event="scheduler.poll.timeout", data={"tenant": name})`.
 - Good example in the tree: `app/endpoints/llm.py:400`
@@ -4102,7 +4102,7 @@ def poll(tenant: str) -> None:
 
 - Mode: block
 - Detector: ruff `C901` (lint.mccabe.max-complexity=25)
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# noqa: C901  # ORG-1[<case>]: <reason>`; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Split the function into named helpers (one decision per helper) until complexity is at most 25. Behaviour-preserving; add a characterization test first if none covers it.
 - Good example in the tree: `framework/tenant_discovery.py:130`
@@ -4182,7 +4182,7 @@ def classify(x):
 
 - Mode: block
 - Detector: visitor in `rules/org_1_function_length.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ORG-1/function-length:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Extract cohesive steps into named helpers until the body is at most 150 lines. The signature, decorators and docstring do not count.
 - Good example in the tree: `framework/tenant_discovery.py:130`
@@ -4507,7 +4507,7 @@ def build():
 
 - Mode: block (metric, limit 2000)
 - Detector: visitor in `rules/org_1_module_size.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
 - Waiver: `# allow[ORG-1/module-size:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Keep modules at or below 2000 lines. Move a cohesive group of functions or classes into a sibling module.
 - Good example in the tree: `framework/utils/async_tasks.py:1`
@@ -4525,7 +4525,7 @@ here, so tests/unit/rules/test_engine.py covers the metric with a generated file
 
 - Mode: block
 - Detector: visitor in `rules/org_2_local_string_validator.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/validation.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/validation.py
 - Waiver: `# allow[ORG-2/local-string-validator:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Forty-odd copies of one check drifted apart: some strip, some reject padding, some allow empty strings, so the same identity is valid in one module and invalid in the next.
 - Fix: Use the shared family in framework/utils/validation.py: `require_exact_str(value, field)` (ValueError), `is_exact_str(value, max_length=...)` / `is_unpadded_str(value)` / `exact_str_or_none(value)` when the site raises its own error type, and `require_trimmed_str(value, field)` only where repairing padding is the contract. Keep the site's error type and message; do not re-write `value != value.strip()`.
@@ -4581,7 +4581,7 @@ def summarize(rows: list[str]) -> str:
 
 - Mode: block
 - Detector: visitor in `rules/org_2_re_export_shim.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, **/__init__.py, framework/extensions/**, app/extension_api.py, app/extension_artifacts.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, **/__init__.py, framework/extensions/**, app/extension_api.py, app/extension_artifacts.py
 - Waiver: `# allow[ORG-2/re-export-shim:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A shim gives one name two import paths. Patches aimed at the shim miss the code that runs, moving the definition silently keeps dead paths alive, and readers cannot tell which module owns the name.
 - Fix: Import each name from the module that defines it, and repoint every importer (tests and their monkeypatch targets included) at that module, then delete the re-export. A name an extension needs belongs in the public API: `framework/extensions/**`, `app/extension_api.py` or `app/extension_artifacts.py`.
@@ -4644,7 +4644,7 @@ __all__ = ["KnowledgeBase", "get_knowledge_base"]
 
 - Mode: block
 - Detector: visitor in `rules/org_2_retry_after_parser.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/asgi.py, framework/utils/http_headers.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/asgi.py, framework/utils/http_headers.py
 - Waiver: `# allow[ORG-2/retry-after-parser:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Local parsers drifted: one accepted negative and exponent values, one rejected fractions, one ignored HTTP-dates. One parser gives every client the same wait for the same header.
 - Fix: Pass the header value straight to framework.utils.http_headers.parse_retry_after(...), which handles delay-seconds and HTTP-dates (RFC 9110 section 10.2.3) and returns None for anything else; apply your own default or bound to its result.
@@ -4722,7 +4722,7 @@ def by_keyword(response) -> float | None:
 
 - Mode: block
 - Detector: visitor in `rules/qry_1_mixed_session_styles.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
 - Waiver: `# allow[QRY-1/mixed-session-styles:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A half-converted module reads as converted while some of its functions still take their own checkout.
 - Fix: Finish the module: once it calls any of `session_scope`, `write_scope`, `tenant_session_scope` or `tenant_write_scope`, every data-access function takes `session` and opens through those helpers (reads through `session_scope`, writes through `write_scope`); raw opens stay only in boundary functions.
@@ -4842,7 +4842,7 @@ async def load_tenant(row_id):
 
 - Mode: block
 - Detector: visitor in `rules/qry_1_session_open.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
 - Waiver: `# allow[QRY-1/session-open:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A helper that opens its own session cannot join its caller's transaction: composing N of them costs N pool checkouts and N admission permits, and nesting them deadlocks tenant admission under load.
 - Fix: Take `session: AsyncSession | None = None` and open through `session_scope(db, session)` for reads or `write_scope(db, session)` for writes (`tenant_session_scope` / `tenant_write_scope` where the code uses `get_async_session`), so callers can pass the session they already hold. A joined write never commits: the caller owns the transaction. Only boundary code (endpoints, workers, the turn orchestrator) opens a session for others.
@@ -4902,7 +4902,7 @@ async def get_agent_route(agent_id: str):
 
 - Mode: block
 - Detector: visitor in `rules/qry_3_db_timeout_literal.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/bounded_transaction.py, config/settings.py, config/tenant_database.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/bounded_transaction.py, config/settings.py, config/tenant_database.py
 - Waiver: `# allow[QRY-3/db-timeout-literal:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Hand-set timeouts drift: each site picks its own numbers, and some forget lock_timeout entirely.
 - Fix: Use `apply_profile(session, TimeoutProfile.X)` (framework/database/bounded_transaction.py); add a profile there if none fits.
@@ -4941,7 +4941,7 @@ async def f(session):
 
 - Mode: block
 - Detector: visitor in `rules/qry_3_hnsw_without_timeout.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-3/hnsw-without-timeout:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Raising ef_search makes one vector query arbitrarily slow; without a bound it holds a connection indefinitely.
 - Fix: Call `apply_profile(session, TimeoutProfile.X)` in the search's transaction or set statement_timeout next to the hnsw setting.
@@ -4977,7 +4977,7 @@ async def search_inline(session):
 
 - Mode: block
 - Detector: visitor in `rules/qry_3_slow_work_under_lock.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: A FOR UPDATE lock held across a secrets-store call, provider discovery or a summary regroup blocks every other writer of that row for the whole call, and a slow remote turns into a lock pile-up.
 - Fix: Do the slow work first, against an unlocked snapshot, then take the lock only to compare a version (append_seq, structural_version, a fingerprint of what was read) and write; retry when it moved. Or split the function so the lock-holding transaction is its own function.
@@ -5042,7 +5042,7 @@ async def outer(session, query):
 
 - Mode: block
 - Detector: visitor in `rules/qry_3_vector_text_bind.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-3/vector-text-bind:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A text literal turns every float into ~20 characters that Python formats and Postgres parses: a 2000-dimension chunk costs ~40 KB of text per vector column instead of 8 KB of binary float4, on every row of a KB build.
 - Fix: Bind the vector as a Python list of floats and cast through float4[]: `$1::float4[]::vector` (asyncpg) or `CAST(CAST(:embedding AS real[]) AS vector)` (SQLAlchemy text). Never format `'[0.1, 0.2, ...]'` yourself.
@@ -5096,7 +5096,7 @@ def label(values):
 
 - Mode: block
 - Detector: visitor in `rules/qry_3_whole_run_embedding_retry.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-3/whole-run-embedding-retry:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: `embed_documents` fans one request out to many provider batches. A retry around the whole call re-embeds (and re-bills) every batch that already succeeded, and re-takes the request's admission slot, when one batch hits a rate limit.
 - Fix: Call `embed_documents` once and let the embedder retry each provider batch: construct it with `LiteLLMEmbedder(..., batch_retries=N)`. Only the failed batch is re-sent.
@@ -5158,7 +5158,7 @@ async def enrich(processor, chunk):
 
 - Mode: block
 - Detector: visitor in `rules/qry_4_list_route_limit.py`
-- Scope: app/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: app/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-4/list-route-limit:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: An unbounded list grows with the tenant's history until the response, the query and the client all time out.
 - Fix: Take a capped `limit` and a `cursor`, and return a page with the next cursor. Changing an existing route's response is a behaviour change: its own PR, labelled `behaviour-change`.
@@ -5204,7 +5204,7 @@ async def one():
 
 - Mode: block
 - Detector: visitor in `rules/qry_4_offset.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-4/offset:<case>]: <reason>` on the line or the comment line above; allowed cases: `deprecated-offset`: the one-release compatibility path of a route that now pages by cursor: it runs only when an old client still sends `offset > 0` (or `page > 1`) without a cursor, and is removed after that release (ES-1039). A waiver without an allowed case is debt (a violation).
 - Why: OFFSET makes the database read and discard every earlier row, so page N costs O(N) and grows forever.
 - Fix: Page by a keyset: filter on the last row's sort key (`WHERE (created_at, id) < (:after_ts, :after_id)`), order by the same key and `LIMIT :page_size`; return the last key as the next cursor.
@@ -5245,7 +5245,7 @@ FENCE = "SELECT * FROM (SELECT id FROM a ORDER BY id OFFSET 0) fenced"
 
 - Mode: block
 - Detector: visitor in `rules/qry_4_per_item_await.py`
-- Scope: app/**, framework/streaming/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: app/**, framework/streaming/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-4/per-item-await:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: N awaits are N round trips and often N checkouts; asyncio.gather does not fix an N+1.
 - Fix: Read all items with one bulk call on one session (`get_many(ids, session=...)`), then map the results.
@@ -5291,7 +5291,7 @@ async def wait_for_terminal(run_id, ConversationService):
 
 - Mode: block
 - Detector: visitor in `rules/qry_4_python_pagination.py`
-- Scope: app/endpoints/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: app/endpoints/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-4/python-pagination:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Slicing after loading reads every row on every page.
 - Fix: Push the page into SQL with a keyset cursor and `LIMIT`; load only the rows you return.
@@ -5319,7 +5319,7 @@ def head(parts, prefix_end):
 
 - Mode: block
 - Detector: visitor in `rules/qry_5_formatted_sql.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-5/formatted-sql:<case>]: <reason>` on the line or the comment line above; allowed cases: `bind-placeholder`: only generated bind-parameter names or positions ($N, :key_N), generated CTE names or int indexes are interpolated; the values themselves bind; `fixed-identifier`: table or column identifiers come from a closed in-code allowlist (literal tuples, a fixed map, ORM column or model field names) or are checked against one (or by require_sql_identifiers / quote_identifier) before interpolation; `literal-fragment`: the interpolated text is a SQL literal chosen or joined in the same function (by a bool or None check, a fixed local list of clauses or a fixed local map); every runtime value binds as a parameter; `module-constant`: only module- or class-level constants are interpolated, and each is built from literals or a fixed in-code set of values (status lists, column lists, SQL fragments); no argument or row value reaches the text; `not-sql`: the formatted string is not SQL (prompt or schema text that happens to contain SQL keywords); `sql-builder`: the interpolated text comes from an in-code SQL builder: a helper that returns fixed SQL for literal arguments (a table alias, a flag), or a private builder whose every caller passes literal SQL; runtime values bind as parameters. A waiver without an allowed case is debt (a violation).
 - Why: S608 only recognises SELECT..FROM / INSERT..VALUES / UPDATE..SET / DELETE FROM text; DDL, SET statements and fragments formatted into a variable reach the database unchecked.
 - Fix: Bind every runtime value as a parameter (`text('... = :value')`, `$N` for asyncpg); interpolate identifiers only from a closed allowlist checked at the site. A site that is safe names its case: `# allow[QRY-5/formatted-sql:<case>]: <reason>`.
@@ -5404,7 +5404,7 @@ async def passed_through(session, statement):
 
 - Mode: block
 - Detector: ruff `S608`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# noqa: S608  # QRY-5[<case>]: <reason>`; allowed cases: `bind-placeholder`: only generated bind-parameter names or positions ($N, :key_N), generated CTE names or int indexes are interpolated; the values themselves bind; `fixed-identifier`: table or column identifiers come from a closed in-code allowlist (literal tuples, a fixed map, ORM column or model field names) or are checked against one (or by require_sql_identifiers / quote_identifier) before interpolation; `literal-fragment`: the interpolated text is a SQL literal chosen or joined in the same function (by a bool or None check, a fixed local list of clauses or a fixed local map); every runtime value binds as a parameter; `module-constant`: only module- or class-level constants are interpolated, and each is built from literals or a fixed in-code set of values (status lists, column lists, SQL fragments); no argument or row value reaches the text; `not-sql`: the formatted string is not SQL (prompt or schema text that happens to contain SQL keywords); `sql-builder`: the interpolated text comes from an in-code SQL builder: a helper that returns fixed SQL for literal arguments (a table alias, a flag), or a private builder whose every caller passes literal SQL; runtime values bind as parameters. A waiver without an allowed case is debt (a violation).
 - Why: String-built SQL is an injection risk and defeats plan caching; bind parameters are neither.
 - Fix: Make every runtime value a bind parameter (text(...) with :name params). Interpolate identifiers only from a closed allowlist checked at the site. A site that is safe names its case: `# noqa: S608  # QRY-5[<case>]: <reason>`.
@@ -5445,7 +5445,7 @@ async def load(session, user_id: str):
 
 - Mode: block
 - Detector: visitor in `rules/sec_5_principal_typing.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[SEC-5/principal-getattr:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Principal fields decide authorization. Read through getattr or an Any parameter, a renamed or mistyped field silently becomes None and the check fails open or closed without a type error.
 - Fix: Type it as framework.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; compare token_use through its predicates (is_runtime_session, is_internal_proxy, is_machine).
@@ -5491,7 +5491,7 @@ def role_of(executable: object) -> object:
 
 - Mode: block
 - Detector: visitor in `rules/sec_5_principal_typing.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[SEC-5/principal-any:<case>]: <reason>` on the line or the comment line above; allowed cases: `extension-api`: a field of the public extension API (docs/extending.md), retyped only with an API change. A waiver without an allowed case is debt (a violation).
 - Why: Principal fields decide authorization. Read through getattr or an Any parameter, a renamed or mistyped field silently becomes None and the check fails open or closed without a type error.
 - Fix: Type it as framework.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; compare token_use through its predicates (is_runtime_session, is_internal_proxy, is_machine).
@@ -5594,7 +5594,7 @@ async def call(bundle, export_name, args):
 
 - Mode: block
 - Detector: visitor in `rules/sec_6_untrusted_data.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[SEC-6/unbounded-pipe-read:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A tool that prints without newlines, or a child that streams forever, fills an unbounded buffer and runs the replica out of memory.
 - Fix: Read the pipe in bounded chunks (`await proc.stdout.read(MAX_BYTES)` or a loop that stops at a byte cap) and drain the other pipe concurrently so the child cannot block. Read `cap + 1` bytes so you can tell an over-size stream from one that fits, and fail or truncate when the cap is hit.
@@ -5627,7 +5627,7 @@ async def run(proc, response):
 
 - Mode: block
 - Detector: visitor in `rules/sec_6_untrusted_data.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[SEC-6/unsanitised-path-join:<case>]: <reason>` on the line or the comment line above; allowed cases: `code-owned-name`: the file name is a literal or constant chosen in this repo, never a request, upload, tool argument or remote listing. A waiver without an allowed case is debt (a violation).
 - Why: A file name such as `../../etc/cron.d/x` joined into a temp or storage path writes outside the intended directory. The check belongs where the path is built, not in every caller.
 - Fix: Build the path inside the function that writes it with `resolve_path_under_root(root, ...)` (framework/knowledge/upload_staging.py), which resolves the path and rejects anything that escapes the root. Never rely on callers to have cleaned the name.
@@ -5667,7 +5667,7 @@ def stage(temp_dir, file_id, filename, upload):
 
 - Mode: block
 - Detector: visitor in `rules/strm_1_streaming_response.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/streaming/response.py
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/streaming/response.py
 - Waiver: `# allow[STRM-1/streaming-response:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Return `create_sse_response(...)` from framework.streaming.response: it holds the SSE slot lease, sets the headers and picks an explicit disconnect mode.
 - Good example in the tree: `framework/streaming/response.py:92`
@@ -5996,7 +5996,7 @@ async def test_out_of_scope():
 
 - Mode: external
 - Detector: CI job `typecheck`: `bash -c 'uv run pyright --outputjson > "${TMPDIR:-/tmp}/agentflow-pyright.json"; uv run python scripts/check_pyright_baseline.py "${TMPDIR:-/tmp}/agentflow-pyright.json" && uv run pyright --project pyright-contracts.json'` (state: `verification/pyright_warning_baseline.json`)
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: Types are the cheapest contract the code has. New warnings in old files and errors anywhere are how None-handling and shape bugs reach production.
 - Fix: Fix the diagnostic: annotate, narrow or cast at the boundary. A `type: ignore` names its rule (`# pyright: ignore[reportX]`). The warning baseline only shrinks; never add to it by hand.
@@ -6008,7 +6008,7 @@ async def test_out_of_scope():
 
 - Mode: block
 - Detector: visitor in `rules/type_2_dict_any.py`
-- Scope: framework/database/**, framework/services/**, app/endpoints/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: framework/database/**, framework/services/**, app/endpoints/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[TYPE-2/dict-any:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: With `dict[str, Any]` a renamed or misspelt key still type-checks and turns into a `None` (or a dropped field) at runtime, on exactly the data paths where that loses data.
 - Fix: Give the shape a name: a Pydantic model or `TypedDict` for a known shape, a domain dataclass for a row, or a `JsonObject` alias (`Annotated[dict[str, Any], Field(strict=True)]`, as framework/goals/models.py:19 declares) for genuinely open JSON such as a stored payload or provider metadata. Private helpers (`_name`) are not counted, but prefer the same types there.

@@ -7,14 +7,14 @@ from sqlalchemy import CheckConstraint
 
 
 def test_mcp_user_tool_access_revision_chain() -> None:
-    module = importlib.import_module("migrations.versions.0189_mcp_user_tool_access")
+    module = importlib.import_module("agentflow_core.migrations.versions.0189_mcp_user_tool_access")
 
     assert module.revision == "0189_mcp_user_tool_access"
     assert module.down_revision == "0188_mcp_auth_method_ownership"
 
 
 def test_mcp_user_tool_access_upgrade_contract() -> None:
-    module = importlib.reload(importlib.import_module("migrations.versions.0189_mcp_user_tool_access"))
+    module = importlib.reload(importlib.import_module("agentflow_core.migrations.versions.0189_mcp_user_tool_access"))
     actions: list[tuple[str, Any]] = []
 
     class _FakeOp:

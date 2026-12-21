@@ -27,7 +27,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATIONS_DIR = ROOT / "migrations"
+MIGRATIONS_DIR = ROOT / "agentflow_core" / "migrations"
 VERSIONS_DIR = MIGRATIONS_DIR / "versions"
 LOCK_PATH = MIGRATIONS_DIR / "versions.lock"
 MANIFEST_NAME = "reconciled_history_manifest.json"
@@ -52,7 +52,7 @@ def _imported_helpers(path: Path, migrations_dir: Path) -> set[str]:
     names: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
         if isinstance(node, ast.ImportFrom) and node.module:
-            parts = node.module.split(".")
+            parts = node.module.removeprefix("agentflow_core.").split(".")
             if parts[0] != "migrations":
                 continue
             if len(parts) >= 2:
@@ -61,7 +61,7 @@ def _imported_helpers(path: Path, migrations_dir: Path) -> set[str]:
                 names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                parts = alias.name.split(".")
+                parts = alias.name.removeprefix("agentflow_core.").split(".")
                 if parts[0] == "migrations" and len(parts) >= 2:
                     names.add(parts[1])
     return {name for name in names if (migrations_dir / f"{name}.py").is_file()}
@@ -183,7 +183,9 @@ def main(argv: list[str] | None = None) -> int:
     lock = parse_lock(LOCK_PATH.read_text(encoding="utf-8")) if LOCK_PATH.is_file() else {}
 
     if args.update:
-        base_text = _git_show(args.base_ref, "migrations/versions.lock")
+        base_text = _git_show(args.base_ref, LOCK_PATH.relative_to(ROOT).as_posix())
+        if base_text is None:
+            base_text = _git_show(args.base_ref, "migrations/versions.lock")
         base = parse_lock(base_text) if base_text is not None else lock
         changed = history_changes(base, actual)
         if changed and not args.allow_history_change:

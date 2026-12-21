@@ -8,7 +8,7 @@ from types import ModuleType
 
 
 def _revision() -> ModuleType:
-    path = Path("migrations/versions/0278_retire_workspace_file_tools.py")
+    path = Path("agentflow_core/migrations/versions/0278_retire_workspace_file_tools.py")
     spec = importlib.util.spec_from_file_location("revision_0264", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

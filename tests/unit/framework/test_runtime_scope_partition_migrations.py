@@ -53,10 +53,10 @@ class _FakeOp:
 
 
 def test_runtime_scope_partition_indexes_are_built_without_blocking_hot_table_writes(monkeypatch) -> None:
-    snapshots = reload(import_module("migrations.versions.0192_conversation_scope_partition"))
-    conversations = reload(import_module("migrations.versions.0192a_conversation_scope_indexes"))
-    memories = reload(import_module("migrations.versions.0193_memory_scope_partition"))
-    memory_index = reload(import_module("migrations.versions.0193a_memory_scope_index"))
+    snapshots = reload(import_module("agentflow_core.migrations.versions.0192_conversation_scope_partition"))
+    conversations = reload(import_module("agentflow_core.migrations.versions.0192a_conversation_scope_indexes"))
+    memories = reload(import_module("agentflow_core.migrations.versions.0193_memory_scope_partition"))
+    memory_index = reload(import_module("agentflow_core.migrations.versions.0193a_memory_scope_index"))
     snapshots_op = _FakeOp()
     conversations_op = _FakeOp(
         index_definitions={
@@ -94,7 +94,7 @@ def test_runtime_scope_partition_indexes_are_built_without_blocking_hot_table_wr
 
 
 def test_memory_scope_column_upgrade_is_safe_when_prior_0189_committed_without_stamp(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0193_memory_scope_partition"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0193_memory_scope_partition"))
     fake_op = _FakeOp()
     monkeypatch.setattr(migration, "op", fake_op)
 
@@ -104,7 +104,7 @@ def test_memory_scope_column_upgrade_is_safe_when_prior_0189_committed_without_s
 
 
 def test_conversation_scope_index_upgrade_is_idempotent_after_final_rename(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0192a_conversation_scope_indexes"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0192a_conversation_scope_indexes"))
     fake_op = _FakeOp(
         index_definitions={
             "ix_conversations_owner_origin_origin_id": (
@@ -125,7 +125,7 @@ def test_conversation_scope_index_upgrade_is_idempotent_after_final_rename(monke
 
 
 def test_conversation_scope_index_downgrade_refuses_duplicates_before_ddl(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0192a_conversation_scope_indexes"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0192a_conversation_scope_indexes"))
     fake_op = _FakeOp(duplicate_count=1)
     monkeypatch.setattr(migration, "op", fake_op)
 
@@ -186,7 +186,7 @@ class _WikiMigrationOp:
 
 
 def test_personal_wiki_partition_downgrade_refuses_any_scoped_row_before_ddl(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0243_personal_wiki_scope_partition"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0243_personal_wiki_scope_partition"))
     fake_op = _WikiMigrationOp(scoped_row_exists=True)
     monkeypatch.setattr(migration, "op", fake_op)
 
@@ -202,7 +202,7 @@ def test_personal_wiki_partition_downgrade_refuses_any_scoped_row_before_ddl(mon
 
 
 def test_personal_wiki_partition_downgrade_allows_legacy_only_rows(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0243_personal_wiki_scope_partition"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0243_personal_wiki_scope_partition"))
     fake_op = _WikiMigrationOp(scoped_row_exists=False, duplicate_exists=False)
     monkeypatch.setattr(migration, "op", fake_op)
 
@@ -220,7 +220,7 @@ def test_personal_wiki_partition_downgrade_allows_legacy_only_rows(monkeypatch) 
 
 
 def test_personal_wiki_partition_upgrade_recovers_an_interrupted_concurrent_index(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0243_personal_wiki_scope_partition"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0243_personal_wiki_scope_partition"))
     fake_op = _WikiMigrationOp(
         constraints={"pk_wiki_pages_owner_path"},
         index_validity={migration.UPGRADE_INDEX_NAME: False},
@@ -237,7 +237,7 @@ def test_personal_wiki_partition_upgrade_recovers_an_interrupted_concurrent_inde
 
 
 def test_personal_wiki_partition_upgrade_is_idempotent_after_constraint_swap(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0243_personal_wiki_scope_partition"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0243_personal_wiki_scope_partition"))
     fake_op = _WikiMigrationOp(constraints={migration.UPGRADE_PRIMARY_KEY})
     monkeypatch.setattr(migration, "op", fake_op)
 
@@ -292,7 +292,7 @@ class _MaintenanceClaimScopeMigrationOp:
 
 
 def test_maintenance_claim_scope_upgrade_bounds_lock_time_and_validates_safely(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0244_maintenance_claim_scope_partition"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0244_maintenance_claim_scope_partition"))
     fake_op = _MaintenanceClaimScopeMigrationOp(scoped_claim_exists=False)
     monkeypatch.setattr(migration, "op", fake_op)
 
@@ -315,7 +315,7 @@ def test_maintenance_claim_scope_upgrade_bounds_lock_time_and_validates_safely(m
 
 
 def test_maintenance_claim_scope_downgrade_refuses_an_active_scoped_claim(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0244_maintenance_claim_scope_partition"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0244_maintenance_claim_scope_partition"))
     fake_op = _MaintenanceClaimScopeMigrationOp(scoped_claim_exists=True)
     monkeypatch.setattr(migration, "op", fake_op)
 
@@ -331,7 +331,7 @@ def test_maintenance_claim_scope_downgrade_refuses_an_active_scoped_claim(monkey
 
 
 def test_maintenance_claim_scope_downgrade_allows_no_scoped_claims(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0244_maintenance_claim_scope_partition"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0244_maintenance_claim_scope_partition"))
     fake_op = _MaintenanceClaimScopeMigrationOp(scoped_claim_exists=False)
     monkeypatch.setattr(migration, "op", fake_op)
 
@@ -350,7 +350,7 @@ def test_maintenance_claim_scope_downgrade_allows_no_scoped_claims(monkeypatch) 
 
 
 def test_conversation_scope_index_downgrade_duplicate_check_matches_legacy_null_semantics(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0192a_conversation_scope_indexes"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0192a_conversation_scope_indexes"))
     fake_op = _FakeOp(duplicate_count=0)
     monkeypatch.setattr(migration, "op", fake_op)
 
@@ -362,7 +362,7 @@ def test_conversation_scope_index_downgrade_duplicate_check_matches_legacy_null_
 
 
 def test_memory_scope_index_upgrade_rebuilds_invalid_interrupted_index(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0193a_memory_scope_index"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0193a_memory_scope_index"))
     fake_op = _FakeOp(index_validity={"idx_memories_owner_partition_kind": False})
     monkeypatch.setattr(migration, "op", fake_op)
 
@@ -376,7 +376,7 @@ def test_memory_scope_index_upgrade_rebuilds_invalid_interrupted_index(monkeypat
 
 
 def test_conversation_scope_index_upgrade_rebuilds_invalid_concurrent_indexes(monkeypatch) -> None:
-    migration = reload(import_module("migrations.versions.0192a_conversation_scope_indexes"))
+    migration = reload(import_module("agentflow_core.migrations.versions.0192a_conversation_scope_indexes"))
     fake_op = _FakeOp(
         index_definitions={
             "ix_conversations_owner_origin_origin_id": (

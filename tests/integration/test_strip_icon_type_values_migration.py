@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 def test_upgrade_strips_icon_type_and_keeps_every_other_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    migration = importlib.import_module("migrations.versions.0347_strip_icon_type_values")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0347_strip_icon_type_values")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     tool_configurations = {

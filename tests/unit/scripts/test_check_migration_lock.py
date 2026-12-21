@@ -9,7 +9,7 @@ def _tree(tmp_path: Path) -> Path:
     (migrations / "helper_v1.py").write_text("X = 1\n")
     (migrations / "transitive_v1.py").write_text("Y = 2\n")
     (migrations / "unused.py").write_text("Z = 3\n")
-    (migrations / "helper_v1.py").write_text("from migrations.transitive_v1 import Y\n")
+    (migrations / "helper_v1.py").write_text("from agentflow_core.migrations.transitive_v1 import Y\n")
     (migrations / "versions" / "0001_a.py").write_text("def upgrade():\n    from migrations import helper_v1\n")
     return migrations
 

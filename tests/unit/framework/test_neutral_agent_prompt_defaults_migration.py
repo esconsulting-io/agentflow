@@ -8,7 +8,7 @@ import yaml
 
 
 def _module():
-    return importlib.import_module("migrations.versions.0171_neutral_agent_prompt_defaults")
+    return importlib.import_module("agentflow_core.migrations.versions.0171_neutral_agent_prompt_defaults")
 
 
 def _row(

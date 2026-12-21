@@ -7,7 +7,7 @@ import pytest
 
 
 def test_separate_embedding_availability_migration_is_on_current_head() -> None:
-    migration = importlib.import_module("migrations.versions.0202_separate_embedding_model_availability")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0202_separate_embedding_model_availability")
 
     assert migration.revision == "0202_separate_embedding_model_availability"
     assert migration.down_revision == "0201_merge_agent_top_p_and_lab_session_heads"
@@ -15,7 +15,7 @@ def test_separate_embedding_availability_migration_is_on_current_head() -> None:
 
 def test_separate_embedding_availability_migration_updates_both_persistence_surfaces() -> None:
     migration = importlib.reload(
-        importlib.import_module("migrations.versions.0202_separate_embedding_model_availability")
+        importlib.import_module("agentflow_core.migrations.versions.0202_separate_embedding_model_availability")
     )
     actions: list[tuple[str, Any]] = []
 

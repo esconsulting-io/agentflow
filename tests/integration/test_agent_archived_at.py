@@ -10,6 +10,7 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import text
 
+from agentflow_core._migration_imports import migration_imports
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database
@@ -105,7 +106,8 @@ async def test_migration_backfills_archived_at_from_the_flag(
 ) -> None:
     """Fails when the expand migration loses a retired agent or retires a live one on upgrade, or the downgrade does
     not leave is_active as the record of which agents are retired (ES-1021)."""
-    migration = importlib.import_module("migrations.versions.0504_agent_archived_at")
+    with migration_imports():
+        migration = importlib.import_module("agentflow_core.migrations.versions.0504_agent_archived_at")
     db = await get_database()
     live_id, retired_id = str(uuid4()), str(uuid4())
 

@@ -60,7 +60,7 @@ def _apply_migration(tenant: str, revision: str) -> None:
     url = TenantProvisioner()._build_connection_url(tenant, drivername="postgresql+psycopg")
     engine = sa.create_engine(url)
     try:
-        migration = importlib.import_module(f"migrations.versions.{revision}")
+        migration = importlib.import_module(f"agentflow_core.migrations.versions.{revision}")
         with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
             migration.upgrade()
     finally:

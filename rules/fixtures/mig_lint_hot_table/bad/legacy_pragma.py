@@ -1,4 +1,4 @@
-# path: migrations/versions/0900_part_status.py
+# path: agentflow_core/migrations/versions/0900_part_status.py
 from alembic import op
 
 revision = "0900_part_status"

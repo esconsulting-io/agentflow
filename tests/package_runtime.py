@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+from agentflow_core._migration_imports import migration_imports
 import config
 import framework
 from framework.bootstrap.startup import get_application
@@ -37,8 +38,9 @@ async def verify(*, source: bool) -> None:
     assert tuple(target.target_id for target in plan.targets) == ("core",)
     assert plan.targets[0].head in plan.targets[0].known_revisions
     if source:
-        source_migrations = ScriptDirectory.from_config(Config(str(installed_root / "alembic.ini")))
-        assert source_migrations.get_heads() == [plan.targets[0].head]
+        with migration_imports():
+            source_migrations = ScriptDirectory.from_config(Config(str(installed_root / "alembic.ini")))
+            assert source_migrations.get_heads() == [plan.targets[0].head]
     skills = {skill.name: skill for skill in load_skill_defaults()}
     assert skills["brand"].is_templated, "The installed brand skill must retain its Jinja template"
     assert "html-template-registry" in skills

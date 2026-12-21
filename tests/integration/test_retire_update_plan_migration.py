@@ -18,7 +18,7 @@ from framework.runtime_resources.skills import list_runtime_skills
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_MIGRATION = importlib.import_module("migrations.versions.0436_retire_update_plan")
+_MIGRATION = importlib.import_module("agentflow_core.migrations.versions.0436_retire_update_plan")
 
 
 async def test_update_plan_requirements_and_selections_move_to_the_artifact_editor(

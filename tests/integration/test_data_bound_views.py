@@ -1462,7 +1462,9 @@ async def test_pre_deploy_bounded_preview_source_asks_charts_reports_and_forecas
 
 
 async def test_pre_migration_cache_rows_regain_provenance_from_their_tool_response(data_view_harness):
-    migration_path = Path(__file__).parents[2] / "migrations" / "versions" / "0270_dataset_source_lookup.py"
+    migration_path = (
+        Path(__file__).parents[2] / "agentflow_core" / "migrations" / "versions" / "0270_dataset_source_lookup.py"
+    )
     spec = importlib.util.spec_from_file_location("migration_0270_dataset_source_lookup", migration_path)
     assert spec is not None and spec.loader is not None
     migration = importlib.util.module_from_spec(spec)

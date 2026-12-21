@@ -19,14 +19,14 @@ RULE = Rule(
     detector=External(
         job="schema drift",
         command="uv run python scripts/check_alembic_autogenerate.py",
-        baseline="migrations/schema_contract.py",
+        baseline="agentflow_core/migrations/schema_contract.py",
     ),
     mode="external",
     fix=(
         "Add the missing revision with `make db-new-migration` (or change the model to match the migrations), so "
         "autogenerate against a database migrated to head reports nothing."
     ),
-    example="migrations/schema_contract.py",
+    example="agentflow_core/migrations/schema_contract.py",
     rationale=(
         "The model metadata is the schema people read and the tests build. If it drifts from the migrations, "
         "production runs a schema nobody reviewed."

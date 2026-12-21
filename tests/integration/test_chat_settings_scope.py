@@ -43,7 +43,7 @@ async def test_settings_ownership_atomic_patch_reset_and_isolation(monkeypatch, 
                 await release_write.wait()
             return result
 
-    migration = importlib.import_module("migrations.versions.0251_tenant_chat_settings")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0251_tenant_chat_settings")
     registry = ExtensionRegistry()
     registry.register(
         LoadedExtension(

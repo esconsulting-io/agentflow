@@ -22,7 +22,7 @@ _ENCRYPTED = {"__type": "agentflow.encrypted_tool_credentials.v1", "ciphertext":
 def test_upgrade_strips_dead_credential_keys_keeps_other_values_and_reruns_safely(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    migration = importlib.import_module("migrations.versions.0353_strip_dead_tool_credential_keys")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0353_strip_dead_tool_credential_keys")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     tool_configurations = {

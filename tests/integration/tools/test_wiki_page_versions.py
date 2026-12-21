@@ -408,7 +408,7 @@ async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant:
     url = provisioner._build_connection_url(tenant.name, drivername="postgresql+psycopg").render_as_string(
         hide_password=False
     )
-    migration = importlib.import_module("migrations.versions.0280_wiki_page_versions")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0280_wiki_page_versions")
 
     def run_step(step: Any) -> None:
         engine = sa.create_engine(url)
@@ -461,5 +461,7 @@ async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant:
     assert await schema() == ([], [], [])
     await asyncio.to_thread(run_step, migration.upgrade)
     # 0280 creates naive timestamps; 0464 converts them to timestamptz on the way back to head.
-    await asyncio.to_thread(run_step, importlib.import_module("migrations.versions.0464_catalog_timestamptz").upgrade)
+    await asyncio.to_thread(
+        run_step, importlib.import_module("agentflow_core.migrations.versions.0464_catalog_timestamptz").upgrade
+    )
     assert await schema() == (columns, indexes, checks)

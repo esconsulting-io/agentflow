@@ -15,7 +15,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.mark.parametrize("populated", [False, True])
 def test_lab_migration_round_trip_or_refusal_preserves_records(monkeypatch, populated):
-    migration = importlib.import_module("migrations.versions.0307_evaluation_lab_configurations")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0307_evaluation_lab_configurations")
     engine = sa.create_engine(
         parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     )

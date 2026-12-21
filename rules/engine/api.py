@@ -130,7 +130,7 @@ PRODUCTION = Scope(
         "tools/**",
         "main.py",
     ),
-    exclude=("**/__pycache__/**", "**/.venv/**", "**/node_modules/**", "**/tests/**"),
+    exclude=("agentflow_core/migrations/**", "**/__pycache__/**", "**/.venv/**", "**/node_modules/**", "**/tests/**"),
 )
 TESTS = Scope(include=("tests/**",), exclude=("**/__pycache__/**",))
 REPO = Scope(include=("**",), suffixes=())

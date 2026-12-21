@@ -23,7 +23,7 @@ exclude = ["*.md", "docs/*", ".cursor/*", "web/*"]
 [scope.quickstart]
 exclude = ["docs/*", ".cursor/*", "web/*"]
 [scope.budget]
-include = ["app/**", "framework/**", "agentflow_core/**", "agents/**", "tools/**", "migrations/**", "benchmarks/load/**", "uv.lock", ".github/workflows/load-profiles.yml"]
+include = ["app/**", "framework/**", "agentflow_core/**", "agents/**", "tools/**", "agentflow_core/migrations/**", "benchmarks/load/**", "uv.lock", ".github/workflows/load-profiles.yml"]
 [scope.guarded]
 selector = "python3 scripts/mutation_gate.py --guarded-paths"
 [scope.registered]
@@ -140,7 +140,7 @@ set -euo pipefail
 base_sha="$(git rev-parse "refs/remotes/origin/${BASE_REF}")"
 merge_base="$(git merge-base "$base_sha" "$HEAD_SHA")"
 
-lineages=('migrations/versions')
+lineages=('agentflow_core/migrations/versions' 'migrations/versions')
 
 touched_any=0
 conflicting_lineages=()
@@ -256,10 +256,14 @@ scope = "always"
 services = "none"
 command = '''
 set -euo pipefail
-if ! git show "refs/remotes/origin/${BASE_REF}:migrations/versions.lock" > "$RUNNER_TEMP/base.lock" 2>/dev/null; then
-  echo "Base branch has no migrations/versions.lock yet; nothing to compare."
-  exit 0
+base="refs/remotes/origin/${BASE_REF}"
+if git cat-file -e "$base:agentflow_core/migrations/versions.lock" 2>/dev/null; then
+  path=agentflow_core/migrations/versions.lock
+else
+  path=migrations/versions.lock
 fi
+echo "Comparing against $base:$path"
+git show "$base:$path" > "$RUNNER_TEMP/base.lock"
 args=(--base-lock "$RUNNER_TEMP/base.lock")
 if [[ "$ALLOW" == "true" ]]; then
   args+=(--allow-history-change)
@@ -319,7 +323,7 @@ ci_job = "security"
 ci_step = "Static security scan"
 scope = "code"
 services = "none"
-command = "uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high"
+command = "uv run bandit -r . -x './tests,./agentflow_core/migrations,./.venv' --severity-level high --confidence-level high"
 
 [[checks]]
 name = "no-vendors"

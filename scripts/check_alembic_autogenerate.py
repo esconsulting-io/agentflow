@@ -14,7 +14,8 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, pool
 from sqlalchemy.exc import SQLAlchemyError
 
-from migrations import schema_contract
+from agentflow_core._migration_imports import migration_imports
+from agentflow_core.migrations import schema_contract
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,7 +55,8 @@ def main() -> int:
 
     config = Config(str(ROOT / "alembic.ini"))
     script_directory = ScriptDirectory.from_config(config)
-    expected_heads = tuple(sorted(script_directory.get_heads()))
+    with migration_imports():
+        expected_heads = tuple(sorted(script_directory.get_heads()))
     engine = create_engine(
         schema_contract.get_database_url(config, require_environment=True),
         poolclass=pool.NullPool,

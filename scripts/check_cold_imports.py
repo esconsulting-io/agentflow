@@ -59,6 +59,7 @@ _IMPORT_TIMEOUT_SECONDS = 300
 # Modules that only run inside a host which sets up their context first. They stay in the cycle graph; they are not
 # cold-imported alone because they fail by design outside that host. Each pattern needs its reason.
 HOST_RUN_MODULES: dict[str, str] = {
+    "agentflow_core.migrations.*": "Frozen migration code requires the Alembic environment",
     "framework.extensions.alembic.env": "Alembic's env script: runs only under alembic, which provides context.config",
     "agentflow_core.bundled.connection_providers.*.tools": (
         "framework.tools.connection_providers imports a provider's tools only after registering its manifest, "
@@ -114,7 +115,7 @@ def import_time_edges(module: str, source: str, known: set[str], keep_tops: froz
     """First-party modules that importing ``module`` executes (directly), parents included.
 
     A target under one of ``keep_tops`` that is not a scanned module (a namespace package, or a package outside
-    ``PACKAGES``) is kept as its top-level name, so layer contracts see imports of it.
+    ``PACKAGES``) is kept by its matching prefix, so layer contracts see imports of it.
     """
     targets: set[str] = set()
     package = module if module in known and _is_package_name(module, known) else module.rpartition(".")[0]
@@ -129,8 +130,9 @@ def import_time_edges(module: str, source: str, known: set[str], keep_tops: froz
             if base:
                 targets.add(base)
                 targets.update(f"{base}.{alias.name}" for alias in node.names)
-    reached = {parent for target in targets for parent in _with_parents(target) if parent in known}
-    reached |= {target.partition(".")[0] for target in targets if target.partition(".")[0] in keep_tops}
+    reached = {
+        parent for target in targets for parent in _with_parents(target) if parent in known or parent in keep_tops
+    }
     return reached - {module}
 
 
@@ -265,7 +267,15 @@ LAYER_CONTRACTS = (
     LayerContract(
         name="framework/app load no bundled content",
         sources=("framework", "app"),
-        forbidden=("agentflow_core.bundled", "agents", "tools", "artifacts", "prompts", "migrations"),
+        forbidden=(
+            "agentflow_core.bundled",
+            "agentflow_core.migrations",
+            "agents",
+            "tools",
+            "artifacts",
+            "prompts",
+            "migrations",
+        ),
         exceptions={
             "framework.extensions.alembic.env": (
                 "Alembic's env script for the bundled migration history; runs only under alembic, never in the app "

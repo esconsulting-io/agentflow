@@ -12,6 +12,7 @@ from typing import Any, Callable
 from alembic.script import ScriptDirectory
 from alembic.script.revision import ResolutionError
 
+from agentflow_core._migration_imports import migration_imports
 from framework.core_paths import MIGRATIONS_ROOT
 from framework.knowledge.icon_contract import KB_UI_ICON_KEYS
 from framework.security.redaction import redact_text
@@ -35,6 +36,7 @@ def _script_directory() -> ScriptDirectory:
     return ScriptDirectory(str(MIGRATIONS_ROOT))
 
 
+@migration_imports()
 def _revision_lineage_contains(script: ScriptDirectory, current: str, required: str) -> bool:
     """Return whether an applied revision descends from the required revision.
 
@@ -193,7 +195,9 @@ def audit_tenants(
         return report
 
     migration_script = script or _script_directory()
-    if migration_script.get_revision(REQUIRED_MIGRATION) is None:
+    with migration_imports():
+        required = migration_script.get_revision(REQUIRED_MIGRATION)
+    if required is None:
         report["issues"] = [
             {
                 "check": "audit_configuration",

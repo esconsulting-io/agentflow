@@ -67,7 +67,9 @@ class _FakeOp:
 
 
 def _load_migration_module():
-    return importlib.reload(importlib.import_module("migrations.versions.0147_normalize_tenant_schema_signatures"))
+    return importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0147_normalize_tenant_schema_signatures")
+    )
 
 
 def _column(table_name: str, column_name: str, data_type: str) -> dict[str, str]:

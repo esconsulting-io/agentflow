@@ -1,4 +1,4 @@
-# path: migrations/versions/0900_widget_index.py
+# path: agentflow_core/migrations/versions/0900_widget_index.py
 from alembic import op
 
 revision = "0900_widget_index"

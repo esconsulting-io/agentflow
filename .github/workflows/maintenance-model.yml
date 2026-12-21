@@ -20,7 +20,7 @@ on:
       - "framework/artifacts/artifact_service.py"
       - "framework/artifacts/**"
       - "framework/mcp/token_refresh.py"
-      - "migrations/**"
+      - "agentflow_core/migrations/**"
       - "uv.lock"
       - ".github/workflows/maintenance-model.yml"
   pull_request:

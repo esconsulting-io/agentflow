@@ -23,7 +23,9 @@ pytestmark = [
 def test_upgrade_rekeys_pending_request_rows_to_the_derived_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the SQL digest drifts from ``build_execution_part_id`` (a background job, cancellation, or approval
     that started before the deploy could then never settle its row) or when settled rows are rewritten."""
-    migration = importlib.import_module("migrations.versions.0275_conversation_scoped_execution_part_ids")
+    migration = importlib.import_module(
+        "agentflow_core.migrations.versions.0275_conversation_scoped_execution_part_ids"
+    )
     engine = sa.create_engine(
         parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     )

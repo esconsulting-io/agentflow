@@ -9,7 +9,7 @@ import pytest
 
 from framework.artifacts.custom_renderer import CustomArtifactDefinition, validate_custom_artifact_runtime_data
 
-MIGRATION = importlib.import_module("migrations.versions.0431_custom_artifact_a2mdx")
+MIGRATION = importlib.import_module("agentflow_core.migrations.versions.0431_custom_artifact_a2mdx")
 
 
 FIXTURE = json.loads((Path(__file__).parents[2] / "fixtures/semantic_artifact.json").read_text())

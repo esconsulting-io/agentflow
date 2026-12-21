@@ -52,7 +52,7 @@ async def isolated_definitions(monkeypatch):
                 ScopedConfigOverrideModel.__table__,
             ):
                 await conn.run_sync(lambda sync, table=table: table.create(sync))
-            migration = importlib.import_module("migrations.versions.0214_budget_change_audit")
+            migration = importlib.import_module("agentflow_core.migrations.versions.0214_budget_change_audit")
 
             def upgrade(connection):
                 with Operations.context(MigrationContext.configure(connection)):

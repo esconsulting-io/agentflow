@@ -21,6 +21,7 @@ from pydantic import SecretStr, ValidationError
 import pytest
 from sqlalchemy.exc import ArgumentError
 
+from agentflow_core.migrations.schema_contract import get_database_url
 from app.middleware.auth.startup import report_auth_configuration
 from config.auth_issuers import M2M_ISSUERS_SETTING, USER_ISSUERS_SETTING, parse_issuer_entries
 from config.settings import Settings, settings
@@ -36,7 +37,6 @@ from framework.mcp.oauth_config import validate_mcp_oauth_configuration
 from framework.observability import backend as observability
 from framework.slack.tenant_config import _database_url_tenant
 from framework.utils.redis_pool import build_redis_client, shared_client_limits
-from migrations.schema_contract import get_database_url
 from scripts.sync_system_catalog import _resolve_tenant_name
 
 # Digits, so that the same value fits numeric settings.

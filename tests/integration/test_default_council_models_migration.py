@@ -48,7 +48,7 @@ def test_seed_keeps_the_previous_pool_order_filtered_to_the_tenants_enabled_mode
 ):
     """Fails when the seed reorders the pool, keeps a model the tenant's model settings do not enable (disabled
     provider or model, not in the selection, or not allowed by an active BYO tenant key), or pads a short list."""
-    migration = importlib.import_module("migrations.versions.0369_default_council_models")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0369_default_council_models")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     try:

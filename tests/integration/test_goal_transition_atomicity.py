@@ -144,7 +144,7 @@ async def test_legacy_writer_invalidates_projection_and_terminal_repair_is_concu
     assert "Legacy writer objective" in (await _projection(db, created.goal.id))["content"]
 
     await GoalService.cancel_conversation_goal(conversation_id, user_id="goal-owner")
-    migration = import_module("migrations.versions.0392_atomic_goal_transition")
+    migration = import_module("agentflow_core.migrations.versions.0392_atomic_goal_transition")
 
     def migrate(connection, direction):
         with Operations.context(MigrationContext.configure(connection)):

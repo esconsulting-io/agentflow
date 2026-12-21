@@ -26,7 +26,9 @@ def _sync_url() -> str:
 def test_upgrade_removes_only_retired_error_handling_selections_and_agent_snapshots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    migration = importlib.reload(importlib.import_module("migrations.versions.0283_retire_error_handling_prompt_block"))
+    migration = importlib.reload(
+        importlib.import_module("agentflow_core.migrations.versions.0283_retire_error_handling_prompt_block")
+    )
     engine = sa.create_engine(_sync_url())
 
     with engine.begin() as connection:

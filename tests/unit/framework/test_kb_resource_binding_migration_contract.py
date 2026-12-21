@@ -5,7 +5,7 @@ from unittest.mock import Mock, call
 
 
 def test_binding_migration_fails_closed_before_canonical_update(monkeypatch) -> None:
-    migration = import_module("migrations.versions.0249_canonicalize_kb_resource_bindings")
+    migration = import_module("agentflow_core.migrations.versions.0249_canonicalize_kb_resource_bindings")
     execute = Mock()
     monkeypatch.setattr(migration.op, "execute", execute)
 

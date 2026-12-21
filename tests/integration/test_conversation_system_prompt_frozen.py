@@ -1004,7 +1004,7 @@ async def test_frozen_prompt_receipts_link_exact_root_user_agent_and_message(req
 def test_prompt_provenance_upgrade_preserves_populated_frozen_bytes(requires_database, monkeypatch):
     from framework.database.connection import parse_database_url
 
-    migration = importlib.import_module("migrations.versions.0401_frozen_prompt_provenance")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0401_frozen_prompt_provenance")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     schema = f"prompt_receipt_{uuid4().hex}"
@@ -1242,7 +1242,7 @@ def test_core_withdrawal_populated_upgrade_tracks_old_scope_and_preserves_frozen
     from framework.database.connection import parse_database_url
     from framework.database.migration_models import CoreMemoryWithdrawal
 
-    migration = importlib.import_module("migrations.versions.0405_core_memory_withdrawals")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0405_core_memory_withdrawals")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     schema = f"memory_withdrawal_{uuid4().hex}"

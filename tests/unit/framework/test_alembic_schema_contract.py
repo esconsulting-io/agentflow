@@ -11,7 +11,7 @@ from alembic.operations import ops
 from sqlalchemy import Column, Computed, MetaData, Table, Text, text
 from sqlalchemy.dialects import postgresql
 
-from migrations import schema_contract
+from agentflow_core.migrations import schema_contract
 from scripts import check_alembic_autogenerate
 
 

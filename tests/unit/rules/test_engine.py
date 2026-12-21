@@ -596,7 +596,7 @@ def test_scope_globs() -> None:
     assert PRODUCTION.matches("main.py")
     assert not PRODUCTION.matches("tests/unit/test_x.py")
     assert not PRODUCTION.matches("framework/tests/x.py")
-    assert not PRODUCTION.matches("migrations/versions/0001_x.py")
+    assert not PRODUCTION.matches("agentflow_core/migrations/versions/0001_x.py")
     assert not PRODUCTION.matches("scripts/check_ratchet.py")
     assert not PRODUCTION.matches("framework/x.md")
     scoped = PRODUCTION.but(exclude=["config/**", "framework/database/tenant_provisioning*"])

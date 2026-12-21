@@ -115,8 +115,8 @@ async def test_populated_version_receipt_upgrade_and_indexed_root_selection_keep
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
-    previous = importlib.import_module("migrations.versions.0402_llm_parameter_receipts")
-    migration = importlib.import_module("migrations.versions.0427_saved_agent_definition_receipts")
+    previous = importlib.import_module("agentflow_core.migrations.versions.0402_llm_parameter_receipts")
+    migration = importlib.import_module("agentflow_core.migrations.versions.0427_saved_agent_definition_receipts")
     schema = "saved_definition_" + uuid4().hex
     db = await get_database()
 

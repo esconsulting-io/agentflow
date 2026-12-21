@@ -23,7 +23,7 @@ Use this skill to review database changes for correctness, tenant safety, async 
 3. Check the current migration head before creating or reviewing migration work:
 
 ```bash
-uv run alembic heads
+uv run python -m scripts.alembic_cli heads
 ```
 
 ## Async SQLAlchemy Review
@@ -58,7 +58,7 @@ uv run alembic heads
 - Add unit tests for query-building helpers when possible.
 - Add integration tests for transaction, concurrency, migration, tenant routing, and persistence behavior.
 - Run focused tests with `uv run python -m pytest ...`.
-- Run `uv run alembic heads` after migration edits.
+- Run `uv run python -m scripts.alembic_cli heads` after migration edits.
 - For deployment-sensitive migrations, test upgrade locally and inspect SQL impact before declaring the migration safe.
 
 ## Upstream Influence
