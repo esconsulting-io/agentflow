@@ -37,7 +37,7 @@ async def prepare_attempt_in_session(
     usage_event_key: str,
     evidence: dict[str, Any],
     created_at: datetime,
-) -> str:
+) -> sa.RowMapping:
     """Persist one pre-dispatch identity. Admission grants permission to send.
 
     Reusing an attempt key must not permit a second provider dispatch. Outcomes
@@ -53,7 +53,7 @@ async def prepare_attempt_in_session(
     ceiling = snapshot["ceiling_usd"] if snapshot is not None else dispatch.get("reservation_ceiling_usd")
     context = funding.context
     attempt_id = str(uuid.uuid4())
-    await session.execute(
+    inserted = await session.execute(
         sa.text("""
             INSERT INTO provider_attempt_evidence (
                 attempt_id, tenant_name, usage_event_key, created_at, phase,
@@ -62,7 +62,8 @@ async def prepare_attempt_in_session(
             ) VALUES (
                 :id, :tenant, :key, :created, 'pre_dispatch', :provider, :model, :budget_provider,
                 :funder, :attribution, :period, :ceiling, CAST(:evidence AS jsonb), :digest
-            )
+            ) RETURNING attempt_id, tenant_name, budget_subject_key, budget_period_start,
+                        evidence_digest, reserved_ceiling_usd, phase, evidence
         """),
         {
             "id": uuid.UUID(attempt_id),
@@ -86,7 +87,7 @@ async def prepare_attempt_in_session(
             "digest": hashlib.sha256(encoded.encode()).hexdigest(),
         },
     )
-    return attempt_id
+    return inserted.mappings().one()
 
 
 async def claim_prepared_attempt_in_session(

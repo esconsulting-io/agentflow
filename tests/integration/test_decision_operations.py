@@ -12,7 +12,9 @@ import sqlalchemy as sa
 
 from framework.batch import job_store
 from framework.context.tool_context import current_auth_principal
+from framework.database.admission_retry import acquire_with_retry
 from framework.database.connection import get_database
+from framework.database.errors import DatabaseBusyError
 from framework.decisions import jobs, service
 from framework.decisions.models import DecisionRequest, DecisionResponse, DecisionRetry, DecisionSubmission
 from framework.execution import run_callback_delivery
@@ -82,6 +84,41 @@ async def test_live_item_progress_distinguishes_queued_processing_and_settled_wo
         if task is not None:
             await task
         current_auth_principal.reset(token)
+
+
+async def test_transient_result_checkout_refusal_does_not_lose_or_repeat_a_paid_decision(
+    processing_tenant, funded_processing_tenant, monkeypatch
+):
+    budget, _, _ = funded_processing_tenant
+    principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)
+    save = job_store.save_results
+    refused = False
+
+    async def save_after_contention(*args, **kwargs):
+        async def checkout():
+            nonlocal refused
+            if not refused:
+                refused = True
+                raise DatabaseBusyError(scope="tenant", retry_after_seconds=1)
+
+        await acquire_with_retry(checkout)
+        return await save(*args, **kwargs)
+
+    monkeypatch.setattr(job_store, "save_results", save_after_contention)
+    token = current_auth_principal.set(principal)
+    try:
+        submission = DecisionSubmission(
+            request_id=str(uuid4()),
+            items=[{"id": "first", "state": "request one"}],
+            questions={"research": {"type": "noul", "instructions": "Needs research?"}},
+        )
+        response = await jobs.submit_decisions(submission, principal)
+        replay = await jobs.submit_decisions(submission, principal)
+    finally:
+        current_auth_principal.reset(token)
+    assert refused
+    assert response.progress.succeeded == replay.progress.succeeded == 1
+    assert len(dispatches) == 1
 
 
 @pytest.mark.parametrize("size", [1, 41])

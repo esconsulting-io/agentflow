@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.engine.url import make_url
 
-from framework.database.admission_retry import chat_admission_retry
+from framework.database.admission_retry import interactive_admission_retry
 from framework.database.base import DatabaseConfig
 from framework.database.errors import DatabaseBusyError
 from framework.database.postgresql import PostgreSQLSessionPool
@@ -115,7 +115,7 @@ async def test_chat_recovers_one_refused_checkout_without_replaying_the_transact
     monkeypatch.setattr("framework.database.tenant_registry.safe_increment", observe)
 
     async def chat():
-        async with chat_admission_retry(), database.async_session_factory() as session:
+        async with interactive_admission_retry("chat"), database.async_session_factory() as session:
             writes.append(await session.scalar(text("SELECT 42")))
 
     try:

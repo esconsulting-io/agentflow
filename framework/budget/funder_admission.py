@@ -194,7 +194,21 @@ async def _admit_prepared_attempt(
 ) -> None:
     require_tenant(attempt.tenant_id)
     async with bounded_session(sessions) as session:
-        prepared = await _capture_admission_in_session(session, attempt, fence)
+        row = (
+            (
+                await session.execute(
+                    sa.text("""
+                SELECT attempt_id, tenant_name, budget_subject_key, budget_period_start,
+                       evidence_digest, reserved_ceiling_usd, phase, evidence FROM provider_attempt_evidence
+                WHERE attempt_id=:id AND tenant_name=:tenant AND usage_event_key=:key FOR UPDATE
+            """),
+                    {"id": uuid.UUID(attempt.attempt_id), "tenant": attempt.tenant_id, "key": attempt.usage_event_key},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        prepared = await _capture_admission_in_session(session, attempt, fence, row)
         await session.commit()
     await _reserve_and_claim(sessions, authority, prepared)
 
@@ -210,23 +224,8 @@ class _PreparedAdmission:
 
 
 async def _capture_admission_in_session(
-    session: Any, attempt: ProviderDispatchAttempt, fence: FunderFence
+    session: Any, attempt: ProviderDispatchAttempt, fence: FunderFence, row: sa.RowMapping | None
 ) -> _PreparedAdmission:
-    attempt_id = uuid.UUID(attempt.attempt_id)
-    row = (
-        (
-            await session.execute(
-                sa.text("""
-            SELECT attempt_id, tenant_name, budget_subject_key, budget_period_start,
-                   evidence_digest, reserved_ceiling_usd, phase, evidence FROM provider_attempt_evidence
-            WHERE attempt_id=:id AND tenant_name=:tenant AND usage_event_key=:key FOR UPDATE
-        """),
-                {"id": attempt_id, "tenant": attempt.tenant_id, "key": attempt.usage_event_key},
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
     if row is None or row["phase"] != "pre_dispatch":
         raise AuthorityConflict("Admission requires an unclaimed pre-dispatch attempt")
     raw_snapshot = row["evidence"]["dispatch_evidence"].get("price_snapshot")
@@ -301,7 +300,7 @@ async def prepare_and_admit_provider_attempt(
 
     async def prepare() -> _PreparedAdmission:
         async with bounded_session(sessions) as session:
-            attempt = await prepare_provider_dispatch_attempt_in_session(
+            attempt, inserted = await prepare_provider_dispatch_attempt_in_session(
                 session,
                 tenant_id=tenant_id,
                 usage_event_key=usage_event_key,
@@ -309,7 +308,7 @@ async def prepare_and_admit_provider_attempt(
                 now=captured.captured_at,
             )
             fence = await load_runtime_fence_in_session(session, context=context, instant=captured.captured_at)
-            prepared = await _capture_admission_in_session(session, attempt, fence)
+            prepared = await _capture_admission_in_session(session, attempt, fence, inserted)
             await session.commit()
         observe_prepared_provider_dispatch_attempt(attempt)
         return prepared

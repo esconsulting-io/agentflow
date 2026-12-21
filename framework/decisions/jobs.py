@@ -18,6 +18,7 @@ from framework.cancellation import deregister_call
 from framework.context.call_registration import register_call
 from framework.context.tool_context import current_auth_principal
 from framework.context.usage import LLMUsageContext
+from framework.database.admission_retry import interactive_admission_retry
 from framework.database.connection import get_database, tenant_context
 from framework.decisions.models import (
     DecisionProgress,
@@ -155,6 +156,7 @@ async def cancel_decision_request(request_id: str, principal: AuthenticatedPrinc
     return await decision_status(job_id, principal)
 
 
+@interactive_admission_retry("decision")
 async def submit_decisions(
     submission: DecisionSubmission,
     principal: AuthenticatedPrincipal,
@@ -296,6 +298,7 @@ async def _claim_items(
         return set(rows.scalars().all())
 
 
+@interactive_admission_retry("decision")
 async def process_decision_job(
     job_id: str,
     request_payload: dict,

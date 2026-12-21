@@ -186,7 +186,7 @@ async def prepare_provider_dispatch_attempt_in_session(
     usage_event_key: str,
     dispatch_evidence: dict[str, Any],
     now: datetime | None = None,
-) -> ProviderDispatchAttempt:
+) -> tuple[ProviderDispatchAttempt, sa.RowMapping]:
     """Insert validated evidence in the caller's tenant transaction; never commit or observe it here."""
     if not isinstance(tenant_id, str) or not tenant_id:
         raise ValueError("Provider dispatch requires an explicit tenant")
@@ -207,7 +207,7 @@ async def prepare_provider_dispatch_attempt_in_session(
     if funding.tenant_id != tenant_id:
         raise ValueError("Attempt funding tenant does not match dispatch tenant")
 
-    attempt_id = await prepare_attempt_in_session(
+    row = await prepare_attempt_in_session(
         session,
         tenant_id=tenant_id,
         usage_event_key=payload["usage_event_key"],
@@ -215,14 +215,14 @@ async def prepare_provider_dispatch_attempt_in_session(
         created_at=created_at,
     )
     attempt = ProviderDispatchAttempt(
-        attempt_id=attempt_id,
+        attempt_id=str(row["attempt_id"]),
         tenant_id=tenant_id,
         usage_event_key=payload["usage_event_key"],
         price_snapshot=snapshot,
         funding=funding,
         agent_attribution=AgentUsageAttribution.from_evidence(dispatch_evidence),
     )
-    return attempt
+    return attempt, row
 
 
 def observe_prepared_provider_dispatch_attempt(attempt: ProviderDispatchAttempt) -> None:
@@ -246,7 +246,7 @@ async def arm_provider_dispatch_attempt(
         database = await get_database()
         # Boundary: the evidence commits before the provider can receive a request.
         async with write_scope(database, None) as session:
-            attempt = await prepare_provider_dispatch_attempt_in_session(
+            attempt, _ = await prepare_provider_dispatch_attempt_in_session(
                 session,
                 tenant_id=tenant_id,
                 usage_event_key=usage_event_key,
