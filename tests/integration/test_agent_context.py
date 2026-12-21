@@ -55,7 +55,7 @@ async def api(principal: AuthenticatedPrincipal) -> AsyncIterator[AsyncClient]:
 async def test_context_is_the_system_prompt_and_tools_a_turn_sends(improver):  # noqa: F811
     """Fails if the context's system blocks, joined, differ from the system message of a real chat turn, or its tools
     from the function definitions that turn sends."""
-    agent_id = await evaluated_agent(improver, tools=("get_current_time",))
+    agent_id = await evaluated_agent(improver, tools=("list_models",))
     async with api(improver) as client:
         response = await client.get(f"{API_PREFIX}/agents/{agent_id}/context")
     assert response.status_code == 200, response.text
@@ -83,10 +83,8 @@ async def test_context_is_the_system_prompt_and_tools_a_turn_sends(improver):  #
         }
         for t in context["tools"]
     ] == tools
-    current_time = next(tool for tool in context["tools"] if tool["name"] == "get_current_time")
-    assert (
-        current_time["assignment"] is not None and current_time["route"] == f"{API_PREFIX}/tools/{current_time['id']}"
-    )
+    models_tool = next(tool for tool in context["tools"] if tool["name"] == "list_models")
+    assert models_tool["assignment"] is not None and models_tool["route"] == f"{API_PREFIX}/tools/{models_tool['id']}"
     conversation_blocks = [block for block in context["prompt"]["blocks"] if "{conversation_id}" in block["text"]]
     assert conversation_blocks and all(block["varies"] == "request" for block in conversation_blocks)
     assert context["model"]["llm"]["model"] == "openai/gpt-5.4-mini"
@@ -105,7 +103,6 @@ async def test_the_improver_receives_exactly_its_tools_and_prompt_blocks(improve
         "agentflow_get_table",
         "apply_configuration",
         "get_cached_result",
-        "get_current_time",
         "get_mention_context",
         "launch_eval_run",
         "load_artifact_spec",
@@ -141,7 +138,7 @@ async def test_the_improver_receives_exactly_its_tools_and_prompt_blocks(improve
 
 async def test_available_lists_what_the_agent_lacks_and_the_caller_can_use(improver):  # noqa: F811
     """Fails if an assigned skill or tool is offered as available, or a skill disabled in the workspace is offered."""
-    agent_id = await evaluated_agent(improver, tools=("get_current_time",))
+    agent_id = await evaluated_agent(improver, tools=("list_models",))
     async with api(improver) as client:
         created = {}
         for label in ("assigned", "offered", "disabled"):
@@ -198,7 +195,7 @@ async def read_counting_checkouts(client: AsyncClient, agent_id: str) -> tuple[d
 async def test_context_takes_the_same_few_checkouts_however_many_resources_exist(improver):  # noqa: F811
     """Fails if reading the context takes more than one workspace session plus the reads a turn's preparation makes,
     or if its checkouts grow with the number of assigned and available resources."""
-    agent_id = await evaluated_agent(improver, tools=("get_current_time",))
+    agent_id = await evaluated_agent(improver, tools=("list_models",))
     async with api(improver) as client:
         before, small = await read_counting_checkouts(client, agent_id)
         for index in range(4):

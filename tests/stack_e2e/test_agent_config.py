@@ -224,7 +224,7 @@ def test_subagent_is_created_configured_toggled_and_scoped_to_its_parent(
         tool_ids=[tool_id(api, "calculator")],
     ) as agent:
         subagent_id = agent["id"]
-        added = api.put(f"/agents/{subagent_id}/tools/{tool_id(api, 'get_current_time')}", json={})
+        added = api.put(f"/agents/{subagent_id}/tools/{tool_id(api, 'list_models')}", json={})
         assert added.status_code in {200, 201}, added.text
 
         config = api.get(f"/agents/{subagent_id}")
@@ -233,7 +233,7 @@ def test_subagent_is_created_configured_toggled_and_scoped_to_its_parent(
         assert [parent["id"] for parent in config.json()["agents"]] == [MAIN_AGENT_ID]
         assert api.get(f"/agents/{subagent_id}/prompt-blocks").json()["prompt_block_ids"] == composition
         tools = {tool["name"] for tool in api.get(f"/agents/{subagent_id}/tools").json()}
-        assert {"calculator", "get_current_time"} <= tools
+        assert {"calculator", "list_models"} <= tools
         guardrails = api.get(f"/agents/{subagent_id}/guardrails")
         assert guardrails.status_code == 200, guardrails.text
         assert SEEDED_GUARDRAIL in [row["id"] for row in guardrails.json()]

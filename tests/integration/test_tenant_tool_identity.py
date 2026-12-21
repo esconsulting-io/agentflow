@@ -46,7 +46,7 @@ from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_TOOL = "get_current_time"
+_TOOL = "search_attachments"
 _OTHER_TOOL = "list_models"
 _SCOPE = ScopeRef(provider="directory", scope_type="account", scope_id="account-1")
 

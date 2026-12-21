@@ -42,7 +42,6 @@ async def state(monkeypatch):
     root, child = f"requirement-{uuid4()}", f"requirement-{uuid4()}"
     planning_skill_id = None
     names = [
-        "get_current_time",
         "get_cached_result",
         "search_current_conversation",
         "search_past_conversations",
@@ -305,7 +304,6 @@ async def test_convergence_is_idempotent_and_query_count_is_independent_of_agent
     assert all(
         set(tools)
         == {
-            "get_current_time",
             "get_cached_result",
             "search_current_conversation",
             "search_past_conversations",

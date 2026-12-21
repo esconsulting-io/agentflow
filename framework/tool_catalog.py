@@ -102,7 +102,6 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
 )
 
 BASELINE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
-    "get_current_time": ("Current time",),
     "get_cached_result": ("Conversation history",),
     "search_current_conversation": ("Conversation history",),
     "search_past_conversations": ("Conversation history",),

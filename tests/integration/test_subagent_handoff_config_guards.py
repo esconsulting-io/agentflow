@@ -566,7 +566,6 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             )
             assert set(artifacts.scalars()) == {str(artifact_id)}
             assert {row[2] for row in tools if row[1].get("_managed_by_tool_requirement")} == {
-                "get_current_time",
                 "get_cached_result",
                 "load_artifact_spec",
                 "read_artifact",

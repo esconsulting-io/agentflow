@@ -836,6 +836,7 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(attachm
         "call_read_workspace": ("read_file", {"path": "notes.md"}),
         "call_list_directory": ("list_directory", {"directory": "."}),
         "call_list_kbs": ("list_knowledge_bases", {}),
+        "call_clock": ("get_current_time", {}),
         "call_weather": ("get_current_weather", {"location": "Boston, Massachusetts, US"}),
         "call_forecast": ("get_weather_forecast", {"location": "Boston, Massachusetts, US", "units": "metric"}),
         "call_review": ("create_artifact_for_review", {"artifact_type": "draft_email", "content": {"to": "a@b.c"}}),
@@ -874,12 +875,14 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(attachm
         "call_read_workspace": "TOOL_RETIRED",
         "call_list_directory": "ValueError",
         "call_list_kbs": "ValueError",
+        "call_clock": "TOOL_RETIRED",
         "call_weather": "TOOL_RETIRED",
         "call_forecast": "TOOL_RETIRED",
         "call_review": "TOOL_RETIRED",
         "call_validate": "TOOL_RETIRED",
         "call_location": "TOOL_RETIRED",
     }
+    assert "sent_at" in results["call_clock"]["error_message"]
     for call_id in ("call_read_file", "call_read_kb", "call_read_workspace"):
         assert results[call_id]["error_message"] == (
             "read_file was retired. Use read_attachment(file_id, start_line) for chat attachments or "

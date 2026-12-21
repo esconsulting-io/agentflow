@@ -63,8 +63,10 @@ async def test_a_tool_call_without_arguments_is_answered_and_the_turn_replies(
             "aws_secret_access_key": "test-only-placeholder",
         },
     )
-    clock = await ToolService.get_tool_by_name("get_current_time")
-    agent = await _create(client, llm_config={"model": "bedrock/anthropic.claude-sonnet-5-5"}, tool_ids=[clock.id])
+    attachments = await ToolService.get_tool_by_name("search_attachments")
+    agent = await _create(
+        client, llm_config={"model": "bedrock/anthropic.claude-sonnet-5-5"}, tool_ids=[attachments.id]
+    )
     conversation = await ConversationService.create_conversation(
         owner_user_id=owner.user_id, title="Empty tool input", agent_id=agent["id"]
     )
@@ -81,7 +83,7 @@ async def test_a_tool_call_without_arguments_is_answered_and_the_turn_replies(
                         "contentBlockStart",
                         {
                             "contentBlockIndex": 0,
-                            "start": {"toolUse": {"toolUseId": "tooluse_clock", "name": "get_current_time"}},
+                            "start": {"toolUse": {"toolUseId": "tooluse_attachments", "name": "search_attachments"}},
                         },
                     ),
                     *(
@@ -96,7 +98,7 @@ async def test_a_tool_call_without_arguments_is_answered_and_the_turn_replies(
         return _stream(
             [
                 ("messageStart", {"role": "assistant"}),
-                ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Clock read."}}),
+                ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Attachments checked."}}),
                 ("contentBlockStop", {"contentBlockIndex": 0}),
                 ("messageStop", {"stopReason": "end_turn"}),
                 ("metadata", _USAGE),
@@ -108,14 +110,14 @@ async def test_a_tool_call_without_arguments_is_answered_and_the_turn_replies(
         response = await client.post(
             f"/api/v1/agents/{agent['id']}/chat",
             json={
-                "message": "What time is it?",
+                "message": "Check my attachments.",
                 "message_id": str(uuid4()),
                 "conversation_id": conversation.id,
                 "stream": True,
             },
         )
     assert response.status_code == 200, response.text
-    assert "Clock read." in response.text, response.text
+    assert "Attachments checked." in response.text, response.text
     assert len(captured) == 2
     call = next(
         block["toolUse"]
@@ -124,10 +126,10 @@ async def test_a_tool_call_without_arguments_is_answered_and_the_turn_replies(
         for block in message["content"]
         if "toolUse" in block
     )
-    assert call == {"toolUseId": "tooluse_clock", "name": "get_current_time", "input": {}}
+    assert call == {"toolUseId": "tooluse_attachments", "name": "search_attachments", "input": {}}
     parts = await ConversationService.get_conversation_parts(conversation.id)
     request = next(part for part in parts if part.part_type == "tool_request")
-    assert (request.tool_name, request.status, request.input_data) == ("get_current_time", "completed", {})
-    assert any(part.part_type == "agent_text" and part.content == "Clock read." for part in parts)
+    assert (request.tool_name, request.status, request.input_data) == ("search_attachments", "completed", {})
+    assert any(part.part_type == "agent_text" and part.content == "Attachments checked." for part in parts)
     assert fake_lab_provider == []
     await ConversationStore(db).delete_conversation(conversation.id)

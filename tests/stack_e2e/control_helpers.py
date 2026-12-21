@@ -24,7 +24,7 @@ from tests.stack_e2e.tools_helpers import subagent_body
 # tenant state other tests change, so a scripted MainAgent turn pins this model as a per-run override.
 OPENAI_MODEL = "openai/gpt-5.4"
 # A harmless tool MainAgent holds by default: scripts only answer model requests that offer tools.
-MAIN_AGENT_TOOL = "get_current_time"
+MAIN_AGENT_TOOL = "search_attachments"
 
 
 def as_user(name: str) -> dict[str, str]:

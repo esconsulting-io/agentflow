@@ -54,9 +54,9 @@ class _GatedProvider(_SlowProviderLLM):
         if self._label(messages)[0] != "candidate:CHAT":
             return super()._get_intelligent_response(messages, tools)
         if self.requests.count("candidate:CHAT") > 1:
-            return "It is time to check the results.", None
+            return "Attachments checked.", None
         call = SimpleNamespace(
-            id=f"call_{uuid4().hex}", function=SimpleNamespace(name="get_current_time", arguments="{}")
+            id=f"call_{uuid4().hex}", function=SimpleNamespace(name="search_attachments", arguments="{}")
         )
         return None, [call]
 
@@ -298,7 +298,7 @@ async def test_one_run_at_full_concurrency_leaves_a_chat_turn_and_page_loads_fre
         async with tenant_context(harness.tenant):
             return await execute_agent_chat(
                 request=BaseAgentRequest(
-                    message="CHAT: what time is it?",
+                    message="CHAT: check my attachments",
                     message_id=f"message_{uuid4().hex}",
                     stream=False,
                     origin_type="user_chat",

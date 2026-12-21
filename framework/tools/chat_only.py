@@ -19,7 +19,6 @@ CHAT_ONLY_SYSTEM_TOOLS = frozenset(
         "forecast_timeseries",
         "get_agent_progress",
         "get_cached_result",
-        "get_current_time",
         "get_mention_context",
         "interact_artifact",
         "list_models",

@@ -370,11 +370,11 @@ def test_skill_import_create_update_and_assign(api: httpx.Client) -> None:
     assert created.status_code in {200, 201}, created.text
     skill_id = created.json()["id"]
     try:
-        updated = api.patch(f"/skills/{skill_id}", json={"required_tools": ["calculator", "get_current_time"]})
+        updated = api.patch(f"/skills/{skill_id}", json={"required_tools": ["calculator", "list_models"]})
         assert updated.status_code == 200, updated.text
         detail = api.get(f"/skills/{skill_id}")
         assert detail.status_code == 200, detail.text
-        assert sorted(detail.json()["required_tools"]) == ["calculator", "get_current_time"]
+        assert sorted(detail.json()["required_tools"]) == ["calculator", "list_models"]
         assert "Use the calculator for arithmetic." in detail.json()["body"]
         note = api.get(f"/skills/{skill_id}/files/reference/notes.md")
         assert note.status_code == 200 and "STACK_E2E_SKILL_FILE" in note.text, note.text
@@ -387,7 +387,7 @@ def test_skill_import_create_update_and_assign(api: httpx.Client) -> None:
             assert name in json.dumps(skills.json())
             # Required tools converge onto the agent with the skill.
             tools = assigned(api, agent["id"])
-            assert {"load_skill", "calculator", "get_current_time"} <= set(tools)
+            assert {"load_skill", "calculator", "list_models"} <= set(tools)
     finally:
         assert api.delete(f"/skills/{skill_id}").status_code == 204
 

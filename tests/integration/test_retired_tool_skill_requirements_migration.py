@@ -1,4 +1,4 @@
-"""Migration 0384 lets tenants whose saved skills require retired tools bootstrap again."""
+"""Tool retirement migrations let tenants whose saved skills require retired tools bootstrap again."""
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_conve
             True,
         ),
         "inactive": (["read_file", "validate_artifact"], False),
+        "clock": (["get_current_time", "search_web"], True),
         "unaffected": (["search_web"], True),
     }
     ids = {key: uuid4() for key in saved}
@@ -83,9 +84,10 @@ async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_conve
             def apply(sync_connection):
                 monkeypatch.setattr(_MIGRATION, "op", Operations(MigrationContext.configure(sync_connection)))
                 _MIGRATION.upgrade()
-                retire = importlib.import_module("migrations.versions.0512_retire_create_artifact")
-                monkeypatch.setattr(retire, "op", Operations(MigrationContext.configure(sync_connection)))
-                retire.upgrade()
+                for revision in ("0512_retire_create_artifact", "0514_retire_current_time"):
+                    retire = importlib.import_module(f"migrations.versions.{revision}")
+                    monkeypatch.setattr(retire, "op", Operations(MigrationContext.configure(sync_connection)))
+                    retire.upgrade()
 
             await connection.run_sync(apply)
             await session.commit()
@@ -97,6 +99,7 @@ async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_conve
         "successors": ["search_web", "model_council", "read_attachment"],
         "existing-successor": ["model_council"],
         "removed": ["search_web"],
+        "clock": ["search_web"],
         "inactive": ["read_attachment"],
     }
     changed = {"required_tools", "revision", "updated_at"}
@@ -126,6 +129,6 @@ async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_conve
             ).scalars()
         )
     assert {"model_council", "read_attachment", "search_web"} <= granted
-    assert "create_artifact" not in granted
+    assert granted.isdisjoint({"create_artifact", "get_current_time"})
     skills = {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent_id)}
     assert {f"retired-{key}-{suffix}" for key, (_, active) in saved.items() if active} <= skills
