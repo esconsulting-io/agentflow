@@ -3,6 +3,7 @@ import { drawerWidth } from "../../lib/drawer-widths";
 import LoadingStatus from "../LoadingStatus.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { useLazyComponents } from "../../composables/lazy-component";
+import { panelFocusGuard } from "../../composables/late-panel-focus";
 import type {KbIndexRepository} from '../../lib/kb-index-recovery';
 import {createKbIndexActivity,kbIndexNeedsDepartureGuard} from '../../lib/kb-index-activity';
 import type {KbConfigurationRepository} from '../../lib/kb-configuration';
@@ -504,7 +505,8 @@ const labWorkspace = ref<InstanceType<typeof AgentLabWorkspaceType> | null>(null
 const isTools = computed(() => Boolean(isDemo.value||props.toolsRepository) && route.value.pathname === toolsPath);
 const isToolsCatalog = computed(() => isTools.value && toolsSection(route.value.search) === 'tools');
 const toolAuthoringWorkspace=ref<InstanceType<typeof ToolAuthoringWorkspaceType>|null>(null),toolDraftPanel=ref<InstanceType<typeof ToolDraftArtifactType>|null>(null);
-watch([()=>toolAuthoringWorkspace.value?.draftView?.identity,toolDraftPanel],async([id,panel])=>{if(!id||!panel)return;await nextTick();if(toolAuthoringWorkspace.value?.draftView?.identity===id)toolDraftPanel.value?.focusHeading();});
+const toolDraftFocus=panelFocusGuard(()=>toolAuthoringWorkspace.value?.draftView?.identity,()=>agentWorkArea.value);
+watch([()=>toolAuthoringWorkspace.value?.draftView?.identity,toolDraftPanel],async([id,panel])=>{if(!id||!panel)return;await nextTick();if(toolDraftFocus()&&toolAuthoringWorkspace.value?.draftView?.identity===id)toolDraftPanel.value?.focusHeading();});
 const restoreToolsHeading = ref(false);
 watch([isToolAuthoring, toolAuthoringWorkspace], async ([active, workspace], [previous]) => {
   if (active !== previous) restoreToolsHeading.value = !active && Boolean(previous) && isTools.value;
@@ -568,14 +570,16 @@ watch(kbIndexActivity.entries,(entries,previousEntries)=>{
  workspace.searchState.markIndexUpdated();
  void refreshKnowledgeBaseAfterReplacement();
 });
-watch([()=>knowledgeBasesWorkspace.value?.recoveryOpen,kbRecoveryPanel],async([open,panel])=>{if(open&&panel){await nextTick();kbRecoveryPanel.value?.focusHeading();}});
+const kbRecoveryFocus=panelFocusGuard(()=>knowledgeBasesWorkspace.value?.recoveryOpen,()=>agentWorkArea.value);
+watch([()=>knowledgeBasesWorkspace.value?.recoveryOpen,kbRecoveryPanel],async([open,panel])=>{if(open&&panel){await nextTick();if(kbRecoveryFocus())kbRecoveryPanel.value?.focusHeading();}});
 let lastFocusedKbPanel: InstanceType<typeof KnowledgeBaseDetailType> | null = null;
+const kbDetailFocus=panelFocusGuard(()=>knowledgeBasesWorkspace.value?.detailId,()=>agentWorkArea.value);
 watch([()=>knowledgeBasesWorkspace.value?.detailId,knowledgeBasePanel],async([id,panel])=>{
   if(!id||!panel){if(!id)lastFocusedKbPanel=null;return;}
   if(panel===lastFocusedKbPanel)return;
   lastFocusedKbPanel=panel;
   await nextTick();
-  if(knowledgeBasesWorkspace.value?.detailId===id&&knowledgeBasePanel.value===panel)panel.focusHeading();
+  if(kbDetailFocus()&&knowledgeBasesWorkspace.value?.detailId===id&&knowledgeBasePanel.value===panel)panel.focusHeading();
 });
 let knowledgeBasesHostRequest: AbortController | null = null;
 async function loadKnowledgeBasesHost() {
@@ -619,8 +623,10 @@ watchPostEffect(onCleanup => {
   onCleanup(() => cancelAnimationFrame(frame));
 });
 const mcpServerPanel=ref<InstanceType<typeof McpServerPanelType>|null>(null),mcpCatalogPanel=ref<InstanceType<typeof McpCatalogType>|null>(null);
-watch([()=>toolsWorkspace.value?.mcpCatalogView?.identity,mcpCatalogPanel],async([identity,panel])=>{if(!identity||!panel)return;await nextTick();if(toolsWorkspace.value?.mcpCatalogView?.identity===identity)mcpCatalogPanel.value?.focusHeading();});
+const mcpCatalogFocus=panelFocusGuard(()=>toolsWorkspace.value?.mcpCatalogView?.identity,()=>agentWorkArea.value);
+watch([()=>toolsWorkspace.value?.mcpCatalogView?.identity,mcpCatalogPanel],async([identity,panel])=>{if(!identity||!panel)return;await nextTick();if(mcpCatalogFocus()&&toolsWorkspace.value?.mcpCatalogView?.identity===identity)mcpCatalogPanel.value?.focusHeading();});
 const integrationPanel=ref<InstanceType<typeof IntegrationPanelType>|null>(null);
+const integrationFocus=panelFocusGuard(()=>toolsWorkspace.value?.integrationView?`${toolsWorkspace.value.integrationView.identity}:${toolsWorkspace.value.integrationView.mode}`:null,()=>agentWorkArea.value);
 watch([
   () => toolsWorkspace.value?.integrationView?.identity,
   () => toolsWorkspace.value?.integrationView?.mode === 'create',
@@ -629,21 +635,24 @@ watch([
   if (!identity || !panel) return;
   await nextTick();
   const current = toolsWorkspace.value?.integrationView;
-  if (current?.identity === identity && (current.mode === 'create') === creating) {
+  if (integrationFocus() && current?.identity === identity && (current.mode === 'create') === creating) {
     integrationPanel.value?.focusHeading();
   }
 });
-watch([()=>toolsWorkspace.value?.mcpView?.identity,mcpServerPanel],async([identity,panel])=>{if(!identity||!panel)return;await nextTick();if(toolsWorkspace.value?.mcpView?.identity===identity)mcpServerPanel.value?.focusHeading();});
+const mcpServerFocus=panelFocusGuard(()=>toolsWorkspace.value?.mcpView?.identity,()=>agentWorkArea.value);
+watch([()=>toolsWorkspace.value?.mcpView?.identity,mcpServerPanel],async([identity,panel])=>{if(!identity||!panel)return;await nextTick();if(mcpServerFocus()&&toolsWorkspace.value?.mcpView?.identity===identity)mcpServerPanel.value?.focusHeading();});
 const toolModule = shallowRef<{ initial: ToolModuleDraft | null; source: HTMLButtonElement; epoch: number } | null>(null), toolUploadPanel = ref<InstanceType<typeof ToolUploadPanelType> | null>(null);
+const toolUploadFocus = panelFocusGuard(() => toolModule.value?.epoch, () => agentWorkArea.value);
 watch([() => toolModule.value?.epoch, toolUploadPanel], async ([epoch, panel]) => {
   if (!epoch || !panel) return;
   await nextTick();
-  if (toolModule.value?.epoch === epoch) toolUploadPanel.value?.focusHeading();
+  if (toolUploadFocus() && toolModule.value?.epoch === epoch) toolUploadPanel.value?.focusHeading();
 });
+const toolFocus = panelFocusGuard(() => toolSelection.value?.tool.id, () => agentWorkArea.value);
 watch([() => toolSelection.value?.tool.id, toolPanel], async ([id, panel]) => {
   if (!id || !panel) return;
   await nextTick();
-  if (toolSelection.value?.tool.id === id) toolPanel.value?.focusHeading();
+  if (toolFocus() && toolSelection.value?.tool.id === id) toolPanel.value?.focusHeading();
 });
 const toolsRouteContextPending=ref(false),toolsRouteContextError=ref('');let toolsRouteContextRequest:AbortController|null=null;
 async function resolveToolsRouteContext(){
@@ -807,7 +816,8 @@ watchEffect(() => {
 });
 const requestedWorkspaceView = computed(() => memoryCompanion.value&&memoryNarrow.value || skillDetailOpen.value&&skillsNarrow.value || guardrailsPanelOpen.value&&guardrailsNarrow.value || artifactDetailOpen.value && artifactsNarrow.value || toolsDetailOpen.value && toolsNarrow.value ? 'companion' : memoryCompanion.value || skillDetailOpen.value || guardrailsPanelOpen.value || artifactDetailOpen.value || toolAuthoringWorkspace.value?.draftView || toolsDetailOpen.value || sceneCompanion.value ? 'split' : 'primary');
 watch([()=>workspaceSplit.value?.element,isMemory],([element,active],_previous,onCleanup)=>{if(!element||!active)return;const measure=()=>memoryNarrow.value=element.getBoundingClientRect().width<workspaceSplitBounds.value.primaryMin+workspaceSplitBounds.value.companionMin+12;measure();const observer=new ResizeObserver(measure);observer.observe(element);onCleanup(()=>observer.disconnect());},{flush:'post'});
-watch([()=>memoryCompanion.value?.id,memoryPanel],async([id,panel])=>{if(!id||!panel)return;await nextTick();if(memoryCompanion.value?.id===id)memoryPanel.value?.focusHeading();});
+const memoryFocus=panelFocusGuard(()=>memoryCompanion.value?.id,()=>agentWorkArea.value);
+watch([()=>memoryCompanion.value?.id,memoryPanel],async([id,panel])=>{if(!id||!panel)return;await nextTick();if(memoryFocus()&&memoryCompanion.value?.id===id)memoryPanel.value?.focusHeading();});
 const splitPanelTransition = useSplitPanelTransition(() => workspaceSplit.value?.element, () => requestedWorkspaceView.value, currentPageHeading);
 const { view: workspaceView, open: workspacePanelOpen } = splitPanelTransition;
 let restoreToolFocusAfterLeave: (() => Promise<void>) | undefined;
@@ -827,15 +837,17 @@ const prepareToolsDrawerCloseFocus: PrepareToolsCloseFocus = (launcher, current,
 
 watch([()=>memoryPage.value?.returnRequested,workspaceView],async([requested,view])=>{if(!requested||view!=='primary'||!isMemory.value)return;const page=memoryPage.value;await nextTick();requestAnimationFrame(()=>{if(page===memoryPage.value&&isMemory.value&&workspaceView.value==='primary')page?.restoreFocus(currentPageHeading());});},{flush:'post'});
 watch([()=>workspaceSplit.value?.element,isTools],([element,active],_previous,onCleanup)=>{if(!element||!active)return;const measure=(width:number)=>toolsNarrow.value=width<workspaceSplitBounds.value.primaryMin+workspaceSplitBounds.value.companionMin+12;measure(element.getBoundingClientRect().width);const observer=new ResizeObserver(entries=>{if(entries[0])measure(entries[0].contentRect.width);});observer.observe(element);onCleanup(()=>observer.disconnect());},{flush:'post'});
-watch([()=>artifactsWorkspace.value?.panelOpen,()=>artifactsWorkspace.value?.panelLabel,artifactTypePanel],async([open,_label,panel])=>{if(open&&panel){await nextTick();if(artifactsWorkspace.value?.panelOpen)artifactTypePanel.value?.focusHeading();}});
+const artifactFocus=panelFocusGuard(()=>artifactsWorkspace.value?.panelOpen?artifactsWorkspace.value.panelLabel:null,()=>agentWorkArea.value);
+watch([()=>artifactsWorkspace.value?.panelOpen,()=>artifactsWorkspace.value?.panelLabel,artifactTypePanel],async([open,_label,panel])=>{if(open&&panel){await nextTick();if(artifactFocus()&&artifactsWorkspace.value?.panelOpen)artifactTypePanel.value?.focusHeading();}});
 watch([()=>workspaceSplit.value?.element,isGuardrails],([element,active],_previous,onCleanup)=>{
   if(!element||!active)return;
   const measure=()=>guardrailsNarrow.value=element.getBoundingClientRect().width<workspaceSplitBounds.value.primaryMin+workspaceSplitBounds.value.companionMin+12;
   measure();const observer=new ResizeObserver(measure);observer.observe(element);onCleanup(()=>observer.disconnect());
 },{flush:'post'});
+const guardrailFocus=panelFocusGuard(()=>guardrailsSelected.value?.id,()=>agentWorkArea.value);
 watch([()=>guardrailsSelected.value?.id,guardrailDetailsPanel],async([id,panel])=>{
   if(!id||!panel)return;
-  await nextTick();if(guardrailsSelected.value?.id===id)guardrailDetailsPanel.value?.focusHeading();
+  await nextTick();if(guardrailFocus()&&guardrailsSelected.value?.id===id)guardrailDetailsPanel.value?.focusHeading();
 });
 watch([()=>workspaceSplit.value?.element,isMentions],([element,active],_previous,onCleanup)=>{
   if(!element||!active)return;
@@ -843,15 +855,17 @@ watch([()=>workspaceSplit.value?.element,isMentions],([element,active],_previous
   measure();const observer=new ResizeObserver(measure);
   observer.observe(element);onCleanup(()=>observer.disconnect());
 },{flush:'post'});
+const mentionFocus=panelFocusGuard(()=>mentionsPanelOpen.value?mentionsCompanion.value?.id:null,()=>agentWorkArea.value);
 watch([mentionsPanelOpen,()=>mentionsCompanion.value?.id,mentionDetailsPanel],async([open,id,panel])=>{
   if(!open||!panel)return;
   await nextTick();
-  if(mentionsPanelOpen.value&&mentionsCompanion.value?.id===id)mentionDetailsPanel.value?.focusHeading();
+  if(mentionFocus()&&mentionsPanelOpen.value&&mentionsCompanion.value?.id===id)mentionDetailsPanel.value?.focusHeading();
 });
+const skillFocus=panelFocusGuard(()=>skillsPanelOpen.value&&skillsCompanion.value?`${skillsCompanion.value.contextKey}:${skillsCompanion.value.id}`:null,()=>agentWorkArea.value);
 watch([skillsPanelOpen,()=>skillsCompanion.value?.id,()=>skillsCompanion.value?.contextKey,skillDetailsPanel],async([open,id,key,panel])=>{
   if(!open||!panel)return;
   await nextTick();
-  if(skillsPanelOpen.value&&skillsCompanion.value?.id===id&&skillsCompanion.value?.contextKey===key)skillDetailsPanel.value?.focusHeading();
+  if(skillFocus()&&skillsPanelOpen.value&&skillsCompanion.value?.id===id&&skillsCompanion.value?.contextKey===key)skillDetailsPanel.value?.focusHeading();
 });
 const prefetchChunk = (load: () => Promise<unknown>) => { void load().catch(() => {}); };
 let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
