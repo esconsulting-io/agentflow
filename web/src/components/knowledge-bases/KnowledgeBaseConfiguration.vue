@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
-import {AcornButton,AcornConfigurationForm,AcornForm,AcornInformationList,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {ConfigurationChangeDetail,ConfigurationFormConfiguration} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornConfigurationForm,AcornForm,AcornInformationList,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {ConfigurationChangeDetail,ConfigurationFormConfiguration} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import {KbAvailabilitySessionError} from '../../lib/kb-availability';
 import {kbConfigurationDraft,kbConfigurationKeys,type KbConfigurationRepository,type KbConfigurationSnapshot} from '../../lib/kb-configuration';

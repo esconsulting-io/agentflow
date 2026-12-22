@@ -37,8 +37,6 @@ jobs:
         with:
           node-version-file: web/.node-version
       - uses: ./.github/actions/install-web-dependencies
-        env:
-          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
       - name: Run every nightly case on its original small-screen dimensions
         run: pnpm test:browser --grep='@responsive-only|@viewport-matrix' --fully-parallel --workers=100% --reporter=line,./scripts/browser-timing-reporter.mjs
       - name: Print failure context

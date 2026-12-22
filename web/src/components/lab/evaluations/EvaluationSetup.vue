@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
 import { AcornBadge, AcornButton, AcornCheckbox, AcornFormField, AcornInformationList, AcornInlineAlert, AcornInput,
-  AcornStack, AcornSwitch } from "@esconsulting-io/acorn-ui-vue";
-import { AcornItemManagement } from "@esconsulting-io/acorn-ui-vue/item-management";
+  AcornStack, AcornSwitch } from "@es-agentflow/acorn-ui-vue";
+import { AcornItemManagement } from "@es-agentflow/acorn-ui-vue/item-management";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import CreateWizardPage from "../../CreateWizardPage.vue";
 import AppIcon from "../../AppIcon.vue";

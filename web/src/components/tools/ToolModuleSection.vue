@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AcornButton,AcornCodeViewer,AcornInformationList,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornCodeViewer,AcornInformationList,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading} from '../AcornTypography';
 import type { ToolkitExport } from "../../lib/responses/toolkits.ts";
 import type {ToolModuleDraft} from '../../lib/tool-module-import';

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AcornFormField,AcornInput,AcornStack,AcornTextArea}from'@esconsulting-io/acorn-ui-vue';
+import {AcornFormField,AcornInput,AcornStack,AcornTextArea}from'@es-agentflow/acorn-ui-vue';
 import CreateFormDisclosure from '../CreateFormDisclosure.vue';
 import type{KnowledgeBaseCreateDraft}from'../../lib/knowledge-base-create';
 const props=defineProps<{draft:KnowledgeBaseCreateDraft;errors:Record<string,string>}>();

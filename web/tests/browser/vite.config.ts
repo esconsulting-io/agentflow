@@ -6,7 +6,7 @@ import type { Plugin, PreviewServer, ViteDevServer } from 'vite';
 import worker from "../../src/worker.ts";
 import { localPort } from "./local-origin.ts";
 import { costPreviewPlugin } from './cost-preview-plugin.ts';
-import { agentFlowConversationAssets } from '@esconsulting-io/acorn-ui-agentflow/vite';
+import { agentFlowConversationAssets } from '@es-agentflow/acorn-ui-agentflow/vite';
 const localCacheDir = `/tmp/agentflow-local-vite-${localPort}`;
 
 // Two application modules are empty on purpose and exist to be replaced here: with them the
@@ -64,7 +64,7 @@ export default defineConfig({
     // cold compilation waterfall. Later tests already reuse the transformed modules.
     warmup: { clientFiles: ["./src/components/agents/LiveAgentsEntry.vue"] },
     fs: {
-      allow: [fileURLToPath(new URL("../..", import.meta.url)), localCacheDir, realpathSync(new URL("../../node_modules/@esconsulting-io/acorn-ui-elements", import.meta.url))],
+      allow: [fileURLToPath(new URL("../..", import.meta.url)), localCacheDir, realpathSync(new URL("../../node_modules/@es-agentflow/acorn-ui-elements", import.meta.url))],
     },
   },
 });

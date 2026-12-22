@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,reactive,ref,useId,watch} from 'vue';
-import {AcornButton,AcornConfirmationDialog,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornLoadingIndicator,AcornSelect,AcornStack,AcornText} from '@esconsulting-io/acorn-ui-vue';
-import type {SelectChangeRequestDetail} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornConfirmationDialog,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornLoadingIndicator,AcornSelect,AcornStack,AcornText} from '@es-agentflow/acorn-ui-vue';
+import type {SelectChangeRequestDetail} from '@es-agentflow/acorn-ui-vue';
 import CreateDrawer from '../CreateDrawer.vue';
 import SettingsSection from '../settings/SettingsSection.vue';
 import GuardrailConfiguration from './GuardrailConfiguration.vue';

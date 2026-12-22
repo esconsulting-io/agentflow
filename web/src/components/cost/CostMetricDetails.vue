@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { AcornChart, AcornMetric, AcornReportCard, AcornStack, type ChartValue } from '@esconsulting-io/acorn-ui-vue';
+import { AcornChart, AcornMetric, AcornReportCard, AcornStack, type ChartValue } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import CollectionDetailDrawer from '../CollectionDetailDrawer.vue';
 import DrawerRegion from '../DrawerRegion.vue';

@@ -3,8 +3,8 @@ import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import {
   AcornAppLayout, AcornButton, AcornCollection, AcornDataTable, AcornMainContent,
   AcornMainWorkArea, AcornSurfaceHeader, AcornText,
-} from '@esconsulting-io/acorn-ui-vue';
-import type { AcornCollectionRef, AcornDataTableInstance, CollectionValue, DataTableValue } from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
+import type { AcornCollectionRef, AcornDataTableInstance, CollectionValue, DataTableValue } from '@es-agentflow/acorn-ui-vue';
 import TableRecordIdentity from '../../src/components/tables/TableRecordIdentity.vue';
 import ObjectDetailDrawer from './ObjectDetailDrawer.vue';
 import { catalogs } from './records';

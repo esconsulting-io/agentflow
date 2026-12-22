@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import DrawerRegion from "../../DrawerRegion.vue";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, toRaw, useId, watch } from "vue";
-import { AcornBox, AcornButton, AcornContentSection, AcornDisclosure, AcornFileUpload, AcornForm, AcornFormField, AcornInformationList, AcornInlineAlert, AcornInput, AcornMenu, AcornMenuItem, AcornRadio, AcornRadioGroup, AcornStack, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
-import type { FileUploadItem, MenuSelectDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornContentSection, AcornDisclosure, AcornFileUpload, AcornForm, AcornFormField, AcornInformationList, AcornInlineAlert, AcornInput, AcornMenu, AcornMenuItem, AcornRadio, AcornRadioGroup, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
+import type { FileUploadItem, MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import CollectionDetailDrawer from "../../CollectionDetailDrawer.vue";

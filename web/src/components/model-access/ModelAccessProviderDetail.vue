@@ -2,7 +2,7 @@
 import DrawerRegion from "../DrawerRegion.vue";
 import DrawerCompanionPanel from "../DrawerCompanionPanel.vue";
 import {nextTick,ref,watch} from 'vue';
-import {AcornButton,AcornStack,AcornTooltip} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornStack,AcornTooltip} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import CollectionDetailDrawer from '../CollectionDetailDrawer.vue';
 import type {ModelProviderDraft,ProviderDraftField} from '../../lib/model-access-provider-draft.ts';

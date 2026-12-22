@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
-import { AcornTable } from '@esconsulting-io/acorn-ui-vue';
-import type { ChartValue } from '@esconsulting-io/acorn-ui-vue';
+import { AcornTable } from '@es-agentflow/acorn-ui-vue';
+import type { ChartValue } from '@es-agentflow/acorn-ui-vue';
 import { costReportMoney } from '../../lib/cost-report-formatting';
 import { costCount } from '../../lib/cost';
 

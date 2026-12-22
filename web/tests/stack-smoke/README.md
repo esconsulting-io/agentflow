@@ -18,7 +18,7 @@ issuer and audience. The HTTP loopback issuer requires local development.
 ```sh
 # From the repository root, after `uv sync --locked` and `pnpm install` in web/. Needs Docker, Postgres with pgvector
 # and Redis: see E2E_POSTGRES_URL and E2E_REDIS_URL in scripts/stack_e2e.sh.
-docker build --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN -t agentflow-web web
+docker build -t agentflow-web web
 web/tests/stack-smoke/run.sh agentflow-web      # add a number to run it that many times
 ```
 

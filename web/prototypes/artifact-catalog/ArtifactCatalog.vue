@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { AcornCollection, AcornDataTable, AcornSwitch } from '@esconsulting-io/acorn-ui-vue';
+import { AcornCollection, AcornDataTable, AcornSwitch } from '@es-agentflow/acorn-ui-vue';
 import type {
   AcornDataTableInstance, CollectionActionRequestDetail, CollectionValue,
   DataTableColumn, DataTableSort, DataTableValue, FilterSetChangeDetail,
-} from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../../src/components/AppIcon.vue';
 import TableRecordIdentity from '../../src/components/tables/TableRecordIdentity.vue';
 import { artifactDisplayMode, artifactLabel, artifactSource, type ArtifactTypeRecord } from '../../src/lib/artifacts';

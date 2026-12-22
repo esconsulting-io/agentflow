@@ -3,7 +3,7 @@ import DrawerDeleteMenu from '../DrawerDeleteMenu.vue';
 import DrawerSaveViewport from '../settings/DrawerSaveViewport.vue';
 import UnsavedChangesFooter from '../settings/UnsavedChangesFooter.vue';
 import { computed, nextTick, onMounted, ref, useId } from 'vue';
-import { AcornBox, AcornButton, AcornForm, AcornInformationList, AcornPanel, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornForm, AcornInformationList, AcornPanel, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import type { MentionEditView, MentionMutations } from '../../lib/mentions-mutations';

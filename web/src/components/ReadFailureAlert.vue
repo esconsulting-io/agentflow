@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, useId } from 'vue';
-import { AcornButton, AcornInlineAlert } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornInlineAlert } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from './AcornTypography';
 
 defineProps<{ message: string; disabled?: boolean; actionLabel?: string; hideAction?: boolean }>();

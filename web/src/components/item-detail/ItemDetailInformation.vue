@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornInformationList, AcornText } from '@esconsulting-io/acorn-ui-vue';
+import { AcornInformationList, AcornText } from '@es-agentflow/acorn-ui-vue';
 import type { ItemDetailRow } from './item-detail';
 
 defineProps<{ rows: readonly ItemDetailRow[]; stacked?: boolean; flush?: boolean }>();

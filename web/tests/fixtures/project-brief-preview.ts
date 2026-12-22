@@ -1,4 +1,4 @@
-import type { ChatRepository } from '@esconsulting-io/acorn-ui-agentflow';
+import type { ChatRepository } from '@es-agentflow/acorn-ui-agentflow';
 import { projectBriefType } from '../../src/artifacts/project-brief/definition';
 
 export const projectBriefSample = {

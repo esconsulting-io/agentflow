@@ -10,8 +10,8 @@ import type {KbConfigurationRepository} from '../../lib/kb-configuration';
 import {createKbConfigurationActivity,kbConfigurationNeedsReview} from '../../lib/kb-configuration-activity';
 import { AcornHeading, AcornText } from "../AcornTypography";
 import { computed, nextTick, onBeforeUnmount, onMounted, onScopeDispose, ref, shallowRef, toRaw, Transition, watch, watchEffect, watchPostEffect } from "vue";
-import { AcornBadge, AcornBreadcrumb, AcornInformationList, AcornAppLayout, AcornBox, AcornButton, AcornDialog, AcornDrawer, AcornEmptyState, AcornMainWorkArea, AcornNavigation, AcornSplitLayout, AcornStack, AcornSurfaceHeader, AcornTooltip } from "@esconsulting-io/acorn-ui-vue";
-import type { DialogOpenChangeDetail, DrawerOpenChangeDetail, SplitDismissDetail, SplitLayoutElement, SplitResizeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornBreadcrumb, AcornInformationList, AcornAppLayout, AcornBox, AcornButton, AcornDialog, AcornDrawer, AcornEmptyState, AcornMainWorkArea, AcornNavigation, AcornSplitLayout, AcornStack, AcornSurfaceHeader, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
+import type { DialogOpenChangeDetail, DrawerOpenChangeDetail, SplitDismissDetail, SplitLayoutElement, SplitResizeDetail } from "@es-agentflow/acorn-ui-vue";
 import type { Component } from "vue";
 import AppIcon from "../AppIcon.vue";
 import RecordIcon from "../RecordIcon.vue";
@@ -118,7 +118,7 @@ import {contextLabel,contextUrl,sameRef,validateContext} from '../../lib/workspa
 import { isAdminSurfacePath } from "../../lib/admin-surface-routes";
 import {prepareToolsCloseFocus,settleToolsFocus,toolsActiveElement,toolsLeaveReturnTarget} from '../../lib/tools-focus';
 import type { PrepareToolsCloseFocus } from '../../lib/tools-focus';
-import {AcornConfirmationDialog} from '@esconsulting-io/acorn-ui-vue';
+import {AcornConfirmationDialog} from '@es-agentflow/acorn-ui-vue';
 import type { ToolsHost } from '../../lib/tools-workspace';
 import { agentSections, agentSettingsLabel, agentsPath } from "../../lib/agents";
 import { isReadOnlySystemAgent } from "../../lib/agents/access";
@@ -156,7 +156,7 @@ import type {KbAvailabilityRepository} from '../../lib/kb-availability';
 import type {KbReplacementRepository} from '../../lib/kb-replacement';
 import {createKbReplacementActivity,kbReplacementNeedsDepartureGuard} from '../../lib/kb-replacement-activity';
 import {createKbAvailabilityActivity} from '../../lib/kb-availability-activity';
-import { AcornInlineAlert, AcornMainContent, AcornPageContent } from "@esconsulting-io/acorn-ui-vue";
+import { AcornInlineAlert, AcornMainContent, AcornPageContent } from "@es-agentflow/acorn-ui-vue";
 
 const { lazy } = useLazyComponents();
 const KnowledgeBaseIndexRecovery = lazy(() => import('../knowledge-bases/KnowledgeBaseIndexRecovery.vue'));

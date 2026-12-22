@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ref,onMounted} from 'vue';
-import {AcornSwitch} from '@esconsulting-io/acorn-ui-vue';
+import {AcornSwitch} from '@es-agentflow/acorn-ui-vue';
 import type {SkillsRecord} from '../../lib/skills';
 const props=defineProps<{record:SkillsRecord;disabled:boolean;restore?:boolean;disabledReason?:string}>();
 const emit=defineEmits<{request:[record:SkillsRecord,source:HTMLInputElement];restored:[];ready:[record:SkillsRecord,source:HTMLInputElement]}>();

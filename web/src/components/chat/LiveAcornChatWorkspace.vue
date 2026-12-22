@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import type { AgentLabSeedRequest } from '@es-agentflow/sdk';
-import { AcornButton, AcornHeading, AcornMainWorkArea, AcornSurfaceHeader } from '@esconsulting-io/acorn-ui-vue';
-import type { SplitLayoutElement } from '@esconsulting-io/acorn-ui-elements';
+import { AcornButton, AcornHeading, AcornMainWorkArea, AcornSurfaceHeader } from '@es-agentflow/acorn-ui-vue';
+import type { SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
 import type { ChatRepository } from '../../lib/live-chat';
 import type { ChatQuestionSetContext } from '../../lib/chat-question-set';
 import AppIcon from '../AppIcon.vue';

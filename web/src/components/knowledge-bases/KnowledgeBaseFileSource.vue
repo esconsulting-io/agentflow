@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AcornFileUpload } from '@esconsulting-io/acorn-ui-vue';
-import type { FileUploadItem,FileUploadSelectDetail,FileUploadActionDetail } from '@esconsulting-io/acorn-ui-vue';
+import { AcornFileUpload } from '@es-agentflow/acorn-ui-vue';
+import type { FileUploadItem,FileUploadSelectDetail,FileUploadActionDetail } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import { knowledgeBaseFileAccept } from '../../lib/knowledge-base-create';
 defineProps<{items:readonly FileUploadItem[];busy:boolean;error:string|null}>();

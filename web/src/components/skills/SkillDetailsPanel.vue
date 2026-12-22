@@ -5,7 +5,7 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 import {
   AcornBox, AcornButton, AcornDisclosure, AcornForm, AcornFormField, AcornInlineAlert,
   AcornItem, AcornStack, AcornTabs, AcornTextArea,
-} from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import DrawerDeleteMenu from '../DrawerDeleteMenu.vue';

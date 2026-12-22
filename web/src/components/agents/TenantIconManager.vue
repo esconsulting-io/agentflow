@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, shallowRef, useId, watch } from 'vue';
-import { AcornBox, AcornButton, AcornConfirmationDialog, AcornFileUpload, AcornForm, AcornFormField, AcornInput, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornConfirmationDialog, AcornFileUpload, AcornForm, AcornFormField, AcornInput, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import CollectionDetailDrawer from '../CollectionDetailDrawer.vue';

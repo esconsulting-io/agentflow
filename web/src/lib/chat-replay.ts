@@ -1,4 +1,4 @@
-import type { ComposerDraftInput } from '@esconsulting-io/acorn-ui-elements';
+import type { ComposerDraftInput } from '@es-agentflow/acorn-ui-elements';
 
 export const chatPath = '/chat/conversations';
 export const chatAgents = {

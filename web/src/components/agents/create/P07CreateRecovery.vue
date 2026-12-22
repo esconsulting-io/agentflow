@@ -11,8 +11,8 @@
 // Every state here is read from the creation session (phase, pending and completed steps, last
 // outcome); the flow itself is in lib/agents/create.ts. Nothing here creates an agent.
 import { computed, nextTick, onScopeDispose, reactive, ref, watch } from "vue";
-import type { ConfirmationDialogActionDetail } from "@esconsulting-io/acorn-ui-elements";
-import { AcornBox, AcornButton, AcornConfirmationDialog, AcornInlineAlert, AcornList, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import type { ConfirmationDialogActionDetail } from "@es-agentflow/acorn-ui-elements";
+import { AcornBox, AcornButton, AcornConfirmationDialog, AcornInlineAlert, AcornList, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import { agentPath, agentsPath } from "../../../lib/agents";
 import { creationMessages, creationScopeLabel, creationTitle, leaveCreationSetup, resumeCreationSetup, scopeSetupPlan, setupFailure, unfinishedSetupEffect, unfinishedSetupSummary } from "../../../lib/agents/create";

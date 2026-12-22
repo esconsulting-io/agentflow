@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornBox, AcornPanel } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornPanel } from '@es-agentflow/acorn-ui-vue';
 import { ref, useId } from 'vue';
 import { vDrawerScrollFade } from '../composables/drawer-scroll-fade';
 import { AcornHeading } from './AcornTypography';

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,onMounted,ref,useId,watch} from 'vue';
-import {AcornBox,AcornButton,AcornConfirmationDialog,AcornForm,AcornFormField,AcornHeading,AcornSelect,AcornStack,AcornText,AcornTextArea} from '@esconsulting-io/acorn-ui-vue';
-import type {SelectChangeRequestDetail,SelectElement} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornConfirmationDialog,AcornForm,AcornFormField,AcornHeading,AcornSelect,AcornStack,AcornText,AcornTextArea} from '@es-agentflow/acorn-ui-vue';
+import type {SelectChangeRequestDetail,SelectElement} from '@es-agentflow/acorn-ui-vue';
 import type {MemoryCreationView} from '../../lib/memory-creation';
 import CreateWorkspace from '../CreateWorkspace.vue';
 const props=defineProps<{view:MemoryCreationView;externalBusy:boolean}>(),emit=defineEmits<{close:[];edit:[field:'kind'|'content',value:string];save:[];confirm:[accepted:boolean];check:[];review:[]}>();

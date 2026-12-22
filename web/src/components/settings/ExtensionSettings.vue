@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue';
-import { AcornButton, AcornCheckbox, AcornSelect, AcornForm, AcornFormField, AcornInput, AcornStack, AcornTextArea } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornCheckbox, AcornSelect, AcornForm, AcornFormField, AcornInput, AcornStack, AcornTextArea } from '@es-agentflow/acorn-ui-vue';
 import { settingsRequest, type Settings, type Field } from '../../lib/extension-settings';
 import type { WorkspaceSession } from '../../lib/core-session';
 import { contextLabel, type WorkspaceContext } from '../../lib/workspace-scope';

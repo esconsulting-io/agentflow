@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
-import {AcornButton,AcornContentSection,AcornDisclosure,AcornInformationList,AcornLoadingIndicator,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornContentSection,AcornDisclosure,AcornInformationList,AcornLoadingIndicator,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import type { McpCredential as McpCredentialResponse, McpServer } from "../../lib/responses/mcp.ts";
 import type { ScopeRefResponse as ScopeRef } from '@es-agentflow/sdk';

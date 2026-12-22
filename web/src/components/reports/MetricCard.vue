@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { registerMetric } from '@esconsulting-io/acorn-ui-elements';
-import { AcornBadge, AcornButton, AcornCard, AcornChart, AcornMetric, AcornMetricTile, AcornReportCard, AcornStack, AcornTooltip } from '@esconsulting-io/acorn-ui-vue';
+import { registerMetric } from '@es-agentflow/acorn-ui-elements';
+import { AcornBadge, AcornButton, AcornCard, AcornChart, AcornMetric, AcornMetricTile, AcornReportCard, AcornStack, AcornTooltip } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
-import type { BadgeElement, ChartValue } from '@esconsulting-io/acorn-ui-vue';
+import type { BadgeElement, ChartValue } from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../AppIcon.vue';
 
 const props = withDefaults(defineProps<{

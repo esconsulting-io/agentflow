@@ -58,7 +58,7 @@ import { fileURLToPath } from "node:url";
 /** Today's Acorn behaviour; equal to ACORN_DETECTION in apps/shared/ui-change-detection.ts. */
 export const ACORN_DETECTION = {
   preset: "acorn",
-  componentSources: [{ packages: ["@esconsulting-io/acorn-ui-*"], tagPrefix: "Acorn", namePrefix: "Acorn" }],
+  componentSources: [{ packages: ["@es-agentflow/acorn-ui-*"], tagPrefix: "Acorn", namePrefix: "Acorn" }],
   surfaces: {
     table: ["Table", "DataTable"],
     collection: ["Collection", "List", "ListItem", "ReorderableList", "FilterBar", "FilterSet"],
@@ -70,7 +70,7 @@ export const ACORN_DETECTION = {
 };
 /** Surface implied by each Acorn component. A component may imply none. */
 export const SURFACES = ACORN_DETECTION.surfaces;
-export const ACORN_LINT_PACKAGE = "@esconsulting-io/acorn-ui-lint";
+export const ACORN_LINT_PACKAGE = "@es-agentflow/acorn-ui-lint";
 /**
  * The Acorn fallback warning. `passed` is true when get_ui_change_detection's response was passed and the project has
  * no settings; otherwise none were passed, and the warning names the call to make for the linked project.

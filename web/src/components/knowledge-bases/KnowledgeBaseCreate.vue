@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed,nextTick,ref,shallowRef,watch } from 'vue';
-import { AcornButton,AcornConfigurationForm,AcornContentSection,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornRadio,AcornRadioGroup,AcornSelect,AcornStack,AcornTextArea } from '@esconsulting-io/acorn-ui-vue';
-import type { ConfigurationChangeDetail,ConfigurationFormConfiguration,FileUploadItem } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton,AcornConfigurationForm,AcornContentSection,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornRadio,AcornRadioGroup,AcornSelect,AcornStack,AcornTextArea } from '@es-agentflow/acorn-ui-vue';
+import type { ConfigurationChangeDetail,ConfigurationFormConfiguration,FileUploadItem } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import CreateChoiceLabel from '../CreateChoiceLabel.vue';

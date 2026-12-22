@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, ref, shallowRef, useId, watch } from 'vue';
-import { AcornButton, AcornColorPicker, AcornCombobox, AcornPopover, AcornStack } from '@esconsulting-io/acorn-ui-vue';
-import type { ComboboxChangeDetail, ComboboxOption } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornColorPicker, AcornCombobox, AcornPopover, AcornStack } from '@es-agentflow/acorn-ui-vue';
+import type { ComboboxChangeDetail, ComboboxOption } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import RecordIcon from '../RecordIcon.vue';

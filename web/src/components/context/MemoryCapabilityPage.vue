@@ -2,7 +2,7 @@
 import LoadingStatus from "../LoadingStatus.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,nextTick,onBeforeUnmount,onMounted,ref} from 'vue';
-import {AcornBox,AcornButton,AcornConfirmationDialog,AcornForm,AcornHeading,AcornStack,AcornSwitch,AcornText} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornConfirmationDialog,AcornForm,AcornHeading,AcornStack,AcornSwitch,AcornText} from '@es-agentflow/acorn-ui-vue';
 import {createMemoryCapability,type MemoryCapabilityRepository} from '../../lib/memory-capability';
 const props=defineProps<{repository:MemoryCapabilityRepository;externalBusy?:boolean}>(),revision=ref(0),controller=createMemoryCapability(props.repository,()=>revision.value++);
 const state=computed(()=>{void revision.value;return{...controller.state};}),blocked=computed(()=>{void revision.value;return controller.blocked;});

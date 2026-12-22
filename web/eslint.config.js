@@ -5,7 +5,7 @@
 import pluginVue from 'eslint-plugin-vue';
 import tseslint from 'typescript-eslint';
 import vueParser from 'vue-eslint-parser';
-import acorn from '@esconsulting-io/acorn-ui-lint/eslint';
+import acorn from '@es-agentflow/acorn-ui-lint/eslint';
 import standaloneUi from './scripts/eslint/standalone-ui.mjs';
 import { agentLabLayoutViews, sectionNavigationHostFiles, sectionNavigationLayoutFile } from './scripts/ui-compositions.mjs';
 import { routedViews } from './src/lib/routed-views.ts';

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { formatModelName } from "../../../lib/model-display";
 // P13 · Labelled read-only facts of a resource. Display content only: there is nothing to edit here.
-import { AcornBadge, AcornInformationList, AcornList, AcornModelChip } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornInformationList, AcornList, AcornModelChip } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import type { AppIconName } from "../../../lib/icons";

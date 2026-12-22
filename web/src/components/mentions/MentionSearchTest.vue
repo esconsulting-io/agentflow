@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { AcornButton, AcornForm, AcornFormField, AcornInput, AcornList, AcornResourceReference, AcornSearchInput, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornForm, AcornFormField, AcornInput, AcornList, AcornResourceReference, AcornSearchInput, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import type { MentionSearch } from '../../lib/mentions-search';

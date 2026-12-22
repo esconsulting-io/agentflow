@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { ModelInfo } from "../../../lib/responses/models.ts";
-import { AcornButton, AcornInlineAlert, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import type { ModelPickerOption } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornInlineAlert, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import type { ModelPickerOption } from "@es-agentflow/acorn-ui-vue";
 import AgentModelPicker from "../AgentModelPicker.vue";
 import ReadOnlyModelField from "../ReadOnlyModelField.vue";
 import { reasoningEfforts, type ModelDraft } from "../../../lib/agents/config";

@@ -1,5 +1,5 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import type { ChartElement } from "@esconsulting-io/acorn-ui-vue";
+import type { ChartElement } from "@es-agentflow/acorn-ui-vue";
 import { grantAccessToken } from "./auth0-fixture";
 import { connect } from "./sdk-workspace-fixture";
 import { hierarchy } from "../fixtures/sdk-scope-directory";

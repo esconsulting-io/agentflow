@@ -1,5 +1,5 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { SplitLayoutElement, SplitView } from "@esconsulting-io/acorn-ui-vue";
+import type { SplitLayoutElement, SplitView } from "@es-agentflow/acorn-ui-vue";
 
 export function useSplitPanelTransition(element: () => SplitLayoutElement | null | undefined, requestedView: () => SplitView, fallback: () => HTMLElement | null) {
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");

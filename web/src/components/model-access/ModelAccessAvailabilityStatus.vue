@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AcornButton,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import type {ModelAvailabilityView} from '../../lib/model-access-availability.ts';
 defineProps<{state:ModelAvailabilityView}>();

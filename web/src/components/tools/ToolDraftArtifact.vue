@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,nextTick,ref,watch} from 'vue';
-import {AcornBox,AcornButton,AcornForm,AcornFormField,AcornInput,AcornLoadingIndicator,AcornPanel,AcornStack,AcornSwitch,AcornTextArea} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornForm,AcornFormField,AcornInput,AcornLoadingIndicator,AcornPanel,AcornStack,AcornSwitch,AcornTextArea} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import type {ToolDraftView} from '../../composables/useToolAuthoring';
 import type {ToolDraftField} from '../../lib/tool-authoring';

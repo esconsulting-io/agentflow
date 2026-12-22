@@ -1,10 +1,10 @@
 import { createApp, h } from 'vue';
-import { AgentFlowConversation } from '@esconsulting-io/acorn-ui-agentflow';
-import { AcornText } from '@esconsulting-io/acorn-ui-vue';
+import { AgentFlowConversation } from '@es-agentflow/acorn-ui-agentflow';
+import { AcornText } from '@es-agentflow/acorn-ui-vue';
 import { projectBriefPreview } from '../../fixtures/project-brief-preview';
 import { siteArtifactRenderers } from '../../../src/artifacts/project-brief/renderers';
-import '@esconsulting-io/acorn-ui-elements/styles.css';
-import '@esconsulting-io/acorn-ui-agentflow/styles.css';
+import '@es-agentflow/acorn-ui-elements/styles.css';
+import '@es-agentflow/acorn-ui-agentflow/styles.css';
 import '../../../src/theme.css';
 
 createApp({ render: () => [

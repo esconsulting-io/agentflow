@@ -2,7 +2,7 @@
 import { ref, shallowRef } from 'vue';
 import {
   AcornAppLayout, AcornButton, AcornHeading, AcornMainContent, AcornMainWorkArea, AcornStack, AcornSurfaceHeader, AcornText,
-} from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../../src/components/AppIcon.vue';
 import SkillDrawerPreview from './SkillDrawerPreview.vue';
 import { sampleSkillDraft, skill } from './sample-skill';

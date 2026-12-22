@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {useId} from 'vue';
-import {AcornForm,AcornFormField,AcornInput,AcornTextArea,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornForm,AcornFormField,AcornInput,AcornTextArea,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import CreateDialog from '../CreateDialog.vue';
 import type {ArtifactIntakeState} from '../../lib/artifacts';

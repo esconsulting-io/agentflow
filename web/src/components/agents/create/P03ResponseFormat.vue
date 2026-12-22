@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, markRaw, nextTick, onScopeDispose, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import type { ResponseFormat } from "../../../lib/responses/models.ts";
-import { AcornBox, AcornButton, AcornButtonGroup, AcornCodeViewer, AcornConfigurationForm, AcornConfirmationDialog, AcornDialog, AcornForm, AcornFormField, AcornInlineAlert, AcornInput, AcornRadio, AcornRadioGroup, AcornStack, AcornSurfaceHeader, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornConfigurationFormRef, ConfigurationChangeDetail, ConfigurationFormConfiguration, ConfirmationDialogActionDetail, DialogOpenChangeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornButtonGroup, AcornCodeViewer, AcornConfigurationForm, AcornConfirmationDialog, AcornDialog, AcornForm, AcornFormField, AcornInlineAlert, AcornInput, AcornRadio, AcornRadioGroup, AcornStack, AcornSurfaceHeader, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
+import type { AcornConfigurationFormRef, ConfigurationChangeDetail, ConfigurationFormConfiguration, ConfirmationDialogActionDetail, DialogOpenChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import SettingsSection from "../../settings/SettingsSection.vue";
 import { configurationActionIcon } from "../../../lib/icons";

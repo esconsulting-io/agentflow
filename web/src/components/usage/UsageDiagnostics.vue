@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { AcornContentSection, AcornReportCard, AcornStack } from '@esconsulting-io/acorn-ui-vue';
-import type { ChartValue } from '@esconsulting-io/acorn-ui-vue';
+import { AcornContentSection, AcornReportCard, AcornStack } from '@es-agentflow/acorn-ui-vue';
+import type { ChartValue } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import UsageHeatmap from './UsageHeatmap.vue';
 import MetricCard from '../reports/MetricCard.vue';

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornNavigation } from "@esconsulting-io/acorn-ui-vue";
+import { AcornNavigation } from "@es-agentflow/acorn-ui-vue";
 import type { WorkspacePage } from "../lib/workspace-navigation";
 import AppIcon from "./AppIcon.vue";
 

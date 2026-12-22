@@ -1,4 +1,4 @@
-import type { RendererJson } from '@esconsulting-io/acorn-ui-core';
+import type { RendererJson } from '@es-agentflow/acorn-ui-core';
 import type { ChatArtifactSelection } from './live-chat';
 
 const regions = [

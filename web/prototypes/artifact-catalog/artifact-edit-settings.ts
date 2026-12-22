@@ -1,4 +1,4 @@
-import { parseArtifactRendererDraft } from '@esconsulting-io/acorn-ui-core';
+import { parseArtifactRendererDraft } from '@es-agentflow/acorn-ui-core';
 import type { ArtifactTypeUpdateRequest as ArtifactTypeUpdateOptions } from '@es-agentflow/sdk';
 import { deepEqual } from '../../src/lib/agents/draft';
 import { canEditArtifactDetails } from '../../src/lib/artifact-details';

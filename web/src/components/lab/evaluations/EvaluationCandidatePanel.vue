@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from "vue";
-import { AcornBadge, AcornBox, AcornButton, AcornModelChip, AcornStack, AcornTooltip } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornBox, AcornButton, AcornModelChip, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import type { CandidateStats, ParetoAxis } from "../../../lib/evaluations/analysis";

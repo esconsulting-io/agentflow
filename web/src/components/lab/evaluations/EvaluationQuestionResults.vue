@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { tableColumns, vResponsiveColumns } from '../../tables/responsive-columns';
 import { computed, inject, ref, shallowRef, useId, watch } from "vue";
-import { AcornBadge, AcornButton, AcornButtonGroup, AcornCollection, AcornContentSection, AcornModelChip, AcornStack, AcornTable } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornCollectionRef, CollectionRowActivateRequestDetail, CollectionValue, FilterField, FilterSetChangeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornButton, AcornButtonGroup, AcornCollection, AcornContentSection, AcornModelChip, AcornStack, AcornTable } from "@es-agentflow/acorn-ui-vue";
+import type { AcornCollectionRef, CollectionRowActivateRequestDetail, CollectionValue, FilterField, FilterSetChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import TableRecordIdentity from "../../tables/TableRecordIdentity.vue";

@@ -1,4 +1,4 @@
-@import "@esconsulting-io/acorn-ui-tokens/themes/neutral.css";
+@import "@es-agentflow/acorn-ui-tokens/themes/neutral.css";
 @import "./components/settings/settings-forms.css";
 
 :root.acorn-neutral-theme {

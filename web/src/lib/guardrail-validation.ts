@@ -1,7 +1,7 @@
 import type {GuardrailRecord} from './guardrails.ts';
 import {isRecord} from './guardrails.ts';
 import type {GuardrailDraft} from './guardrail-drafts';
-import type {ConfigurationFormConfiguration} from '@esconsulting-io/acorn-ui-vue';
+import type {ConfigurationFormConfiguration} from '@es-agentflow/acorn-ui-vue';
 export const showsGuardrailFailure=(record:GuardrailRecord)=>record.stage==='prompt'||record.execution_mode==='blocking';
 export function guardrailSchemaFields(record:GuardrailRecord){
  const properties=record.config_schema.properties as Record<string,unknown>,required=record.config_schema.required as string[];

@@ -27,7 +27,7 @@ test('report lint requires medium group headings and native gaps in marked repor
   const options = { filePath: 'src/LintConsumerProbe.vue' };
   const ruleId = 'standalone-ui/report-titles-and-spacing';
   const script = '<script setup>' +
-    'import { AcornStack as Stack, AcornContentSection as Group } from "@esconsulting-io/acorn-ui-vue";' +
+    'import { AcornStack as Stack, AcornContentSection as Group } from "@es-agentflow/acorn-ui-vue";' +
     'import { AcornHeading as Title } from "./components/AcornTypography";' +
     '</script>';
   const invalid = `<Stack data-composition-type="report" gap="lg">
@@ -55,7 +55,7 @@ test('report card tables keep their native inset unless the card explicitly opts
   const options = { filePath: 'src/LintConsumerProbe.vue' };
   const ruleId = 'standalone-ui/report-table-uses-card-inset';
   const script = '<script setup>' +
-    'import { AcornReportCard as Report, AcornDataTable as Grid } from "@esconsulting-io/acorn-ui-vue";' +
+    'import { AcornReportCard as Report, AcornDataTable as Grid } from "@es-agentflow/acorn-ui-vue";' +
     'import BreakdownCard from "./components/reports/ChartReportCard.vue";' +
     '</script>';
   const messages = async (template, styles = '') => {
@@ -111,7 +111,7 @@ test('numeric table values require the no-wrap marker through the app config', a
   assert.equal(native.fatalErrorCount, 0);
   assert.equal(native.messages.filter(message => message.ruleId === rule).length, 4);
 
-  const script = '<script setup lang="ts">import { AcornDataTable as Grid } from "@esconsulting-io/acorn-ui-vue"; const Table = Grid as typeof Grid; const columns = [' +
+  const script = '<script setup lang="ts">import { AcornDataTable as Grid } from "@es-agentflow/acorn-ui-vue"; const Table = Grid as typeof Grid; const columns = [' +
     '{ id: "description", label: "Description", value: row => row.description },' +
     '{ id: "progress", label: "Progress", alignment: "end", value: row => row.progress },' +
     '{ id: "actions", label: "Run actions", actions: true, alignment: "end", value: () => "" }];' +
@@ -200,7 +200,7 @@ test('the app rejects loading, save and error feedback in UI descriptions', asyn
   const [computed] = await eslint.lintText(`
     <script setup lang="ts">
       import { computed, ref } from 'vue';
-      import { AcornCollection as Collection } from '@esconsulting-io/acorn-ui-vue';
+      import { AcornCollection as Collection } from '@es-agentflow/acorn-ui-vue';
       const notices = computed(() => pending.value ? 'Saving…' : 'Changes saved.');
       const header = computed(() => ({ description: notices.value }));
       const collection = computed(() => ({ title: 'Tools', ...(showNotice.value ? header.value : {}) }));

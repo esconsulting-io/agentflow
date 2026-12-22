@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LoadingStatus from "./LoadingStatus.vue";
-import { AcornBadge, AcornForm, AcornInlineAlert, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornForm, AcornInlineAlert, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from './AcornTypography';
 
 defineProps<{

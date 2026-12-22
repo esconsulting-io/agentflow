@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watchEffect } from 'vue';
-import { AcornBox, AcornPanel, AcornSplitLayout } from '@esconsulting-io/acorn-ui-vue';
-import { createReportSession, mountReportWorkflow, renderIconSource } from '@esconsulting-io/acorn-ui-elements';
-import type { ArtifactResultItemValue } from '@esconsulting-io/acorn-ui-elements';
+import { AcornBox, AcornPanel, AcornSplitLayout } from '@es-agentflow/acorn-ui-vue';
+import { createReportSession, mountReportWorkflow, renderIconSource } from '@es-agentflow/acorn-ui-elements';
+import type { ArtifactResultItemValue } from '@es-agentflow/acorn-ui-elements';
 import { AcornHeading } from '../AcornTypography';
 import ArtifactTypePreview from './ArtifactTypePreview.vue';
 import NativeChatItem from '../chat/NativeChatItem.vue';

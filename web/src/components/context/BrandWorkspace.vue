@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
-import {AcornBox,AcornButton,AcornConfirmationDialog,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornConfirmationDialog,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import BrandAssetsPage from './BrandAssetsPage.vue';
 import BrandProfileEditor from './BrandProfileEditor.vue';

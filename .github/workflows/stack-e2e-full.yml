@@ -42,10 +42,6 @@ on:
         type: number
         required: false
         default: 1
-    secrets:
-      GH_PACKAGES_TOKEN:
-        description: Reads the web app's private packages; only `web smoke` uses it, and fails without it
-        required: false
     outputs:
       passed:
         description: "'true' when every test passed in every pass"
@@ -298,20 +294,16 @@ jobs:
       - uses: docker/setup-buildx-action@v3
         timeout-minutes: 2
 
-      - name: Build the web image and check it for the package token
+      - name: Build the web image
         timeout-minutes: 8
-        env:
-          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
         run: |
           set -euo pipefail
           for target in build ''; do
-            docker buildx build --load --quiet ${target:+--target "$target"} \
-              --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN --tag "agentflow-web:${target:-smoke}" web
+            docker buildx build --load --quiet ${target:+--target "$target"} --tag "agentflow-web:${target:-smoke}" web
           done
-          web/scripts/ci/image-secrets.sh agentflow-web:build agentflow-web:smoke
 
       - name: Take the test's Playwright from the build stage
-        # The build already installed the locked dependencies, so the token is not needed a second time.
+        # The build already installed the locked dependencies, so they are not installed a second time.
         timeout-minutes: 2
         run: |
           docker create --name build agentflow-web:build

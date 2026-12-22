@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AcornConfirmationDialog,AcornBox,AcornButton,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornConfirmationDialog,AcornBox,AcornButton,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import type {ArtifactAvailabilityConfirmation} from '../../lib/artifacts';
 const props=defineProps<{confirmation:ArtifactAvailabilityConfirmation;busy:boolean;returnTarget:HTMLElement|null}>();

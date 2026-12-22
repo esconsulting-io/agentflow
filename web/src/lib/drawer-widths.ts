@@ -1,4 +1,4 @@
-import type { DrawerSize } from '@esconsulting-io/acorn-ui-vue';
+import type { DrawerSize } from '@es-agentflow/acorn-ui-vue';
 
 const defaultWidths: Record<DrawerSize, number> = { sm: 36, md: 48, lg: 64 };
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornButton, AcornEmptyState, AcornInlineAlert, AcornLoadingIndicator } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornEmptyState, AcornInlineAlert, AcornLoadingIndicator } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../../AcornTypography';
 import DrawerRegion from '../../DrawerRegion.vue';
 import ItemDetailLayout from '../../item-detail/ItemDetailLayout.vue';

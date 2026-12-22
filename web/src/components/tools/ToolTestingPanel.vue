@@ -3,8 +3,8 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import {
   AcornBadge, AcornBox, AcornButton, AcornCodeViewer, AcornConfigurationForm, AcornContentSection,
   AcornForm, AcornFormField, AcornInlineAlert, AcornLoadingIndicator, AcornPanel, AcornStack, AcornTabs, AcornText, AcornTextArea,
-} from '@esconsulting-io/acorn-ui-vue';
-import type { ConfigurationChangeDetail, ConfigurationFormConfiguration, ConfigurationValues, TabsChangeRequestDetail } from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
+import type { ConfigurationChangeDetail, ConfigurationFormConfiguration, ConfigurationValues, TabsChangeRequestDetail } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading } from '../AcornTypography';
 import type { CatalogRow, ToolsCatalogRepository } from '../../lib/tools-catalog';
 import type { ToolsHost } from '../../lib/tools-workspace';

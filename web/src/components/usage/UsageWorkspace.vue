@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import LoadingStatus from "../LoadingStatus.vue";
 import{computed,inject,nextTick,onBeforeUnmount,onMounted,ref,useId,watch}from'vue';
-import{AcornForm,AcornPageContent,AcornSelect,AcornStack,AcornViewResult,type ViewResultValue}from'@esconsulting-io/acorn-ui-vue';
-import type{SelectChangeRequestDetail,SelectElement}from'@esconsulting-io/acorn-ui-vue';
+import{AcornForm,AcornPageContent,AcornSelect,AcornStack,AcornViewResult,type ViewResultValue}from'@es-agentflow/acorn-ui-vue';
+import type{SelectChangeRequestDetail,SelectElement}from'@es-agentflow/acorn-ui-vue';
 import{AcornText}from'../AcornTypography';
 import ReadFailureAlert from '../ReadFailureAlert.vue';
 import { holdStartupWhile } from '../../composables/startup-readiness';

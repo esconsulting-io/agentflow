@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useId, watch } from "vue";
 import { AcornBox, AcornButton, AcornConfirmationDialog, AcornContentSection, AcornForm, AcornFormField,
-  AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
+  AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import CollectionDetailDrawer from "../../CollectionDetailDrawer.vue";

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { AcornMainContent, AcornPageContent } from '@esconsulting-io/acorn-ui-vue';
+import { AcornMainContent, AcornPageContent } from '@es-agentflow/acorn-ui-vue';
 
 defineProps<{
   variant: 'constrained' | 'full-width';

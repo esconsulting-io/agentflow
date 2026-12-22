@@ -1,6 +1,6 @@
 import { h } from 'vue';
-import { AcornText } from '@esconsulting-io/acorn-ui-vue';
-import type { ChatArtifactRenderers } from '@esconsulting-io/acorn-ui-agentflow';
+import { AcornText } from '@es-agentflow/acorn-ui-vue';
+import type { ChatArtifactRenderers } from '@es-agentflow/acorn-ui-agentflow';
 import ProjectBriefArtifact from './ProjectBriefArtifact.vue';
 import { parseProjectBrief, projectBriefType } from './definition';
 

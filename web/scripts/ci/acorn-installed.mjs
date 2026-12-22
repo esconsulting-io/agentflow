@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { changeAcornAtSource, findLockfileRoot } from './acorn-release.mjs';
+import { acornTarball, changeAcornAtSource, findLockfileRoot } from './acorn-release.mjs';
 
-const scope = '@esconsulting-io', prefix = `${scope}/acorn-ui-`;
+const scope = '@es-agentflow', prefix = `${scope}/acorn-ui-`;
 
 function contents(directory) {
   const files = new Map();
@@ -42,11 +42,9 @@ export function installedAcornPackages(root, workspaceRoot = root) {
 }
 
 async function download(url) {
-  const token = process.env.GH_PACKAGES_TOKEN;
-  if (!token) throw Error('Set GH_PACKAGES_TOKEN to compare the installed Acorn packages with the registry.');
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const response = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) });
+      const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
       if (!response.ok) throw Error(`The Acorn registry returned ${response.status} for ${url}.`);
       return Buffer.from(await response.arrayBuffer());
     } catch (error) {
@@ -69,11 +67,11 @@ export async function checkInstalledAcorn(root = process.cwd(), { fetchTarball =
   const scratch = mkdtempSync(join(tmpdir(), 'acorn-published-'));
   try {
     for (const [directory, name] of installed) {
-      const key = `${name}@${JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).version}`;
+      const version = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).version, key = `${name}@${version}`;
       const resolution = locked[key]?.resolution;
       if (!resolution) throw Error(`The installed ${key} at ${directory} is not in the lockfile. ${changeAcornAtSource}`);
       if (!published.has(key)) {
-        const tarball = await fetchTarball(resolution.tarball);
+        const tarball = await fetchTarball(acornTarball(name, version));
         if (`sha512-${createHash('sha512').update(tarball).digest('base64')}` !== resolution.integrity) throw Error(`The registry archive for ${key} does not match the lockfile integrity.`);
         const target = join(scratch, String(published.size));
         mkdirSync(target);

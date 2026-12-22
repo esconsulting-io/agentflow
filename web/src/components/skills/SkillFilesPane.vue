@@ -5,8 +5,8 @@ import {
   AcornBox, AcornButton, AcornCard, AcornConfirmationDialog, AcornFileBrowser, AcornFileUpload, AcornForm, AcornFormField,
   AcornHeading, AcornInlineAlert, AcornInput, AcornMarkdownEditor, AcornMenu, AcornMenuItem,
   AcornStack, AcornText, AcornTextArea, AcornTooltip,
-} from '@esconsulting-io/acorn-ui-vue';
-import type { AcornFileBrowserRef, MenuSelectDetail } from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
+import type { AcornFileBrowserRef, MenuSelectDetail } from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../AppIcon.vue';
 import LoadingStatus from '../LoadingStatus.vue';
 import SkillFilename from './SkillFilename.vue';

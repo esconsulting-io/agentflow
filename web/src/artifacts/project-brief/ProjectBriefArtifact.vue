@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { AcornBox, AcornButton, AcornHeading, AcornStack, AcornText } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornHeading, AcornStack, AcornText } from '@es-agentflow/acorn-ui-vue';
 import type { ProjectBrief } from './definition';
 
 defineProps<{ value: ProjectBrief }>();

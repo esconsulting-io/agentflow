@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AcornFilePreview } from '@esconsulting-io/acorn-ui-vue';
-import type { FilePreviewState } from '@esconsulting-io/acorn-ui-vue';
+import { AcornFilePreview } from '@es-agentflow/acorn-ui-vue';
+import type { FilePreviewState } from '@es-agentflow/acorn-ui-vue';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watchPostEffect } from 'vue';
 import { chatImagePreviewMime, chatPdfAssetsUrl } from '../../lib/chat-file-preview-kind';
 import { createOfficeAttachmentReader, officeAttachmentPreviewMaxBytes, readOfficeAttachment } from '../../lib/chat-office-attachment-preview';

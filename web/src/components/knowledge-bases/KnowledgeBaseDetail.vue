@@ -3,7 +3,7 @@ import KnowledgeBaseDetailsDrawer from './KnowledgeBaseDetailsDrawer.vue';
 import LoadingStatus from "../LoadingStatus.vue";
 import ReadFailureAlert from "../ReadFailureAlert.vue";
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue';
-import { AcornButton, AcornInlineAlert, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornInlineAlert, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import DrawerCompanionPanel from '../DrawerCompanionPanel.vue';
 import DrawerRegion from '../DrawerRegion.vue';

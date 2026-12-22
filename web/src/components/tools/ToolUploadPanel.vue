@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef,watch } from 'vue';
-import { AcornBadge, AcornBox, AcornButton, AcornConfirmationDialog, AcornDisclosure, AcornFileUpload, AcornForm, AcornFormField, AcornInformationList, AcornLoadingIndicator, AcornStack, AcornTextArea } from '@esconsulting-io/acorn-ui-vue';
-import type { FileUploadItem, FileUploadSelectDetail } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornBox, AcornButton, AcornConfirmationDialog, AcornDisclosure, AcornFileUpload, AcornForm, AcornFormField, AcornInformationList, AcornLoadingIndicator, AcornStack, AcornTextArea } from '@es-agentflow/acorn-ui-vue';
+import type { FileUploadItem, FileUploadSelectDetail } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import CreateDrawer from '../CreateDrawer.vue';
 import type { ToolsOperationContext, ToolsRepository } from '../../lib/tools-repository';

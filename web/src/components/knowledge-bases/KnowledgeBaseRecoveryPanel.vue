@@ -2,7 +2,7 @@
 import DrawerRegion from "../DrawerRegion.vue";
 import CollectionDetailDrawer from '../CollectionDetailDrawer.vue';
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
-import {AcornBox,AcornButton,AcornConfirmationDialog,AcornInformationList,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornConfirmationDialog,AcornInformationList,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import {KbRecoverySessionError,type KbRecoveryAction,type KbRecoveryOperation,type KbRecoveryRepository} from '../../lib/kb-recovery';
 import type {KbRecoveryActivity} from '../../lib/kb-recovery-activity';

@@ -2,8 +2,8 @@
 import { computed, ref } from 'vue';
 import {
   AcornConfigurationForm, AcornForm, AcornFormField, AcornInput, AcornSelect, AcornStack, AcornText, AcornTextArea,
-} from '@esconsulting-io/acorn-ui-vue';
-import type { ConfigurationChangeDetail, ConfigurationFormConfiguration } from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
+import type { ConfigurationChangeDetail, ConfigurationFormConfiguration } from '@es-agentflow/acorn-ui-vue';
 import SettingsSection from '../../src/components/settings/SettingsSection.vue';
 import { displayOptions } from './detail-edits';
 import type { DetailEdits } from './detail-edits';

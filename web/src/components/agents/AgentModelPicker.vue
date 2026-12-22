@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watchPostEffect } from "vue";
-import { AcornModelPicker } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornModelPickerRef, ModelPickerChoice, ModelPickerOption, ModelPickerSettingChangeRequestDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornModelPicker } from "@es-agentflow/acorn-ui-vue";
+import type { AcornModelPickerRef, ModelPickerChoice, ModelPickerOption, ModelPickerSettingChangeRequestDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../AcornTypography";
 import type { ModelDraft } from "../../lib/agents/config";
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
-import{computed}from'vue';import{AcornChart,AcornTable,AcornStack}from'@esconsulting-io/acorn-ui-vue';import type{ChartValue}from'@esconsulting-io/acorn-ui-vue';import{AcornText}from'../AcornTypography';import{usageHeatmapActivity,usageHeatmapLevel,type UsageHeatmapBucket}from'../../lib/usage-diagnostics';
+import{computed}from'vue';import{AcornChart,AcornTable,AcornStack}from'@es-agentflow/acorn-ui-vue';import type{ChartValue}from'@es-agentflow/acorn-ui-vue';import{AcornText}from'../AcornTypography';import{usageHeatmapActivity,usageHeatmapLevel,type UsageHeatmapBucket}from'../../lib/usage-diagnostics';
 const props=defineProps<{buckets:UsageHeatmapBucket[]}>();
 const max=computed(()=>Math.max(0,...props.buckets.map(usageHeatmapActivity)));
 const days=computed(()=>{

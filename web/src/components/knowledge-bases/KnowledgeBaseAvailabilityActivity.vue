@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed} from 'vue';
-import {AcornBox,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import type {KbAvailabilityActivity} from '../../lib/kb-availability-activity';
 const props=defineProps<{activity:KbAvailabilityActivity;hideContextKey?:string;hideId?:string}>();

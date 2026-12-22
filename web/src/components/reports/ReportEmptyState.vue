@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AcornEmptyState } from "@esconsulting-io/acorn-ui-vue";
-import type { EmptyStateValue, EmptyStateVariant } from "@esconsulting-io/acorn-ui-vue";
+import { AcornEmptyState } from "@es-agentflow/acorn-ui-vue";
+import type { EmptyStateValue, EmptyStateVariant } from "@es-agentflow/acorn-ui-vue";
 import type { AppIconName } from "../../lib/icons";
 import AppIcon from "../AppIcon.vue";
 

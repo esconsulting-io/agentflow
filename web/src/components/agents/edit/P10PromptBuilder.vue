@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from "vue";
-import { AcornBadge, AcornBox, AcornButton, AcornConfirmationDialog, AcornDrawer, AcornStack, AcornSurfaceHeader } from "@esconsulting-io/acorn-ui-vue";
-import type { ConfirmationDialogActionDetail, DrawerOpenChangeDetail } from "@esconsulting-io/acorn-ui-elements";
+import { AcornBadge, AcornBox, AcornButton, AcornConfirmationDialog, AcornDrawer, AcornStack, AcornSurfaceHeader } from "@es-agentflow/acorn-ui-vue";
+import type { ConfirmationDialogActionDetail, DrawerOpenChangeDetail } from "@es-agentflow/acorn-ui-elements";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import DrawerPaneLayout from "../../DrawerPaneLayout.vue";

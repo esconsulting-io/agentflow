@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, useTemplateRef, watch } from "vue";
-import { AcornButton, AcornModelChip, AcornPopover, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import type { ChartDatum, PopoverOpenChangeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornModelChip, AcornPopover, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import type { ChartDatum, PopoverOpenChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import { scatterMarkerCenter, scatterMarkerSelector } from "./scatter-marker-selection";

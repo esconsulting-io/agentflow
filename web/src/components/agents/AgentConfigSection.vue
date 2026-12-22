@@ -4,8 +4,8 @@
 // slices; other scenes add groups and fields through the registry's `configForm` seam.
 // Config is one native form. Scene sections join it; their dialog editors own separate forms.
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from "vue";
-import { AcornConfigurationForm, AcornForm, AcornInlineAlert, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornConfigurationFormRef, ConfigurationChangeDetail, ConfigurationFormConfiguration } from "@esconsulting-io/acorn-ui-vue";
+import { AcornConfigurationForm, AcornForm, AcornInlineAlert, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import type { AcornConfigurationFormRef, ConfigurationChangeDetail, ConfigurationFormConfiguration } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../AcornTypography";
 import AgentModelPicker from "./AgentModelPicker.vue";
 import SettingsConfigurationGroups from "../settings/SettingsConfigurationGroups.vue";

@@ -7,7 +7,7 @@
 //                   and takes an address that names one (typed, bookmarked or reached with Back) to Config.
 // The list's line for a user with view access is the catalog's description (AgentsTable.vue).
 import { computed, reactive, watch } from "vue";
-import { AcornBadge } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import { agentSections } from "../../../lib/agents";
 import { accessOf, hiddenSections, isReadOnlySystemAgent, readOnlyReason, systemEditLocked } from "../../../lib/agents/access";

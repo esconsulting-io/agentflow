@@ -2,7 +2,7 @@
 import DrawerRegion from "../DrawerRegion.vue";
 import DrawerCompanionPanel from "../DrawerCompanionPanel.vue";
 import { computed, ref, shallowRef, watch } from "vue";
-import { AcornButton, AcornInlineAlert, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornInlineAlert, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import CollectionDetailDrawer from "../CollectionDetailDrawer.vue";
 import LoadingStatus from "../LoadingStatus.vue";

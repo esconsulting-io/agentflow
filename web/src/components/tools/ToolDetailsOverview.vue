@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornBadge, AcornInformationList, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornInformationList, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import DrawerRegion from '../DrawerRegion.vue';
 

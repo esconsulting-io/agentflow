@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { AcornBadge, AcornInformationList, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornInformationList, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import type { KnowledgeBaseRecord } from '../../lib/knowledge-bases';

@@ -1,4 +1,4 @@
-import type { ChartAnnotation, ChartConfig, ChartDatum, ChartMarkerShape, ChartValue } from "@esconsulting-io/acorn-ui-vue";
+import type { ChartAnnotation, ChartConfig, ChartDatum, ChartMarkerShape, ChartValue } from "@es-agentflow/acorn-ui-vue";
 import type { CandidateStats, ParetoAxis } from "../../../lib/evaluations/analysis.ts";
 import { axisValue } from "../../../lib/evaluations/analysis.ts";
 import { reasoningChoice } from "../../../lib/evaluations/state.ts";

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import LoadingStatus from "../LoadingStatus.vue";
 import {computed,nextTick,ref,watch} from 'vue';
-import {AcornBox,AcornButton,AcornChart,AcornContentSection,AcornForm,AcornFormField,AcornInformationList,AcornInlineAlert,AcornInput,AcornMetric,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {ChartConfig,ChartValue} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornChart,AcornContentSection,AcornForm,AcornFormField,AcornInformationList,AcornInlineAlert,AcornInput,AcornMetric,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {ChartConfig,ChartValue} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import MetricCard from '../reports/MetricCard.vue';
 import type {CostBudget,CostBudgetConfirmation,CostHost,CostPolicy,CostReporting} from '../../lib/cost';

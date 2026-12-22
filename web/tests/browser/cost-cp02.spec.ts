@@ -1,7 +1,7 @@
 import {admissionBalanceWire as admissionBalance} from '../fixtures/sdk3-cost';
 import {expect,test,type Page} from '@playwright/test';
 import {installCost,openCost,range,selectTrendMode,trendCard} from './cost-fixture';
-import type { ChartValue } from '@esconsulting-io/acorn-ui-vue';
+import type { ChartValue } from '@es-agentflow/acorn-ui-vue';
 import {installUsers,openUser,userEditor,userField} from './cost-user-fixture';
 import {costDeferred} from '../fixtures/cost-api';
 const users=(page:Page)=>page.getByRole('table',{name:'User costs',exact:true});

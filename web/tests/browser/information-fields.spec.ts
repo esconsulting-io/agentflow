@@ -3,7 +3,7 @@ import { enterAgentEdit } from "./agent-edit-actions";
 import {readFile} from 'node:fs/promises';
 import {test,expect} from '@playwright/test';
 import type {Page} from '@playwright/test';
-import type {InformationListElement} from '@esconsulting-io/acorn-ui-elements';
+import type {InformationListElement} from '@es-agentflow/acorn-ui-elements';
 import {installMcpSettings,manage,panel,openMcpSettings} from './mcp-settings-fixture';
 
 const fixture=JSON.parse(await readFile(new URL('../../public/demo/agents.json',import.meta.url),'utf8'));

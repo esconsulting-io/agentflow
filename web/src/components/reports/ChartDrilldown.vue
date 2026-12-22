@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
 import { computed, ref, watch } from "vue";
-import { AcornPagination, AcornStack, AcornTable } from "@esconsulting-io/acorn-ui-vue";
-import type { ChartValue } from "@esconsulting-io/acorn-ui-vue";
+import { AcornPagination, AcornStack, AcornTable } from "@es-agentflow/acorn-ui-vue";
+import type { ChartValue } from "@es-agentflow/acorn-ui-vue";
 
 const props = defineProps<{
   value: ChartValue;

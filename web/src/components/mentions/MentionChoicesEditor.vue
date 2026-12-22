@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue';
-import { AcornButton, AcornFormField, AcornInput, AcornStack, AcornTooltip } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornFormField, AcornInput, AcornStack, AcornTooltip } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import { createMentionChoice, mentionChoiceErrors, moveMentionChoice, type MentionChoice } from '../../lib/mentions-draft';

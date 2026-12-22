@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue';
-import { AcornBadge, AcornConfigurationForm, AcornInformationList, AcornStack } from '@esconsulting-io/acorn-ui-vue';
-import type { ConfigurationChangeDetail, ConfigurationFormConfiguration } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornConfigurationForm, AcornInformationList, AcornStack } from '@es-agentflow/acorn-ui-vue';
+import type { ConfigurationChangeDetail, ConfigurationFormConfiguration } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import type { ToolModulePreview } from '../../lib/tool-module-import';
 import { toolParameters } from '../../lib/tool-execution';

@@ -78,8 +78,6 @@ e2e:
     commit: ${{ needs.build.outputs.commit }}               # exact 40-hex SHA
     wheel_artifact: ${{ needs.build.outputs.artifact }}     # optional: one agentflow_backend-*.whl + core-requirements.txt
     # passes: 1
-  secrets:
-    GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}     # optional: only `web smoke` uses it
 # outputs: passed ('true' only when every test passed in every pass), summary_url (run attempt with the job summary)
 ```
 

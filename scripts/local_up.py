@@ -47,14 +47,6 @@ def missing_prerequisite() -> str | None:
         )
     if not shutil.which("pnpm"):
         return "pnpm is not installed. Run `corepack enable pnpm` or `npm install --global pnpm@10`."
-    if not web_is_installed() and not os.environ.get("GH_PACKAGES_TOKEN"):
-        return (
-            "GH_PACKAGES_TOKEN is not set. Installing the web app downloads the private Acorn UI packages from\n"
-            "GitHub Packages. Create a classic GitHub token with the read:packages scope, from an account that can\n"
-            "read the esconsulting-io packages, then run:\n\n"
-            "  export GH_PACKAGES_TOKEN=<token>\n"
-            "  make up"
-        )
     return None
 
 
@@ -132,11 +124,7 @@ class Processes:
             return False
         del self.running["Web install"]
         if process.returncode:
-            print(
-                "\nThe web install failed. A 401 or 403 from npm.pkg.github.com means that GH_PACKAGES_TOKEN is"
-                "\ninvalid, lacks the read:packages scope, or belongs to an account without access to the packages.",
-                flush=True,
-            )
+            print("\nThe web install failed. See the pnpm output above.", flush=True)
         return process.returncode == 0
 
     def stop(self) -> None:

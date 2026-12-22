@@ -15,8 +15,8 @@ import {createSdkKbRecoveryRepository,retireSdkKbRecoverySession} from '../../li
 import type {KbRecoveryRepository} from '../../lib/kb-recovery';
 import { AcornHeading, AcornText } from "../AcornTypography";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, useId } from "vue";
-import { AcornBox, AcornButton, AcornForm, AcornFormField, AcornInlineAlert, AcornSelect, AcornStack, AcornSurfaceHeader } from "@esconsulting-io/acorn-ui-vue";
-import type { SelectChangeRequestDetail, SelectElement } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornForm, AcornFormField, AcornInlineAlert, AcornSelect, AcornStack, AcornSurfaceHeader } from "@es-agentflow/acorn-ui-vue";
+import type { SelectChangeRequestDetail, SelectElement } from "@es-agentflow/acorn-ui-vue";
 import type { AuthenticatedWorkspace } from "../../lib/types";
 import type { AgentsRepository } from "../../lib/agents";
 import { agentsContextKey, agentsPath } from "../../lib/agents";

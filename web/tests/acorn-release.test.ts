@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
-import { checkAcornRelease, validateAcornLock, validateAcornManifest } from '../scripts/ci/acorn-release.mjs';
+import { checkAcornRelease, rejectAcornRewrites, validateAcornLock, validateAcornManifest } from '../scripts/ci/acorn-release.mjs';
 
-const agentflow = '@esconsulting-io/acorn-ui-agentflow', core = '@esconsulting-io/acorn-ui-core', lint = '@esconsulting-io/acorn-ui-lint';
+const agentflow = '@es-agentflow/acorn-ui-agentflow', core = '@es-agentflow/acorn-ui-core', lint = '@es-agentflow/acorn-ui-lint';
 type Provenance = { kind: string; registry: string; acornRevision: string; releaseWorkflow: string };
 type PackageRecord = { name: string; version: string; integrity: string; archive?: string };
 type LockEntry = { specifier: string; version: string };
@@ -22,20 +22,43 @@ type Fixture = {
 };
 type Step = { run?: string; uses?: string; if?: string };
 type Workflow = { runs: { steps: Step[] }; jobs: Record<string, { steps: Step[] }> };
+const npmTarball = (name: string, version: string) => `https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${version}.tgz`;
 function fixture(version = '1.2.3-canary.1'): Fixture {
   const names = [agentflow, core, lint];
   const records = names.map(name => ({ name, version, integrity: 'sha512-' + createHash('sha512').update(name).digest('base64') }));
-  const provenance = { kind: 'published-registry-package', registry: 'https://npm.pkg.github.com',
+  const provenance = { kind: 'published-registry-package', registry: 'https://registry.npmjs.org',
     acornRevision: 'a'.repeat(40), releaseWorkflow: 'https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/123' };
   const manifest = { dependencies: { [agentflow]: version, [core]: version, xlsx: 'https://cdn.sheetjs.com/xlsx.tgz' },
     devDependencies: { [lint]: version }, pnpm: { overrides: { [core]: version } } };
   const dependencies = Object.fromEntries(names.slice(0,2).map(name => [name, { specifier: version, version: version + '(vue@3.5.45)' }]));
   const lock = { overrides: { [core]: version }, importers: { '.': { dependencies, devDependencies: { [lint]: { specifier: version, version } } } },
     packages: Object.fromEntries(records.map(record => [record.name + '@' + version,
-      { resolution: { integrity: record.integrity, tarball: `https://npm.pkg.github.com/download/${record.name}/${version}/archive` } }])) };
+      { resolution: { integrity: record.integrity } }])) };
   return { manifest, workspace: {}, lock, runtime: { ...provenance, packages: records }, lintRecord: { ...provenance, ...records[2] } };
 }
 const check = (f: Fixture) => validateAcornLock(f.manifest, f.workspace, f.lock, f.runtime, f.lintRecord);
+
+test('npmjs lockfile entries pass with or without the canonical tarball, which pnpm omits for registry.npmjs.org', () => {
+  const f = fixture();
+  assert.deepEqual(check(f), { version: '1.2.3-canary.1', packages: 3 });
+  f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = npmTarball(agentflow, '1.2.3-canary.1');
+  assert.deepEqual(check(f), { version: '1.2.3-canary.1', packages: 3 });
+});
+
+test('npm settings cannot send Acorn or the default registry anywhere but npmjs', t => {
+  const root = mkdtempSync(join(tmpdir(), 'acorn-registry-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const f = fixture();
+  writeFileSync(join(root, 'package.json'), JSON.stringify(f.manifest));
+  for (const settings of ['@es-agentflow:registry=https://registry.npmjs.org/\n', 'registry=https://registry.npmjs.org\n@other:registry=https://npm.pkg.github.com\n']) {
+    writeFileSync(join(root, '.npmrc'), settings);
+    assert.doesNotThrow(() => rejectAcornRewrites(root), settings);
+  }
+  for (const settings of ['@es-agentflow:registry=https://npm.pkg.github.com\n', 'registry=https://mirror.example.com/npm/\n']) {
+    writeFileSync(join(root, '.npmrc'), settings);
+    assert.throws(() => rejectAcornRewrites(root), /installs only from https:\/\/registry\.npmjs\.org/, settings);
+  }
+});
 
 test('a generated monorepo validates its actual workspace importer, integrity and root overrides', async t => {
   const root = mkdtempSync(join(tmpdir(), 'acorn-monorepo-release-'));
@@ -95,7 +118,10 @@ test('registry-looking manifest pins cannot hide local, foreign, mixed or stale 
     (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.integrity = 'sha512-wrong'; },
     (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = 'file:agentflow.tgz'; },
     (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = 'https://example.com/agentflow.tgz'; },
-    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = `https://npm.pkg.github.com/download/${agentflow}/1.2.2/archive`; },
+    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = npmTarball(agentflow, '1.2.2'); },
+    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = `https://npm.pkg.github.com/download/${agentflow}/1.2.3-canary.1/archive`; },
+    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = npmTarball(agentflow, '1.2.3-canary.1').replace('https://', 'https://user:token@'); },
+    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = npmTarball(agentflow, '1.2.3-canary.1') + '?mirror=1'; },
     (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.type = 'directory'; },
     (f: Fixture) => { f.lock.packages[core + '@1.2.2'] = f.lock.packages[core + '@1.2.3-canary.1']; },
     (f: Fixture) => { delete f.lock.packages[core + '@1.2.3-canary.1']; },
@@ -116,6 +142,7 @@ test('unpublished or inconsistent publication receipts cannot authorize a consum
     (f: Fixture) => { f.lintRecord.integrity = 'sha512-wrong'; },
     (f: Fixture) => { f.lintRecord.acornRevision = 'b'.repeat(40); },
     (f: Fixture) => { f.lintRecord.releaseWorkflow = 'https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/124'; },
+    (f: Fixture) => { f.runtime.registry = 'https://npm.pkg.github.com'; f.lintRecord.registry = 'https://npm.pkg.github.com'; },
   ]) {
     const f = fixture(); mutate(f);
     assert.throws(() => check(f), /release record|published registry|disagree/);

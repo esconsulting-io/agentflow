@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue';
-import { AcornBox, AcornButton, AcornInlineAlert } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornInlineAlert } from '@es-agentflow/acorn-ui-vue';
 import type { ModelAccessRepository } from '../../lib/model-access-repository';
 
 const props = defineProps<{ repository: ModelAccessRepository; href: string }>();

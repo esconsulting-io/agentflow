@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import {computed,ref} from 'vue';
-import {AcornBadge,AcornCollection,AcornDataTable,AcornSwitch} from '@esconsulting-io/acorn-ui-vue';
-import type {AcornDataTableInstance,CollectionActionRequestDetail,CollectionValue,DataTableColumn,DataTableValue,FilterSetChangeDetail} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBadge,AcornCollection,AcornDataTable,AcornSwitch} from '@es-agentflow/acorn-ui-vue';
+import type {AcornDataTableInstance,CollectionActionRequestDetail,CollectionValue,DataTableColumn,DataTableValue,FilterSetChangeDetail} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import TableRecordIdentity from '../tables/TableRecordIdentity.vue';
 import {artifactLabel,artifactSource,artifactDisplayMode} from '../../lib/artifacts';

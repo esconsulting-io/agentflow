@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ref,watch} from 'vue';
-import {AcornBadge,AcornButton,AcornContentSection,AcornDisclosure,AcornInformationList,AcornLoadingIndicator,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBadge,AcornButton,AcornContentSection,AcornDisclosure,AcornInformationList,AcornLoadingIndicator,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import type {McpDiscoveryView} from '../../composables/useMcpDiscovery';
 const props=defineProps<{view:McpDiscoveryView;canTest:boolean;reportedImports:number; part: "saved" | "test"; testing?: boolean}>();

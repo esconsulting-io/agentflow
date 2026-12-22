@@ -4,7 +4,7 @@ import DrawerPaneLayout from "../DrawerPaneLayout.vue";
 import DrawerRegion from "../DrawerRegion.vue";
 import LoadingStatus from "../LoadingStatus.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
-import { AcornBadge, AcornButton, AcornDisclosure, AcornInformationList, AcornInlineAlert, AcornPanel, AcornStack, AcornTooltip } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornButton, AcornDisclosure, AcornInformationList, AcornInlineAlert, AcornPanel, AcornStack, AcornTooltip } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import RecordIcon from '../RecordIcon.vue';

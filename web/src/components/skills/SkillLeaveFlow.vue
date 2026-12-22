@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import{nextTick,ref}from'vue';
-import{AcornBox,AcornButton,AcornConfirmationDialog,AcornStack}from'@esconsulting-io/acorn-ui-vue';
+import{AcornBox,AcornButton,AcornConfirmationDialog,AcornStack}from'@es-agentflow/acorn-ui-vue';
 import{AcornHeading,AcornText}from'../AcornTypography';
 defineProps<{name:string;returnTarget:HTMLElement|null}>();const emit=defineEmits<{decide:[discard:boolean]}>();const open=ref(true);
 async function decide(discard:boolean){open.value=false;await nextTick();emit('decide',discard);}

@@ -1,5 +1,5 @@
-import {createArtifactRendererDraftSession} from '@esconsulting-io/acorn-ui-core';
-import type {ArtifactRendererDraftSession,ArtifactRendererDraftSource} from '@esconsulting-io/acorn-ui-core';
+import {createArtifactRendererDraftSession} from '@es-agentflow/acorn-ui-core';
+import type {ArtifactRendererDraftSession,ArtifactRendererDraftSource} from '@es-agentflow/acorn-ui-core';
 import type {ArtifactAuthoringBridge,ArtifactAuthoringHost,ArtifactAuthoringIntent,ArtifactAuthoringRequest,ArtifactDraftOccurrence} from './artifact-authoring';
 
 export interface AuthoringTurn {id:string;text:string;response:string;status:'pending'|'completed'|'cancelled'|'failed';error:string;occurrences:ArtifactDraftOccurrence[];}

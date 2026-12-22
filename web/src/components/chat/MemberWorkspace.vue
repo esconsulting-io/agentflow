@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue';
-import { AcornButton, AcornHeading, AcornMainWorkArea, AcornSplitLayout, AcornSurfaceHeader, type AcornSplitLayoutRef } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornHeading, AcornMainWorkArea, AcornSplitLayout, AcornSurfaceHeader, type AcornSplitLayoutRef } from '@es-agentflow/acorn-ui-vue';
 import { createSdkChatRepository, retireSdkChatSession } from '../../lib/sdk-chat-repository';
 import { holdStartupWhile } from '../../composables/startup-readiness';
 import type { AuthenticatedWorkspace } from '../../lib/types';

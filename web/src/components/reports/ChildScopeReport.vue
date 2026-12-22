@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue';
-import { AcornBox, AcornButton, AcornContentSection, AcornDataTable, AcornInformationList, AcornStack } from '@esconsulting-io/acorn-ui-vue';
-import type { AcornDataTableInstance, ChartValue, DataTableColumn, DataTableValue } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornContentSection, AcornDataTable, AcornInformationList, AcornStack } from '@es-agentflow/acorn-ui-vue';
+import type { AcornDataTableInstance, ChartValue, DataTableColumn, DataTableValue } from '@es-agentflow/acorn-ui-vue';
 import type { ScopeOption } from "../../lib/responses/resources/admin_scopes.ts";
 import { AcornHeading, AcornText } from '../AcornTypography';
 import CollectionDetailDrawer from '../CollectionDetailDrawer.vue';

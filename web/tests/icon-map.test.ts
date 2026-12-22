@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { tablerIconPath } from "@esconsulting-io/acorn-ui-elements";
+import { tablerIconPath } from "@es-agentflow/acorn-ui-elements";
 import { appIconPaths } from "../src/lib/app-icon-paths.ts";
 import { chatArtifactIcon } from "../src/lib/icons.ts";
 import iconMap from "../src/lib/icon-map.json" with { type: "json" };

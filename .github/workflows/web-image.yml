@@ -21,23 +21,14 @@ jobs:
     name: web image build
     runs-on: ubicloud-standard-4
     timeout-minutes: 15
-    env:
-      GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@v3
-      - name: Build the image and check that the package token is not in it
-        run: |
-          for target in build ""; do
-            docker buildx build --load --quiet ${target:+--target "$target"} \
-              --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN --tag "agentflow-web:${target:-ci}" web
-          done
-          web/scripts/ci/image-secrets.sh agentflow-web:build agentflow-web:ci
+      - name: Build the image
+        run: docker buildx build --load --quiet --tag agentflow-web:ci web
       - name: Start the image as a locked-down container
-        env:
-          GH_PACKAGES_TOKEN: ''
         run: |
           set -euo pipefail
           docker run -d --name web --read-only --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:8080:8080 \

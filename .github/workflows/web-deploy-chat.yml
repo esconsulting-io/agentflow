@@ -41,14 +41,10 @@ jobs:
         with:
           node-version-file: web/.node-version
       - name: Install locked dependencies
-        env:
-          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
         uses: ./.github/actions/install-web-dependencies
       - name: Build the Worker
         run: pnpm build
       - name: Verify the build used the published Acorn files
-        env:
-          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
         run: node scripts/ci/acorn-installed.mjs
       - name: Reject unpublished Acorn dependencies before publishing
         run: node scripts/ci/acorn-release.mjs --lockfile

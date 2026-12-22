@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,useId} from 'vue';
-import {AcornForm,AcornSelect} from '@esconsulting-io/acorn-ui-vue';
-import type {SelectChangeRequestDetail,SelectElement} from '@esconsulting-io/acorn-ui-vue';
+import {AcornForm,AcornSelect} from '@es-agentflow/acorn-ui-vue';
+import type {SelectChangeRequestDetail,SelectElement} from '@es-agentflow/acorn-ui-vue';
 import {costRanges,isCostRange,type CostRange} from '../../lib/cost';
 const props=defineProps<{value:CostRange;disabled:boolean;loading:boolean;scopedCaching?:boolean}>();
 const emit=defineEmits<{change:[value:CostRange]}>();

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue';
-import { AcornBadge, AcornButton, AcornButtonGroup, AcornCodeViewer, AcornContentSection, AcornHeading, AcornTable, AcornText } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornButton, AcornButtonGroup, AcornCodeViewer, AcornContentSection, AcornHeading, AcornTable, AcornText } from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../../src/components/AppIcon.vue';
 import { toolParameters } from '../../src/lib/tool-execution';
 import type { ToolParameter } from '../../src/lib/tool-execution';

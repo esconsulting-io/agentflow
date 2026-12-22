@@ -5,7 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   AcornButton, AcornContentSection, AcornDisclosure, AcornForm, AcornFormField, AcornInlineAlert, AcornInput,
   AcornRadio, AcornRadioGroup, AcornStack, AcornTextArea,
-} from "@esconsulting-io/acorn-ui-vue";
+} from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import AppIcon from "../AppIcon.vue";
 import CreateWorkspace from "../CreateWorkspace.vue";

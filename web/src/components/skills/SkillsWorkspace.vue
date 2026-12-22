@@ -2,8 +2,8 @@
 import LoadingStatus from "../LoadingStatus.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import { AcornBadge, AcornButton, AcornEmptyState, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from '@esconsulting-io/acorn-ui-vue';
-import type { CollectionAction, CollectionActionPresentation, CollectionActionRenderer, MenuSelectDetail } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornButton, AcornEmptyState, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from '@es-agentflow/acorn-ui-vue';
+import type { CollectionAction, CollectionActionPresentation, CollectionActionRenderer, MenuSelectDetail } from '@es-agentflow/acorn-ui-vue';
 import ResourceCatalogCollection from '../catalogs/ResourceCatalogCollection.vue';
 import AppIcon from '../AppIcon.vue';
 import FileDropDialog from '../FileDropDialog.vue';

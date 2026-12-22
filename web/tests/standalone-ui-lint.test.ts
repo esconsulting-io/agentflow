@@ -14,7 +14,7 @@ const placementRules = new Set(['supporting-copy-has-an-anchor', 'metadata-match
 
 async function primaryButtonDiagnostics(template: string) {
   const [result] = await eslint.lintText(`<script setup>
-    import { AcornButton as Button, AcornMenu as Menu } from '@esconsulting-io/acorn-ui-vue';
+    import { AcornButton as Button, AcornMenu as Menu } from '@es-agentflow/acorn-ui-vue';
   </script>
   <template>${template}</template>`, { filePath: 'src/components/ActionFixture.vue' });
   assert.equal(result.fatalErrorCount, 0);
@@ -67,7 +67,7 @@ test('ordinary dialog dismissal uses a named icon in the header', async () => {
     </section></Dialog>`;
 
   const [result] = await eslint.lintText(`
-    <script setup>import { AcornDialog as Dialog } from '@esconsulting-io/acorn-ui-vue';</script>
+    <script setup>import { AcornDialog as Dialog } from '@es-agentflow/acorn-ui-vue';</script>
     <template>
       ${dialog('')}
       ${dialog(close)}
@@ -138,7 +138,7 @@ test('ReportCard chart types and measures belong in the header actions menu', as
   for (const [template, expected] of cases) {
     const [result] = await eslint.lintText(`
       <script setup>
-        import { AcornReportCard as Card, AcornMenu as Menu } from '@esconsulting-io/acorn-ui-vue';
+        import { AcornReportCard as Card, AcornMenu as Menu } from '@es-agentflow/acorn-ui-vue';
       </script>
       <template>${template}</template>
     `, { filePath: 'src/DesignRuleFixture.vue' });
@@ -152,7 +152,7 @@ test('ReportCard chart types and measures belong in the header actions menu', as
 test('collections inside PageContent tabs use the page title and action region', async () => {
   const [result] = await eslint.lintText(`<script setup lang="ts">
     import { computed } from 'vue';
-    import { AcornCollection as Collection, AcornPageContent as Page } from '@esconsulting-io/acorn-ui-vue';
+    import { AcornCollection as Collection, AcornPageContent as Page } from '@es-agentflow/acorn-ui-vue';
     function collection(title: string) { return { title, header: 'hidden' }; }
     const valid = computed(() => collection('Saved question sets'));
     </script>
@@ -177,7 +177,7 @@ test('collections inside PageContent tabs use the page title and action region',
 test('collection filters require matching columns in the full table layout', async () => {
   const [result] = await eslint.lintText(`<script setup lang="ts">
     import { computed } from 'vue';
-    import { AcornCollection as Collection, AcornDataTable as Table, AcornFilterSet as Filters } from '@esconsulting-io/acorn-ui-vue';
+    import { AcornCollection as Collection, AcornDataTable as Table, AcornFilterSet as Filters } from '@es-agentflow/acorn-ui-vue';
     import { availabilityFilter as availability, choiceFilter } from './lib/collection-filters';
     const fields = computed(() => {
       return [availability, ...(canFilter ? [choiceFilter('group', 'Group', [])] : [])];
@@ -220,7 +220,7 @@ test('collection filters require matching columns in the full table layout', asy
 test('Collection filters use the built-in FilterSet and its change event', async () => {
   const [result] = await eslint.lintText(`<script setup lang="ts">
     import { computed } from 'vue';
-    import { AcornCollection as Catalog, AcornFilterSet as FilterSet } from '@esconsulting-io/acorn-ui-vue';
+    import { AcornCollection as Catalog, AcornFilterSet as FilterSet } from '@es-agentflow/acorn-ui-vue';
     const filtered = computed(() => ready ? { filterSet: { fields, value } } : {});
     const optional = { filterSet: undefined };
   </script>
@@ -311,8 +311,8 @@ test('management collections keep the header divider and omit body row dividers'
   const [result] = await eslint.lintText(`
     <script setup lang="ts">
     import { computed } from 'vue';
-    import { AcornCollection as Collection, AcornDataTable, AcornTable } from '@esconsulting-io/acorn-ui-vue';
-    import type { AcornDataTableInstance, DataTableValue } from '@esconsulting-io/acorn-ui-vue';
+    import { AcornCollection as Collection, AcornDataTable, AcornTable } from '@es-agentflow/acorn-ui-vue';
+    import type { AcornDataTableInstance, DataTableValue } from '@es-agentflow/acorn-ui-vue';
     const RecordsTable = AcornDataTable as new () => AcornDataTableInstance<Record<string, string>>;
     const missing = computed<DataTableValue<Record<string, string>>>(() => ({ label: 'Records' }));
     const corrected = computed(() => ({ ...missing.value, rowDividers: 'header-only' }));

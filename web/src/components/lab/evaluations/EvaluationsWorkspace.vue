@@ -3,9 +3,9 @@ import CollectionLoadingState from "../../tables/CollectionLoadingState.vue";
 import { holdStartupWhile } from "../../../composables/startup-readiness";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { AcornBadge, AcornButton, AcornCheckbox, AcornCollection, AcornContentSection, AcornDataTable, AcornMainContent,
-  AcornInlineAlert, AcornPageContent, AcornStack, AcornViewResult } from "@esconsulting-io/acorn-ui-vue";
+  AcornInlineAlert, AcornPageContent, AcornStack, AcornViewResult } from "@es-agentflow/acorn-ui-vue";
 import type { AcornDataTableInstance, AcornPageContentRef, CollectionResult, CollectionValue, DataTableValue,
-  ViewResultValue } from "@esconsulting-io/acorn-ui-vue";
+  ViewResultValue } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import TableRecordIdentity from "../../tables/TableRecordIdentity.vue";

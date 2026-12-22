@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { accessOf } from "../../../lib/agents/access";
 import { computed, onScopeDispose, reactive, ref, watch } from "vue";
-import { AcornBox, AcornButton, AcornDialog, AcornInlineAlert, AcornSurfaceHeader } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornDialog, AcornInlineAlert, AcornSurfaceHeader } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import { agentPath, agentsPath, parseAgentsRoute } from "../../../lib/agents";
 import type { CreationFlow, CreationSpecialist, CreationIdentity, CreationResult } from "../../../lib/agents/create";

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornContentPreview, AcornMarkdown } from '@esconsulting-io/acorn-ui-vue';
+import { AcornContentPreview, AcornMarkdown } from '@es-agentflow/acorn-ui-vue';
 
 defineProps<{
   title: string;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
-import {AcornButton,AcornContentSection,AcornLoadingIndicator,AcornStack,AcornTable} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornContentSection,AcornLoadingIndicator,AcornStack,AcornTable} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import type {IntegrationReferencesView} from '../../composables/useIntegrationReferences';
 import {integrationAuthLabel} from '../../lib/integration-settings';

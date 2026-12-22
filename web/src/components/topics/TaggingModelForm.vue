@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import { AcornButton, AcornForm, AcornInlineAlert, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornForm, AcornInlineAlert, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { TaggingModelConflict, TopicsAccessError, type TaggingModel, type TopicsRepository } from "../../lib/conversation-topics";
 import { readFailure, retryRead } from "../../lib/read-recovery";
 import { AcornText } from "../AcornTypography";

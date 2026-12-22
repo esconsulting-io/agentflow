@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import { AcornBox, AcornButton, AcornDialog, AcornHeading, AcornInlineAlert, AcornStack, AcornText } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornDialog, AcornHeading, AcornInlineAlert, AcornStack, AcornText } from '@es-agentflow/acorn-ui-vue';
 import type { ChatGoalDetails } from '../../lib/live-chat';
 import { readFailure, retryRead } from '../../lib/read-recovery';
 import AppIcon from '../AppIcon.vue';

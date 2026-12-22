@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,ref,useId,watch} from 'vue';
-import {AcornBox,AcornButton,AcornColorPicker,AcornFormField,AcornInput,AcornList,AcornListItem,AcornSelect,AcornStack,AcornTextArea} from '@esconsulting-io/acorn-ui-vue';
-import type {ColorPickerChangeRequestDetail,ColorPickerElement,SelectChangeRequestDetail,SelectElement} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornColorPicker,AcornFormField,AcornInput,AcornList,AcornListItem,AcornSelect,AcornStack,AcornTextArea} from '@es-agentflow/acorn-ui-vue';
+import type {ColorPickerChangeRequestDetail,ColorPickerElement,SelectChangeRequestDetail,SelectElement} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import {brandProfileDefault,brandProfileNodeError,brandProfileRecord,type BrandProfileNode} from '../../lib/brand-profile-schema';
 const props=withDefaults(defineProps<{node:BrandProfileNode;value:unknown;path:string;disabled:boolean;readOnly?:boolean;depth?:number;showHeading?:boolean;listItems?:boolean}>(),{readOnly:false,depth:3,showHeading:true});

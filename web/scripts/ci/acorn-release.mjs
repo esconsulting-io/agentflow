@@ -2,7 +2,23 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const prefix = '@esconsulting-io/acorn-ui-';
+const prefix = '@es-agentflow/acorn-ui-';
+export const acornRegistry = 'https://registry.npmjs.org';
+const registrySetting = /^\s*(?:(@[^:\s=]+):)?registry\s*=\s*(.*?)\s*$/i;
+
+export function acornTarball(name, version) {
+  return `${acornRegistry}/${name}/-/${name.slice(name.indexOf('/') + 1)}-${version}.tgz`;
+}
+
+export function rejectAcornRegistryOverride(npmrc, source) {
+  for (const line of npmrc.split(/\r?\n/)) {
+    const [, scope, value] = line.match(registrySetting) ?? [];
+    if (value === undefined || (scope && scope !== prefix.split('/')[0])) continue;
+    if (value.replace(/\/+$/, '') !== acornRegistry) {
+      throw Error(`${source} points ${scope ?? 'the default registry'} at ${value}. Acorn installs only from ${acornRegistry}.`);
+    }
+  }
+}
 export const changeAcornAtSource = 'Make the change in Acorn UI (esconsulting-io/agentflow-ui-neutral), publish a version and pin that version here. See "Acorn release and adoption" in README.md.';
 const hookFiles = ['.pnpmfile.cjs', '.pnpmfile.mjs', 'pnpmfile.js'];
 const hookSettings = ['pnpmfile', 'globalPnpmfile', 'configDependencies'];
@@ -56,8 +72,10 @@ export function rejectAcornRewrites(root, workspaceRoot = root) {
       if (existsSync(join(directory, name))) throw Error(`${join(directory, name)} can rewrite packages during installation. ${changeAcornAtSource}`);
     }
     const npmrc = join(directory, '.npmrc');
-    if (existsSync(npmrc) && /^\s*(?:global-?)?pnpmfile(?:\[\])?\s*=/im.test(readFileSync(npmrc, 'utf8'))) {
-      throw Error(`${npmrc} loads a pnpm hook file. ${changeAcornAtSource}`);
+    if (existsSync(npmrc)) {
+      const settings = readFileSync(npmrc, 'utf8');
+      if (/^\s*(?:global-?)?pnpmfile(?:\[\])?\s*=/im.test(settings)) throw Error(`${npmrc} loads a pnpm hook file. ${changeAcornAtSource}`);
+      rejectAcornRegistryOverride(settings, npmrc);
     }
     const manifest = join(directory, 'package.json');
     if (existsSync(manifest)) rejectAcornPatches(JSON.parse(readFileSync(manifest, 'utf8')).pnpm, manifest);
@@ -95,7 +113,7 @@ export function validateAcornLock(manifest, workspace, lock, runtime, lint, impo
   overridesMatch(workspace?.overrides, version);
   overridesMatch(lock?.overrides, version);
   for (const record of [runtime, lint]) {
-    if (record?.kind !== 'published-registry-package' || record.registry !== 'https://npm.pkg.github.com' ||
+    if (record?.kind !== 'published-registry-package' || record.registry !== acornRegistry ||
         !/^[a-f0-9]{40}$/.test(record.acornRevision ?? '') ||
         !/^https:\/\/github\.com\/esconsulting-io\/agentflow-ui-neutral\/actions\/runs\/\d+(?:\/attempts\/\d+)?$/.test(record.releaseWorkflow ?? '')) {
       throw Error('Acorn release records must identify a published registry release, immutable source and publication run.');
@@ -127,11 +145,9 @@ export function validateAcornLock(manifest, workspace, lock, runtime, lint, impo
     if (key.startsWith('@useagentflow/sdk@')) throw Error('The private AgentFlow SDK is present in the lockfile. Use @es-agentflow/sdk.');
     if (!key.startsWith(prefix)) continue;
     const separator = key.lastIndexOf('@'), name = key.slice(0, separator), pin = key.slice(separator + 1);
-    let url;
-    try { url = new URL(entry.resolution?.tarball); } catch { url = null; }
-    if (pin !== version || entry.resolution?.type || url?.origin !== 'https://npm.pkg.github.com' ||
-        url.username || url.password || !url.pathname.startsWith(`/download/${name}/${pin}/`)) {
-      throw Error(`Acorn lockfile resolution must use the coordinated GitHub Packages release: ${key}.`);
+    const tarball = entry.resolution?.tarball;
+    if (pin !== version || entry.resolution?.type || (tarball !== undefined && tarball !== acornTarball(name, pin))) {
+      throw Error(`Acorn lockfile resolution must use the coordinated npmjs release: ${key}.`);
     }
   }
   return { version, packages: pins.size };

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { AcornBadge, AcornButton, AcornContentSection, AcornDataTable, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornDataTableInstance, DataTableValue } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornButton, AcornContentSection, AcornDataTable, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import type { AcornDataTableInstance, DataTableValue } from "@es-agentflow/acorn-ui-vue";
 import type { ConversationTopic } from "../../lib/responses/topics.ts";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import TableRecordIdentity from "../tables/TableRecordIdentity.vue";

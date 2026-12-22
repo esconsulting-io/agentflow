@@ -1,4 +1,4 @@
-import type { FilterField, FilterOption, FilterSetChangeDetail, FilterSetElement, FilterSetValue } from '@esconsulting-io/acorn-ui-vue';
+import type { FilterField, FilterOption, FilterSetChangeDetail, FilterSetElement, FilterSetValue } from '@es-agentflow/acorn-ui-vue';
 
 export const emptyFilters: FilterSetValue = { join: 'and', items: [] };
 

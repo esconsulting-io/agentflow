@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, useId, useTemplateRef, watch } from "vue";
-import { acceptSynchronousRequest, AcornButton, AcornFormField, AcornSelect, AcornStack, AcornTooltip } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornSelectRef, SelectChangeRequestDetail } from "@esconsulting-io/acorn-ui-vue";
+import { acceptSynchronousRequest, AcornButton, AcornFormField, AcornSelect, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
+import type { AcornSelectRef, SelectChangeRequestDetail } from "@es-agentflow/acorn-ui-vue";
 import type { AgentRuntimeOverrides } from "../../lib/responses/agents.ts";
 import { AcornHeading } from "../AcornTypography";
 import AppIcon from "../AppIcon.vue";

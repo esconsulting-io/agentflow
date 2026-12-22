@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
-import { AcornBadge, AcornButton, AcornForm, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from "@esconsulting-io/acorn-ui-vue";
-import type { MenuSelectDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornButton, AcornForm, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
+import type { MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import AppIcon from "../AppIcon.vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import LoadingStatus from "../LoadingStatus.vue";

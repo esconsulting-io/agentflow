@@ -2,7 +2,7 @@
 import LoadingStatus from "../LoadingStatus.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
-import {AcornPageContent,AcornViewResult,type ViewResultValue} from '@esconsulting-io/acorn-ui-vue';
+import {AcornPageContent,AcornViewResult,type ViewResultValue} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import {reportingDays} from '../../lib/cost';
 import type {CostRepository,CostRange,CostHost,CostSummary,ScopedCachingResult,CostBudget,CostEnforcement,CostReporting,CostPolicy,CostBudgetConfirmation,CostCapUpdate,CostUserConfirmation,CostUserBudget} from '../../lib/cost';

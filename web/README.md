@@ -47,7 +47,7 @@ The response-format and saved-agent editors choose the `xs` gap for their compac
 
 SettingsSection shows settings content directly in a visible section; use its framed card by default and its plain form variant when appropriate. Model Access explicitly uses split sections. Agent Config places labels beside compact fields when space allows and above multiline fields. Settings sections stay expanded so people can scan and compare routine settings. Use plain Disclosure for task-specific content such as optional creation fields, expandable records, or technical details; omit the section variant. Model Access retains its Source, Providers and Embedding tabs. Usage and Cost use Acorn's default 40px grouped tab row with the range selector at its inline end. Cost range refreshes preserve the existing chart, scroll position and current-month budget scope. Cap editors replace the displayed value and return to the updated value after confirmation. Released Acorn keeps Select labels synchronized after discard.
 
-The app pins the Acorn dependencies and overrides to the published Acorn 0.87.121 stable release in GitHub Packages and installs it without patches. The document root opts into Acorn's menu model picker (`data-acorn-model-picker-presentation="menu"`) and dropdown filter chips (`data-acorn-filter-chip-presentation="dropdown"`); `src/theme.css` sets the drawer widths and `src/surface-motion.css` maps the workspace motion onto Acorn's surface motion tokens. Acorn restores picker opening when a compact filter gains additional options. Acorn provides report exports, Settings row spacing, and inline artifact hover. Acorn supplies the 14px text and 20px line height shared by default and compact tables. Default badges use 13px text. Acorn EmptyState also supplies the layout for chat list and conversation retry states. The app loads Acorn's neutral preset through `src/theme.css`. The document root uses `class="acorn-neutral-theme" data-theme="light"` and loads the font families required by that preset. Set `data-theme="dark"` to select Acorn's shipped dark palette. Acorn supplies settings components, disabled-action tooltips, shared field and card shadows, and the compact Vue filters.
+The app pins the Acorn dependencies and overrides to the published Acorn 0.87.122 stable release on npm (`@es-agentflow/acorn-ui-*`) and installs it without patches or registry credentials. The document root opts into Acorn's menu model picker (`data-acorn-model-picker-presentation="menu"`) and dropdown filter chips (`data-acorn-filter-chip-presentation="dropdown"`); `src/theme.css` sets the drawer widths and `src/surface-motion.css` maps the workspace motion onto Acorn's surface motion tokens. Acorn restores picker opening when a compact filter gains additional options. Acorn provides report exports, Settings row spacing, and inline artifact hover. Acorn supplies the 14px text and 20px line height shared by default and compact tables. Default badges use 13px text. Acorn EmptyState also supplies the layout for chat list and conversation retry states. The app loads Acorn's neutral preset through `src/theme.css`. The document root uses `class="acorn-neutral-theme" data-theme="light"` and loads the font families required by that preset. Set `data-theme="dark"` to select Acorn's shipped dark palette. Acorn supplies settings components, disabled-action tooltips, shared field and card shadows, and the compact Vue filters.
 
 Shadowed light ReportCard and framed ContentSection surfaces use a 1px outer ring with elevation and a transparent layout border, producing one crisp edge. Flat, dark and forced-color surfaces retain their visible borders. Control shadows remain independent.
 
@@ -134,19 +134,16 @@ saved run state, then sends another message in that conversation. Both tests del
 
 ## Run locally
 
-Requirements: Node `>=22.23.4 <25`, pnpm `10.32.1`, and GitHub Packages access to the Acorn UI and AgentFlow SDK packages.
-
-Configure GitHub Packages access before installing.
+Requirements: Node `>=22.23.4 <25` and pnpm `10.32.1`. The Acorn UI packages (`@es-agentflow/acorn-ui-*`) and the AgentFlow SDK (`@es-agentflow/sdk`) are public on npm, so installing needs no registry token.
 
 ```sh
-export GH_PACKAGES_TOKEN="<GitHub token with read:packages access>"
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
 The default Wrangler configuration explicitly enables preview mode. The API remains disabled in preview. Without an explicit mode and complete live configuration, the Worker returns setup-required configuration. A failed or malformed runtime-config response is an error; it never silently becomes preview mode.
 
-Run the full suite with `pnpm test`. The runtime/proxy tests need only Node; app SDK adapter tests also need the installed AgentFlow SDK. CI uses the `GH_PACKAGES_TOKEN` Actions secret to install the pinned SDK test dependencies and runs the full suite. The application build still requires the full set of private packages described above.
+Run the full suite with `pnpm test`. The runtime/proxy tests need only Node; app SDK adapter tests also need the installed AgentFlow SDK. CI installs the pinned dependencies from npm and runs the full suite.
 
 Run `pnpm lint:comments` to check for new code comments in JavaScript, TypeScript, Vue, CSS, HTML, SVG, Python, and JSONC. The baseline records existing comments by file and content. After a cleanup, run `pnpm lint:comments --prune` to drop unused entries. CI blocks growth after the baseline is established. Use [`/delete-comment`](.agents/skills/delete-comment/SKILL.md) to continue the cleanup and record decisions in [`adrs/`](adrs/).
 
@@ -295,7 +292,7 @@ The `web-dev` GitHub environment deploys from `main` only. `scripts/ci/deploy-co
 | `AUTH0_CLIENT_ID` | Auth0 SPA client ID |
 | `AUTH_CLAIM_NAMESPACE` | Custom claim prefix, ending in `/` |
 
-`CLOUDFLARE_API_TOKEN` and `GH_PACKAGES_TOKEN` are organization secrets. For the first deployment, the Cloudflare token needs permission to create the Worker in the account. Scope Workers Routes Write, Zone Read, and DNS Read to the site's zone.
+`CLOUDFLARE_API_TOKEN` is an organization secret. For the first deployment, the Cloudflare token needs permission to create the Worker in the account. Scope Workers Routes Write, Zone Read, and DNS Read to the site's zone.
 
 In the Auth0 SPA client, add `<site origin>/auth/callback` to Allowed Callback URLs and the site origin to Allowed Logout URLs and Allowed Web Origins. Keep the `standalone-dev` and localhost entries.
 
@@ -351,7 +348,7 @@ pnpm deploy:dry-run
 pnpm deploy
 ```
 
-`pnpm deploy` publishes the preview-mode Worker `agentflow-web`. Add `GH_PACKAGES_TOKEN` with read access to both private package organizations to any remote build that runs `pnpm install`.
+`pnpm deploy` publishes the preview-mode Worker `agentflow-web`. A remote build that runs `pnpm install` needs no registry token.
 
 ## Container image
 
@@ -417,10 +414,10 @@ rendering, state and fallback behavior; it does not establish a real model or ho
 
 The default Chat workspace shows conversation history. Open `/chat/conversations?layout=focused` for a single conversation without history or `/chat/conversations?layout=inbox` to start at the conversation list. Both layouts accept a `conversation` ID for a saved chat.
 
-The renderer hook and Core-backed chat client ship in `0.87.121` from Acorn source
-`06f7cc0e61e64420491d36e92626d14b94ef56ef`. Standalone pins the Acorn packages together and applies no patches. Acorn chat uses `@es-agentflow/sdk@3.0.0-rc.3789`. The release record
+The renderer hook and Core-backed chat client ship in `0.87.122` from Acorn source
+`673c78b7f5f8638202432489797fd4eb3b0908c8`, installed as the public `@es-agentflow/acorn-ui-*` packages from npm. Standalone pins the Acorn packages together and applies no patches. Acorn chat uses `@es-agentflow/sdk@3.0.0-rc.3789`. The release record
 in `docs/workflows/chat-ui-package-candidate.json` records the registry provenance. New checkouts use
-`pnpm install --frozen-lockfile` with `GH_PACKAGES_TOKEN`; no Acorn source checkout, local tarball preparation,
+`pnpm install --frozen-lockfile` with no registry token; no Acorn source checkout, local tarball preparation,
 `ACORN_UI_DIR`, or `ACORN_REPOSITORY_READ_TOKEN` is required. The Acorn package release does not deploy this app.
 
 ## Acorn release and adoption

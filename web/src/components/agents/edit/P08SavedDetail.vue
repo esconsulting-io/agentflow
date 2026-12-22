@@ -7,7 +7,7 @@
 // aggregate save's semantics. The standalone leave dialog (leave-dialog region) still guards navigation away.
 // detail-notices adds Cancel's visible result. Other regions render the wrapped UI.
 import { computed, nextTick, onScopeDispose, ref, watch } from "vue";
-import { AcornBadge, AcornButton, AcornButtonGroup, AcornInlineAlert, AcornTooltip } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornButton, AcornButtonGroup, AcornInlineAlert, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import type { AgentSceneRegion } from "../scene-context";

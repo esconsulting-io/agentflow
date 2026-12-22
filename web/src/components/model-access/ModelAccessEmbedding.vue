@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { AcornButton, AcornForm, AcornInlineAlert, AcornLoadingIndicator, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornForm, AcornInlineAlert, AcornLoadingIndicator, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import SettingsSection from '../settings/SettingsSection.vue';
 import type { ModelEmbeddingView } from '../../lib/model-access-embedding';

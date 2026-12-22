@@ -7,7 +7,7 @@ import GuardrailDetailsOverview from './GuardrailDetailsOverview.vue';
 import ResourceDetailSurface from '../ResourceDetailSurface.vue';
 import type { GuardrailRecord } from '../../lib/guardrails';
 import SettingsSection from '../settings/SettingsSection.vue';
-import {AcornButton,AcornForm,AcornInformationList,AcornStack,AcornTooltip} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornForm,AcornInformationList,AcornStack,AcornTooltip} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import GuardrailConfiguration from './GuardrailConfiguration.vue';

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
 import { useId } from 'vue';
-import { AcornBadge, AcornButton, AcornModelChip, AcornSwitch, AcornTable } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornButton, AcornModelChip, AcornSwitch, AcornTable } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import { formatModelName } from '../../lib/model-display';
 

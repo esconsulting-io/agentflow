@@ -39,14 +39,10 @@ jobs:
         with:
           node-version-file: web/.node-version
       - name: Install locked application dependencies
-        env:
-          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
         uses: ./.github/actions/install-web-dependencies
       - name: Build the Worker once
         run: pnpm build
       - name: Verify the build used the published Acorn files
-        env:
-          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
         run: node scripts/ci/acorn-installed.mjs
       - name: Preserve exact client and Worker builds for deployment
         uses: actions/cache/save@v4
@@ -101,8 +97,6 @@ jobs:
         run: node scripts/ci/release-candidate.mjs
       - name: Install locked dependencies
         if: steps.candidate.outputs.current == 'true'
-        env:
-          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
         uses: ./.github/actions/install-web-dependencies
       - name: Rebuild Worker after an exact-key cache miss
         if: steps.candidate.outputs.current == 'true' && steps.worker-build.outputs.cache-hit != 'true'

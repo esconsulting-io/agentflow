@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { groupChartModels, modelChartColors, modelChartLegend } from '../../lib/model-chart-colors';
-import { AcornStack, type ChartConfig, type ChartValue } from '@esconsulting-io/acorn-ui-vue';
+import { AcornStack, type ChartConfig, type ChartValue } from '@es-agentflow/acorn-ui-vue';
 import ChartReportCard from '../reports/ChartReportCard.vue';
 import UsageTable from './UsageTable.vue';
 import { usageDateLabels, usageHasActivity, usageInspectionDate } from '../../lib/usage-normalization';

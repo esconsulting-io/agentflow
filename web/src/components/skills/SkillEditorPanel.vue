@@ -2,9 +2,9 @@
 import DrawerSaveViewport from '../settings/DrawerSaveViewport.vue';
 import UnsavedChangesFooter from '../settings/UnsavedChangesFooter.vue';
 import { computed, ref, useId } from 'vue';
-import { AcornBox, AcornButton, AcornForm, AcornFormField, AcornInlineAlert, AcornInput, AcornList, AcornMarkdownEditor, AcornStack, AcornTextArea } from '@esconsulting-io/acorn-ui-vue';
-import type { AcornMarkdownEditorRef } from '@esconsulting-io/acorn-ui-vue';
-import type { MarkdownEditorInputDetail } from '@esconsulting-io/acorn-ui-elements';
+import { AcornBox, AcornButton, AcornForm, AcornFormField, AcornInlineAlert, AcornInput, AcornList, AcornMarkdownEditor, AcornStack, AcornTextArea } from '@es-agentflow/acorn-ui-vue';
+import type { AcornMarkdownEditorRef } from '@es-agentflow/acorn-ui-vue';
+import type { MarkdownEditorInputDetail } from '@es-agentflow/acorn-ui-elements';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import SkillFilesEditor from './SkillFilesEditor.vue';
 import { skillsDraftDirty, skillsNameValid } from '../../lib/skills-draft';

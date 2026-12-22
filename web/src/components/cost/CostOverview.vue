@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import LoadingStatus from "../LoadingStatus.vue";
 import { computed, shallowRef } from 'vue';
-import { AcornButton, AcornContentSection, AcornMetricGrid, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornContentSection, AcornMetricGrid, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import { costCount, costRanges, type CostHost, type CostRange, type CostSummary } from '../../lib/cost';
 import { costReportMoney, costReportLocale } from '../../lib/cost-report-formatting';
@@ -9,7 +9,7 @@ import type { CostReadStatus } from '../../lib/cost-requests';
 import CostMetricDetails from './CostMetricDetails.vue';
 import CostTrend from './CostTrend.vue';
 import MetricCard from '../reports/MetricCard.vue';
-import type { ChartValue } from '@esconsulting-io/acorn-ui-vue';
+import type { ChartValue } from '@es-agentflow/acorn-ui-vue';
 
 const props = defineProps<{
  host: CostHost;

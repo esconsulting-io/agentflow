@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,shallowRef,watch,useId} from 'vue';
-import {AcornConfigurationForm,AcornFormField,AcornInput,AcornRadio,AcornRadioGroup,AcornResourceReference,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {ConfigurationChangeDetail,ConfigurationFormConfiguration} from '@esconsulting-io/acorn-ui-vue';
+import {AcornConfigurationForm,AcornFormField,AcornInput,AcornRadio,AcornRadioGroup,AcornResourceReference,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {ConfigurationChangeDetail,ConfigurationFormConfiguration} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import type {AppIconName} from '../../lib/icons';

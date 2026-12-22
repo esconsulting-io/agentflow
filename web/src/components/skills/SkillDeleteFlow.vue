@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import{nextTick,ref}from'vue';
-import{AcornBox,AcornButton,AcornConfirmationDialog,AcornStack}from'@esconsulting-io/acorn-ui-vue';
+import{AcornBox,AcornButton,AcornConfirmationDialog,AcornStack}from'@es-agentflow/acorn-ui-vue';
 import{AcornHeading,AcornText}from'../AcornTypography';
 const props=defineProps<{name:string;busy:boolean;returnTarget:HTMLElement|null}>();
 const emit=defineEmits<{confirm:[];cancel:[]}>();const open=ref(true);

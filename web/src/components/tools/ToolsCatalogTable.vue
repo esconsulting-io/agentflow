@@ -1,5 +1,5 @@
 <script lang="ts">
-const catalogViews=new Map<string,{query:string;filters:import('@esconsulting-io/acorn-ui-vue').FilterSetValue;sort:import('../../lib/tools-catalog').CatalogField;direction:'asc'|'desc'}>();
+const catalogViews=new Map<string,{query:string;filters:import('@es-agentflow/acorn-ui-vue').FilterSetValue;sort:import('../../lib/tools-catalog').CatalogField;direction:'asc'|'desc'}>();
 </script>
 <script setup lang="ts">
 import { holdStartupWhile } from "../../composables/startup-readiness";
@@ -7,8 +7,8 @@ import {useReadRecovery} from "../../composables/useReadRecovery";
 import {retryRead} from "../../lib/read-recovery";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from "vue";
-import { AcornTooltip, AcornBadge, AcornBox, AcornDialog, AcornCollection, AcornDataTable, AcornButton, AcornEmptyState, AcornMenu, AcornMenuItem, AcornStack, AcornSurfaceHeader, AcornSwitch } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornDataTableInstance, CollectionQueryRequestDetail, CollectionValue, DataTableColumn, DataTableSort, DataTableValue, FilterSetChangeDetail, MenuSelectDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornTooltip, AcornBadge, AcornBox, AcornDialog, AcornCollection, AcornDataTable, AcornButton, AcornEmptyState, AcornMenu, AcornMenuItem, AcornStack, AcornSurfaceHeader, AcornSwitch } from "@es-agentflow/acorn-ui-vue";
+import type { AcornDataTableInstance, CollectionQueryRequestDetail, CollectionValue, DataTableColumn, DataTableSort, DataTableValue, FilterSetChangeDetail, MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import AppIcon from "../AppIcon.vue";
 import TableRecordIdentity from "../tables/TableRecordIdentity.vue";
 import { toolsSections, visibleCatalogRows } from "../../lib/tools-catalog";

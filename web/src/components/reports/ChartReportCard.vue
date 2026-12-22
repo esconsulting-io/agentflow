@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useSlots } from "vue";
-import { AcornButton, AcornChart, AcornMenu, AcornMenuItem, AcornReportCard } from "@esconsulting-io/acorn-ui-vue";
-import type { ChartConfig, ChartElement, ChartValue, MenuSelectDetail, ReportCardChartHeight, ReportCardDrilldownMode } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornChart, AcornMenu, AcornMenuItem, AcornReportCard } from "@es-agentflow/acorn-ui-vue";
+import type { ChartConfig, ChartElement, ChartValue, MenuSelectDetail, ReportCardChartHeight, ReportCardDrilldownMode } from "@es-agentflow/acorn-ui-vue";
 import type { AppIconName } from "../../lib/icons";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import AppIcon from "../AppIcon.vue";

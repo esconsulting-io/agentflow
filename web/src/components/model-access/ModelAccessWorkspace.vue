@@ -3,7 +3,7 @@ import LoadingStatus from "../LoadingStatus.vue";
 import { retryRead } from "../../lib/read-recovery";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
-import {AcornInlineAlert,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornInlineAlert,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import ReadFailureAlert from '../ReadFailureAlert.vue';
 import SettingsPage from '../settings/SettingsPage.vue';

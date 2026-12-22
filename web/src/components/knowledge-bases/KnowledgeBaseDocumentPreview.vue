@@ -2,8 +2,8 @@
 import DrawerRegion from "../DrawerRegion.vue";
 import ReadFailureAlert from "../ReadFailureAlert.vue";
 import {computed,nextTick,onBeforeUnmount,ref,watch} from 'vue';
-import {AcornBadge,AcornButton,AcornCodeViewer,AcornFilePreview,AcornMarkdown,AcornPanel,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {FilePreviewState} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBadge,AcornButton,AcornCodeViewer,AcornFilePreview,AcornMarkdown,AcornPanel,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {FilePreviewState} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading} from '../AcornTypography';
 import type {KnowledgeBaseDocumentPreviewState} from '../../lib/knowledge-base-document-preview';
 import {knowledgeBaseDocumentSize} from '../../lib/knowledge-base-document-preview';

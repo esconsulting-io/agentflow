@@ -5,7 +5,7 @@
 // edit, live mode). It holds the action, the consequence beside it, and whatever a delete left
 // behind: a refusal, or a delete whose outcome has to be checked. One message at a time, here.
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
-import { AcornBox, AcornButton, AcornConfirmationDialog, AcornInlineAlert, AcornList, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornConfirmationDialog, AcornInlineAlert, AcornList, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import SettingsSection from "../../settings/SettingsSection.vue";
 import type { AgentDetail } from "../../../lib/agents";

@@ -162,14 +162,11 @@ def test_invalid_port_setting_is_explained(checkout, setting):
     )
 
 
-def test_interrupted_web_install_without_a_package_token_is_refused(checkout):
+def test_missing_web_install_needs_no_package_token(checkout):
+    """The web app installs only public npm packages, so `make up` must not ask for a registry token."""
     (checkout / "web/node_modules/.pnpm/lock.yaml").unlink()
 
-    without_token = _launch(checkout, "check")
-    output, _ = without_token.communicate(timeout=30)
-    with_token = _launch(checkout, "check", GH_PACKAGES_TOKEN="placeholder")
-    with_token.communicate(timeout=30)
+    launcher = _launch(checkout, "check")
+    output, _ = launcher.communicate(timeout=30)
 
-    assert without_token.returncode == 1
-    assert output.startswith("GH_PACKAGES_TOKEN is not set.")
-    assert with_token.returncode == 0
+    assert (launcher.returncode, output) == (0, "")

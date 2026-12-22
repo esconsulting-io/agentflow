@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornForm, AcornMainContent, AcornMainWorkArea, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornForm, AcornMainContent, AcornMainWorkArea, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { computed, ref, useId, watch } from "vue";
 import { AcornHeading } from "./AcornTypography";
 

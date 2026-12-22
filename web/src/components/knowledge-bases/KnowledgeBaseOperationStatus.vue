@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornBadge,AcornBox,AcornButton,AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge,AcornBox,AcornButton,AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import type { KnowledgeBaseRowOperations } from '../../lib/knowledge-base-row-operations';
 defineProps<{store:KnowledgeBaseRowOperations}>();

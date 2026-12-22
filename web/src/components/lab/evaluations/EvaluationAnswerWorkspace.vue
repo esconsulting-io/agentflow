@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from "vue";
-import { AcornBox, AcornSplitLayout } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornSplitLayoutRef, SplitResizeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornSplitLayout } from "@es-agentflow/acorn-ui-vue";
+import type { AcornSplitLayoutRef, SplitResizeDetail } from "@es-agentflow/acorn-ui-vue";
 import DrawerCompanionPanel from "../../DrawerCompanionPanel.vue";
 import type { EvaluationCompanionOptions } from "../../../lib/evaluations/workspace-companion";
 import { settleToolsFocus, toolsActiveElement } from "../../../lib/tools-focus";

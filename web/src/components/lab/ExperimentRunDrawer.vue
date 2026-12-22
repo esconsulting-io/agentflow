@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import DrawerRegion from "../DrawerRegion.vue";
 import { computed, ref } from "vue";
-import { AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import CollectionDetailDrawer from "../CollectionDetailDrawer.vue";
 import type { Lane } from "../../lib/agent-lab";

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
-import { AcornButton, AcornInlineAlert, AcornPopover } from "@esconsulting-io/acorn-ui-vue";
-import type { PopoverOpenChangeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornInlineAlert, AcornPopover } from "@es-agentflow/acorn-ui-vue";
+import type { PopoverOpenChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import type { ConversationDiagnostics } from "../../../lib/responses/conversations.ts";
 import type { EvaluationTranscript } from "../../../lib/evaluations/contracts";
 import { retryRead } from "../../../lib/read-recovery";

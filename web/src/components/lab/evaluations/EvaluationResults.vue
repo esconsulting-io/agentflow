@@ -5,8 +5,8 @@ import LoadingStatus from "../../LoadingStatus.vue";
 import { computed, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, useId, watch } from "vue";
 import { AcornModelChip, AcornBadge, AcornBox, AcornButton, AcornContentSection, AcornDisclosure, AcornInformationList,
   AcornPageContent, AcornStack,
-  AcornTabs, AcornTooltip, AcornViewResult } from "@esconsulting-io/acorn-ui-vue";
-import type { PageContentValue, ViewResultValue } from "@esconsulting-io/acorn-ui-vue";
+  AcornTabs, AcornTooltip, AcornViewResult } from "@es-agentflow/acorn-ui-vue";
+import type { PageContentValue, ViewResultValue } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import EvaluationAnswer from "./EvaluationAnswer.vue";

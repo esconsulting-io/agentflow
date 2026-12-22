@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ref} from 'vue';
-import {AcornButton,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import type {ModelProviderSaveView} from '../../lib/model-access-provider-save.ts';
 defineProps<{save:ModelProviderSaveView}>();

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from "vue";
-import { AcornContentSection, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornContentSection, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import ItemDetailInformation from "../../item-detail/ItemDetailInformation.vue";
 import ArtifactTypeDetails from "../../artifacts/ArtifactTypeDetails.vue";

@@ -38,7 +38,7 @@ A copy does not update itself. Recopy both directories from Bugspray's `main` wh
 2. Add `.bugspray/ui-review.json` with its key, `{ "version": 1, "project": "<project key>" }` (Settings shows the snippet), and commit it. That is the project link: it holds only the key, never rules.
 3. If the project does not use Acorn, configure its change detection as described in [Use Bugspray with your own design system](#use-bugspray-with-your-own-design-system).
 
-Projects that use Acorn components also install `@esconsulting-io/acorn-ui-lint` and enable its preset as described in the package README, so lint-tier rules have a local linter.
+Projects that use Acorn components also install `@es-agentflow/acorn-ui-lint` and enable its preset as described in the package README, so lint-tier rules have a local linter.
 
 ## Describe your app's regions (optional)
 

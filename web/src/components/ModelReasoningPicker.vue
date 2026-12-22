@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { acceptSynchronousRequest, AcornFormField, AcornInlineAlert, AcornModelPicker } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornModelPickerRef, ModelPickerChangeRequestDetail, ModelPickerSettingChangeRequestDetail } from "@esconsulting-io/acorn-ui-vue";
+import { acceptSynchronousRequest, AcornFormField, AcornInlineAlert, AcornModelPicker } from "@es-agentflow/acorn-ui-vue";
+import type { AcornModelPickerRef, ModelPickerChangeRequestDetail, ModelPickerSettingChangeRequestDetail } from "@es-agentflow/acorn-ui-vue";
 import { computed, onMounted, ref, useId } from "vue";
 import type { ModelChoice } from "../lib/model-display";
 

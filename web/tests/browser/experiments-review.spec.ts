@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import type { ComboboxElement } from "@esconsulting-io/acorn-ui-elements";
+import type { ComboboxElement } from "@es-agentflow/acorn-ui-elements";
 import { addExperimentAgent, experimentConfiguration, experimentsBreadcrumb, openRunManagement } from "./experiment-actions";
 import {
   createUiReviewCapture, createUiReviewProbes,

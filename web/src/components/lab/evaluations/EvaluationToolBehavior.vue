@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
-import { AcornButton, AcornFormField, AcornInlineAlert, AcornStack, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornFormField, AcornInlineAlert, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import ItemDetailInformation from "../../item-detail/ItemDetailInformation.vue";
 import SettingsSection from "../../settings/SettingsSection.vue";

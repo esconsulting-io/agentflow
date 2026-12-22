@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, useId, watch } from "vue";
-import { AcornButton, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import { AcornItemManagement } from "@esconsulting-io/acorn-ui-vue/item-management";
-import type { ItemManagementMove } from "@esconsulting-io/acorn-ui-vue/item-management";
+import { AcornButton, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import { AcornItemManagement } from "@es-agentflow/acorn-ui-vue/item-management";
+import type { ItemManagementMove } from "@es-agentflow/acorn-ui-vue/item-management";
 import type { PromptChip } from "../../../lib/responses/prompts.ts";
 import { AcornText } from "../../AcornTypography";
 import SettingsSection from "../../settings/SettingsSection.vue";

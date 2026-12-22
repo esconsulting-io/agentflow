@@ -12,8 +12,8 @@ import CollectionLoadingAnnouncement from "../tables/CollectionLoadingAnnounceme
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,nextTick,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
-import {AcornBox,AcornButton,AcornConfirmationDialog,AcornFormField,AcornInformationList,AcornInput,AcornMainContent,AcornMarkdown,AcornMarkdownEditor,AcornPanel,AcornSplitLayout,AcornStack,AcornTable} from '@esconsulting-io/acorn-ui-vue';
-import type {MarkdownEditorInputDetail} from '@esconsulting-io/acorn-ui-elements';
+import {AcornBox,AcornButton,AcornConfirmationDialog,AcornFormField,AcornInformationList,AcornInput,AcornMainContent,AcornMarkdown,AcornMarkdownEditor,AcornPanel,AcornSplitLayout,AcornStack,AcornTable} from '@es-agentflow/acorn-ui-vue';
+import type {MarkdownEditorInputDetail} from '@es-agentflow/acorn-ui-elements';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import CreateWorkspace from '../CreateWorkspace.vue';

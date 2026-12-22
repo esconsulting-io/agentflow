@@ -2,8 +2,8 @@
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {
   AcornBadge, AcornButton, AcornForm, AcornFormField, AcornInlineAlert, AcornInput, AcornMainContent, AcornMainWorkArea, AcornSelect, AcornStack, AcornSurfaceHeader,
-} from "@esconsulting-io/acorn-ui-vue";
-import type { SelectChangeRequestDetail, SelectElement } from "@esconsulting-io/acorn-ui-vue";
+} from "@es-agentflow/acorn-ui-vue";
+import type { SelectChangeRequestDetail, SelectElement } from "@es-agentflow/acorn-ui-vue";
 import type { ScopeOption, ScopeProvider } from "../../lib/responses/resources/admin_scopes.ts";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, useId } from "vue";
 import type { AssignableScope, ScopeAdmin, ScopeGrant } from "../../lib/standalone-access";

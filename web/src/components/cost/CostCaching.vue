@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
-import { AcornBadge, AcornCard, AcornMetric, AcornStack, AcornViewResult } from '@esconsulting-io/acorn-ui-vue';
-import type { ViewResultValue } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornCard, AcornMetric, AcornStack, AcornViewResult } from '@es-agentflow/acorn-ui-vue';
+import type { ViewResultValue } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import ReportEmptyState from '../reports/ReportEmptyState.vue';
 import { costRanges, type CostRange, type CostCachingReport } from '../../lib/cost';

@@ -232,7 +232,7 @@ test('saved media previews render inline and other saved artifacts open native p
       ['Follow-up task', 'Send the renewal summary'],
       ['Linear draft', 'Add renewal filters'],
       ['Follow-up tasks', 'Confirm the renewal date'],
-      ['Linked tasks', /^Linked task details require the .+ task service\.$/],
+      ['Linked tasks', 'Linked task details require a task service provided by the host.'],
       ['Weekly digest', 'Prepare the renewal digest'],
       ['Council review', 'Use the lower estimate.'],
       ['Estimate ballot', 'Winner: Conservative'],

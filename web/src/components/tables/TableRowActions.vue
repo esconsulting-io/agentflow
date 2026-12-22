@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, useId } from 'vue';
-import { AcornButton, AcornMenu, AcornMenuItem } from '@esconsulting-io/acorn-ui-vue';
-import type { MenuSelectDetail } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornMenu, AcornMenuItem } from '@es-agentflow/acorn-ui-vue';
+import type { MenuSelectDetail } from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../AppIcon.vue';
 import type { AppIconName } from '../../lib/icons';
 

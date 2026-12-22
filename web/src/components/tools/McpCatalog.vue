@@ -9,7 +9,7 @@ import type {McpCatalogInstallResponse} from '../../lib/mcp-catalog';
 import {useReadRecovery} from "../../composables/useReadRecovery";
 import {computed,nextTick,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
 import type {ComponentPublicInstance} from 'vue';
-import {AcornTooltip,AcornBadge,AcornBox,AcornButton,AcornPanel,AcornInformationList,AcornLoadingIndicator,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornTooltip,AcornBadge,AcornBox,AcornButton,AcornPanel,AcornInformationList,AcornLoadingIndicator,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import type { McpCatalogEntry as McpCatalogItem } from "../../lib/responses/mcp.ts";
 import type {CatalogRow} from '../../lib/tools-catalog';

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useId } from 'vue';
-import { AcornFileUpload } from '@esconsulting-io/acorn-ui-vue';
+import { AcornFileUpload } from '@es-agentflow/acorn-ui-vue';
 import CreateDialog from './CreateDialog.vue';
 
 const props = defineProps<{

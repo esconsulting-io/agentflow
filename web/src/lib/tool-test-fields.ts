@@ -1,4 +1,4 @@
-import type { ConfigurationField, ConfigurationValue, ConfigurationValues } from '@esconsulting-io/acorn-ui-vue';
+import type { ConfigurationField, ConfigurationValue, ConfigurationValues } from '@es-agentflow/acorn-ui-vue';
 import { toolParameters } from '../../src/lib/tool-execution';
 
 type ArgumentValue = string | number | boolean | object;

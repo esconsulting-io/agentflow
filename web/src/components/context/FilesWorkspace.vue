@@ -8,8 +8,8 @@ import CollectionLoadingAnnouncement from "../tables/CollectionLoadingAnnounceme
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,nextTick,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
-import {AcornBadge,AcornBox,AcornButton,AcornCollection,AcornConfirmationDialog,AcornDrawer,AcornFileType,AcornInformationList,AcornInlineAlert,AcornLoadingIndicator,AcornMainContent,AcornSplitLayout,AcornStack,AcornSurfaceHeader,AcornTable} from '@esconsulting-io/acorn-ui-vue';
-import type {AcornCollectionRef,CollectionActionRequestDetail,CollectionQueryRequestDetail,CollectionResult,CollectionRowActivateRequestDetail,CollectionValue,DrawerOpenChangeDetail,FilterSetChangeDetail,FilterSetValue} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBadge,AcornBox,AcornButton,AcornCollection,AcornConfirmationDialog,AcornDrawer,AcornFileType,AcornInformationList,AcornInlineAlert,AcornLoadingIndicator,AcornMainContent,AcornSplitLayout,AcornStack,AcornSurfaceHeader,AcornTable} from '@es-agentflow/acorn-ui-vue';
+import type {AcornCollectionRef,CollectionActionRequestDetail,CollectionQueryRequestDetail,CollectionResult,CollectionRowActivateRequestDetail,CollectionValue,DrawerOpenChangeDetail,FilterSetChangeDetail,FilterSetValue} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import TableRecordIdentity from '../tables/TableRecordIdentity.vue';

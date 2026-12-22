@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import{nextTick,ref}from'vue';
-import{AcornButton,AcornStack}from'@esconsulting-io/acorn-ui-vue';
+import{AcornButton,AcornStack}from'@es-agentflow/acorn-ui-vue';
 import{AcornHeading,AcornText}from'../AcornTypography';
 import{addSkillsAuthoringFile,renameSkillsAuthoringFile}from'../../lib/skills-authoring-files';
 import SkillAuthoringFile from'./SkillAuthoringFile.vue';

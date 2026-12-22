@@ -5,8 +5,8 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef
 import {
   AcornBadge, AcornCollection,
   AcornMainContent, AcornSplitLayout, AcornStack, AcornTable,
-} from "@esconsulting-io/acorn-ui-vue";
-import type { AcornCollectionRef, AcornMainContentRef, AcornSplitLayoutRef, CollectionActionRequestDetail, CollectionQueryRequestDetail, CollectionResult, CollectionRowActivateRequestDetail, CollectionValue, FilterSetChangeDetail, SplitLayoutElement, SplitResizeDetail } from "@esconsulting-io/acorn-ui-vue";
+} from "@es-agentflow/acorn-ui-vue";
+import type { AcornCollectionRef, AcornMainContentRef, AcornSplitLayoutRef, CollectionActionRequestDetail, CollectionQueryRequestDetail, CollectionResult, CollectionRowActivateRequestDetail, CollectionValue, FilterSetChangeDetail, SplitLayoutElement, SplitResizeDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import ReadFailureAlert from "../../ReadFailureAlert.vue";

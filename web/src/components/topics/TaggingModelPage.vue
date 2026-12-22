@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornButton, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import type { TopicsRepository } from "../../lib/conversation-topics";
 import { modelAccessPath } from "../../lib/model-access";
 import { AcornHeading } from "../AcornTypography";

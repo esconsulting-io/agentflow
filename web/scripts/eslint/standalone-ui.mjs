@@ -519,7 +519,7 @@ function setupBindings(program) {
   const values = new Map();
   for (const statement of program.body) {
     if (statement.type === 'ImportDeclaration' &&
-      (statement.source.value === '@esconsulting-io/acorn-ui-vue' || statement.source.value.endsWith('/AcornTypography'))) {
+      (statement.source.value === '@es-agentflow/acorn-ui-vue' || statement.source.value.endsWith('/AcornTypography'))) {
       for (const specifier of statement.specifiers) {
         if (specifier.type === 'ImportSpecifier') {
           components.set(normalizeTag(specifier.local.name), normalizeTag(specifier.imported.name));

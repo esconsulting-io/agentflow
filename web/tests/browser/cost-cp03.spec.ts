@@ -1,5 +1,5 @@
 import {expect,test} from '@playwright/test';
-import type {ChartElement} from '@esconsulting-io/acorn-ui-vue';
+import type {ChartElement} from '@es-agentflow/acorn-ui-vue';
 import {installCaps,budget,cap,edit,save,openBudget,openEditor} from './cost-cap-fixture';
 import {costDeferred} from '../fixtures/cost-api';
 import {budgetMetrics,showCostSection} from './cost-fixture';

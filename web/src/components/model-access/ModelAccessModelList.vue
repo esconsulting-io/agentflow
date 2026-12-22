@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,nextTick,ref} from 'vue';
-import {AcornFormField,AcornInput,AcornSearchInput,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornFormField,AcornInput,AcornSearchInput,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import ModelAccessModelsTable from './ModelAccessModelsTable.vue';
 import type {ModelAccessTableRow} from './ModelAccessModelsTable.vue';
 import SettingsSection from '../settings/SettingsSection.vue';

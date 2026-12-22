@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornInformationList, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornInformationList, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import SkillTagsField from './SkillTagsField.vue';
 

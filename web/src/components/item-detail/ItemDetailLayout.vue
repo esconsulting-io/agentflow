@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { AcornHeading, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornHeading, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import DrawerRegion from '../DrawerRegion.vue';
 import ItemDetailInformation from './ItemDetailInformation.vue';
 

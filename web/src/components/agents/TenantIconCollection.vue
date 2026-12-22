@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { AcornCollection, AcornTable } from '@esconsulting-io/acorn-ui-vue';
-import type { CollectionValue } from '@esconsulting-io/acorn-ui-vue';
+import { AcornCollection, AcornTable } from '@es-agentflow/acorn-ui-vue';
+import type { CollectionValue } from '@es-agentflow/acorn-ui-vue';
 import type { TenantIcon } from '../../lib/tenant-icons';
 import AppIcon from '../AppIcon.vue';
 import TableRecordIdentity from '../tables/TableRecordIdentity.vue';

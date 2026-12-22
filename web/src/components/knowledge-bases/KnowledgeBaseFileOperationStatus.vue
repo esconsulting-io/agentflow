@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed} from 'vue';
-import {AcornBadge,AcornBox,AcornButton,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBadge,AcornBox,AcornButton,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import type {KnowledgeBaseFileOperations} from '../../lib/knowledge-base-files';
 const props=defineProps<{store:KnowledgeBaseFileOperations;record?:{contextKey:string;id:string}}>();

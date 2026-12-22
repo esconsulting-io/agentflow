@@ -2,8 +2,8 @@
 // The details Panel a scene opens in the root split's companion pane (scene.companion.open).
 // Foundation-owned. Its root is the Panel element itself, so SplitLayout can slot it.
 import { nextTick, ref, watch } from "vue";
-import { AcornPanel } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornPanelRef } from "@esconsulting-io/acorn-ui-vue";
+import { AcornPanel } from "@es-agentflow/acorn-ui-vue";
+import type { AcornPanelRef } from "@es-agentflow/acorn-ui-vue";
 import SceneProbe from "./SceneProbe.vue";
 import { useAgentScene } from "./scene-context";
 import type { SceneCompanion } from "./scene-context";

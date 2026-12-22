@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from 'vue';
-import { AcornButton, AcornInlineAlert, AcornLoadingIndicator, AcornStack, AcornText } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornInlineAlert, AcornLoadingIndicator, AcornStack, AcornText } from '@es-agentflow/acorn-ui-vue';
 import EvaluationSetEditor from '../lab/evaluations/EvaluationSetEditor.vue';
 import { EvaluationQuestionSetError, evaluationsPath, type QuestionSet, type SetInput } from '../../lib/evaluations/contracts';
 import type { ChatRepository } from '../../lib/live-chat';

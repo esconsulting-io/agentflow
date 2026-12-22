@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue';
-import { AcornBox, AcornButton, AcornConfirmationDialog, AcornEmptyState, AcornFormField, AcornInput, AcornStack, AcornTextArea } from '@esconsulting-io/acorn-ui-vue';
-import type { ConfirmationDialogActionDetail } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornConfirmationDialog, AcornEmptyState, AcornFormField, AcornInput, AcornStack, AcornTextArea } from '@es-agentflow/acorn-ui-vue';
+import type { ConfirmationDialogActionDetail } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import SkillsFileTree from './SkillsFileTree.vue';
 import { skillsFilePathError } from '../../lib/skills-files';

@@ -5,9 +5,9 @@
 // nothing here belongs to the edit session's Save or Cancel.
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import LoadingStatus from "../../LoadingStatus.vue";
-import { AcornBadge, AcornCollection, AcornDataTable, AcornButton, AcornConfirmationDialog, AcornBox, AcornFilterSet, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornResourceAssignment, AcornStack, AcornSwitch } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornDataTableInstance, CollectionActionRequestDetail, CollectionValue, DataTableColumn, DataTableSort, DataTableValue, FilterSetChangeDetail } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornResourceAssignmentRef, ConfirmationDialogActionDetail, MenuSelectDetail, ResourceAssignmentChangeRequestDetail, ResourceAssignmentInspectRequestDetail, ResourceAssignmentResource, ResourceAssignmentValue } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornCollection, AcornDataTable, AcornButton, AcornConfirmationDialog, AcornBox, AcornFilterSet, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornResourceAssignment, AcornStack, AcornSwitch } from "@es-agentflow/acorn-ui-vue";
+import type { AcornDataTableInstance, CollectionActionRequestDetail, CollectionValue, DataTableColumn, DataTableSort, DataTableValue, FilterSetChangeDetail } from "@es-agentflow/acorn-ui-vue";
+import type { AcornResourceAssignmentRef, ConfirmationDialogActionDetail, MenuSelectDetail, ResourceAssignmentChangeRequestDetail, ResourceAssignmentInspectRequestDetail, ResourceAssignmentResource, ResourceAssignmentValue } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import TableRecordIdentity from "../../tables/TableRecordIdentity.vue";

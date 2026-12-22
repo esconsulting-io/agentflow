@@ -2,7 +2,7 @@
 // TEST ONLY. Served by the local browser-test server in place of
 // src/components/agents/SceneProbe.vue. Renders nothing unless a test enabled the probe.
 import { onScopeDispose, ref } from "vue";
-import { AcornBox, AcornButton, AcornInformationList } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornInformationList } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../../src/components/AcornTypography";
 import { useAgentScene } from "../../../src/components/agents/scene-context";
 import type { AgentSceneRegion } from "../../../src/components/agents/scene-context";

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { AcornHeading, AcornText } from "./AcornTypography";
 import { nextTick, ref, watch } from "vue";
-import { AcornAvatar, AcornBox, AcornLoadingIndicator, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornAvatar, AcornBox, AcornLoadingIndicator, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import AppIcon from "./AppIcon.vue";
 
 const props = defineProps<{ pending: boolean }>();

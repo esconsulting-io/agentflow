@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createZagController } from '../node_modules/@esconsulting-io/acorn-ui-elements/dist/internal/zag.js';
+import { createZagController } from '../node_modules/@es-agentflow/acorn-ui-elements/dist/internal/zag.js';
 
 const machine = { initialState: () => 'idle', states: { idle: {} } };
 

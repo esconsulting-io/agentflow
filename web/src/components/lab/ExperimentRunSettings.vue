@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { ModelInfo } from "../../lib/responses/models.ts";
 import type { AgentRuntimeOverrides } from "../../lib/responses/agents.ts";
-import { AcornButton, AcornFormField, AcornInformationList, AcornInput, AcornModelChip, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornFormField, AcornInformationList, AcornInput, AcornModelChip, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../AcornTypography";
 import { reasoningEfforts, samplingDraft, samplingFields, samplingUpdate, supportedEfforts } from "../../lib/agents/config";
 import { executable } from "../../lib/agents/create";

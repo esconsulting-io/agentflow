@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId } from "vue";
-import { AcornButton, AcornCollection, AcornContentSection, AcornDataTable, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornDataTableInstance, CollectionActionRequestDetail, CollectionValue, DataTableValue, MenuSelectDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornCollection, AcornContentSection, AcornDataTable, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
+import type { AcornDataTableInstance, CollectionActionRequestDetail, CollectionValue, DataTableValue, MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import TableRecordIdentity from "../../tables/TableRecordIdentity.vue";

@@ -4,7 +4,7 @@ import DrawerRegion from '../DrawerRegion.vue';
 import IntegrationConnectionResult from './IntegrationConnectionResult.vue';
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
-import {AcornBox,AcornButton,AcornContentSection,AcornConfirmationDialog,AcornForm,AcornFormField,AcornInlineAlert,AcornLoadingIndicator,AcornMainContent,AcornStack,AcornSurfaceHeader,AcornTextArea} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornContentSection,AcornConfirmationDialog,AcornForm,AcornFormField,AcornInlineAlert,AcornLoadingIndicator,AcornMainContent,AcornStack,AcornSurfaceHeader,AcornTextArea} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import CreateDrawer from '../CreateDrawer.vue';
 import type {WorkspaceContext} from '../../lib/workspace-scope';

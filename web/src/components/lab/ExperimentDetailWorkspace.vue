@@ -4,9 +4,9 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import {
   AcornBadge, AcornBox, AcornBreadcrumb, AcornButton, AcornCard, AcornComposer, AcornDisclosure, AcornEmptyState, AcornForm, AcornFormField, AcornInlineAlert, AcornMainContent,
   AcornPanel, AcornStack, AcornTextArea, AcornTooltip,
-} from '@esconsulting-io/acorn-ui-vue';
-import type { AcornComposerRef } from "@esconsulting-io/acorn-ui-vue";
-import type { ComposerAvailability, ComposerChangeDetail, ComposerDraftInput, ComposerSendDetail } from "@esconsulting-io/acorn-ui-elements";
+} from '@es-agentflow/acorn-ui-vue';
+import type { AcornComposerRef } from "@es-agentflow/acorn-ui-vue";
+import type { ComposerAvailability, ComposerChangeDetail, ComposerDraftInput, ComposerSendDetail } from "@es-agentflow/acorn-ui-elements";
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import NativeChatItem from '../chat/NativeChatItem.vue';

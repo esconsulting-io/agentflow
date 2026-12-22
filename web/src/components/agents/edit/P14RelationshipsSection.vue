@@ -3,8 +3,8 @@
 //
 // Rendered by AgentConfigSection.vue as the last section of the Config page's section grid.
 import { computed, nextTick, ref, useId, watch } from "vue";
-import { AcornButton, AcornCombobox, AcornFormField, AcornInlineAlert, AcornInput, AcornLoadingIndicator } from "@esconsulting-io/acorn-ui-vue";
-import type { ComboboxChangeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornCombobox, AcornFormField, AcornInlineAlert, AcornInput, AcornLoadingIndicator } from "@es-agentflow/acorn-ui-vue";
+import type { ComboboxChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import SettingsSection from "../../settings/SettingsSection.vue";
 import AppIcon from "../../AppIcon.vue";

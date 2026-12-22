@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import ReadFailureAlert from "../ReadFailureAlert.vue";
 import {computed,ref,shallowRef} from 'vue';
-import {AcornBadge,AcornButton,AcornConfigurationForm,AcornDisclosure,AcornEmptyState,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {ConfigurationChangeDetail,ConfigurationFormConfiguration,DisclosureToggleDetail} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBadge,AcornButton,AcornConfigurationForm,AcornDisclosure,AcornEmptyState,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {ConfigurationChangeDetail,ConfigurationFormConfiguration,DisclosureToggleDetail} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import {knowledgeBaseSearchCustom,knowledgeBaseSearchGroups,knowledgeBaseSearchNumber} from '../../lib/knowledge-base-search';
 import type {KnowledgeBaseSearch,KnowledgeBaseSearchOptions} from '../../lib/knowledge-base-search';

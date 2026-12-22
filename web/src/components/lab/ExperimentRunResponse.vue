@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { AcornEmptyState } from "@esconsulting-io/acorn-ui-vue";
+import { AcornEmptyState } from "@es-agentflow/acorn-ui-vue";
 import type { Lane } from "../../lib/agent-lab";
 import type { ChatArtifactRef } from "../../lib/live-chat";
 import { chatStatus, experimentChatConversation } from "../../lib/experiment-chat";

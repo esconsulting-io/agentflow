@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { deliverMcpCode } from '../../lib/mcp-oauth-handoff';
 import {nextTick,onBeforeUnmount,ref,watch} from 'vue';
-import {AcornBox,AcornButton,AcornInlineAlert,AcornLoadingIndicator,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornInlineAlert,AcornLoadingIndicator,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import type {RuntimeConfig} from '../../lib/runtime-config';
 import {contextUrl,createSdkScopeDirectory,type WorkspaceContext} from '../../lib/workspace-scope';

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornBadge, AcornButton, AcornCard, AcornContentSection, AcornInformationList, AcornInlineAlert, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornButton, AcornCard, AcornContentSection, AcornInformationList, AcornInlineAlert, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import type { ConversationTopicProcessingStatus } from "../../lib/responses/topics.ts";
 import { explorerIdentifier, explorerRoot } from "../../lib/admin-explorer-route";
 import { AcornHeading, AcornText } from "../AcornTypography";

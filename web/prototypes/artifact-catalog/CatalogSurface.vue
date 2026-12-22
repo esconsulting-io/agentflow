@@ -4,8 +4,8 @@ import {
   AcornAppLayout, AcornBadge, AcornBox, AcornButton, AcornConfirmationDialog, AcornForm, AcornFormField, AcornInput,
   AcornMainContent, AcornNavigation, AcornSelect, AcornSplitLayout, AcornStack,
   AcornTabs, AcornText, AcornTextArea,
-} from '@esconsulting-io/acorn-ui-vue';
-import type { TabsChangeRequestDetail, TabsElement } from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
+import type { TabsChangeRequestDetail, TabsElement } from '@es-agentflow/acorn-ui-vue';
 import type { ArtifactTypeUpdateRequest as ArtifactTypeUpdateOptions } from '@es-agentflow/sdk';
 import { AcornHeading } from '../../src/components/AcornTypography';
 import AppIcon from '../../src/components/AppIcon.vue';

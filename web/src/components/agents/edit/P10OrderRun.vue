@@ -5,9 +5,9 @@
 // The list has no slot for a row action (an Acorn gap), so these rows carry none: a reorderable
 // block's details are opened from the library, which lists every such block.
 import { computed, nextTick, ref } from "vue";
-import { AcornReorderableList } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornReorderableListRef } from "@esconsulting-io/acorn-ui-vue";
-import type { ReorderableListItem, ReorderableListMoveRequestDetail } from "@esconsulting-io/acorn-ui-elements";
+import { AcornReorderableList } from "@es-agentflow/acorn-ui-vue";
+import type { AcornReorderableListRef } from "@es-agentflow/acorn-ui-vue";
+import type { ReorderableListItem, ReorderableListMoveRequestDetail } from "@es-agentflow/acorn-ui-elements";
 
 const props = defineProps<{
   /** The accessible name of the ordered list. */

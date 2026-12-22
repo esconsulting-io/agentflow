@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, shallowRef, useId } from "vue";
-import { AcornButton, AcornForm, AcornFormField, AcornInput, AcornStack, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornForm, AcornFormField, AcornInput, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../AcornTypography";
 import CreateDialog from "../CreateDialog.vue";
 import ExperimentTraceDialog from "./ExperimentTraceDialog.vue";

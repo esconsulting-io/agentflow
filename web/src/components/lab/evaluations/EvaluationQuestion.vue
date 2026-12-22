@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CaseInput } from "../../../lib/evaluations/contracts";
-import { AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 
 defineProps<{

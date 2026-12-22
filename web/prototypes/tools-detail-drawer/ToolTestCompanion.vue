@@ -4,8 +4,8 @@ import {
   AcornApprovalCard, AcornBadge, AcornBox, AcornButton, AcornCodeViewer, AcornConfigurationForm,
   AcornContentSection, AcornEmptyState, AcornForm, AcornFormField, AcornHeading, AcornInlineAlert,
   AcornPanel, AcornStack, AcornTabs, AcornText, AcornTextArea,
-} from '@esconsulting-io/acorn-ui-vue';
-import type { ApprovalCardReview, ConfigurationChangeDetail, ConfigurationFormConfiguration, TabsChangeRequestDetail } from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
+import type { ApprovalCardReview, ConfigurationChangeDetail, ConfigurationFormConfiguration, TabsChangeRequestDetail } from '@es-agentflow/acorn-ui-vue';
 import LoadingStatus from '../../src/components/LoadingStatus.vue';
 import { formatToolTestJson, parseToolTestJson, toolTestArguments, toolTestFields } from './tool-test-fields';
 import type { ToolTestTarget } from './tool-test-examples';

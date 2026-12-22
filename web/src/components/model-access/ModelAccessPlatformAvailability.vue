@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,useId} from 'vue';
-import {AcornFormField,AcornInput,AcornSearchInput,AcornStack,AcornSwitch} from '@esconsulting-io/acorn-ui-vue';
+import {AcornFormField,AcornInput,AcornSearchInput,AcornStack,AcornSwitch} from '@es-agentflow/acorn-ui-vue';
 import {withModelLabels} from '../../lib/model-display';
 import {AcornText} from '../AcornTypography';
 import {modelUnavailabilityReason} from '../../lib/model-access.ts';

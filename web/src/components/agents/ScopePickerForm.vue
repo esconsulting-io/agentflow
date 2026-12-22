@@ -2,8 +2,8 @@
 import { legacyHierarchy, legacyCopy } from "../../lib/standalone-access";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { computed, onBeforeUnmount, onMounted, ref, useId } from "vue";
-import { AcornButton, AcornFormField, AcornInlineAlert, AcornSelect, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import type { SelectChangeRequestDetail, SelectElement } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornFormField, AcornInlineAlert, AcornSelect, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import type { SelectChangeRequestDetail, SelectElement } from "@es-agentflow/acorn-ui-vue";
 import type { ScopeOption, ScopeProvider } from "../../lib/responses/resources/admin_scopes.ts";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import { loadConfiguredScopeProvider, sameRef, validateDraftPath, workspaceAccessDenied } from "../../lib/workspace-scope";

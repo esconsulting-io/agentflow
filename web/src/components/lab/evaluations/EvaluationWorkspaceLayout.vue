@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, provide, ref, shallowRef, useId, watch } from "vue";
-import { AcornSplitLayout } from "@esconsulting-io/acorn-ui-vue";
+import { AcornSplitLayout } from "@es-agentflow/acorn-ui-vue";
 import DrawerCompanionPanel from "../../DrawerCompanionPanel.vue";
 import EvaluationAnswerWorkspace from "./EvaluationAnswerWorkspace.vue";
 import { evaluationWorkspaceCompanionKey } from "../../../lib/evaluations/workspace-companion";

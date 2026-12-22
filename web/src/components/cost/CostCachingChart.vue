@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { AcornChart, AcornReportCard } from '@esconsulting-io/acorn-ui-vue';
-import type { ChartValue } from '@esconsulting-io/acorn-ui-vue';
+import { AcornChart, AcornReportCard } from '@es-agentflow/acorn-ui-vue';
+import type { ChartValue } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import ReportEmptyState from '../reports/ReportEmptyState.vue';
 import { createReportDateFormatter } from '../../lib/report-formatting';

@@ -4,7 +4,7 @@ import { computed, nextTick, ref, useId, watch } from 'vue';
 import {
   AcornButton, AcornForm, AcornFormField, AcornInlineAlert,
   AcornInput, AcornSelect, AcornStack, AcornTextArea,
-} from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import RecordIcon from '../RecordIcon.vue';

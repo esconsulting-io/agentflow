@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import{computed,ref,shallowRef,watch}from'vue';
-import{AcornCheckbox,AcornConfigurationForm,AcornFormField,AcornInput,AcornStack}from'@esconsulting-io/acorn-ui-vue';
-import type{ConfigurationFormConfiguration,ConfigurationChangeDetail}from'@esconsulting-io/acorn-ui-vue';
+import{AcornCheckbox,AcornConfigurationForm,AcornFormField,AcornInput,AcornStack}from'@es-agentflow/acorn-ui-vue';
+import type{ConfigurationFormConfiguration,ConfigurationChangeDetail}from'@es-agentflow/acorn-ui-vue';
 import{AcornText}from'../AcornTypography';
 import{effectiveKnowledgeBaseOverlap,knowledgeBaseVectorFields}from'../../lib/knowledge-base-create';
 import CreateFormDisclosure from '../CreateFormDisclosure.vue';

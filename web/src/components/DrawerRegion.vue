@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornBox } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox } from '@es-agentflow/acorn-ui-vue';
 
 defineProps<{ railLabel?: string; fill?: boolean }>();
 </script>

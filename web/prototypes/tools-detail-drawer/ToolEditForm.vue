@@ -3,8 +3,8 @@ import { computed, nextTick, ref, useId } from 'vue';
 import {
   AcornBox, AcornConfigurationForm, AcornForm, AcornFormField,
   AcornInput, AcornSelect, AcornStack, AcornTextArea,
-} from '@esconsulting-io/acorn-ui-vue';
-import type { ConfigurationChangeDetail, ConfigurationFormConfiguration, SelectChangeRequestDetail } from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
+import type { ConfigurationChangeDetail, ConfigurationFormConfiguration, SelectChangeRequestDetail } from '@es-agentflow/acorn-ui-vue';
 import ModelPickerField from '../../src/components/ModelPickerField.vue';
 import DrawerSaveViewport from '../../src/components/settings/DrawerSaveViewport.vue';
 import SettingsSection from '../../src/components/settings/SettingsSection.vue';

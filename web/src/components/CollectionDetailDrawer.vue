@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
-import { AcornButton, AcornDrawer, AcornSurfaceHeader } from '@esconsulting-io/acorn-ui-vue';
-import type { ConfirmationDialogActionDetail, DrawerOpenChangeDetail, DrawerSize } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornDrawer, AcornSurfaceHeader } from '@es-agentflow/acorn-ui-vue';
+import type { ConfirmationDialogActionDetail, DrawerOpenChangeDetail, DrawerSize } from '@es-agentflow/acorn-ui-vue';
 import { startupLoadingKey } from '../composables/startup-readiness';
 import { vDrawerScrollFade } from '../composables/drawer-scroll-fade';
 import { toolsActiveElement } from '../lib/tools-focus';

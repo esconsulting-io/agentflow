@@ -2,7 +2,7 @@
 // nothing to the aggregate Save, the create request or the Config form. It keeps the view state
 // its mounts share: the pending write, the outcome notice and what has to be reconciled.
 import type { ResourceSection } from "../../agents.ts";
-import type { FilterSetValue } from "@esconsulting-io/acorn-ui-vue";
+import type { FilterSetValue } from "@es-agentflow/acorn-ui-vue";
 import { defineAgentScene } from "./registry.ts";
 
 /** What "Try again" repeats, or what a reload has to compare the saved state with. */

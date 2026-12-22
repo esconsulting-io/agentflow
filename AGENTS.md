@@ -27,7 +27,7 @@ Keep local investigation notes and generated evidence in an ignored `.scratch/` 
 
 ## Quick Start
 ```bash
-make up                                  # API and web app together, no sign-in (needs Node, pnpm, GH_PACKAGES_TOKEN)
+make up                                  # API and web app together, no sign-in (needs Node and pnpm)
 make local                               # The same API without the web app
 uv sync --locked
 uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json   # Local dev

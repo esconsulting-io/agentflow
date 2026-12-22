@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { TablerIcon } from "@esconsulting-io/acorn-ui-vue";
-import type { TablerIconName } from "@esconsulting-io/acorn-ui-vue";
+import { TablerIcon } from "@es-agentflow/acorn-ui-vue";
+import type { TablerIconName } from "@es-agentflow/acorn-ui-vue";
 import { appIcons, type AppIconName } from "../lib/icons";
 import { appIconPaths, type AppSuppliedIconName } from "../lib/app-icon-paths";
 

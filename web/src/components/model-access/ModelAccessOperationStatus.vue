@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AcornButton,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import type {ModelAccessOperation} from '../../lib/model-access-requests.ts';
 defineProps<{operation:ModelAccessOperation;checking:boolean}>();

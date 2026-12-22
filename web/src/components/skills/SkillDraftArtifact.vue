@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import{computed,nextTick,onBeforeUnmount,ref,shallowRef,watch}from'vue';
-import{AcornBox,AcornButton,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornMarkdownEditor,AcornLoadingIndicator,AcornPanel,AcornStack,AcornTextArea}from'@esconsulting-io/acorn-ui-vue';
-import type{AcornMarkdownEditorRef}from'@esconsulting-io/acorn-ui-vue';
-import type{MarkdownEditorInputDetail}from'@esconsulting-io/acorn-ui-elements';
+import{AcornBox,AcornButton,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornMarkdownEditor,AcornLoadingIndicator,AcornPanel,AcornStack,AcornTextArea}from'@es-agentflow/acorn-ui-vue';
+import type{AcornMarkdownEditorRef}from'@es-agentflow/acorn-ui-vue';
+import type{MarkdownEditorInputDetail}from'@es-agentflow/acorn-ui-elements';
 import{AcornHeading,AcornText}from'../AcornTypography';
 import{skillsAuthoringContent,skillsAuthoringForm,skillsAuthoringValidation}from'../../lib/skills-authoring';
 import type{SkillsAuthoringArtifact,SkillsAuthoringContent,SkillsAuthoringForm,SkillsAuthoringHost,SkillsAuthoringOccurrence}from'../../lib/skills-authoring';

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AcornButton,AcornCheckbox,AcornContentSection,AcornForm,AcornInformationList,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornCheckbox,AcornContentSection,AcornForm,AcornInformationList,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import type {IntegrationTestRequest} from '../../lib/integration-testing';
 import {AcornHeading,AcornText} from '../AcornTypography';
 defineProps<{request:IntegrationTestRequest;reviewed:boolean;busy:boolean;pendingSave:boolean;editable:boolean;available:boolean;descriptionId:string}>();

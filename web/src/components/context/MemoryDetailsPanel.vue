@@ -2,7 +2,7 @@
 import DrawerDeleteMenu from '../DrawerDeleteMenu.vue';
 import LoadingStatus from "../LoadingStatus.vue";
 import {nextTick,ref,watch} from 'vue';
-import {AcornBox,AcornButton,AcornHeading,AcornInformationList,AcornPanel,AcornStack,AcornText} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornHeading,AcornInformationList,AcornPanel,AcornStack,AcornText} from '@es-agentflow/acorn-ui-vue';
 import {memoryDate,type MemoryDetailView,type MemoryDeletionView} from '../../lib/memory-catalog';
 const props=defineProps<{view:MemoryDetailView;deletion?:MemoryDeletionView}>(),emit=defineEmits<{close:[];retry:[];remove:[source:HTMLButtonElement];check:[]}>();
 const heading=ref<HTMLElement|null>(null),checkButton=ref<HTMLButtonElement|null>(null),deleteMenu=ref<InstanceType<typeof DrawerDeleteMenu>|null>(null);let returnAfterCheck=false;

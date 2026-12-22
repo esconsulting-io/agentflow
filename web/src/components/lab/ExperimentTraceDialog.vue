@@ -2,7 +2,7 @@
 import ExperimentRunScope from "./ExperimentRunScope.vue";
 import { formatModelName } from "../../lib/model-display";
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import { AcornModelChip, AcornBox, AcornButton, AcornCodeViewer, AcornDialog, AcornInformationList, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornModelChip, AcornBox, AcornButton, AcornCodeViewer, AcornDialog, AcornInformationList, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import type { ExperimentsRepository } from "../../lib/experiments";
 import type { ExperimentResponseTarget, ExperimentTrace, ExperimentTraceDebug } from "../../lib/experiment-responses";

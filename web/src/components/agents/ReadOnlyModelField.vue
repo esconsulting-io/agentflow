@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { AcornConfigurationForm } from "@esconsulting-io/acorn-ui-vue";
-import type { ConfigurationFormConfiguration } from "@esconsulting-io/acorn-ui-vue";
+import { AcornConfigurationForm } from "@es-agentflow/acorn-ui-vue";
+import type { ConfigurationFormConfiguration } from "@es-agentflow/acorn-ui-vue";
 
 const props = defineProps<{ modelLabel: string; label?: string }>();
 const values = { model: "current" };

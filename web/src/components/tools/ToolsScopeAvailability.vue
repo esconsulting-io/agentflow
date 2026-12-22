@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
-import {AcornBox,AcornButton,AcornConfirmationDialog,AcornEmptyState,AcornLoadingIndicator,AcornStack,AcornSwitch,AcornTable} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornConfirmationDialog,AcornEmptyState,AcornLoadingIndicator,AcornStack,AcornSwitch,AcornTable} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import type {useToolsScopeAvailability} from '../../composables/useToolsScopeAvailability';
 import SettingsSection from '../settings/SettingsSection.vue';

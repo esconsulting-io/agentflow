@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { AcornButton, AcornCard, AcornCheckbox, AcornPopover, AcornReportCard, AcornSplitLayout, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornCard, AcornCheckbox, AcornPopover, AcornReportCard, AcornSplitLayout, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import type { Report, Run } from "../../../lib/evaluations/contracts";

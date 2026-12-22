@@ -4,7 +4,7 @@ import {
   registerActivityGroup, registerAgentCall, registerAgentErrorItem, registerAgentExchangeItem, registerApprovalHistoryItem,
   registerArtifactResultItem, registerAssistantResponseItem, registerHistoryCompactionItem, registerMainAgentTurn, registerPlan, registerQuestionInteraction,
   registerReasoningItem, registerResponseActions, registerSystemEventItem, registerToolCallReader, registerUserMessageItem,
-} from '@esconsulting-io/acorn-ui-elements';
+} from '@es-agentflow/acorn-ui-elements';
 const registrations = {
   'activity-group': registerActivityGroup, 'agent-call': registerAgentCall, 'agent-error-item': registerAgentErrorItem,
   'agent-exchange-item': registerAgentExchangeItem, 'approval-history-item': registerApprovalHistoryItem,

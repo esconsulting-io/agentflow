@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue';
-import { AcornCombobox, AcornFormField, AcornModelChip, AcornModelPicker } from '@esconsulting-io/acorn-ui-vue';
-import type { FormControlSize, ModelPickerChangeRequestDetail, ModelPickerOption } from '@esconsulting-io/acorn-ui-vue';
+import { AcornCombobox, AcornFormField, AcornModelChip, AcornModelPicker } from '@es-agentflow/acorn-ui-vue';
+import type { FormControlSize, ModelPickerChangeRequestDetail, ModelPickerOption } from '@es-agentflow/acorn-ui-vue';
 import type { ModelChoice } from '../lib/model-display';
 
 type ModelIdentity = Pick<ModelChoice, 'label' | 'model' | 'provider'>;

@@ -1,7 +1,7 @@
 import {
   createReportSession, mountReportWorkflow, mountTasksTableWorkflow,
   registerAutomationReader, registerDatasetArtifact, registerPlan,
-} from '@esconsulting-io/acorn-ui-elements';
+} from '@es-agentflow/acorn-ui-elements';
 import type { ChatArtifactSelection } from './live-chat.ts';
 import { projectChatArtifact } from './live-chat-workspace-view.ts';
 

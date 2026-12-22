@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import type { AgentLabSeedRequest } from '@es-agentflow/sdk';
-import { AgentFlowConversation } from '@esconsulting-io/acorn-ui-agentflow';
-import type { ChatRepository, ChatQuestionSetContext } from '@esconsulting-io/acorn-ui-agentflow';
-import type { SplitLayoutElement } from '@esconsulting-io/acorn-ui-elements';
-import '@esconsulting-io/acorn-ui-agentflow/styles.css';
+import { AgentFlowConversation } from '@es-agentflow/acorn-ui-agentflow';
+import type { ChatRepository, ChatQuestionSetContext } from '@es-agentflow/acorn-ui-agentflow';
+import type { SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
+import '@es-agentflow/acorn-ui-agentflow/styles.css';
 import { holdStartupWhile } from '../../composables/startup-readiness';
 import ChatQuestionSetArtifact from './ChatQuestionSetArtifact.vue';
 import { siteArtifactRenderers } from '../../artifacts/project-brief/renderers';

@@ -1,7 +1,7 @@
 // Stylelint: Acorn product-design rules for app CSS (src/**/*.css and .vue <style> blocks).
 // Only design rules are enabled; formatting presets are out of scope for the design gate.
 // Shared recommended rules come from the pinned package. App policies cite the local rule manifest.
-import recommended from '@esconsulting-io/acorn-ui-lint/stylelint/recommended';
+import recommended from '@es-agentflow/acorn-ui-lint/stylelint/recommended';
 
 const SKILL = '.agents/skills/acorn-ui-product-design-extension/SKILL.md';
 const PALETTE = 'agentflow-ui-neutral/context/product-design/visual-design.md#use-only-the-approved-palette';

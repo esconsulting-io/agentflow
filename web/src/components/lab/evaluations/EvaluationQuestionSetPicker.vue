@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
-import { AcornButton, AcornCombobox, AcornFormField, AcornInlineAlert, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornComboboxRef, ComboboxChangeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornCombobox, AcornFormField, AcornInlineAlert, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import type { AcornComboboxRef, ComboboxChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import type { CatalogPage, EvaluationsRepository, QuestionSet } from "../../../lib/evaluations/contracts";
 
 const props = defineProps<{ repository: EvaluationsRepository; disabled: boolean }>();

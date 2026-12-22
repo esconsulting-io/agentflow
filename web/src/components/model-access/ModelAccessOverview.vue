@@ -3,7 +3,7 @@ import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
 import { computed, ref } from 'vue';
 import AppIcon from '../AppIcon.vue';
 import TableRecordIdentity from '../tables/TableRecordIdentity.vue';
-import { AcornEmptyState, AcornInformationList, AcornStack, AcornTable } from '@esconsulting-io/acorn-ui-vue';
+import { AcornEmptyState, AcornInformationList, AcornStack, AcornTable } from '@es-agentflow/acorn-ui-vue';
 import SettingsSection from '../settings/SettingsSection.vue';
 import { externalProviderRows, modelProviderRows, platformChatModels, platformChatEligible } from '../../lib/model-access';
 import type { ModelAccessConfiguration, ModelAccessCatalog } from '../../lib/model-access';

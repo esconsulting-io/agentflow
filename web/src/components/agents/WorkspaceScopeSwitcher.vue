@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { legacyHierarchy, legacyCopy } from "../../lib/standalone-access";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { AcornButton, AcornPopover, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import type { PopoverOpenChangeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornPopover, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import type { PopoverOpenChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import AppIcon from "../AppIcon.vue";
 import ScopePickerForm from "./ScopePickerForm.vue";
 import { contextLabel } from "../../lib/workspace-scope";

@@ -1,4 +1,4 @@
-import type { FileUploadItem } from '@esconsulting-io/acorn-ui-vue';
+import type { FileUploadItem } from '@es-agentflow/acorn-ui-vue';
 export interface KnowledgeBaseCreateDraft {
   source:'files'|'website';name:string;description:string;group:string;tags:string;visibility:string;icon:string;iconColor:string;
   websiteUrl:string;maxDepth:string;maxPages:string;crawlDelay:string;includePatterns:string;excludePatterns:string;

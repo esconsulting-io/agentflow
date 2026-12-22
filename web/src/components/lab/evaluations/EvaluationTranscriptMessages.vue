@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { AcornBadge, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import EvaluationAnswerBlock from "./EvaluationAnswerBlock.vue";
 import { readable } from "./evaluation-format";

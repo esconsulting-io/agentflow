@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
-import {mountChatWorkflow,mountArtifactRendererDraftWorkflow} from '@esconsulting-io/acorn-ui-elements';
-import type {ArtifactResultItemValue,ChatWorkflowHandle,ArtifactRendererDraftWorkflowHandle,ComposerSendDetail,ComposerChangeDetail,MainAgentTurnValue} from '@esconsulting-io/acorn-ui-elements';
-import {AcornSplitLayout,AcornMainWorkArea,AcornSurfaceHeader,AcornHeading,AcornButton,AcornPanel,AcornBox,AcornText,AcornInlineAlert,AcornConfirmationDialog,AcornLoadingIndicator} from '@esconsulting-io/acorn-ui-vue';
+import {mountChatWorkflow,mountArtifactRendererDraftWorkflow} from '@es-agentflow/acorn-ui-elements';
+import type {ArtifactResultItemValue,ChatWorkflowHandle,ArtifactRendererDraftWorkflowHandle,ComposerSendDetail,ComposerChangeDetail,MainAgentTurnValue} from '@es-agentflow/acorn-ui-elements';
+import {AcornSplitLayout,AcornMainWorkArea,AcornSurfaceHeader,AcornHeading,AcornButton,AcornPanel,AcornBox,AcornText,AcornInlineAlert,AcornConfirmationDialog,AcornLoadingIndicator} from '@es-agentflow/acorn-ui-vue';
 import type {ChatArtifactAuthoring,AuthoringTurn} from '../../lib/chat-artifact-authoring';
 import {artifactAuthoringText,assistantResponseBlocks} from '../../lib/chat-artifact-presentation';
 import {chatArtifactIcon} from '../../lib/icons';

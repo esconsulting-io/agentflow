@@ -4,8 +4,8 @@
 // slot is its own Acorn ReorderableList: a move out of it cannot be asked for. The list asks, the
 // parent decides (`allow`), and the accepted order is handed back with `moved`.
 import { shallowRef, watch } from "vue";
-import { AcornReorderableList } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornReorderableListRef } from "@esconsulting-io/acorn-ui-vue";
+import { AcornReorderableList } from "@es-agentflow/acorn-ui-vue";
+import type { AcornReorderableListRef } from "@es-agentflow/acorn-ui-vue";
 
 const props = defineProps<{ label: string; items: readonly { id: string; label: string }[]; disabled: boolean; allow: (order: readonly string[]) => boolean }>();
 const emit = defineEmits<{ moved: [order: string[]] }>();

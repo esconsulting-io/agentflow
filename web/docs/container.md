@@ -7,18 +7,13 @@ proxy therefore have one implementation. Change them in `src/worker.ts`, never i
 
 ## Build
 
-The Acorn UI packages are private, so the build needs a GitHub token with the `read:packages` scope. Pass it only as a
-build secret. It is then an environment variable of the install command alone and is not stored in any layer, the image
-history or the build log. Package scripts are turned off for that command, so a dependency cannot read the token. Never
-pass it as a build argument.
+Every dependency, the Acorn UI packages included, comes from the public npm registry, so the build needs no
+credentials. Package scripts are turned off for the install.
 
 ```sh
 # From the repository root
-export GH_PACKAGES_TOKEN=<token>
-docker build --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN -t agentflow-web web
+docker build -t agentflow-web web
 ```
-
-To check a built image yourself, run `web/scripts/ci/image-secrets.sh agentflow-web` with the same token set.
 
 ## Run
 

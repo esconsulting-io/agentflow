@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AcornBox,AcornButton,AcornConfirmationDialog,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornConfirmationDialog,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import {nextTick,ref} from 'vue';
 const props=defineProps<{name:string;targetLabel:string;enabled:boolean;busy:boolean;returnTarget:HTMLElement|null}>();

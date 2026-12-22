@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from "vue";
 import LoadingStatus from "../../LoadingStatus.vue";
-import { AcornBadge, AcornButton, AcornCheckbox, AcornEmptyState, AcornInlineAlert, AcornInput, AcornList, AcornListItem, AcornSearchInput, AcornTabs } from "@esconsulting-io/acorn-ui-vue";
-import type { TabsChangeRequestDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornButton, AcornCheckbox, AcornEmptyState, AcornInlineAlert, AcornInput, AcornList, AcornListItem, AcornSearchInput, AcornTabs } from "@es-agentflow/acorn-ui-vue";
+import type { TabsChangeRequestDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import type { BuilderBlock, LaneRun } from "../../../lib/agents/prompt-builder";
 import { builderHeadingId, openedBlock, usePromptBuilder } from "./P10BuilderState";

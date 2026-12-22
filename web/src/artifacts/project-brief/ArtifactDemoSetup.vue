@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import type { WorkspaceSession } from '../../lib/core-session';
-import { AcornBox, AcornButton, AcornInlineAlert, AcornStack, AcornText } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornInlineAlert, AcornStack, AcornText } from '@es-agentflow/acorn-ui-vue';
 import { checkHostedArtifactPrompt, installProjectBrief, projectBriefPrompt } from './definition';
 
 const props = defineProps<{ client: WorkspaceSession; tenant: string }>();

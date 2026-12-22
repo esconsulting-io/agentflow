@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { AcornInformationList, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornInformationList, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import type { CandidateStats } from "../../../lib/evaluations/analysis";
 import { formatCount, formatRatio, formatSeconds, formatUsd, readable } from "./evaluation-format";

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornLoadingIndicator } from "@esconsulting-io/acorn-ui-vue";
+import { AcornLoadingIndicator } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "./AcornTypography";
 import { holdStartupWhile } from "../composables/startup-readiness";
 

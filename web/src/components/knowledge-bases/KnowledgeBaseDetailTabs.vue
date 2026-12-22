@@ -1,7 +1,7 @@
 <script setup lang="ts" generic="Extra extends string = never">
 import { computed } from 'vue';
-import { AcornStack, AcornTabs } from '@esconsulting-io/acorn-ui-vue';
-import type { TabsChangeRequestDetail, TabsElement } from '@esconsulting-io/acorn-ui-vue';
+import { AcornStack, AcornTabs } from '@es-agentflow/acorn-ui-vue';
+import type { TabsChangeRequestDetail, TabsElement } from '@es-agentflow/acorn-ui-vue';
 import { vDrawerScrollFade } from '../../composables/drawer-scroll-fade';
 import DrawerRegion from '../DrawerRegion.vue';
 import type { KnowledgeBaseDetailTab } from '../../lib/knowledge-bases';

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import{nextTick,ref,watch}from'vue';
-import{AcornButton,AcornFormField,AcornInput,AcornStack,AcornTextArea}from'@esconsulting-io/acorn-ui-vue';
+import{AcornButton,AcornFormField,AcornInput,AcornStack,AcornTextArea}from'@es-agentflow/acorn-ui-vue';
 const props=defineProps<{path:string;content:string;readOnly:boolean}>();
 const emit=defineEmits<{rename:[path:string,nextPath:string];content:[path:string,value:string];remove:[path:string]}>();
 const pathDraft=ref(props.path),pathControl=ref<HTMLInputElement|null>(null),contentControl=ref<HTMLTextAreaElement|null>(null);

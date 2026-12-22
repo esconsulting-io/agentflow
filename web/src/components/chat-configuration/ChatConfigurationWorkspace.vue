@@ -5,7 +5,7 @@ import {
   AcornButton, AcornConfigurationForm, AcornForm, AcornFormField, AcornInformationList, AcornInput, AcornModelChip, AcornSelect, AcornStack,
   type AcornConfigurationFormRef, type ConfigurationChangeDetail, type ConfigurationFormConfiguration,
   type SelectChangeRequestDetail, type SelectElement,
-} from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
 import ModelPickerField from '../ModelPickerField.vue';
 import { formatModelName, withModelLabels, type ModelChoice } from '../../lib/model-display';
 import { AcornText } from '../AcornTypography';

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,ref,watch} from 'vue';
-import {AcornButton,AcornDataTable,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {AcornDataTableInstance,DataTableColumn,DataTableSort,DataTableValue} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornDataTable,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {AcornDataTableInstance,DataTableColumn,DataTableSort,DataTableValue} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import ReportEmptyState from '../reports/ReportEmptyState.vue';
 import {costMoney,costCount} from '../../lib/cost';

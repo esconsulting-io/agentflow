@@ -1,5 +1,5 @@
 import type{WorkspaceContext}from'./workspace-scope.ts';
-import{skillDraftValidation}from'@esconsulting-io/acorn-ui-core';
+import{skillDraftValidation}from'@es-agentflow/acorn-ui-core';
 import type{SkillsDetail}from'./skills.ts';
 export const SKILLS_AUTHORING_PROMPT='Help me design a new skill. I will describe when it should be used, representative requests, and any important constraints.';
 export const SKILLS_AUTHORING_PREFILL='skill-create-via-chat';

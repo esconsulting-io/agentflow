@@ -8,7 +8,7 @@
 // (a template the page could not be sure about) is said here too, from Core's own refusal of the save.
 // A block that is not saved yet can be discarded from here, after a question.
 import { computed, ref, useId } from "vue";
-import { AcornButton, AcornForm, AcornFormField, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornForm, AcornFormField, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import { blockTextProblem, promptBuilderMessages, refusedTextReason, stageBlockText } from "../../../lib/agents/prompt-builder";
 import { usePromptBuilder } from "./P10BuilderState";

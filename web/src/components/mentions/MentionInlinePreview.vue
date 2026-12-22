@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { registerSourceCitation } from '@esconsulting-io/acorn-ui-elements';
-import type { SourceCitationElement, SourceCitationValue } from '@esconsulting-io/acorn-ui-elements';
-import { AcornBadge, AcornPanel } from '@esconsulting-io/acorn-ui-vue';
+import { registerSourceCitation } from '@es-agentflow/acorn-ui-elements';
+import type { SourceCitationElement, SourceCitationValue } from '@es-agentflow/acorn-ui-elements';
+import { AcornBadge, AcornPanel } from '@es-agentflow/acorn-ui-vue';
 import { mentionPreviewUrl, type MentionHoverPreview, type MentionPreview } from '../../lib/mentions-preview';
 
 const props = defineProps<{ preview: MentionPreview; hover: MentionHoverPreview | null }>();

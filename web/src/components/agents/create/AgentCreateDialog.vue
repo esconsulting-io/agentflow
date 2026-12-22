@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from "vue";
-import { AcornForm, AcornFormField, AcornInput, AcornStack, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
+import { AcornForm, AcornFormField, AcornInput, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import CreateDialog from "../../CreateDialog.vue";
 import AgentIconField from "../AgentIconField.vue";
 import { descriptionMax, descriptionValid, nameBounds, nameValid } from "../../../lib/agents/create";

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import LoadingStatus from "../LoadingStatus.vue";
 import { useId } from 'vue';
-import { AcornButton, AcornInlineAlert } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornInlineAlert } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 
 defineProps<{ status: string; error: string; busy: boolean; action?: string; pending?: boolean; quiet?: boolean; loading?: boolean; view?: boolean }>();

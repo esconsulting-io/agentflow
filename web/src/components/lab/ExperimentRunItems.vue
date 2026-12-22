@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { useId, useTemplateRef } from "vue";
-import { AcornButton, AcornStack, AcornTooltip } from "@esconsulting-io/acorn-ui-vue";
-import { AcornItemManagement } from "@esconsulting-io/acorn-ui-vue/item-management";
-import type { ItemManagementItem } from "@esconsulting-io/acorn-ui-vue/item-management";
+import { AcornButton, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
+import { AcornItemManagement } from "@es-agentflow/acorn-ui-vue/item-management";
+import type { ItemManagementItem } from "@es-agentflow/acorn-ui-vue/item-management";
 import { AcornHeading } from "../AcornTypography";
 import AppIcon from "../AppIcon.vue";
 

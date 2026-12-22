@@ -9,8 +9,8 @@
 import { computed, nextTick, onScopeDispose, watch } from "vue";
 import { markRaw } from "vue";
 import { ref } from "vue";
-import { AcornBox, AcornButton, AcornConfirmationDialog } from "@esconsulting-io/acorn-ui-vue";
-import type { ConfirmationDialogActionDetail } from "@esconsulting-io/acorn-ui-elements";
+import { AcornBox, AcornButton, AcornConfirmationDialog } from "@es-agentflow/acorn-ui-vue";
+import type { ConfirmationDialogActionDetail } from "@es-agentflow/acorn-ui-elements";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import { PromptBuilderSaveError, discardStagedBlock, newBlockDirty, refusedTextReason } from "../../../lib/agents/prompt-builder";
 import { SaveRefusedError } from "../../../lib/agents/scenes/registry";

@@ -1,5 +1,5 @@
 import {expect,type Locator,type Page} from '@playwright/test';
-import type {DisclosureElement} from '@esconsulting-io/acorn-ui-vue';
+import type {DisclosureElement} from '@es-agentflow/acorn-ui-vue';
 
 export async function openSettingsSection(root:Page|Locator,title:string|RegExp){
  const disclosure=typeof title==='string'

@@ -3,7 +3,7 @@ import LoadingStatus from "../LoadingStatus.vue";
 import { useArtifactDetailsEdit } from '../../composables/useArtifactDetailsEdit';
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,nextTick,onBeforeUnmount,reactive,ref,shallowRef,watch} from 'vue';
-import {AcornButton} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import ArtifactTypesCollection from './ArtifactTypesCollection.vue';
 import ArtifactAvailabilityDialog from './ArtifactAvailabilityDialog.vue';

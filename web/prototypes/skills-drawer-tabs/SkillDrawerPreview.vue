@@ -4,8 +4,8 @@ import {
   AcornBadge, AcornBox, AcornButton, AcornCard, AcornConfirmationDialog, AcornContentPreview, AcornContentSection,
   AcornDisclosure, AcornFileUpload, AcornForm, AcornFormField, AcornHeading, AcornInformationList, AcornInlineAlert, AcornInput, AcornList, AcornMarkdown,
   AcornMarkdownEditor, AcornMenu, AcornMenuItem, AcornSplitLayout, AcornStack, AcornTabs, AcornText, AcornTextArea, AcornTooltip,
-} from '@esconsulting-io/acorn-ui-vue';
-import type { MenuSelectDetail } from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
+import type { MenuSelectDetail } from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../../src/components/AppIcon.vue';
 import DrawerRegion from '../../src/components/DrawerRegion.vue';
 import CollectionDetailDrawer from '../../src/components/CollectionDetailDrawer.vue';

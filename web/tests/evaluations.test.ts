@@ -1,4 +1,4 @@
-import { chartProblem, snapshotChartValue } from "../node_modules/@esconsulting-io/acorn-ui-elements/dist/internal/chart-data.js";
+import { chartProblem, snapshotChartValue } from "../node_modules/@es-agentflow/acorn-ui-elements/dist/internal/chart-data.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { evaluationPage } from "./fixtures/core-pages.ts";

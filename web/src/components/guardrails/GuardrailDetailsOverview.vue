@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { AcornForm, AcornInformationList } from '@esconsulting-io/acorn-ui-vue';
+import { AcornForm, AcornInformationList } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import ItemDetailLayout from '../item-detail/ItemDetailLayout.vue';

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornBox, AcornButton, AcornCard, AcornInlineAlert, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornCard, AcornInlineAlert, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import markLight from "../assets/acorn-ai-mark.svg";
 import markDark from "../assets/acorn-ai-mark-dark.svg";
 import { AcornHeading, AcornText } from "./AcornTypography";

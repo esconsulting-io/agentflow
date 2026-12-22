@@ -9,8 +9,8 @@ import { load } from 'js-yaml';
 import { checkAcornRelease } from '../scripts/ci/acorn-release.mjs';
 import { checkInstalledAcorn } from '../scripts/ci/acorn-installed.mjs';
 
-const version = '1.2.3', registry = 'https://npm.pkg.github.com';
-const names = ['core', 'tokens', 'elements', 'vue', 'agentflow', 'lint'].map(name => `@esconsulting-io/acorn-ui-${name}`);
+const version = '1.2.3', registry = 'https://registry.npmjs.org';
+const names = ['core', 'tokens', 'elements', 'vue', 'agentflow', 'lint'].map(name => `@es-agentflow/acorn-ui-${name}`);
 const core = names[0], elements = names[2];
 const source = /Make the change in Acorn UI \(esconsulting-io\/agentflow-ui-neutral\)/;
 type Json = Record<string, unknown>;
@@ -32,7 +32,7 @@ function consumer(t: TestContext, importer: string): Consumer {
     write(join(directory, 'package.json'), JSON.stringify({ name, version }));
     write(join(directory, 'dist/index.js'), `export const name = '${name}';\n`);
     const tarball = execFileSync('tar', ['-czf', '-', '-C', directory, '--transform', 's,^\\.,package,', '.']);
-    const url = `${registry}/download/${name}/${version}/archive`;
+    const url = `${registry}/${name}/-/${name.split('/')[1]}-${version}.tgz`;
     tarballs.set(url, tarball);
     const link = join(app, 'node_modules', name);
     mkdirSync(dirname(link), { recursive: true });
@@ -93,10 +93,10 @@ for (const importer of ['.', 'web']) {
     'lockfile root .npmrc hook setting': c => write(join(c.root, '.npmrc'), 'global-pnpmfile=scripts/hooks.cjs\n'),
     'app .pnpmfile.cjs': c => write(join(c.app, '.pnpmfile.cjs'), 'module.exports = {};\n'),
     'lockfile root .pnpmfile.mjs': c => write(join(c.root, '.pnpmfile.mjs'), 'export const hooks = {};\n'),
-    'patch file in pnpm naming': c => write(join(c.app, 'patches/@esconsulting-io__acorn-ui-elements@1.2.3.patch'), ''),
+    'patch file in pnpm naming': c => write(join(c.app, 'patches/@es-agentflow__acorn-ui-elements@1.2.3.patch'), ''),
     'patch file in the former naming': c => write(join(c.app, 'patches/acorn-vue-item-management.patch'), ''),
     'patch file in the lockfile root': c => write(join(c.root, 'patches/acorn-elements-standalone.patch'), ''),
-    'renamed patch file that targets Acorn': c => write(join(c.app, 'tools/fix.diff'), '--- a/node_modules/@esconsulting-io/acorn-ui-vue/dist/index.js\n'),
+    'renamed patch file that targets Acorn': c => write(join(c.app, 'tools/fix.diff'), '--- a/node_modules/@es-agentflow/acorn-ui-vue/dist/index.js\n'),
   };
   for (const [route, change] of Object.entries(routes)) {
     test(`the release check rejects ${route} ${place}`, async t => {
@@ -110,7 +110,7 @@ for (const importer of ['.', 'web']) {
     edited: c => writeFileSync(c.installedFile(elements), 'export const name = "edited";\n'),
     added: c => write(c.installedFile(elements, 'dist/extra.js'), ''),
     removed: c => rmSync(c.installedFile(elements)),
-    nested: c => write(c.installedFile(elements, 'node_modules/@esconsulting-io/acorn-ui-core/index.js'), ''),
+    nested: c => write(c.installedFile(elements, 'node_modules/@es-agentflow/acorn-ui-core/index.js'), ''),
     linked: c => {
       const source = join(c.root, 'checkout/elements'), link = join(c.app, 'node_modules', elements);
       cpSync(dirname(c.installedFile(elements, 'package.json')), source, { recursive: true });
@@ -146,7 +146,7 @@ test('linking a local Acorn checkout leaves nothing to commit and cannot pass th
   write(join(checkout, 'pnpm-workspace.yaml'), '');
   for (const name of names) {
     const directory = join(checkout, 'packages', name.split('acorn-ui-')[1]);
-    write(join(directory, 'package.json'), JSON.stringify({ name, version }));
+    write(join(directory, 'package.json'), JSON.stringify({ name: name.replace('@es-agentflow/', '@esconsulting-io/'), version }));
     write(join(directory, 'dist/index.js'), 'export const name = "checkout";\n');
   }
   for (const file of ['.gitignore', 'scripts/acorn-link.mjs']) {

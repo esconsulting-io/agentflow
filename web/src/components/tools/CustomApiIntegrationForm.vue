@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {ref} from 'vue';
-import {AcornSelect,AcornForm,AcornFormField,AcornInput,AcornInformationList,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {SelectChangeRequestDetail,SelectElement} from '@esconsulting-io/acorn-ui-vue';
+import {AcornSelect,AcornForm,AcornFormField,AcornInput,AcornInformationList,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {SelectChangeRequestDetail,SelectElement} from '@es-agentflow/acorn-ui-vue';
 import type {IntegrationDraft,IntegrationField,IntegrationFieldErrors} from '../../lib/integration-settings';
 import {integrationAuthLabel} from '../../lib/integration-settings';
 const props=defineProps<{draft:IntegrationDraft;editing:boolean;configured:boolean;busy:boolean;errors:IntegrationFieldErrors;formId:string}>();

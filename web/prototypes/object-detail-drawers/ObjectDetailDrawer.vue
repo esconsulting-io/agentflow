@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useId } from 'vue';
-import { AcornButton, AcornContentPreview, AcornContentSection, AcornHeading, AcornMarkdown } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornContentPreview, AcornContentSection, AcornHeading, AcornMarkdown } from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../../src/components/AppIcon.vue';
 import CollectionDetailDrawer from '../../src/components/CollectionDetailDrawer.vue';
 import ArtifactTypePreview from '../../src/components/artifacts/ArtifactTypePreview.vue';

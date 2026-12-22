@@ -2,8 +2,8 @@
 import { computed, nextTick, ref, useId } from 'vue';
 import {
   AcornBox, AcornConfigurationForm, AcornForm, AcornFormField, AcornInput, AcornSelect, AcornStack, AcornTextArea,
-} from '@esconsulting-io/acorn-ui-vue';
-import type { ConfigurationFormConfiguration, SelectChangeRequestDetail } from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
+import type { ConfigurationFormConfiguration, SelectChangeRequestDetail } from '@es-agentflow/acorn-ui-vue';
 import type { ArtifactTypeUpdateRequest as ArtifactTypeUpdateOptions } from '@es-agentflow/sdk';
 import DrawerSaveViewport from '../../src/components/settings/DrawerSaveViewport.vue';
 import SettingsSection from '../../src/components/settings/SettingsSection.vue';

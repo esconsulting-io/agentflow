@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed} from 'vue';
-import {AcornCodeViewer,AcornContentSection,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornCodeViewer,AcornContentSection,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import type { Integration } from "../../lib/responses/integrations.ts";
 import {AcornHeading,AcornText} from '../AcornTypography';
 import {integrationExample} from '../../lib/integration-testing';

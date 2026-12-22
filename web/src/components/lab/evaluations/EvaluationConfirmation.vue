@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { AcornBox, AcornButton, AcornDialog, AcornSurfaceHeader } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornDialog, AcornSurfaceHeader } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 defineProps<{ open: boolean; title: string; message: string; confirm: string; cancel: string; source: HTMLElement | null }>();
 defineEmits<{ accept: []; dismiss: [] }>();

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import type { MessageScrollerElement } from '@esconsulting-io/acorn-ui-elements';
+import type { MessageScrollerElement } from '@es-agentflow/acorn-ui-elements';
 import { sdkChatApi, savedChatId } from '../fixtures/sdk-chat-api';
 import { connectLiveChat } from './chat-live-fixture';
 

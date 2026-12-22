@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { acceptSynchronousRequest, AcornContentSection, AcornStack, AcornTabs } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornTabsRef, TabsChangeRequestDetail } from "@esconsulting-io/acorn-ui-vue";
+import { acceptSynchronousRequest, AcornContentSection, AcornStack, AcornTabs } from "@es-agentflow/acorn-ui-vue";
+import type { AcornTabsRef, TabsChangeRequestDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading } from "../AcornTypography";
 
 export interface SettingsPageTab {

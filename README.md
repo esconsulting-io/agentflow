@@ -154,16 +154,15 @@ Choose the fastest path for your machine.
 
 `make up` boots the FastAPI backend, the Vue 3 web app, isolated PostgreSQL (`pgvector`), Redis, and S3-compatible file storage containers with no sign-in, tenant switching, or cloud accounts required.
 
-**Prerequisites:** Docker with Compose v2, Python 3.11 or 3.12, [`uv`](https://docs.astral.sh/uv/) 0.13.x, Node `>=22.23.4 <25`, pnpm (`corepack enable pnpm`), and `GH_PACKAGES_TOKEN` (classic GitHub token with `read:packages`, required only to install private Acorn UI web packages).
+**Prerequisites:** Docker with Compose v2, Python 3.11 or 3.12, [`uv`](https://docs.astral.sh/uv/) 0.13.x, Node `>=22.23.4 <25`, and pnpm (`corepack enable pnpm`). The web app installs only public npm packages, so no registry token is needed.
 
 ```bash
-export GH_PACKAGES_TOKEN=<token>
 make up
 ```
 
 Open **`http://127.0.0.1:5173`** (API runs at `http://127.0.0.1:8001`). On first start, an ignored `.env.local` is created with a persistent encryption key — add one provider key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`) and restart, or configure a provider on the web app's **Model Access** page.
 
-- **API only (no Node, pnpm, or GitHub token required):** run `make local` instead.
+- **API only (no Node or pnpm required):** run `make local` instead.
 - **Stop containers while keeping local data:** press `Ctrl-C`, then run `make local-stop`.
 - **Isolated ports:** storage binds to loopback ports `15432`, `16379`, and `14566` (override via `AGENTFLOW_LOCAL_*_PORT` in `.env.local`). Never use this unauthenticated local mode as a hosted deployment.
 

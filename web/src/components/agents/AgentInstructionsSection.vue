@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { AcornText } from "../AcornTypography";
 import SettingsSection from "../settings/SettingsSection.vue";
-import { AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
+import { AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 defineProps<{ modelValue: string; editing: boolean; busy: boolean; name: string; editable?: boolean }>();
 defineEmits<{ "update:modelValue": [value: string] }>();
 </script>

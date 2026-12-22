@@ -1,4 +1,4 @@
-import type { ChartLegendItem } from '@esconsulting-io/acorn-ui-vue';
+import type { ChartLegendItem } from '@es-agentflow/acorn-ui-vue';
 
 type ModelIdentity = { provider?: string | null; model?: string | null };
 type ModelLegendEntry = { id: string; label: string; providerGroup?: string };

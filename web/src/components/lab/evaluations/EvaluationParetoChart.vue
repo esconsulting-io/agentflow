@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from "vue";
-import { AcornButton, AcornChart, AcornPopover, AcornStack, AcornTabs } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornChartRef, PopoverOpenChangeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornChart, AcornPopover, AcornStack, AcornTabs } from "@es-agentflow/acorn-ui-vue";
+import type { AcornChartRef, PopoverOpenChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import type { CandidateStats, ParetoAxis } from "../../../lib/evaluations/analysis";

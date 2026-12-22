@@ -1,5 +1,5 @@
-import { tablerIconPath, tablerIconSource } from '@esconsulting-io/acorn-ui-elements';
-import type { TablerIconName } from '@esconsulting-io/acorn-ui-vue';
+import { tablerIconPath, tablerIconSource } from '@es-agentflow/acorn-ui-elements';
+import type { TablerIconName } from '@es-agentflow/acorn-ui-vue';
 import { appIcons, nativeAppIcon, type AppIconName } from './icons.ts';
 import { appIconPaths, type AppSuppliedIconName } from './app-icon-paths.ts';
 import { bundledIcon, iconColors } from './agent-icons.ts';

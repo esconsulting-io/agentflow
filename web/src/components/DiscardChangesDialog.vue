@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { AcornBox, AcornButton, AcornConfirmationDialog } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornConfirmationDialog } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from './AcornTypography';
 
 const props = defineProps<{ open: boolean; title: string; message: string; returnFocus: HTMLElement | null }>();

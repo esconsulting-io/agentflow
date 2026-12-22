@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { AcornBreadcrumb, AcornButton, AcornMainWorkArea, AcornSurfaceHeader } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornMainWorkAreaRef } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBreadcrumb, AcornButton, AcornMainWorkArea, AcornSurfaceHeader } from "@es-agentflow/acorn-ui-vue";
+import type { AcornMainWorkAreaRef } from "@es-agentflow/acorn-ui-vue";
 import type { AppIconName } from "../lib/icons";
 import type { WorkspacePage, WorkspaceSectionShell } from "../lib/workspace-navigation";
 import { AcornHeading, AcornText } from "./AcornTypography";

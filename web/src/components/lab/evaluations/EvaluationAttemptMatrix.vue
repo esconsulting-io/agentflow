@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { AcornCard, AcornModelChip, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornCard, AcornModelChip, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import type { CandidateStats, QuestionDifficulty } from "../../../lib/evaluations/analysis";

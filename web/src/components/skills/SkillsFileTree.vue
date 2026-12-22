@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue';
-import { AcornButton, AcornList } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornList } from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../AppIcon.vue';
 import SkillFilename from './SkillFilename.vue';
 import { skillsFileNodes, visibleSkillsFiles } from '../../lib/skills-preview';

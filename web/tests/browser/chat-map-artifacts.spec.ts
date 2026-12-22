@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
-import type { LayeredMapContent } from '@esconsulting-io/acorn-ui-elements';
-import catalog from '@esconsulting-io/acorn-ui-agentflow/map-geography-manifest.json' with { type: 'json' };
+import type { LayeredMapContent } from '@es-agentflow/acorn-ui-elements';
+import catalog from '@es-agentflow/acorn-ui-agentflow/map-geography-manifest.json' with { type: 'json' };
 import { savedChatId, sdkChatApi } from '../fixtures/sdk-chat-api';
 import { connectLiveChat } from './chat-live-fixture';
 

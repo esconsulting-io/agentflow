@@ -1,5 +1,5 @@
-import { tablerIconPath, tablerIconSource } from "@esconsulting-io/acorn-ui-elements";
-import type { TablerIconName } from "@esconsulting-io/acorn-ui-vue";
+import { tablerIconPath, tablerIconSource } from "@es-agentflow/acorn-ui-elements";
+import type { TablerIconName } from "@es-agentflow/acorn-ui-vue";
 import type { AppSuppliedIconName } from "./app-icon-paths";
 import iconMap from "./icon-map.json" with { type: "json" };
 

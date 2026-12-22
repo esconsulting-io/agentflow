@@ -1,5 +1,5 @@
 import type { Directive } from 'vue';
-import { registerButton } from '@esconsulting-io/acorn-ui-elements';
+import { registerButton } from '@es-agentflow/acorn-ui-elements';
 import './responsive-columns.css';
 import shadowStyles from './responsive-columns.css?inline';
 

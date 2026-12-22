@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { AcornButton, AcornForm, AcornFormField, AcornInlineAlert, AcornInput, AcornPageContent, AcornStack, AcornSwitch } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornForm, AcornFormField, AcornInlineAlert, AcornInput, AcornPageContent, AcornStack, AcornSwitch } from "@es-agentflow/acorn-ui-vue";
 import type { useTopicsWorkspace } from "../../composables/useTopicsWorkspace";
 import type { TopicsRepository } from "../../lib/conversation-topics";
 import { routedViews } from "../../lib/routed-views";

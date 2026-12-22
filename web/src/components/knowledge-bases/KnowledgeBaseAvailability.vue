@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,nextTick,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
-import {AcornBox,AcornButton,AcornConfirmationDialog,AcornInformationList,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornConfirmationDialog,AcornInformationList,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import {KbAvailabilitySessionError,type KbAvailabilityRepository,type KbAvailabilitySnapshot} from '../../lib/kb-availability';
 import type {KbAvailabilityActivity} from '../../lib/kb-availability-activity';

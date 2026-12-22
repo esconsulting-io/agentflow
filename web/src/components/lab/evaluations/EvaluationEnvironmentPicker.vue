@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref } from "vue";
-import { AcornButton, AcornInlineAlert } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornInlineAlert } from "@es-agentflow/acorn-ui-vue";
 import LoadingStatus from "../../LoadingStatus.vue";
 import EvaluationSelect from "./EvaluationSelect.vue";
 

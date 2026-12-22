@@ -2,8 +2,8 @@
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import ReadFailureAlert from "../ReadFailureAlert.vue";
 import { computed, ref, watch } from 'vue';
-import { AcornBadge, AcornButton, AcornCollection, AcornConfirmationDialog, AcornDataTable, AcornEmptyState } from '@esconsulting-io/acorn-ui-vue';
-import type { AcornCollectionRef, AcornDataTableInstance, CollectionActionRequestDetail, CollectionQueryRequestDetail, CollectionValue, ConfirmationDialogActionDetail, DataTableColumn, DataTableHeaderContext, DataTableSort, DataTableValue, FilterSetChangeDetail, PaginationPageRequestDetail } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornButton, AcornCollection, AcornConfirmationDialog, AcornDataTable, AcornEmptyState } from '@es-agentflow/acorn-ui-vue';
+import type { AcornCollectionRef, AcornDataTableInstance, CollectionActionRequestDetail, CollectionQueryRequestDetail, CollectionValue, ConfirmationDialogActionDetail, DataTableColumn, DataTableHeaderContext, DataTableSort, DataTableValue, FilterSetChangeDetail, PaginationPageRequestDetail } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import TableRecordIdentity from '../tables/TableRecordIdentity.vue';

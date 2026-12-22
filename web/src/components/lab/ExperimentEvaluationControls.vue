@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId } from "vue";
-import { AcornBox, AcornButton, AcornCheckbox, AcornDialog, AcornForm, AcornFormField, AcornInput, AcornRadio, AcornRadioGroup, AcornStack, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornCheckbox, AcornDialog, AcornForm, AcornFormField, AcornInput, AcornRadio, AcornRadioGroup, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import { WriteUnconfirmedError } from "../../lib/agents/write-outcome";
 import { validEvaluationCap } from "../../lib/experiment-evaluation-wire";

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed} from 'vue';
 import {withModelLabels} from '../../lib/model-display';
-import {AcornButton,AcornModelChip,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornModelChip,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import type {ModelProbeView} from '../../lib/model-access-probes.ts';
 import type {ModelAccessModel} from '../../lib/model-access.ts';

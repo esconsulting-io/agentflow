@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from "vue";
-import { AcornCombobox, AcornFormField, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import type { ComboboxChangeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornCombobox, AcornFormField, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import type { ComboboxChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import RecordIcon from "../RecordIcon.vue";
 import { recordIconSource, type RecordIconFields } from "../../lib/record-icons";
 

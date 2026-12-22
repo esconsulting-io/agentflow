@@ -6,7 +6,7 @@
 // that text is not saved yet (a new block, or a staged edit) the Panel says so, and a new block can be
 // discarded from here too (P11 asks first).
 import { computed, nextTick, ref, watch } from "vue";
-import { AcornBadge, AcornBox, AcornButton, AcornInformationList, AcornInlineAlert, AcornPanel, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornBox, AcornButton, AcornInformationList, AcornInlineAlert, AcornPanel, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import { builderLanes, refusedTextReason } from "../../../lib/agents/prompt-builder";
 import { openedBlock, usePromptBuilder } from "./P10BuilderState";

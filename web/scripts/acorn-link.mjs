@@ -19,7 +19,7 @@ if (!existsSync(resolve(acornRoot, "pnpm-workspace.yaml"))) {
   process.exit(2);
 }
 
-const modulesDir = resolve(appRoot, "node_modules", "@esconsulting-io");
+const modulesDir = resolve(appRoot, "node_modules", "@es-agentflow");
 if (!existsSync(resolve(appRoot, "node_modules"))) {
   console.error("Install the standalone app dependencies before linking Acorn packages.");
   process.exit(2);

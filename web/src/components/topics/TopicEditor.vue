@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from "vue";
-import { AcornBox, AcornButton, AcornConfirmationDialog, AcornForm, AcornFormField, AcornInlineAlert, AcornInput, AcornStack, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornConfirmationDialog, AcornForm, AcornFormField, AcornInlineAlert, AcornInput, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import type { ConversationTopicWrite } from "../../lib/responses/topics.ts";
 import CreateDialog from "../CreateDialog.vue";
 import { AcornHeading, AcornText } from "../AcornTypography";

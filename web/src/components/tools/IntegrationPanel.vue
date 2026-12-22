@@ -9,7 +9,7 @@ import CreateDrawer from '../CreateDrawer.vue';
 import SettingsSection from "../settings/SettingsSection.vue";
 import {computed,nextTick,ref,watch} from 'vue';
 import type {Component} from 'vue';
-import {AcornBox,AcornButton,AcornConfirmationDialog,AcornContentSection,AcornForm,AcornFormField,AcornInformationList,AcornInlineAlert,AcornInput,AcornLoadingIndicator,AcornPanel,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornConfirmationDialog,AcornContentSection,AcornForm,AcornFormField,AcornInformationList,AcornInlineAlert,AcornInput,AcornLoadingIndicator,AcornPanel,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import UnsavedChangesFooter from '../settings/UnsavedChangesFooter.vue';
 import {externalIntegrationCredentialLabel,externalIntegrationKeyStatus,integrationMetadataKey} from '../../lib/integration-settings';

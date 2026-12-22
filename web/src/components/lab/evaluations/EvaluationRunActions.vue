@@ -2,8 +2,8 @@
 import { effortLabel } from "../../../lib/agents/reasoning";
 import { formatModelName } from "../../../lib/model-display";
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
-import { AcornModelChip, AcornButton, AcornCheckbox, AcornForm, AcornFormField, AcornInput, AcornMenu, AcornMenuItem, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import type { MenuSelectDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornModelChip, AcornButton, AcornCheckbox, AcornForm, AcornFormField, AcornInput, AcornMenu, AcornMenuItem, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import type { MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import EvaluationConfirmation from "./EvaluationConfirmation.vue";

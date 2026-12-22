@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornBox, AcornInlineAlert } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornInlineAlert } from "@es-agentflow/acorn-ui-vue";
 
 defineProps<{ text: string }>();
 </script>

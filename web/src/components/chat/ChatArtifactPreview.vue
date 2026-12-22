@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
-import { mountChatArtifactBody } from '@esconsulting-io/acorn-ui-elements';
-import { AcornInlineAlert } from '@esconsulting-io/acorn-ui-vue';
+import { mountChatArtifactBody } from '@es-agentflow/acorn-ui-elements';
+import { AcornInlineAlert } from '@es-agentflow/acorn-ui-vue';
 import type { ChatArtifactSelection } from '../../lib/live-chat';
 import { projectChatArtifact } from '../../lib/live-chat-workspace-view';
 import './chat-csv-artifact-preview.css';

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,ref} from 'vue';
-import {AcornBox,AcornButton,AcornContentSection,AcornDialog,AcornInlineAlert,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornContentSection,AcornDialog,AcornInlineAlert,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import LoadingStatus from '../LoadingStatus.vue';
 import type {CostHost,CostRepository} from '../../lib/cost';

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import{computed}from'vue';import{AcornContentSection,AcornStack}from'@esconsulting-io/acorn-ui-vue';import{AcornHeading}from'../AcornTypography';
+import{computed}from'vue';import{AcornContentSection,AcornStack}from'@es-agentflow/acorn-ui-vue';import{AcornHeading}from'../AcornTypography';
 import{usageHasActivity}from'../../lib/usage-normalization';import{AcornText}from'../AcornTypography';
 import UsageTable from'./UsageTable.vue';import{usageColumns,usageDisplayRows}from'../../lib/usage-tables';import type{UsageMetrics,UsageHost}from'../../lib/usage';
 const props=defineProps<{metrics:UsageMetrics;presentation:UsageHost['presentation'];loading:boolean}>();

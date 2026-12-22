@@ -1,5 +1,5 @@
 import type { AgentSummary } from '@es-agentflow/sdk';
-import type { IconSource } from '@esconsulting-io/acorn-ui-core';
+import type { IconSource } from '@es-agentflow/acorn-ui-core';
 import { recordIconColor, recordIconSource, sdkRecordIcon } from './record-icons.ts';
 import { isTenantIcon, type TenantIcons } from './tenant-icons.ts';
 

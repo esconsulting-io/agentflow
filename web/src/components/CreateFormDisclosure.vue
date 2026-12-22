@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornDisclosure } from '@esconsulting-io/acorn-ui-vue';
+import { AcornDisclosure } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from './AcornTypography';
 
 defineProps<{ label: string; summary: string }>();

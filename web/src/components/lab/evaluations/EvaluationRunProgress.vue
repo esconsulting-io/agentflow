@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { AcornContentSection, AcornInlineAlert, AcornMetricGrid, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornContentSection, AcornInlineAlert, AcornMetricGrid, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import MetricCard from "../../reports/MetricCard.vue";
 import type { Run } from "../../../lib/evaluations/contracts";

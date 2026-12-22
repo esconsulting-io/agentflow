@@ -2,7 +2,7 @@
 import { nextTick, ref } from 'vue';
 import {
   AcornBadge, AcornButton, AcornForm, AcornFormField, AcornInput, AcornList, AcornText,
-} from '@esconsulting-io/acorn-ui-vue';
+} from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../AppIcon.vue';
 
 const props = defineProps<{ tags: readonly string[]; editing: boolean; disabled: boolean }>();

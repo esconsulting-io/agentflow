@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, useAttrs, useSlots, watch } from 'vue';
-import { AcornTooltip } from '@esconsulting-io/acorn-ui-vue';
+import { AcornTooltip } from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../AppIcon.vue';
 import RecordIcon from '../RecordIcon.vue';
 import type { RecordIconFields } from '../../lib/record-icons';

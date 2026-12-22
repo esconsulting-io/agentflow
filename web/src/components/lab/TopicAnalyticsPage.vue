@@ -7,8 +7,8 @@ import {
   AcornButton, AcornChart, AcornForm, AcornFormField,
   AcornMenu, AcornMenuItem, AcornPageContent, AcornReportCard,
   AcornSelect, AcornStack, AcornTable, AcornViewResult,
-} from "@esconsulting-io/acorn-ui-vue";
-import type { AcornPageContentRef, ViewResultValue, ChartConfig, ChartValue, MenuSelectDetail, SelectChangeRequestDetail, SelectElement } from "@esconsulting-io/acorn-ui-vue";
+} from "@es-agentflow/acorn-ui-vue";
+import type { AcornPageContentRef, ViewResultValue, ChartConfig, ChartValue, MenuSelectDetail, SelectChangeRequestDetail, SelectElement } from "@es-agentflow/acorn-ui-vue";
 import { sessionSignInKey } from "../../lib/auth";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import AppIcon from "../AppIcon.vue";

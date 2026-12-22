@@ -10,8 +10,8 @@
 // component shows the saved blocks read-only and never edits them.
 import { computed, markRaw, nextTick, onScopeDispose, ref, useId, watch } from "vue";
 import LoadingStatus from "../../LoadingStatus.vue";
-import { AcornBadge, AcornButton, AcornContentPreview, AcornDisclosure, AcornEmptyState, AcornForm, AcornFormField, AcornInlineAlert, AcornList, AcornSelect, AcornTabs, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornSelectRef, DisclosureToggleDetail, SelectChangeRequestDetail, SelectElement, TabsChangeRequestDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornButton, AcornContentPreview, AcornDisclosure, AcornEmptyState, AcornForm, AcornFormField, AcornInlineAlert, AcornList, AcornSelect, AcornTabs, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
+import type { AcornSelectRef, DisclosureToggleDetail, SelectChangeRequestDetail, SelectElement, TabsChangeRequestDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import type { EditSession } from "../../../lib/agents/edit-session";
 import { InstructionsSaveError, instructionsFieldTarget, instructionsLengthError, instructionsMessages, onInstructionsDetail } from "../../../lib/agents/instructions";

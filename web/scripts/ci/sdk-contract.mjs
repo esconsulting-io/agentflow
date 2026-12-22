@@ -27,7 +27,7 @@ assert.deepEqual(calls, [
 const require = createRequire(import.meta.url);
 const corePin = require("../../package.json").dependencies?.["@es-agentflow/sdk"];
 assert.match(corePin ?? "", /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "Pin one exact published Core SDK version.");
-const adapterManifest = require.resolve("@esconsulting-io/acorn-ui-agentflow/package.json");
+const adapterManifest = require.resolve("@es-agentflow/acorn-ui-agentflow/package.json");
 const adapter = require(adapterManifest);
 assert.ok(adapter.dependencies?.["@es-agentflow/sdk"] ?? adapter.peerDependencies?.["@es-agentflow/sdk"],
   "The installed Acorn adapter does not use the Core SDK. Adopt a published release that does; do not bypass this gate.");

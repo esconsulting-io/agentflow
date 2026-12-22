@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watchEffect } from 'vue';
-import { AcornCodeViewer, AcornInlineAlert, AcornReportCard } from '@esconsulting-io/acorn-ui-vue';
-import { mountArtifactRendererPreview } from '@esconsulting-io/acorn-ui-elements';
-import { parseArtifactRendererDraft, type ArtifactRendererDraft } from '@esconsulting-io/acorn-ui-core';
+import { AcornCodeViewer, AcornInlineAlert, AcornReportCard } from '@es-agentflow/acorn-ui-vue';
+import { mountArtifactRendererPreview } from '@es-agentflow/acorn-ui-elements';
+import { parseArtifactRendererDraft, type ArtifactRendererDraft } from '@es-agentflow/acorn-ui-core';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import { artifactTypeSample } from '../../lib/artifact-type-samples';
 import type { ArtifactTypeRecord } from '../../lib/artifacts';

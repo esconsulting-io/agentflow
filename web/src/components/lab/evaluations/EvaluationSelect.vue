@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { AcornFormField, AcornSelect } from "@esconsulting-io/acorn-ui-vue";
+import { AcornFormField, AcornSelect } from "@es-agentflow/acorn-ui-vue";
 defineProps<{ label: string; choices: { value: string; label: string; disabled?: boolean }[]; disabled?: boolean; helpText?: string }>();
 const value = defineModel<string>({ required: true });
 const control = ref<HTMLSelectElement | null>(null);

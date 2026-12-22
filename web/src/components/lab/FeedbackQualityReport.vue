@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { AcornContentSection } from "@esconsulting-io/acorn-ui-vue";
+import { AcornContentSection } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading } from "../AcornTypography";
 import MetricCard from "../reports/MetricCard.vue";
 import AnalyticsEmptyResult from "./AnalyticsEmptyResult.vue";

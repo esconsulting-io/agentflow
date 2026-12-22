@@ -1,7 +1,7 @@
 import { fixtureSession } from "../../fixtures/workspace-session.ts";
 import { createApp, h, ref } from 'vue';
 import AgentFlowConversation from '../../../src/components/chat/AgentFlowConversation.vue';
-import '@esconsulting-io/acorn-ui-elements/styles.css';
+import '@es-agentflow/acorn-ui-elements/styles.css';
 import '../../../src/theme.css';
 
 const params = new URLSearchParams(location.search);

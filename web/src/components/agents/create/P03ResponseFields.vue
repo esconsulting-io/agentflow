@@ -7,8 +7,8 @@
 // schema can be scanned; open it shows the field's controls. `collapsed` is the editor's set of
 // closed field ids, and `problems` is what the last Apply found, shown on the control it is about.
 import { nextTick } from "vue";
-import { AcornBadge, AcornBox, AcornButton, AcornCheckbox, AcornDisclosure, AcornFormField, AcornInput, AcornList, AcornListItem, AcornSelect, AcornStack } from "@esconsulting-io/acorn-ui-vue";
-import type { SelectChangeRequestDetail, SelectElement } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBadge, AcornBox, AcornButton, AcornCheckbox, AcornDisclosure, AcornFormField, AcornInput, AcornList, AcornListItem, AcornSelect, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import type { SelectChangeRequestDetail, SelectElement } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import { fieldTypes, hasChildren, hasChoices, itemTypes, newAllowedValue, newSchemaField } from "../../../lib/agents/response-format";

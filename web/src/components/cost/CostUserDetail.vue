@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import LoadingStatus from "../LoadingStatus.vue";
 import {computed,onBeforeUnmount,ref,watch} from 'vue';
-import {AcornBox,AcornButton,AcornDataTable,AcornDialog,AcornModelChip,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {AcornDataTableInstance,DataTableSort,DataTableValue,DialogOpenChangeDetail} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornDataTable,AcornDialog,AcornModelChip,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {AcornDataTableInstance,DataTableSort,DataTableValue,DialogOpenChangeDetail} from '@es-agentflow/acorn-ui-vue';
 import type { UsageByModel } from "../../lib/responses/usage.ts";
 import {AcornHeading,AcornText} from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';

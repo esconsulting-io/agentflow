@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { AcornColorPicker } from "@esconsulting-io/acorn-ui-vue";
+import { AcornColorPicker } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../AcornTypography";
 import { topicColorOptions } from "../../lib/conversation-topics";
 

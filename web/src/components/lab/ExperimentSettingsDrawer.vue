@@ -4,7 +4,7 @@ import { vDrawerScrollFade } from "../../composables/drawer-scroll-fade";
 import DrawerRegion from "../DrawerRegion.vue";
 import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import { AcornBox, AcornButton, AcornCheckbox, AcornDisclosure, AcornFormField,
-  AcornHeading, AcornInformationList, AcornInput, AcornSearchInput, AcornSelect, AcornStack, AcornTable, AcornTabs } from "@esconsulting-io/acorn-ui-vue";
+  AcornHeading, AcornInformationList, AcornInput, AcornSearchInput, AcornSelect, AcornStack, AcornTable, AcornTabs } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../AcornTypography";
 import AppIcon from "../AppIcon.vue";
 import CollectionDetailDrawer from "../CollectionDetailDrawer.vue";

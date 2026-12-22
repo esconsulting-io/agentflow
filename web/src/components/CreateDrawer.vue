@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AcornButton, AcornDrawer, AcornSurfaceHeader } from '@esconsulting-io/acorn-ui-vue';
-import type { DrawerOpenChangeDetail, DrawerSize } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornDrawer, AcornSurfaceHeader } from '@es-agentflow/acorn-ui-vue';
+import type { DrawerOpenChangeDetail, DrawerSize } from '@es-agentflow/acorn-ui-vue';
 import { ref } from 'vue';
 import { vDrawerScrollFade } from '../composables/drawer-scroll-fade';
 import { AcornHeading } from './AcornTypography';

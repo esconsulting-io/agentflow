@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,ref,useId} from 'vue';
-import {AcornButton,AcornForm,AcornStack,AcornTooltip} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornForm,AcornStack,AcornTooltip} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import CreateDrawer from '../CreateDrawer.vue';
 import MentionDraftFields from './MentionDraftFields.vue';

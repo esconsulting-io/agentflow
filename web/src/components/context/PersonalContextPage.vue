@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
-import {AcornBox,AcornText,AcornConfigurationForm,AcornButton,AcornConfirmationDialog,AcornContentSection,AcornHeading,AcornInformationList} from '@esconsulting-io/acorn-ui-vue';
-import type {AcornConfigurationFormRef,ConfigurationChangeDetail,ConfigurationFormConfiguration} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornText,AcornConfigurationForm,AcornButton,AcornConfirmationDialog,AcornContentSection,AcornHeading,AcornInformationList} from '@es-agentflow/acorn-ui-vue';
+import type {AcornConfigurationFormRef,ConfigurationChangeDetail,ConfigurationFormConfiguration} from '@es-agentflow/acorn-ui-vue';
 import ConfigurationForm from '../ConfigurationForm.vue';
 import SettingsSection from '../settings/SettingsSection.vue';
 import SettingsFormPage from '../settings/SettingsFormPage.vue';

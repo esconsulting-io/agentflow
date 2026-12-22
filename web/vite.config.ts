@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig } from "vite";
-import { agentFlowConversationAssets } from "@esconsulting-io/acorn-ui-agentflow/vite";
+import { agentFlowConversationAssets } from "@es-agentflow/acorn-ui-agentflow/vite";
 import { localCoreTarget, localRuntime } from "./scripts/local-vite.ts";
 
 export default defineConfig(({ mode, command }) => {
@@ -28,7 +28,7 @@ export default defineConfig(({ mode, command }) => {
       },
     } } } : {}),
     fs: {
-      allow: [fileURLToPath(new URL(".", import.meta.url)), realpathSync(new URL("./node_modules/@esconsulting-io/acorn-ui-elements", import.meta.url))],
+      allow: [fileURLToPath(new URL(".", import.meta.url)), realpathSync(new URL("./node_modules/@es-agentflow/acorn-ui-elements", import.meta.url))],
     },
   },
   ...(node ? { builder: {}, environments: {

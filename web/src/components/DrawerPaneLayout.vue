@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { AcornSplitLayout } from '@esconsulting-io/acorn-ui-vue';
-import type { AcornSplitLayoutRef, SplitDismissDetail } from '@esconsulting-io/acorn-ui-vue';
+import { AcornSplitLayout } from '@es-agentflow/acorn-ui-vue';
+import type { AcornSplitLayoutRef, SplitDismissDetail } from '@es-agentflow/acorn-ui-vue';
 import { toolsActiveElement } from '../lib/tools-focus';
 
 defineOptions({ inheritAttrs: false });

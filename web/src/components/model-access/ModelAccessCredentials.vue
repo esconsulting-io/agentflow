@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed} from 'vue';
-import {AcornForm,AcornFormField,AcornInput,AcornSelect,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {SelectChangeRequestDetail} from '@esconsulting-io/acorn-ui-vue';
+import {AcornForm,AcornFormField,AcornInput,AcornSelect,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {SelectChangeRequestDetail} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import type {ModelProviderDraft,ProviderDraftField} from '../../lib/model-access-provider-draft.ts';
 const props=defineProps<{draft:ModelProviderDraft;disabled?:boolean}>();

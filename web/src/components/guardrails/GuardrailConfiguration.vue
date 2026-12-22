@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,ref,shallowRef,watch} from 'vue';
-import {AcornButton,AcornConfigurationForm,AcornModelChip,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {ConfigurationChangeDetail} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornConfigurationForm,AcornModelChip,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {ConfigurationChangeDetail} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import ModelPickerField from '../ModelPickerField.vue';
 import ItemDetailInformation from '../item-detail/ItemDetailInformation.vue';

@@ -53,7 +53,7 @@ test('conversation list and cold history own their spinners', async ({context, p
   try {
     const chatLink = page.getByRole('link', {name: 'Chat', exact: true});
     await expect(chatLink).toBeVisible();
-    const elementsStyles = await readFile(new URL(import.meta.resolve('@esconsulting-io/acorn-ui-elements/styles.css')));
+    const elementsStyles = await readFile(new URL(import.meta.resolve('@es-agentflow/acorn-ui-elements/styles.css')));
     let shadowStylesRequested = false;
     await page.route(/\/assets\/styles-[\w-]+\.css$/, async route => {
       const response = await route.fetch();

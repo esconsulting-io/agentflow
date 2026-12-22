@@ -2,8 +2,8 @@
 import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import {computed,ref,watch} from 'vue';
-import {AcornButton,AcornCollection,AcornConfirmationDialog,AcornEmptyState,AcornTable} from '@esconsulting-io/acorn-ui-vue';
-import type {CollectionActionRequestDetail,CollectionQueryRequestDetail,CollectionValue,ConfirmationDialogActionDetail} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornCollection,AcornConfirmationDialog,AcornEmptyState,AcornTable} from '@es-agentflow/acorn-ui-vue';
+import type {CollectionActionRequestDetail,CollectionQueryRequestDetail,CollectionValue,ConfirmationDialogActionDetail} from '@es-agentflow/acorn-ui-vue';
 import type { KnowledgeBaseFile } from "../../lib/responses/knowledge-bases.ts";
 import {AcornHeading,AcornText} from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';

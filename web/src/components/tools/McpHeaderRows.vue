@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,watch} from 'vue';
 import type {ComponentPublicInstance} from 'vue';
-import {AcornButton,AcornFormField,AcornInput,AcornStack} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornFormField,AcornInput,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {mcpCredentialPayload} from '../../lib/mcp-settings';
 import type {McpHeaderRow} from '../../lib/mcp-settings';
 const props=defineProps<{rows:readonly McpHeaderRow[];disabled:boolean;showErrors?:boolean}>();

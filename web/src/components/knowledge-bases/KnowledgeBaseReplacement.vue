@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,onBeforeUnmount,ref,shallowRef,useId,watch} from 'vue';
-import {AcornBox,AcornButton,AcornConfirmationDialog,AcornFileUpload,AcornForm,AcornFormField,AcornSelect,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {FileUploadActionDetail,FileUploadItem,FileUploadSelectDetail,SelectChangeRequestDetail,SelectElement} from '@esconsulting-io/acorn-ui-vue';
+import {AcornBox,AcornButton,AcornConfirmationDialog,AcornFileUpload,AcornForm,AcornFormField,AcornSelect,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {FileUploadActionDetail,FileUploadItem,FileUploadSelectDetail,SelectChangeRequestDetail,SelectElement} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import {KbAvailabilitySessionError} from '../../lib/kb-availability';
 import {kbReplacementNeedsReview,type KbReplacementActivity} from '../../lib/kb-replacement-activity';

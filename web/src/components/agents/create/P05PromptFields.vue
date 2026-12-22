@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AcornFormField, AcornInput, AcornSelect, AcornStack, AcornTextArea } from "@esconsulting-io/acorn-ui-vue";
-import type { SelectChangeRequestDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornFormField, AcornInput, AcornSelect, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
+import type { SelectChangeRequestDetail } from "@es-agentflow/acorn-ui-vue";
 import type { PromptChip } from "../../../lib/responses/prompts.ts";
 import { chipFieldAttribute, chipFieldName, chipIcons, chipLabelLimit, chipProblems, chipPromptLimit, remaining } from "../../../lib/agents/chips";
 

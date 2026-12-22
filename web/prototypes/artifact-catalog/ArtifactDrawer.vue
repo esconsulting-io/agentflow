@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from 'vue';
-import { AcornBadge, AcornButton, AcornInformationList, AcornMarkdown, AcornStack, AcornTabs } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornButton, AcornInformationList, AcornMarkdown, AcornStack, AcornTabs } from '@es-agentflow/acorn-ui-vue';
 import type { ArtifactTypeUpdateRequest as ArtifactTypeUpdateOptions } from '@es-agentflow/sdk';
 import { AcornHeading, AcornText } from '../../src/components/AcornTypography';
 import AppIcon from '../../src/components/AppIcon.vue';

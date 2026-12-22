@@ -14,7 +14,6 @@ AgentFlow includes a complete standalone **Vue 3** web application in `web/`, bu
     From the repository root, start the API, isolated PostgreSQL, Redis, and file storage containers, and the web app together with no sign-in required:
 
     ```bash
-    export GH_PACKAGES_TOKEN=<classic-token-with-read:packages>
     make up
     ```
 
@@ -42,7 +41,6 @@ AgentFlow includes a complete standalone **Vue 3** web application in `web/`, bu
 
     ```bash
     cd web
-    export GH_PACKAGES_TOKEN=<classic-token-with-read:packages>
     corepack pnpm install --frozen-lockfile
     corepack pnpm dev
     ```
@@ -175,11 +173,10 @@ You can deploy the exact same `src/worker.ts` proxy and Vue bundle either to **C
   <Tab title="Docker / Kubernetes / ECS (web/Dockerfile)">
     `web/Dockerfile` runs `src/worker.ts` on Node (`server/node.ts`) with static asset serving, SPA fallback, and `GET /healthz`.
 
-    Build with `GH_PACKAGES_TOKEN` passed strictly as a **BuildKit secret** (never as a build arg):
+    Build the image from the repository root. Every dependency comes from the public npm registry, so the build needs no credentials:
 
     ```bash
-    export GH_PACKAGES_TOKEN=<token-with-read:packages>
-    docker build --secret id=GH_PACKAGES_TOKEN,env=GH_PACKAGES_TOKEN -t agentflow-web web
+    docker build -t agentflow-web web
     ```
 
     Run behind a TLS-terminating load balancer or ingress (disable response buffering and allow long-lived responses so SSE chat streams flush immediately):

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornLoadingIndicator, AcornStack, AcornViewResult } from "@esconsulting-io/acorn-ui-vue";
+import { AcornLoadingIndicator, AcornStack, AcornViewResult } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "./AcornTypography";
 
 defineProps<{ message: string; view?: boolean }>();

@@ -3,12 +3,12 @@ import { withModelLabels } from "../../../lib/model-display";
 import LoadingStatus from "../../LoadingStatus.vue";
 import ReadFailureAlert from "../../ReadFailureAlert.vue";
 import { retryRead } from "../../../lib/read-recovery";
-import type { ResponseActionsValue } from "@esconsulting-io/acorn-ui-elements";
+import type { ResponseActionsValue } from "@es-agentflow/acorn-ui-elements";
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import {
   AcornBadge, AcornBox, AcornButton, AcornContentSection, AcornDisclosure, AcornInformationList,
   AcornModelChip, AcornPanel, AcornSplitLayout, AcornStack, type AcornSplitLayoutRef,
-} from "@esconsulting-io/acorn-ui-vue";
+} from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import ChatSurface from "../../chat/ChatSurface.vue";

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watchEffect } from 'vue';
-import { AcornBox, AcornButton, AcornPanel } from '@esconsulting-io/acorn-ui-vue';
-import { createReportSession, mountReportWorkflow, renderIconSource } from '@esconsulting-io/acorn-ui-elements';
+import { AcornBox, AcornButton, AcornPanel } from '@es-agentflow/acorn-ui-vue';
+import { createReportSession, mountReportWorkflow, renderIconSource } from '@es-agentflow/acorn-ui-elements';
 import { AcornHeading } from '../../src/components/AcornTypography';
 import ArtifactTypePreview from '../../src/components/artifacts/ArtifactTypePreview.vue';
 import { artifactTypeSample } from '../../src/lib/artifact-type-samples';

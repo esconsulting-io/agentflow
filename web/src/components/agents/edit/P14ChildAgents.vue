@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
-import { AcornButton, AcornCombobox, AcornFormField, AcornInlineAlert, AcornInput, AcornLoadingIndicator } from "@esconsulting-io/acorn-ui-vue";
-import type { ComboboxChangeDetail } from "@esconsulting-io/acorn-ui-vue";
+import { AcornButton, AcornCombobox, AcornFormField, AcornInlineAlert, AcornInput, AcornLoadingIndicator } from "@es-agentflow/acorn-ui-vue";
+import type { ComboboxChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import { DeleteUnsettledError } from "../../../lib/agents/delete";
 import type { ChildAgent } from "../../../lib/agents/relationships";

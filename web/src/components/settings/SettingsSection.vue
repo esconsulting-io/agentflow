@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { AcornBox, AcornContentSection, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornContentSection, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
 const props = withDefaults(defineProps<{
   title: string;

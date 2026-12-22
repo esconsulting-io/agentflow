@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
 import { computed, ref, useId } from 'vue';
-import { AcornBadge, AcornButton, AcornButtonGroup, AcornCodeViewer, AcornContentSection, AcornHeading, AcornInlineAlert, AcornLoadingIndicator, AcornTable, AcornText } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBadge, AcornButton, AcornButtonGroup, AcornCodeViewer, AcornContentSection, AcornHeading, AcornInlineAlert, AcornLoadingIndicator, AcornTable, AcornText } from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../AppIcon.vue';
 import { toolParameters } from '../../lib/tool-execution';
 import type { ToolParameter } from '../../lib/tool-execution';

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue';
-import { AcornBox, AcornButton, AcornContentSection, AcornTooltip } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornContentSection, AcornTooltip } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
 import { toolsActiveElement } from '../../lib/tools-focus';

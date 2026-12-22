@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef, useId } from "vue";
-import { AcornBox, AcornButton, AcornDialog, AcornForm, AcornStack } from "@esconsulting-io/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornDialog, AcornForm, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import type { AgentRuntimeOverrides } from "../../lib/responses/agents.ts";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import AppIcon from "../AppIcon.vue";

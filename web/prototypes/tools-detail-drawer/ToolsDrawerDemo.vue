@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef } from 'vue';
-import { AcornAppLayout, AcornMainWorkArea, AcornPageContent, AcornSurfaceHeader, AcornText } from '@esconsulting-io/acorn-ui-vue';
+import { AcornAppLayout, AcornMainWorkArea, AcornPageContent, AcornSurfaceHeader, AcornText } from '@es-agentflow/acorn-ui-vue';
 import ToolsCatalogTable from '../../src/components/tools/ToolsCatalogTable.vue';
 import { createDemoToolsRepository } from '../../src/lib/demo-tools-repository';
 import type { CatalogRow } from '../../src/lib/tools-catalog';

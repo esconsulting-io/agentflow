@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import{computed}from'vue';
-import{AcornStack}from'@esconsulting-io/acorn-ui-vue';
-import type{ChartValue}from'@esconsulting-io/acorn-ui-vue';
+import{AcornStack}from'@es-agentflow/acorn-ui-vue';
+import type{ChartValue}from'@es-agentflow/acorn-ui-vue';
 import ChartReportCard from '../reports/ChartReportCard.vue';
 import MetricCard from '../reports/MetricCard.vue';
 import { usageDateLabels, usageInspectionDate } from '../../lib/usage-normalization';

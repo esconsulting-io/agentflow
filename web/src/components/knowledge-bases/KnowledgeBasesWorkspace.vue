@@ -10,7 +10,7 @@ import KnowledgeBaseList from './KnowledgeBaseList.vue';
 import KnowledgeBaseCreate from './KnowledgeBaseCreate.vue';
 import type { KnowledgeBaseSort, KnowledgeBaseSortField, KnowledgeBaseSummary, KnowledgeBasesRepository, KnowledgeBaseRecord, KnowledgeBaseDetailState, KnowledgeBaseDetailTab } from '../../lib/knowledge-bases';
 import type { KnowledgeBaseFile, KnowledgeBaseContentPage } from "../../lib/responses/knowledge-bases.ts";
-import type { FileUploadItem } from '@esconsulting-io/acorn-ui-vue';
+import type { FileUploadItem } from '@es-agentflow/acorn-ui-vue';
 import { defaultKnowledgeBaseDraft,validateKnowledgeBaseAdvanced,validateKnowledgeBaseCommon,validateKnowledgeBaseFiles } from '../../lib/knowledge-base-create';
 import type { KnowledgeBaseFileOperations,KnowledgeBaseFileRow } from '../../lib/knowledge-base-files';
 import type { KnowledgeBaseRowOperations } from '../../lib/knowledge-base-row-operations';

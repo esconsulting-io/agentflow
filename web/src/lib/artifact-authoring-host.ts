@@ -1,4 +1,4 @@
-import {authorableRendererNodes} from '@esconsulting-io/acorn-ui-core';
+import {authorableRendererNodes} from '@es-agentflow/acorn-ui-core';
 import {artifactsContextKey,artifactsPath} from './artifacts.ts';
 import type {ArtifactsHost} from './artifacts';
 import type {ArtifactsRepository} from './artifacts-repository';

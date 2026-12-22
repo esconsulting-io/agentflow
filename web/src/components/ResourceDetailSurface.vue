@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AcornPanel } from '@esconsulting-io/acorn-ui-vue';
-import type { DrawerSize } from '@esconsulting-io/acorn-ui-vue';
+import { AcornPanel } from '@es-agentflow/acorn-ui-vue';
+import type { DrawerSize } from '@es-agentflow/acorn-ui-vue';
 import { vDrawerScrollFade } from '../composables/drawer-scroll-fade';
 import CollectionDetailDrawer from './CollectionDetailDrawer.vue';
 import type { ResourceSection } from '../lib/agents';

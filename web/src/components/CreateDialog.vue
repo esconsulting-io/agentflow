@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AcornBox, AcornButton, AcornDialog } from '@esconsulting-io/acorn-ui-vue';
-import type { DialogOpenChangeDetail } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornDialog } from '@es-agentflow/acorn-ui-vue';
+import type { DialogOpenChangeDetail } from '@es-agentflow/acorn-ui-vue';
 import { ref } from 'vue';
 import { AcornHeading } from './AcornTypography';
 import AppIcon from './AppIcon.vue';

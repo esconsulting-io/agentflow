@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { AcornButton, AcornInlineAlert, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornButton, AcornInlineAlert, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import type { SkillsCompanionView } from '../../lib/skills';
 

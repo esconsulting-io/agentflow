@@ -19,7 +19,7 @@ Choose the local workflow that matches what you are working on:
 
 | Command | Starts | Notes |
 | --- | --- | --- |
-| `make up` | API + Vue web app (`web/`) together, no sign-in | Requires Node, pnpm, and `GH_PACKAGES_TOKEN` for private web packages |
+| `make up` | API + Vue web app (`web/`) together, no sign-in | Requires Node and pnpm |
 | `make local` | API without the web app | Reads `.env.local` (note: ignores shell `AGENTFLOW_EXTENSION_MODULES` and `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED`) |
 | `make dev-db` | Docker Compose stack (PostgreSQL, Redis, hot-reload API on `:8001`) | Sets `LOCAL_DEVELOPMENT=true`; run `make db-migrate-docker` before starting |
 | `make start` | Production Docker Compose profile (`127.0.0.1:8000`) | Safe by default (`LOCAL_DEVELOPMENT=false`, refuses `DEV_AUTH_BYPASS=true` unless explicitly opted in) |

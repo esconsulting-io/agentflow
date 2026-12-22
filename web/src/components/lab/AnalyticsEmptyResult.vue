@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AcornCard, AcornStack, AcornViewResult } from "@esconsulting-io/acorn-ui-vue";
-import type { ViewResultValue } from "@esconsulting-io/acorn-ui-vue";
+import { AcornCard, AcornStack, AcornViewResult } from "@es-agentflow/acorn-ui-vue";
+import type { ViewResultValue } from "@es-agentflow/acorn-ui-vue";
 import type { AppIconName } from "../../lib/icons";
 import ReportEmptyState from "../reports/ReportEmptyState.vue";
 

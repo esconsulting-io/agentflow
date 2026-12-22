@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { AcornConfigurationForm } from "@esconsulting-io/acorn-ui-vue";
-import type { AcornConfigurationFormRef, ConfigurationChangeDetail, ConfigurationFormConfiguration, ConfigurationFormLayout } from "@esconsulting-io/acorn-ui-vue";
+import { AcornConfigurationForm } from "@es-agentflow/acorn-ui-vue";
+import type { AcornConfigurationFormRef, ConfigurationChangeDetail, ConfigurationFormConfiguration, ConfigurationFormLayout } from "@es-agentflow/acorn-ui-vue";
 import SettingsSection from "./SettingsSection.vue";
 
 const props = withDefaults(defineProps<{

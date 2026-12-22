@@ -1,5 +1,5 @@
 import { startupStatus } from './startup-status';
-import type { ModelPickerElement } from '@esconsulting-io/acorn-ui-elements';
+import type { ModelPickerElement } from '@es-agentflow/acorn-ui-elements';
 import { openChatAttachmentFileChooser } from './upload-dialogs';
 import {expect,test,type Page} from '@playwright/test';
 import {runCancellationPath, sdkChatApi} from '../fixtures/sdk-chat-api';

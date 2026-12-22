@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { AcornDataTable, AcornModelChip, AcornPagination, AcornReportCard, AcornStack } from '@esconsulting-io/acorn-ui-vue';
-import type { AcornDataTableInstance, DataTableColumn, DataTableSort, DataTableValue } from '@esconsulting-io/acorn-ui-vue';
+import { AcornDataTable, AcornModelChip, AcornPagination, AcornReportCard, AcornStack } from '@es-agentflow/acorn-ui-vue';
+import type { AcornDataTableInstance, DataTableColumn, DataTableSort, DataTableValue } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import ReportEmptyState from '../reports/ReportEmptyState.vue';
 import { compareCachingCosts, type CostCachingModel } from '../../lib/cost-caching';

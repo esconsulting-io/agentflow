@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,onBeforeUnmount,ref,shallowReactive,watch} from 'vue';
-import {AcornButton,AcornFileUpload,AcornInlineAlert,AcornStack} from '@esconsulting-io/acorn-ui-vue';
-import type {FileUploadEntry,FileUploadItem,FileUploadActionDetail} from '@esconsulting-io/acorn-ui-vue';
+import {AcornButton,AcornFileUpload,AcornInlineAlert,AcornStack} from '@es-agentflow/acorn-ui-vue';
+import type {FileUploadEntry,FileUploadItem,FileUploadActionDetail} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import CreateDrawer from '../CreateDrawer.vue';
 import {workspaceFileTypes,workspaceFileSize} from '../../lib/workspace-files';

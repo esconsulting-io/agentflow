@@ -2,7 +2,7 @@
 import LoadingStatus from "../LoadingStatus.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { AcornBox, AcornButton, AcornConfirmationDialog, AcornStack } from '@esconsulting-io/acorn-ui-vue';
+import { AcornBox, AcornButton, AcornConfirmationDialog, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import MentionTypesCollection from './MentionTypesCollection.vue';
 import { createDemoMentionsRepository } from '../../lib/demo-mentions-repository';
