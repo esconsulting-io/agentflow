@@ -312,8 +312,7 @@ ci_step = "Dependency vulnerability scan"
 scope = "code"
 services = "none"
 command = '''
-uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/security-requirements.txt"
-uv run pip-audit --strict --no-deps --disable-pip --desc --requirement "$RUNNER_TEMP/security-requirements.txt"
+bash ci/audit-dependencies.sh
 '''
 
 [[checks]]

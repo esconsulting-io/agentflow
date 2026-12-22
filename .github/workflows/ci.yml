@@ -112,8 +112,7 @@ jobs:
       - name: Dependency vulnerability scan
         if: steps.receipt.outputs.covered != 'true'
         run: |
-          uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/security-requirements.txt"
-          uv run pip-audit --strict --no-deps --disable-pip --desc --requirement "$RUNNER_TEMP/security-requirements.txt"
+          bash ci/audit-dependencies.sh
 
       - name: Static security scan
         if: steps.receipt.outputs.covered != 'true'
