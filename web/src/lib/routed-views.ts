@@ -1499,7 +1499,7 @@ export const routedViews = {
               kind: 'table',
               parent: 'evaluation-candidate-question-collection',
               files: ['src/components/lab/evaluations/EvaluationQuestionResults.vue'],
-              facts: { selection: 'url-answer', selectedRowStyle: 'acorn-pressed-background' },
+              facts: { selection: 'url-answer' },
               modes: {
                 ...responsiveTableModes,
                 browse: {
@@ -1771,7 +1771,7 @@ export const routedViews = {
               kind: 'table',
               parent: 'evaluation-answer-collection',
               files: ['src/components/lab/evaluations/EvaluationQuestionResults.vue'],
-              facts: { primaryCellMaxWidth: '300px', primaryCellOverflow: 'single-line-ellipsis', selection: 'url-answer', selectedRowStyle: 'acorn-pressed-background' },
+              facts: { primaryCellMaxWidth: '300px', primaryCellOverflow: 'single-line-ellipsis', selection: 'url-answer' },
               modes: {
                 ...responsiveTableModes,
                 attempts: {

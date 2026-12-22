@@ -20,6 +20,6 @@ Extend these routed components and their shared paths for future evaluation run 
 
 ## Consequences
 
-The accepted layout, shared model labels, card divider and answer selection are in the app. Since Acorn 0.87.105 ([Acorn PR #849](https://github.com/esconsulting-io/agentflow-ui-neutral/pull/849)), the selected row uses Acorn's pressed background instead of the lighter focus fill, and the two answer tables in `routedViews` record it as `selectedRowStyle: 'acorn-pressed-background'`. Do not restyle the row here.
+The accepted layout, shared model labels, card divider and answer selection are in the app. One part waits for Acorn: in 0.87.104 the selected row has the same light fill as a focused row. [Acorn PR #849](https://github.com/esconsulting-io/agentflow-ui-neutral/pull/849) gives it the stronger pressed background and first ships in 0.87.105. Adopt it through the normal Acorn release procedure, then add `selectedRowStyle: 'acorn-pressed-background'` to the two answer tables in `routedViews`. Do not restyle the row here.
 
 The demo run and its query parameters are review fixtures. Real runs use the same routed components and repository interfaces.

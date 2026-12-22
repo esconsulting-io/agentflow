@@ -222,7 +222,7 @@ test('switching attachments during Word preparation keeps the current file selec
     await (await stage(page, name, bytes)).press('Enter');
     const document = companion(page, name);
     await requested.promise;
-    await expect(document.getByText('Loading document')).toBeVisible();
+    await expect(document.getByText('Loading preview.')).toBeVisible();
     await verifyOriginal(page, document, name, bytes);
     const notes = Buffer.from('Review the owners before Friday.');
     await (await stage(page, 'Review notes.txt', notes)).press('Enter');

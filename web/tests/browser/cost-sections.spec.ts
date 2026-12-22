@@ -18,7 +18,7 @@ test('Cost Overview and Budget show their calendar-month and selected-range metr
  await expect(selected.getByRole('heading', { name: 'Selected range totals', exact: true })).toBeVisible();
  const selectedTotals = selected.locator('acorn-metric-grid');
  const dailySpendSparkline = selectedTotals.getByRole('img', { name: /^Total spend by day\b/ });
- await expect(selectedTotals).toHaveAttribute('surface', 'cards');
+ await expect(selectedTotals).toHaveAttribute('presentation', 'responsive');
  await expect(dailySpendSparkline).toBeVisible();
  await expect(page.getByRole('combobox', { name: 'Cost period', exact: true })).toHaveText('Last 30 days');
  await expect(selected.getByText('Last 30 days', { exact: true })).toHaveCount(0);

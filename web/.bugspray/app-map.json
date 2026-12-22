@@ -2742,8 +2742,7 @@
         "src/components/lab/evaluations/EvaluationQuestionResults.vue"
       ],
       "facts": {
-        "selection": "url-answer",
-        "selectedRowStyle": "acorn-pressed-background"
+        "selection": "url-answer"
       },
       "modes": [
         {
@@ -3353,8 +3352,7 @@
       "facts": {
         "primaryCellMaxWidth": "300px",
         "primaryCellOverflow": "single-line-ellipsis",
-        "selection": "url-answer",
-        "selectedRowStyle": "acorn-pressed-background"
+        "selection": "url-answer"
       },
       "modes": [
         {

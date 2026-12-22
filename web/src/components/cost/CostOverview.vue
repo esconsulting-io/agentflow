@@ -75,7 +75,7 @@ const details = shallowRef<{ metric: typeof metrics.value[number]; period?: stri
         <AcornText v-if="appliedRange && pendingRange" size="sm" tone="secondary">
          <p>Showing {{ appliedRange }} while {{ pendingRange }} loads</p>
         </AcornText>
-        <AcornMetricGrid surface="cards">
+        <AcornMetricGrid presentation="responsive">
          <MetricCard v-for="item in metrics" :key="item.label" :label="item.label" :value="item.value" :chart="item.chart" :chart-summary="`${item.label} by day`" :info="null" tile
           :action-label="`View ${item.label} details`" @inspect="opener => details = { metric: item, period: appliedRange, opener }">
           <template v-if="item.delta || item.trendSummary" #description>
