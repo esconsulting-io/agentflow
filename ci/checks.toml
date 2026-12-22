@@ -1403,3 +1403,9 @@ uv run --locked python -m pytest -q tests/integration/test_northwind_extension.p
 '''
 [checks.env]
 DATABASE_URL = "postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Require a DCO sign-off on commits from forks"
+reason = "Applies only to pull requests from forks. Preflight runs on branches of this repository."

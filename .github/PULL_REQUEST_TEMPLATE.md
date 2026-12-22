@@ -16,3 +16,4 @@
 - [ ] Tests cover the changed behavior through real entry points.
 - [ ] Documentation describing the changed behavior is updated.
 - [ ] No secrets, tenant data, or customer-specific content.
+- [ ] From a fork: every commit is signed off (`git commit -s`).

@@ -185,6 +185,14 @@ jobs:
 
       # Pull-request-only repository policy. These run even when an earlier lint step fails so
       # each finding still shows; lint's full-history checkout covers both diffs.
+      # Outside contributors certify the DCO. Docs-only changes need it too, so this does not depend on the diff.
+      - name: Require a DCO sign-off on commits from forks
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_dco.py --base "refs/remotes/origin/${BASE_REF}" --head "$HEAD_SHA"
+
       - name: Reject silent reverts from a stale base
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true' }}
         env:

@@ -131,5 +131,12 @@ See [`agentflow_core/migrations/README.md`](agentflow_core/migrations/README.md)
 ## License
 
 AgentFlow is licensed under the [Apache License 2.0](LICENSE). As section 5 of the license says, a contribution you
-submit is under the same license unless you state otherwise. Third-party code or assets you add keep their own license:
+submit is under the same license unless you state otherwise.
+
+If you contribute from a fork, sign off every commit with `git commit -s`. This adds a `Signed-off-by` line with your
+name and email, and certifies the [Developer Certificate of Origin](https://developercertificate.org): that you wrote
+the change or otherwise have the right to submit it. CI checks that the line matches the commit author's email. To sign
+commits you already made, run `git rebase --signoff main` and force-push your branch.
+
+Third-party code or assets you add keep their own license:
 include its text and list it in [`NOTICE`](NOTICE).
