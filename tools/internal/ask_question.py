@@ -108,10 +108,13 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     icon="document_text",
     description=(
         "Ask the user up to 3 structured questions in this conversation. Returns pending immediately; "
-        "the answer arrives as input to the same conversation, during ongoing work or in its next turn. "
+        "a response arrives as input to the same conversation, during ongoing work or in its next turn. "
         "Decide what can proceed while the answer is pending. Each questions[] item is an object "
         "{id, prompt, options?, allow_multiple?, allow_freeform?}, never a bare string; ids are unique. "
-        "Use this when the user's input would help. Tool approvals are requested automatically."
+        "Ask only for missing information that materially affects the work. Use free text when the actual choices "
+        "are unknown. Continue independent work, "
+        "including drafts, while waiting. Do not repeat a skipped question or infer approval. "
+        "Tool approvals are requested automatically."
     ),
     show_prompt_to_user=True,
 )

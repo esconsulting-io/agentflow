@@ -22,6 +22,93 @@ python -m scripts.eval.product --base-url https://CANDIDATE snapshot \
 
 Preflight does not launch work. Start submits one server-owned run and returns without polling or retrying execution. Reusing its request key preserves the product API's idempotency contract. Show and snapshot are read-only. A saved receipt contains the public run payload, including questions and answers; keep it in a private ignored location.
 
+## Replaying the local harness scorecard
+
+Use a disposable evaluation agent with `calculator`, `ask_question` and `write_wiki` available. Import
+`eval_datasets/local/harness_scorecard.json` into the `generic` environment. The environment runs the
+side-effect-free calculator on the supplied operands and loads the actual assigned artifact specs. Declaring a live tool does not assign it to the agent.
+Only explicit required and forbidden calls are checked mechanically. Reference calls illustrate a possible path.
+
+Configure judge reasoning independently of candidate reasoning. For this scorecard, use
+`"reasoning": {"mode": "effort", "effort": "medium"}` inside `judge` when supported, including on replays.
+Preflight the cost. Explicitly omitting reasoning selects the provider default, even when the configured
+judge agent normally uses reasoning. For other models, compare supported settings on the same evidence
+before adopting a profile. Keep the deployed agent and candidate settings unchanged during calibration.
+
+To evaluate a judge change, snapshot the run before rejudging the same candidate attempts. Check the candidate
+IDs and answers match, then review disagreements against the trace. A change in pass rate alone cannot establish
+judge accuracy. Use separately labeled examples for calibration.
+
+## Review and verify a completed local benchmark
+
+Run these read-only commands as the operator of the disposable evaluation database. Use the same tenant and run
+as the product snapshot. Keep the packet private because tool results and answers can contain sensitive data.
+
+```sh
+python -m scripts.eval.benchmark --tenant TENANT --run-id RUN --blind-review > packet.json
+python -m scripts.eval.benchmark --tenant TENANT --run-id RUN \
+  --expected-updates eval_datasets/local/fixtures/harness_updates.json
+python -m scripts.eval.product calibrate --receipt snapshot.json --labels labels.json
+```
+
+The shuffled packet contains the original questions, references, answers, calls and artifact snapshots from
+first-attempt model judgments. It excludes judge responses and model settings. Text can still self-identify.
+Reviewers should judge the requested outcome independently. Record one adjudicated label per exact attempt.
+Offline calibration lists abstentions separately and excludes them from agreement statistics.
+
+```json
+{"labels":[{"run_id":"RUN","judge_attempt_id":"JUDGE","annotator_id":"reviewer","verdict":"insufficient_evidence"}]}
+```
+
+Use `pass` or `fail` when the evidence is sufficient. Keep disagreements for diagnosis and use a representative
+sample to estimate error rates. A repeat judgment on the same answer measures consistency, not accuracy.
+
+The state file maps scenario IDs to the complete expected persisted mock updates for each first candidate attempt.
+Only listed scenarios are checked. A different value or an extra write fails (exit 1). Missing evidence cannot
+pass (unverified attempts exit 2). An empty object requires an observed session with no updates. A final snapshot
+cannot distinguish identical repeated writes. Use a fixture ledger or an explicit turn prohibition for that case.
+The wiki case checks the saved page after a missed confirmation and prohibits another write on the follow-up.
+
+## Compare judges and verify trace facts
+
+For a judge comparison, rejudge **all** completed candidates with a second model on the same run.
+Repeat with the original judge for a separate consistency measurement. Keep reasoning settings fixed.
+Use the attempt numbers from the saved run. A selective replay can bias the comparison.
+
+```sh
+python -m scripts.eval.benchmark --tenant TENANT --run-id RUN --replay 2 \
+  --trace-checks eval_datasets/local/fixtures/harness_traces.json
+python -m scripts.eval.benchmark --tenant TENANT --run-id RUN \
+  --durable-checks eval_datasets/local/fixtures/harness_durable.json
+```
+
+This reads first candidate attempts and the requested judge attempts in two queries, including the
+latest human review for each exact judgment. A changed retained message or judge contract invalidates
+a pair. Only completed model verdicts contribute to `paired` and `changed`. Inspect coverage before
+comparing groups. Use the product run receipt for per-attempt cost and duration and `calibrate` for
+agreement with independent human labels. Missing labels remain unknown. Never copy a label to a replay.
+
+Durable checks read published artifacts and question records directly from the candidate conversations,
+including candidates without a judge verdict. The generic environment runs ask_question live. A normal
+later message is separate from submitting the answer form. The integration suite exercises that form,
+including free text, choice, skip, duplicate submission and follow-up delivery.
+
+Each named check lists scenario IDs and a JSON Schema (draft 2020-12) over the retained trace's
+`events` and `artifacts` (earlier snapshots carry a turn number). Keep trusted schema files local. Use an empty JSON object to compare
+judges alone. Tool results can be checked even when grading fails after the input was saved. Exit 1
+indicates a failed trace check. Exit 2 indicates unavailable trace evidence, including deterministic
+tool-rule verdicts without a model input. Missing requested scenarios invalidate the comparison.
+
+The scorecard checks for a calculator result, a pending three-step plan and unaddressed draft fields.
+These facts do not establish that the model used the right operands, wrote a useful plan or produced a
+draft at all. Inspect the response and use the separate state verifier for committed writes. A missed
+check never rewrites a stored model verdict.
+
+The generic environment scripts question replies. For real persistence, delivery during a running turn,
+and exactly one follow-up after an answer or skip, run
+`uv run pytest tests/integration/test_nonblocking_questions.py --no-cov` against disposable PostgreSQL
+and Redis. These tests drive the response endpoint and outbox worker with scripted model calls.
+
 ## Export product scores
 
 Score a retained snapshot with the same scorer used by the product dashboard queue:
@@ -211,10 +298,13 @@ Other turns are unscored. Model verdicts have `method=model` and include every t
 methods so deterministic checks do not inflate model-judge agreement. Both methods retain the same versioned
 pipeline contract, allowing a pass-to-deterministic-fail regression to be detected.
 
-Judge evidence is complete and blinded. Evidence beyond the message limit yields a failed scoring attempt with
+Internal judge input has a one-million-character serialization ceiling and a model-specific input budget.
+Public messages and question fields retain the 32,000-character limit. Evidence beyond either judge limit yields a failed scoring attempt with
 `error_category=insufficient_judge_evidence`, no verdict and no judge model call. The candidate remains completed;
 inspect its retained conversation before adjusting the question or scoring capacity. An unscored attempt cannot
-pass a regression or promotion gate. Serialization `agentflow-judge-json-sections/v3` binds these semantics;
+pass a regression or promotion gate. A judge that receives the evidence but cannot determine the outcome
+can also return `insufficient_evidence`. This records the same category with a provider call and no grade.
+Serialization `agentflow-judge-json-sections/v5` binds these semantics;
 comparisons against a different retained contract remain incomparable.
 
 Trial summaries expose `confidence_lower`, `confidence_upper`, `confidence_level=0.95` and

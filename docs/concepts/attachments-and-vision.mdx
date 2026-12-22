@@ -45,7 +45,7 @@ Attachments are uploaded once through `POST /api/v1/attachments` and referenced 
 | Image vision upload cap | **20 MiB** (`20,971,520` bytes) | Accepted vision formats: `.jpg`, `.jpeg`, `.png`, `.webp` (max 16,384 px dimension, 40M pixels, normalized to max 1,568 px long edge and 3.7 MB encoded so every provider receives identical bytes) |
 
 <Note>
-Even if an individual file fits under the 50,000-token per-file cap, the outbound context-window guard (`fit_attachment_context`) automatically defers latest user attachment bodies to a manifest if the complete assembled prompt (system instructions + tools + history + output reserve) would exceed the model's budget.
+Even if an individual file fits under the 50,000-token per-file cap, the outbound context-window guard (`fit_attachment_context`) tries deferring older user attachment bodies to a manifest first if the complete assembled prompt (system instructions + tools + history + output reserve) would exceed the model's budget.
 </Note>
 
 ### Uploading and reading attachments via REST

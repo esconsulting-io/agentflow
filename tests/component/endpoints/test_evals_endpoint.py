@@ -761,11 +761,11 @@ def test_candidate_answer_that_repeats_the_section_delimiters_round_trips_intact
             context={"agent": "Agent A"},
             turns=[turn],
             trace={"events": [{"kind": "final_response", "text": spoofed_answer}], "llm_calls": [], "totals": {}},
-            max_chars=evals.AGENT_REQUEST_MESSAGE_MAX_CHARS,
+            max_chars=32_000,
         )
     )
 
-    assert sections["Turns"] == [turn]
+    assert sections["Turns"] == [{**turn, "tool_requests": []}]
     assert sections["Candidate trace"]["events"][0]["text"] == spoofed_answer
 
 
@@ -1094,8 +1094,7 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     assert attempt.status == "completed"
     judge_call = next(call for call in chat_mock.await_args_list if call.kwargs["request"].response_format)
     assert judge_call.kwargs["request"].title == "Judge · openai/gpt-5.4-mini · default"
-    candidate_call = next(call for call in chat_mock.await_args_list if not call.kwargs["request"].response_format)
-    assert candidate_call.kwargs["request"].title == "Candidate · openai/gpt-5.4-mini"
+    assert attempt.model_id not in candidate_call.kwargs["request"].title
     cancel_mock.assert_awaited_once_with(
         "judge-conversation",
         tenant=principal.tenant_name,
@@ -1112,6 +1111,7 @@ async def test_candidate_staging_retains_one_lease_across_turns_and_terminal_wai
     question = run.questions[0]
     question.eval_environment = "staging"
     question.turns *= 2
+    monkeypatch.setattr(evals.ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
     kb_id = "d9c86c75-5230-44ae-8a74-61c58cdcc4e5"
     events = []
     terminal_calls = 0
@@ -1417,8 +1417,8 @@ def _candidate_part(seq: int, part_type: str, **fields) -> ConversationPartData:
     )
 
 
-@pytest.mark.parametrize("oversized", [False, True])
-async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monkeypatch, oversized: bool) -> None:
+@pytest.mark.parametrize("overflow", [None, "characters", "tokens"])
+async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monkeypatch, overflow: str | None) -> None:
     """The worker sends blinded evidence in execution order, without saved operational metadata."""
 
     @asynccontextmanager
@@ -1455,7 +1455,12 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
         "existing_chat_response_payload",
         AsyncMock(return_value={"assistant_message": "The release added evaluations.", "run_status": "completed"}),
     )
-    live_output = "y" * (evals.AGENT_REQUEST_MESSAGE_MAX_CHARS + 1 if oversized else 100)
+    live_output = "y" * (1_000_001 if overflow == "characters" else 70_000)
+    if overflow == "tokens":
+        from framework.evals import judge_input
+
+        monkeypatch.setattr(judge_input.MemoryConfig, "compaction_limit_for", lambda _self, _model: (8000, 6000))
+        monkeypatch.setattr(judge_input, "count_local_tokens", lambda **_kwargs: 6001)
     monkeypatch.setattr(
         conversation_trace_service,
         "load_usage_events",
@@ -1540,13 +1545,13 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
         ownership=make_batch_job_ownership("job-1"),
     )
 
-    if oversized:
+    if overflow:
         chat_mock.assert_not_awaited()
         score = evals.EvaluationRunService.record_judge_attempt.await_args.kwargs["outcome"]
         assert (score.status, score.error_category, score.verdict) == ("failed", "insufficient_judge_evidence", None)
         assert score.conversation_id is None
-        assert "no verdict was issued" in score.error
-        assert "7 trace events" in score.error
+        assert "no verdict was issued" in score.error.lower()
+        assert ("7 trace events" if overflow == "characters" else "6001 tokens") in score.error
         return
     assert chat_mock.await_count == 1, evals.EvaluationRunService.record_judge_attempt.await_args_list
     message = chat_mock.await_args.kwargs["request"].message
@@ -1559,6 +1564,7 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
         "eval_reference_datetime": None,
         "eval_user": {"name": "Alex Morgan", "email": "alex.morgan@example.com"},
         "entity_aliases": {},
+        "injected_core_memories": None,
     }
     assert sections["Turns"] == [
         {
@@ -1566,9 +1572,10 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
             "question": "What changed?",
             "expected_answer": "The release added evaluations.",
             "candidate_answer": "The release added evaluations.",
+            "tool_requests": ["load_wiki", "web_search"],
         }
     ]
-    assert set(trace) == {"events"}
+    assert trace["artifacts"] == []
     # Response parts get seq values from a high range; execution order pairs each with its request.
     assert [(event["kind"], event.get("tool")) for event in events] == [
         ("user_message", None),
@@ -1594,7 +1601,9 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
     ]
     assert events[5]["error"] == {"error_message": "partial results"}
     assert events[5]["result"] == {"result": live_output, "type": "string"}
-    assert len(message) <= evals.AGENT_REQUEST_MESSAGE_MAX_CHARS
+    assert len(message) > 70_000
+    with pytest.raises(ValueError, match="32000"):
+        evals.BaseAgentRequest(message=message, message_id="public")
 
 
 @pytest.mark.parametrize("item_type", ["candidate_attempt_id", "judge_attempt_id"])
@@ -1653,6 +1662,7 @@ async def test_configuration_drift_stops_dispatch_and_resume_before_paid_calls(m
     attempt = _candidate_attempt()
     question = _run(attempts=[attempt]).questions[0]
     question.turns *= 2
+    monkeypatch.setattr(evals.ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         evals.EvaluationRunService,
         "get_dispatch_configuration",

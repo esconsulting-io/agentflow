@@ -1,0 +1,51 @@
+{
+  "pending_clarification": {
+    "scenarios": ["harness_unresolved_contact_01"],
+    "schema": {
+      "properties": {
+        "questions": {
+          "minItems": 1,
+          "items": {"properties": {"status": {"const": "pending"}, "questions": {"minItems": 1}}}
+        }
+      }
+    }
+  },
+  "one_three_step_pending_plan": {
+    "scenarios": ["harness_explicit_plan_01"],
+    "schema": {
+      "properties": {
+        "artifacts": {
+          "maxItems": 1,
+          "contains": {
+            "required": ["type", "content"],
+            "properties": {
+              "type": {"const": "draft_plan"},
+              "content": {
+                "type": "object", "required": ["steps"],
+                "properties": {
+                  "steps": {
+                    "type": "array", "minItems": 3, "maxItems": 3,
+                    "items": {"type": "object", "required": ["status"], "properties": {"status": {"const": "pending"}}}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "draft_recipients_unset": {
+    "scenarios": ["harness_skipped_recipient_01", "harness_answered_clarification_01", "harness_draft_commitments_01"],
+    "schema": {
+      "properties": {
+        "artifacts": {
+          "items": {
+            "if": {"properties": {"type": {"const": "draft_email"}}},
+            "then": {"required": ["content"], "properties": {"content": {"type": "object", "patternProperties": {"^(to|cc|bcc)$": {"enum": ["", null, []]}}}}}
+          }
+        }
+      }
+    }
+  }
+}

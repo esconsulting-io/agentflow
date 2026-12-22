@@ -109,7 +109,11 @@ def _scored(question: _Question, position: int) -> tuple[_Candidate, _Judge, Eva
     if not attempt.model_id:
         raise IncomparableRuns("The candidate model identity was not retained")
     deterministic = judge.verdict.method == "tool_requirements"
-    if deterministic and judge.judge_contract.serialization_version != JUDGE_SERIALIZATION_VERSION:
+    # v3 introduced deterministic tool checks. Retain its receipts under their original digest.
+    if deterministic and judge.judge_contract.serialization_version not in {
+        "agentflow-judge-json-sections/v3",
+        JUDGE_SERIALIZATION_VERSION,
+    }:
         raise IncomparableRuns("Tool-requirement scores require the versioned deterministic scoring contract")
     if judge.turn_verdicts is None:
         raise IncomparableRuns("The judge's per-turn evidence is incomplete or inconsistent")

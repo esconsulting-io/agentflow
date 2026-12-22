@@ -58,6 +58,22 @@ async def conversation_id(bootstrapped_tenant: str):
         await _sql("DELETE FROM conversations WHERE id = :id", id=identity)
 
 
+async def test_draft_without_known_recipients_is_saved_unaddressed(conversation_id: str) -> None:
+    content = parse_artifact_xml(
+        "draft_email", "<draft_email><subject>Review</subject><body>Nina owns review.</body></draft_email>"
+    )
+    draft = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="draft_email",
+        content=content,
+        created_by_part_id="msg_asst_call_draft",
+    )
+    saved = await ArtifactService.get_artifact(draft.id)
+    assert saved is not None
+    assert saved.content["to"] == ""
+    assert saved.content["body"] == "Nina owns review."
+
+
 async def test_reply_target_round_trips_from_agent_xml_through_create_edit_and_read(conversation_id: str) -> None:
     content = parse_artifact_xml(
         "draft_email",

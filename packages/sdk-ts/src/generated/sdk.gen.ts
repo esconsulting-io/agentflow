@@ -5966,7 +5966,7 @@ export const restorePromptVersionApiV1PromptBlocksPromptBlockIdVersionsRevisionR
 /**
  * Respond To Question
  *
- * Answer a structured question, or skip a live blocking request.
+ * Answer a structured question, or skip a pending request.
  *
  * A live blocking request resolves its waiting tool call. Otherwise the id
  * may name a durable non-blocking question, answered exactly once.

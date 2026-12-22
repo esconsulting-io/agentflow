@@ -142,8 +142,6 @@ Script:
 Say the audio is being recorded, never that it is ready. A saved episode's script, hosts, voices and
 language cannot be revised: author a new episode for a different script. The user changes voices from
 the episode card.
-To attach the recorded MP3 to an outbound message, call `save_as_file(ref="<art_id>", format="mp3")`
-and pass the returned `{{file_id, name}}` into the message's attachments array.
 """
 
 

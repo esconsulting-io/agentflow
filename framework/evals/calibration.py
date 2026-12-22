@@ -9,13 +9,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from framework.evals.regression import IncomparableRuns, ProductRunReceipt
 
 
-class HumanJudgeLabel(BaseModel):
+class _LabelIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     run_id: str = Field(min_length=1)
     judge_attempt_id: str = Field(min_length=1)
     annotator_id: str = Field(min_length=1)
+
+
+class HumanJudgeLabel(_LabelIdentity):
     verdict: Literal["pass", "fail"]
+
+
+class Abstention(_LabelIdentity):
+    verdict: Literal["insufficient_evidence"]
 
 
 class JudgeReview(HumanJudgeLabel):
@@ -26,7 +33,7 @@ class JudgeReview(HumanJudgeLabel):
 class HumanJudgeLabels(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    labels: list[JudgeReview | HumanJudgeLabel]
+    labels: list[JudgeReview | HumanJudgeLabel | Abstention]
 
 
 class JudgeConfusionMatrix(BaseModel):
@@ -67,6 +74,7 @@ def calibrate_product_judges(runs: list[ProductRunReceipt], labels: HumanJudgeLa
                     judges[identity] = judge
     groups = {}
     seen = set()
+    abstentions = []
     for label in labels.labels:
         identity = label.run_id, label.judge_attempt_id
         if identity in seen:
@@ -77,6 +85,9 @@ def calibrate_product_judges(runs: list[ProductRunReceipt], labels: HumanJudgeLa
             raise IncomparableRuns("A human label references an absent product judge attempt")
         if judge.status != "completed" or judge.verdict is None or judge.judge_contract is None:
             raise IncomparableRuns("Labelled judges must have completed, versioned product verdicts")
+        if isinstance(label, Abstention):
+            abstentions.append(label.model_dump())
+            continue
         key = (
             judge.model_id,
             json.dumps(judge.reasoning, sort_keys=True),
@@ -112,4 +123,9 @@ def calibrate_product_judges(runs: list[ProductRunReceipt], labels: HumanJudgeLa
         )
     for group in groups.values():
         group.update(JudgeConfusionMatrix(**group["confusion_matrix"]).agreement_metrics())
-    return {"status": "diagnostic", "label_count": len(seen), "groups": list(groups.values())}
+    return {
+        "status": "diagnostic",
+        "label_count": len(seen) - len(abstentions),
+        "abstentions": abstentions,
+        "groups": list(groups.values()),
+    }

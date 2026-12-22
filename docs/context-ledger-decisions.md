@@ -22,7 +22,7 @@ stay disabled when the pinned client cannot satisfy their evidence contract.
 ### D1: one pre-request compaction check
 
 Every model request passes one check before it is opened
-(`_ensure_provider_context_budget` in `framework/agents/agent.py`). It measures
+(`_ensure_provider_context_budget` in `framework/agents/model_stream.py`). It measures
 what the request sends — system messages, history as the model receives it, tool
 schemas — plus the reserved output, against `HISTORY_COMPACTION_THRESHOLD_PCT` of
 the active model window. Over it, attachment bodies are deferred first, then

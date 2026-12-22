@@ -350,31 +350,16 @@ class TestAgentSelectedToolResolution:
 
         assert self.agent.resolve_selected_tool_names(["direct_service_tool"]) == set()
 
-    def test_fixture_mode_keeps_unmocked_tools_available_for_live_execution(self):
-        self._register_tool("unavailable_tool", "unavailable-tool-id")
+    def test_explicit_selection_cannot_bypass_eval_tool_and_sub_agent_policy(self):
+        for name in ("ResearchAgent", "RecordsAgent"):
+            self.agent.tool_manager.register_tool(SubAgent(name=name, description=name))
 
-        tools = self.agent._resolve_selected_tool_definitions(
-            None,
+        selected = self.agent.resolve_selected_tool_names(
+            ["search_web", "send_slack_message", "ResearchAgent", "RecordsAgent"],
             request_context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
         )
 
-        assert self.agent._tool_names_from_definitions(tools) == {
-            "search_web",
-            "send_slack_message",
-            "search_tasks",
-            "unavailable_tool",
-        }
-
-    def test_fixture_mode_keeps_delegated_agents_in_the_catalog(self):
-        child = SubAgent(name="RecordsAgent", description="Records")
-        self.agent.tool_manager.register_tool(child)
-
-        tools = self.agent._resolve_selected_tool_definitions(
-            None,
-            request_context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
-        )
-
-        assert "RecordsAgent" in self.agent._tool_names_from_definitions(tools)
+        assert selected == {"search_web", "ResearchAgent"}
 
     def test_selected_goal_mode_tool_still_obeys_runtime_visibility(self):
         self._register_goal_mode_tool()

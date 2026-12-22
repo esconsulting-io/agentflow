@@ -245,12 +245,13 @@ def _build_final_response_delta(context: ExecutionContext, turn_result: ChatTurn
         raise RuntimeError("Structured response must pass its public schema gate before publication")
     published_seq = context.next_seq()
     turn_result.content_start_seq = published_seq
+    metadata = context.metadata or EventMetadata()
     return Event.delta(
         call_id=context.call_id,
         content=turn_result.canonical_structured_response,
         parent_call_id=context.parent_call_id,
         root_call_id=context.root_call_id,
-        metadata=context.metadata,
+        metadata=dataclasses.replace(metadata, additional_data={**metadata.additional_data, "structured_result": True}),
         seq=published_seq,
     )
 
@@ -335,8 +336,7 @@ class TurnResponseMixin:
 
         if response_format is not None:
             try:
-                validate_response(turn_result.content, response_format)
-                payload = json.loads(turn_result.content)
+                payload = validate_response(turn_result.content, response_format)
                 expanded = expand_citation_arguments(payload, turn_result.citation_invocation)
                 canonical = json.dumps(expanded, ensure_ascii=False) if expanded != payload else turn_result.content
                 if canonical != turn_result.content:

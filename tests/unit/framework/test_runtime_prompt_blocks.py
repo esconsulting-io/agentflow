@@ -438,11 +438,10 @@ def test_build_user_turn_input_with_runtime_context_persists_only_replay_safe_co
 
     assert replay_input == (
         "<selected_account>ARR $120k</selected_account>\n\n"
-        "What should I do next?\n\n"
         "<turn_context>\n"
         "<page_context>Pipeline</page_context>\n\n"
         "<selection_context>Acme Corp</selection_context>\n"
-        "</turn_context>"
+        "</turn_context>\n\nWhat should I do next?"
     )
 
 
@@ -495,11 +494,10 @@ def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
     assert persisted == {
         "kind": "text",
         "content": (
-            "What should I do next?\n\n"
             "<turn_context>\n"
             "<page_context>Pipeline</page_context>\n\n"
             "<selection_context>Acme Corp</selection_context>\n"
-            "</turn_context>"
+            "</turn_context>\n\nWhat should I do next?"
         ),
     }
 
@@ -544,12 +542,12 @@ def test_build_user_turn_input_with_runtime_context_preserves_content_parts():
         context_blocks=["<page_context>Sheet</page_context>"],
     )
 
-    assert replay_input == [
-        {"type": "text", "text": "<selected_rows>row 1</selected_rows>"},
-        {"type": "text", "text": "Analyze this"},
-        {"type": "image_url", "image_url": {"url": "https://x"}},
-        {"type": "text", "text": "<turn_context>\n<page_context>Sheet</page_context>\n</turn_context>"},
-    ]
+    assert replay_input[1:] == parts
+    assert replay_input[0] == {
+        "type": "text",
+        "text": "<selected_rows>row 1</selected_rows>\n\n"
+        "<turn_context>\n<page_context>Sheet</page_context>\n</turn_context>",
+    }
 
 
 async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):

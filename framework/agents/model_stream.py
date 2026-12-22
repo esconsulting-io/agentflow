@@ -69,6 +69,7 @@ from framework.llm.litellm_service import (
     LLMProtocolError,
     reasoning_replay_scope,
 )
+from framework.llm.memory_config import DEFAULT_OUTPUT_RESERVE_TOKENS
 from framework.llm.model_dispatch import _TRACE_DIAGNOSTIC_CHANNEL_KEY
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.providers.reasoning import fold_thinking_delta
@@ -654,6 +655,16 @@ class _ChatStream:
             if self.params.include_reasoning is not None
             else llm_config.get("include_reasoning")
         )
+        configured_output = llm_config.get("max_tokens")
+        self.output_ceiling = self.agent.memory_manager.config.output_token_limit_for(
+            self.effective_model, configured_output
+        )
+        # Keep explicit limits and numeric thinking budgets intact. For default
+        # turns only reserve headroom, then fit the actual ceiling on each open.
+        self.output_reserve = self.output_ceiling
+        if configured_output is None:
+            thinking = request_reasoning.reasoning_budget_tokens if request_reasoning is not None else None
+            self.output_reserve = min(self.output_ceiling, DEFAULT_OUTPUT_RESERVE_TOKENS + (thinking or 0))
         self.create_response_kwargs = {
             # ``_seq`` is internal bookkeeping for memory compaction; strip it
             # so it never reaches the provider request.
@@ -668,11 +679,6 @@ class _ChatStream:
             # thing that knows whether this array is a window; the request
             # snapshot needs the fact, not a guess from the message shapes.
             "history_windowed": self.request_context.history_windowed,
-            # Per-call override > agent llm_config > the model's catalog maximum,
-            # fitted under the outbound context guard's input budget.
-            "max_tokens": self.agent.memory_manager.config.output_token_limit_for(
-                self.effective_model, llm_config.get("max_tokens")
-            ),
             "top_p": self.params.top_p if self.params.top_p is not None else llm_config.get("top_p"),
             "frequency_penalty": (
                 self.params.frequency_penalty
@@ -1374,8 +1380,7 @@ class _ChatStream:
         model_context_window, policy_limit_tokens = self.agent.memory_manager.config.compaction_limit_for(
             self.effective_model
         )
-        output_reserve = self.create_response_kwargs["max_tokens"]
-        available_tokens = policy_limit_tokens - output_reserve
+        available_tokens = policy_limit_tokens - self.output_reserve
 
         # Attachment bodies are optional inline context, while their UUID
         # and title manifest is not. Defer whole document bodies from the
@@ -1407,24 +1412,21 @@ class _ChatStream:
             return fitted.tokens
 
         projected_tokens = await _fit_attachments()
-        if projected_tokens <= available_tokens:
-            return
-
-        if not self.history_compacted:
+        if projected_tokens > available_tokens and not self.history_compacted:
             self.history_compacted = True
             await self._compact_history()
             # Rebuilding can restore bodies deferred in the first assembled request.
             projected_tokens = await _fit_attachments()
-            if projected_tokens <= available_tokens:
-                return
 
-        raise OutboundContextBudgetExceeded(
-            context_tokens=projected_tokens,
-            output_reserve_tokens=output_reserve,
-            policy_limit_tokens=policy_limit_tokens,
-            context_window_tokens=model_context_window,
-            model=self.effective_model,
-        )
+        if projected_tokens > available_tokens:
+            raise OutboundContextBudgetExceeded(
+                context_tokens=projected_tokens,
+                output_reserve_tokens=self.output_reserve,
+                policy_limit_tokens=policy_limit_tokens,
+                context_window_tokens=model_context_window,
+                model=self.effective_model,
+            )
+        self.create_response_kwargs["max_tokens"] = min(self.output_ceiling, policy_limit_tokens - projected_tokens)
 
     async def _open_stream(self) -> Any:
 

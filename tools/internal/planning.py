@@ -53,13 +53,13 @@ async def planning(
     runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
     """
-    Create a user-visible plan for a task with several distinct steps that you will carry out.
+    Create a visible plan when requested or useful for tracking dependencies, decisions or blockers.
 
     You author the plan directly: pass a short title and the ordered step bodies. The
     plan persists as a living artifact that you present and advance with `update_artifact`
     (which keys on the sole ID returned in `artifact_ids`). Returns {artifact_ids, version,
-    title, steps}; steps get ids step_1, step_2, ... in order. Do not plan trivial or
-    single-step work, plain questions, or a task you can finish in one or two tool calls.
+    title, steps}; steps get ids step_1, step_2, ... in order. Update it at meaningful milestones.
+    For planning-only requests, leave execution pending and stop after presenting the plan.
     To change an existing plan use `update_artifact`; do not create a second plan. Inside goal
     work, use the goal journal and criteria instead of a plan.
 

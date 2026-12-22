@@ -598,3 +598,30 @@ def test_chat_prompt_includes_configured_k_and_neighbor_chunks(neighbors, includ
         assert f"passage-{index}-end" in text
     assert f"passage-{included}-end" not in text
     assert metadata["kb_results"]["included"] == included
+
+
+@pytest.mark.asyncio
+async def test_fit_preserves_recent_small_files_and_skips_nonshrinking_retrieval_notices():
+    from framework.agents.context_window import fit_attachment_context
+
+    def file(body):
+        return {
+            "role": "user",
+            "content": f'<turn_context><attached_document id="doc" type="file" file="a.txt">{body}'
+            "</attached_document></turn_context>",
+        }
+
+    messages = [file("ok") for _ in range(50)] + [file("old " * 400), file("new " * 400)]
+    counts = []
+
+    async def measure(items):
+        counts.append(sum(len(m["content"]) for m in items))
+        return counts[-1]
+
+    limit = sum(len(m["content"]) for m in messages) - 1
+    result = await fit_attachment_context(messages, token_limit=limit, count_tokens=measure)
+    assert result.deferred_count == 1 and result.tokens <= limit
+    assert len(counts) == 2
+    assert "read_attachment" in result.messages[-2]["content"]
+    assert result.messages[-1] == messages[-1] and result.messages[:50] == messages[:50]
+    assert "old " in messages[-2]["content"]

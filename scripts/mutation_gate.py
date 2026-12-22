@@ -490,7 +490,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "A visible question cannot be answered after its initiating turn ends because it was never saved.",
         (
             "tests/integration/test_nonblocking_questions.py::"
-            "test_answer_after_turn_triggers_exactly_one_follow_up_turn",
+            "test_response_after_turn_triggers_exactly_one_follow_up_turn",
         ),
         requires_database=True,
     ),
@@ -945,11 +945,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M18-guard-skips-remeasure",
         "framework/agents/model_stream.py",
-        "self.history_compacted = True\n            await self._compact_history()\n"
-        "            projected_tokens = await _fit_attachments()\n"
-        "            if projected_tokens <= available_tokens:",
-        "self.history_compacted = True\n            await self._compact_history()\n"
-        "            projected_tokens = await _fit_attachments()\n            if True:",
+        "        if projected_tokens > available_tokens:\n            raise OutboundContextBudgetExceeded(",
+        "        if False:\n            raise OutboundContextBudgetExceeded(",
         "The outbound guard trusts compaction instead of re-measuring, so a request that is still over "
         "the provider window is dispatched anyway and fails at the provider.",
         (

@@ -15,10 +15,11 @@ from urllib.parse import urlparse
 import aiohttp
 from pydantic import AfterValidator, Field
 
+from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
+from framework.citations.assignment import assign_page_citations
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
-from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.observability.enhanced_logger import get_logger
 from framework.security.public_fetch_policy import PublicFetchPolicyError
@@ -412,7 +413,7 @@ async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, A
     evictable=True,
 )
 async def get_url_context(
-    urls: UrlList, max_chars: PageChars = DEFAULT_PAGE_CHARS, start_char: StartChar = 0
+    urls: UrlList, max_chars: PageChars = DEFAULT_PAGE_CHARS, start_char: StartChar = 0, *, runtime: ToolRuntimeContext
 ) -> dict[str, Any]:
     """Read each URL into a typed page; ``GET_URL_CONTEXT_DESCRIPTION`` is the model-facing contract."""
 
@@ -433,4 +434,6 @@ async def get_url_context(
             is_retryable=any(page["is_retryable"] for page in pages),
             details={"pages": pages},
         )
+    if runtime.conversation.conversation_id is not None:
+        await assign_page_citations(pages, conversation_id=runtime.conversation.conversation_id)
     return {"type": URL_CONTEXT_RESULT_TYPE, "content_trust": UNTRUSTED_WEB, "pages": pages}

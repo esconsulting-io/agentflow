@@ -90,6 +90,7 @@ From the repository root, run `make cli-setup sdk-ts-test`. Run `make sdk-gen` a
 The plain chat method sends `stream: false` by default. The streaming method sends `stream: true`. Both reject a conflicting option before making a request. Completion callbacks require the plain method.
 
 Create a fresh reader for each structured chat. Pass a JSON schema in `response_format` when you need specific fields.
+Only Core deltas marked `structured_result` produce a validated value. Handle `blocked` as replacement text, clear drafts on any terminal event, and await successful completion before acting. Encode exact decimal values and integers outside the JavaScript safe range as strings.
 
 ```ts
 import { StructuredOutputReader, streamChatWithAgentApiV1AgentsAgentIdChatPost } from "@es-agentflow/sdk";
@@ -101,6 +102,7 @@ for await (const event of streamChatWithAgentApiV1AgentsAgentIdChatPost({
 })) {
   const output = reader.read(event);
   if (output?.status === "preview") console.log(output.generation, output.fields);
+  if (output?.status === "blocked") console.log(output.message);
   if (output?.status === "validated") console.log(output.value);
 }
 ```

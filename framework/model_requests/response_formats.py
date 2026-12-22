@@ -1,6 +1,7 @@
 """Contracts and builders for OpenAI-style ``response_format`` values."""
 
 import json
+import math
 import re
 from typing import Annotated, Any, Literal, cast
 from urllib.parse import quote
@@ -289,24 +290,47 @@ def validate_response_format(value: Any) -> ResponseFormat:
     raise ValueError("'response_format.type' must be 'json_object' or 'json_schema'")
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate response property")
+    return obj
+
+
+def _portable_number(raw: str) -> int | float:
+    number = float(raw) if "." in raw or "e" in raw.lower() else int(raw)
+    if isinstance(number, float) and not math.isfinite(number):
+        raise ValueError("Non-finite response number")
+    if abs(number) > 2**53 - 1:
+        raise ValueError("Use a string for integers outside the safe JavaScript range")
+    return number
+
+
 def _load_json_response(
     content: str,
     error_type: type[ResponseFormatValidationError],
 ) -> Any:
     try:
-        return json.loads(content, parse_constant=reject_non_json_constant)
-    except (json.JSONDecodeError, ValueError) as exc:
+        return json.loads(
+            content,
+            parse_constant=reject_non_json_constant,
+            parse_int=_portable_number,
+            parse_float=_portable_number,
+            object_pairs_hook=_unique_object,
+        )
+    except (ValueError, RecursionError) as exc:
         raise error_type("Response is not valid JSON.") from exc
 
 
-def validate_json_object_response(content: str) -> None:
+def validate_json_object_response(content: str) -> dict[str, Any]:
     """Fail unless ``content`` is a valid JSON object."""
     payload = _load_json_response(content, JsonObjectResponseValidationError)
     if not isinstance(payload, dict):
         raise JsonObjectResponseValidationError("Response is not a JSON object.")
+    return payload
 
 
-def validate_json_schema_response(content: str, response_format: dict[str, Any]) -> None:
+def validate_json_schema_response(content: str, response_format: dict[str, Any]) -> dict[str, Any]:
     """Fail unless ``content`` is JSON that satisfies ``response_format``."""
 
     payload = _load_json_response(content, JsonSchemaResponseValidationError)
@@ -322,16 +346,15 @@ def validate_json_schema_response(content: str, response_format: dict[str, Any])
         raise JsonSchemaResponseValidationError(f"Response does not match the JSON schema ({keyword}).") from exc
     except RecursionError as exc:
         raise JsonSchemaResponseValidationError("Response schema validation exceeded its recursion limit.") from exc
+    return payload
 
 
-def validate_response(content: str, response_format: dict[str, Any]) -> None:
+def validate_response(content: str, response_format: dict[str, Any]) -> dict[str, Any]:
     """Fail unless ``content`` satisfies the requested response format."""
     if response_format.get("type") == "json_object":
-        validate_json_object_response(content)
-        return
+        return validate_json_object_response(content)
     if response_format.get("type") == "json_schema":
-        validate_json_schema_response(content, response_format)
-        return
+        return validate_json_schema_response(content, response_format)
     raise ResponseFormatValidationError("Response format is unsupported.")
 
 

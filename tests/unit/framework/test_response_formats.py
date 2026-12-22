@@ -399,3 +399,24 @@ def test_json_schema_response_string_formats_are_checked(format_name: str, value
     else:
         with pytest.raises(JsonSchemaResponseValidationError, match=r"\(format\)"):
             validate_json_schema_response(json.dumps(value), response_format)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"value":1,"value":2}',
+        '{"value":{"a":1,"a":2}}',
+        '{"value":1e400}',
+        '{"value":9007199254740992}',
+        '{"value":-9007199254740993}',
+    ],
+)
+def test_structured_objects_reject_ambiguous_or_nonportable_values(body):
+    with pytest.raises(JsonObjectResponseValidationError):
+        validate_json_object_response(body)
+
+
+def test_schema_preserves_exact_ids_as_strings_and_safe_integer_boundary():
+    schema = strict_json_schema("record", properties={"id": {"type": "string"}, "count": {"type": "integer"}})
+    payload = {"id": "9007199254740993", "count": 9007199254740991}
+    assert validate_json_schema_response(json.dumps(payload), schema) == payload

@@ -1,6 +1,6 @@
 """Eval environments decide which unmocked tools and sub-agents may execute live.
 
-Drives the real ToolExecutor with a real parent Agent, real Tool and SubAgent instances, and the packaged ``core`` and
+Exercises catalog selection and execution with real tools and sub-agents in the packaged ``generic`` and
 ``demo`` environment files. Only execution-part persistence is stubbed.
 """
 
@@ -110,6 +110,22 @@ def _environment_runtime(monkeypatch: pytest.MonkeyPatch):
 
 def _context(conversation_id: str) -> ExecutionContext:
     return ExecutionContext(call_id="parent", conversation_id=conversation_id, conversation_history=[])
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        ("generic", {"search_current_conversation", "recall_memory"}),
+        ("tool_selection", set()),
+        ("demo", {"delete_wiki", "WarehouseAgent", "search_current_conversation", "recall_memory"}),
+    ],
+)
+def test_eval_catalog_includes_only_executable_tools_and_sub_agents(environment, expected):
+    agent = _parent_agent([])
+    definitions = agent._resolve_selected_tool_definitions(
+        None, request_context=RuntimeContext(eval_environment=environment, memory_enabled=True)
+    )
+    assert {item["function"]["name"] for item in definitions} == expected
 
 
 @pytest.mark.asyncio

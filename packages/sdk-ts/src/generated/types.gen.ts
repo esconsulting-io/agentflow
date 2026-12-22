@@ -478,7 +478,7 @@ export type AgentContextPromptBlock = {
     /**
      * Placement
      *
-     * `system`: the system message. On the user message: `user_prefix` precedes the user's text, `turn_context` and `reminder` follow it inside <turn_context> and <system_reminders>.
+     * `system` is in the system message. Before the user's content, `user_prefix` comes first, then `turn_context` and `reminder` inside <turn_context> and <system_reminders>.
      */
     placement: 'system' | 'user_prefix' | 'turn_context' | 'reminder';
     /**
@@ -23114,7 +23114,7 @@ export type QuestionResponseRequest = {
     /**
      * Answers
      *
-     * Question ID to selected option ID(s) or freeform text. Send an empty object to skip a blocking request.
+     * Question ID to selected option ID(s) or freeform text. Send an empty object to skip the request.
      */
     answers: {
         [key: string]: string | Array<string>;

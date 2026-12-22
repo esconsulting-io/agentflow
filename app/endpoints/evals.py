@@ -74,7 +74,6 @@ from config.settings import (
     EVALUATION_JUDGE_CONCURRENCY_LIMIT,
 )
 from framework.agent_chat_error_classifier import classify_agent_chat_error
-from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.artifacts.artifact_service import ArtifactService
 from framework.batch.job_store import (
     PendingJobItem,
@@ -113,19 +112,22 @@ from framework.evals.environments import (
     EvalEnvironmentError,
 )
 from framework.evals.fair_turns import FairTurns
+from framework.evals.judge_artifacts import earlier_artifacts, save_turn_artifacts
 from framework.evals.judge_contract import (
     EVALUATION_JUDGE_AGENT_NAME,
     EVALUATION_JUDGE_RESPONSE_FORMAT,
     EVALUATION_JUDGE_ROLE,
+    InsufficientJudgeEvidence,
     capture_judge_contract,
     parse_judge_reply,
 )
 from framework.evals.judge_input import (
     JUDGE_INSTRUCTIONS,
-    InsufficientJudgeEvidence,
+    JUDGE_MAX_CHARS,
     JudgeTurn,
     build_judge_message,
     curated_judge_trace,
+    ensure_judge_capacity,
     judge_context,
     tool_requirement_failures,
 )
@@ -832,8 +834,6 @@ async def execute_evaluation_run(
                 async with _judge_turns.get(current_user.tenant_name).turn(run_id):
                     await score()
             await save_results(ownership, [{"index": item.index, "success": True, "result": None, "error": None}])
-            if skill_preview is not None:
-                await publish_preview(run_id)
 
         if score is not None and judge_queue is not None:
             await judge_queue.put(finish)
@@ -850,7 +850,13 @@ async def execute_evaluation_run(
         raise
 
 
-async def _judge_evidence(attempt: Any, question: Any, turn_answers: list[str]):
+class _JudgeRequest(BaseAgentRequest):
+    """Internal worker input only. Public chat and question limits stay unchanged."""
+
+    message: str
+
+
+async def _judge_evidence(attempt: Any, question: Any, turn_answers: list[str], model: str):
     judge_message = None
     raw_trace = await get_conversation_trace(attempt.conversation_id)
     artifacts = await ArtifactService.get_artifacts_by_conversation(attempt.conversation_id)
@@ -858,6 +864,9 @@ async def _judge_evidence(attempt: Any, question: Any, turn_answers: list[str]):
         judge_trace = curated_judge_trace(
             raw_trace, artifacts, [question_turn["question"] for question_turn in question.turns]
         )
+        prior_ids = [_turn_message_id(attempt.id, i) for i in range(1, len(question.turns))]
+        if prior_ids:
+            judge_trace["events"].extend(await earlier_artifacts(attempt.conversation_id, prior_ids))
         tool_failures = tool_requirement_failures(
             [QuestionTurn.model_validate(turn) for turn in question.turns], judge_trace
         )
@@ -878,8 +887,9 @@ async def _judge_evidence(attempt: Any, question: Any, turn_answers: list[str]):
                     )
                 ],
                 trace=judge_trace,
-                max_chars=AGENT_REQUEST_MESSAGE_MAX_CHARS,
+                max_chars=JUDGE_MAX_CHARS,
             )
+            await ensure_judge_capacity(judge_message, model)
     except InsufficientJudgeEvidence as exc:
         raise _EvaluationChatFailure(str(exc), "insufficient_judge_evidence") from exc
     except ValueError as exc:
@@ -892,6 +902,8 @@ def _judge_verdict(
 ) -> EvaluationJudgeAttemptUpdate:
     try:
         reply = parse_judge_reply(judge_response, turn_count=len(question.turns))
+    except InsufficientJudgeEvidence as exc:
+        raise _EvaluationChatFailure(str(exc), "insufficient_judge_evidence") from exc
     except ValueError as exc:
         raise _EvaluationChatFailure(str(exc), "invalid_judge_verdict") from exc
     turn_verdicts = [turn.model_dump() for turn in reply.turns]
@@ -950,10 +962,12 @@ def _build_judge_executor(
                 try:
                     if skill_preview is not None:
                         await require_private_preview_access(run_id, current_user.user_id)
-                    tool_failures, judge_message = await _judge_evidence(attempt, question, turn_answers)
+                    tool_failures, judge_message = await _judge_evidence(
+                        attempt, question, turn_answers, judge.model_id
+                    )
                     if judge_message is not None:
                         judge_reasoning = ReasoningConfig.model_validate(judge.reasoning)
-                        judge_request = BaseAgentRequest(
+                        judge_request = _JudgeRequest(
                             **(judge_request_overrides if judge_request_overrides is not None else {}),
                             message=judge_message,
                             message_id=f"message_{judge.id}",
@@ -1103,7 +1117,8 @@ def _candidate_request(*, attempt: Any, question_turn, turn, resources) -> BaseA
         ),
         model=attempt.model_id,
         reasoning=ReasoningConfig.model_validate(attempt.reasoning),
-        title=f"Candidate · {attempt.model_id}",
+        # Conversation search returns this title to the candidate and the blinded judge.
+        title="Evaluation candidate",
     )
     return candidate_request
 
@@ -1238,6 +1253,8 @@ def _build_candidate_executor(
                             answer = response.get("assistant_message")
                             if not isinstance(answer, str) or not answer:
                                 raise RuntimeError("Evaluation attempt response is missing assistant_message")
+                            if turn < len(question.turns):
+                                await save_turn_artifacts(conversation_id, _turn_message_id(attempt.id, turn), turn)
                             turn_answers.append(answer)
                     finally:
                         if resources is not None and chat_running and conversation_id is not None:
@@ -1426,6 +1443,9 @@ async def process_evaluation_run_job(
                 for task in remaining:
                     task.cancel()
                 await asyncio.gather(*remaining, return_exceptions=True)
+            # The draft receipt belongs to the run, outside any settled candidate or judge turn.
+            if preview_plan(setup.saved_configuration) is not None:
+                await publish_preview(run_id)
             return await EvaluationRunService.close_cancelled_run(run_id=run_id, ownership=ownership)
 
         await set_request_tool_context(current_user=principal, credentials=None)

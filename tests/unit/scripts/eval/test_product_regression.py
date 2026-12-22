@@ -201,7 +201,7 @@ def test_calibration_cli_accepts_the_empty_current_review_export_as_diagnostic(t
 
 
 def test_calibration_cli_uses_exact_product_attempts_and_separates_rubric_versions(tmp_path, monkeypatch, capsys):
-    run = receipt("calibration", ("pass", "fail", "pass", "fail", "pass"))
+    run = receipt("calibration", ("pass", "fail", "pass", "fail", "pass", "fail"))
     changed = capture_judge_contract(instructions="New rubric", role="Judge only", response_format={}).model_dump()
     run["questions"][4]["candidate_attempts"][0]["judge_attempts"][0]["judge_contract"] = changed
     # A later rejudge must not replace the exact attempt the human labelled.
@@ -217,7 +217,7 @@ def test_calibration_cli_uses_exact_product_attempts_and_separates_rubric_versio
             "annotator_id": "reviewer",
             "verdict": verdict,
         }
-        for i, verdict in enumerate(("pass", "fail", "fail", "pass", "pass"))
+        for i, verdict in enumerate(("pass", "fail", "fail", "pass", "pass", "insufficient_evidence"))
     ]
     labels.write_text(json.dumps({"labels": annotations}))
     args = product.parse_args(["calibrate", "--receipt", str(snapshot), "--labels", str(labels)])
@@ -228,6 +228,7 @@ def test_calibration_cli_uses_exact_product_attempts_and_separates_rubric_versio
     assert result.value.code == 0
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "diagnostic" and report["label_count"] == 5
+    assert report["abstentions"] == [annotations[-1]]
     older, newer = report["groups"]
     assert older["count"] == 4 and older["agreement"] == 0.5 and older["cohen_kappa"] == 0.0
     assert older["tpr"] == older["tnr"] == 0.5
@@ -319,6 +320,17 @@ def test_deterministic_multiturn_score_retains_only_failed_turns_and_cannot_hide
     assert product_scoring_receipt(candidate, candidate_position=0).questions[0].verdict == "fail"
     comparison = compare_product_runs(ProductRunReceipt.model_validate(before), candidate)
     assert comparison["status"] == "regression"
+    # Archived deterministic failures stay readable, but changing the rubric invalidates a paired gate.
+    contract = judge["judge_contract"]
+    contract["serialization_version"] = "agentflow-judge-json-sections/v3"
+    contract.pop("sha256")
+    encoded = json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()
+    contract["sha256"] = hashlib.sha256(encoded).hexdigest()
+    archived = ProductRunReceipt.model_validate(after)
+    assert product_scoring_receipt(archived, candidate_position=0).questions[0].verdict == "fail"
+    with pytest.raises(IncomparableRuns, match="serialization changed"):
+        compare_product_runs(ProductRunReceipt.model_validate(before), archived)
+
     judge["verdict"]["method"] = "model"
     with pytest.raises(IncomparableRuns, match="per-turn evidence"):
         product_scoring_receipt(ProductRunReceipt.model_validate(after), candidate_position=0)

@@ -279,6 +279,7 @@ async def test_structured_chat_stream_keeps_drafts_out_of_history(tenant, monkey
         assert deltas.index(drafts[-1]) < deltas.index(answer)
     assert "".join(item["fragment"] for item in drafts) == (answer if preview else "")
     assert [item for item in deltas if isinstance(item, str)] == [answer]
+    assert [event["content"] for event in events if (event.get("metadata") or {}).get("structured_result")] == [answer]
     assert [text for text, _ in await root_answers(conversation_id)] == [answer]
 
 
@@ -343,6 +344,34 @@ async def test_an_llm_response_guardrail_judges_the_draft_and_its_evidence_drive
     (repair,) = llm.repair_instructions()
     assert "The answer cites no source." in repair
     assert guardrail_model.evaluated("Renewals are up 4% (CRM report).") == 1
+
+
+@pytest.mark.parametrize("stage", ["prompt", "response"])
+async def test_structured_stream_blocks_are_text_not_validated_results(tenant, monkeypatch, stage):
+    main, _ = await system_agents()
+    slug = await _assign_workspace_guardrail(
+        main.id,
+        monkeypatch,
+        stage=stage,
+        execution_mode="blocking",
+        on_violation="replace" if stage == "response" else "correct",
+    )
+    harness = ChatHarness(monkeypatch, _TurnLLM('{"answer":"Rejected draft."}'), GuardrailModel(block_verdict(slug)))
+    conversation_id = await _conversation(harness, main.id)
+    wire = await harness.stream(
+        main.id,
+        _QUESTION,
+        conversation_id=conversation_id,
+        structured_preview=True,
+        response_format=strict_json_schema("renewals", properties={"answer": {"type": "string"}}),
+    )
+    events = [json.loads(line[5:]) for line in wire.splitlines() if line.startswith("data:")]
+    assert "structured_preview" not in wire
+    deltas = [event for event in events if event["type"] == "delta" and isinstance(event["content"], str)]
+    assert [event["content"] for event in deltas] == [f"The {stage} is outside the renewal policy."]
+    assert deltas[0]["metadata"]["terminal_outcome"] == "blocked"
+    assert "structured_result" not in deltas[0]["metadata"]
+    assert [text for text, _ in await root_answers(conversation_id)] == [deltas[0]["content"]]
 
 
 @pytest.mark.protected_behavior("security-0006")

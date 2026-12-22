@@ -203,8 +203,10 @@ async def test_structured_final_response_is_validated_before_publish(
     visible_deltas = [event for event in events if event.type == EventType.DELTA]
     assert [event.content for event in visible_deltas] == visible_content
     assert turn_steps.final_records == persisted_content
-    assert calls == [(False, None)] * (len(content) if isinstance(content, list) else 3 if error_type else 1)
+    attempts = len(content) if isinstance(content, list) else 3 if error_type else 1
+    assert calls == [(False, None)] + [(False, "none")] * (attempts - 1)
     if visible_deltas:
+        assert visible_deltas[0].metadata.additional_data["structured_result"] is True
         assert visible_deltas[0].seq == candidate_results[-1].content_start_seq
         publish_index = events.index(visible_deltas[0])
         persist_start_index = next(
@@ -620,17 +622,13 @@ async def test_turn_budget_note_rides_only_the_closing_tool_requests_and_is_remo
             if message.get("role") == MessageRole.SYSTEM and str(message.get("content", "")).startswith("Turn budget:")
         ]
 
-    wrap_up = (
-        "Prioritize completing the core of the request; batch any remaining independent tool calls into this turn, "
-        "then deliver your reply."
-    )
     sent_messages = [call["messages"] for call in llm.calls]
     assert len(sent_messages) == 5
     first, second, third, fourth, forced_final = (_budget_notes(messages) for messages in sent_messages)
     assert first == second == forced_final == []
     assert not _sends_a_window_no_root_rebuild_reproduces(sent_messages[0], history_windowed=False)
-    assert third == [f"Turn budget: 2 of 4 tool-calling turns remain for this request. {wrap_up}"]
-    assert fourth == [f"Turn budget: 1 of 4 tool-calling turns remain for this request. {wrap_up}"]
+    assert len(third) == 1 and third[0].startswith("Turn budget: 2 of 4 tool-calling turns remain for this request.")
+    assert len(fourth) == 1 and fourth[0].startswith("Turn budget: 1 of 4 tool-calling turns remain for this request.")
     assert sent_messages[2][-1]["content"] == third[0]
     assert _budget_notes(context.conversation_history) == []
     assert run_state.turn_state.completed is True
@@ -1931,7 +1929,7 @@ async def test_retry_wait_observes_cooperative_stop():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("visible_before_error", [False, True])
-async def test_forced_final_retries_only_before_visible_output(monkeypatch, turn_steps, visible_before_error):
+async def test_forced_final_retries_without_exposing_partial_output(monkeypatch, turn_steps, visible_before_error):
     agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     state = _run_state(max_turns=1)
@@ -1959,15 +1957,11 @@ async def test_forced_final_retries_only_before_visible_output(monkeypatch, turn
             closed.append(attempt)
 
     turn_steps.model_turn_script = process
-    if visible_before_error:
-        with pytest.raises(ProviderRateLimitError):
-            _ = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
-        assert attempts == 1 and turn_steps.final_records == []
-    else:
-        _ = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
-        assert attempts == 2
-        assert state.turn_state.forced_final_attempts == 1
-        assert turn_steps.final_records == [("final_no_tools", "Finished")]
+    events = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
+    assert not any(event.content == "partial" for event in events)
+    assert attempts == 2
+    assert state.turn_state.forced_final_attempts == 1
+    assert turn_steps.final_records == [("final_no_tools", "Finished")]
     assert closed == list(range(1, attempts + 1))
     assert all(message["role"] != MessageRole.SYSTEM for message in context.conversation_history)
 
@@ -1980,19 +1974,25 @@ async def test_closing_forced_final_closes_provider_stream_before_return(monkeyp
     state = _run_state(max_turns=1)
     state.turn_state.turn = 1
     closed = False
+    waiting = asyncio.Event()
 
     async def process(request):  # noqa: ANN001, ANN202
         context = request.context
         nonlocal closed
         try:
             yield Event.delta(call_id=context.call_id, content="partial", seq=context.next_seq()), None
+            waiting.set()
             await asyncio.Future()
         finally:
             closed = True
 
     steps.model_turn_script = process
     stream = agent._run_turn_loop(context=context, run_state=state)
-    assert (await anext(stream)).content == "partial"
+    pending = asyncio.ensure_future(anext(stream))
+    await asyncio.wait_for(waiting.wait(), timeout=2)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
     await stream.aclose()
     assert closed
     assert context.conversation_history == []
@@ -2420,3 +2420,52 @@ async def test_max_turns_preamble_cannot_become_a_final_answer(monkeypatch, turn
     assert error_events[0].metadata.additional_data["terminal_outcome"] == "incomplete"
     assert turn_steps.final_records == []
     assert run_state.turn_state.completed is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair", [True, False], ids=["format-repair", "budget-exhaustion"])
+async def test_no_tools_turn_cannot_claim_a_discarded_action(turn_steps, repair):
+    limit = 3 if repair else 1
+    agent = Agent(name="ResilientAgent", max_turns=limit, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
+    context = _context()
+    state = _run_state(max_turns=limit, response_format={"type": "json_object"} if repair else None)
+    state.tools = [_LOOKUP_TOOL]
+    choices = []
+    dispatched = []
+    claim = '{"answer":"I completed another lookup."}'
+
+    async def model(request):
+        choices.append(request.params.tool_choice)
+        if repair and len(choices) == 2:
+            yield None, _chat_turn_result(context, "bad json")
+            return
+        content = claim if len(choices) > 1 else ""
+        if content:
+            yield Event.delta(call_id=context.call_id, content=content, seq=context.next_seq()), None
+        yield (
+            None,
+            _chat_turn_result(
+                context,
+                content,
+                tool_calls=[
+                    {"id": f"c{len(choices)}", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+                ],
+            ),
+        )
+
+    async def dispatch(request):
+        dispatched.append(request.turn_result.tool_calls[0]["id"])
+        if False:
+            yield None
+
+    turn_steps.model_turn_script = model
+    turn_steps.tool_calls_script = dispatch
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=state)]
+    assert choices == ([None, None, "none"] if repair else [None, "none"])
+    assert dispatched == ["c1"]
+    assert not state.turn_state.completed
+    assert turn_steps.final_records == []
+    assert not any(event.content == claim for event in events)
+    assert [e.content["error_type"] for e in events if e.type == EventType.ERROR] == [
+        "GeneratedContentValidationError" if repair else "MaxTurnsExhaustedError"
+    ]

@@ -1548,7 +1548,7 @@ class TimelineBuilder:
             answers = self._nonblocking_question_answers.get(interaction_payload["id"])
             interaction_payload = {
                 **interaction_payload,
-                "status": "pending" if answers is None else "answered",
+                "status": "pending" if answers is None else "answered" if answers else "skipped",
                 "answers": answers,
             }
         event = {

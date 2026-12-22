@@ -120,8 +120,8 @@ class AgentContextPromptBlock(BaseModel):
     )
     placement: Placement = Field(
         description=(
-            "`system`: the system message. On the user message: `user_prefix` precedes the user's text, "
-            "`turn_context` and `reminder` follow it inside <turn_context> and <system_reminders>."
+            "`system` is in the system message. Before the user's content, `user_prefix` comes first, then "
+            "`turn_context` and `reminder` inside <turn_context> and <system_reminders>."
         )
     )
     varies: Varies = Field(

@@ -261,7 +261,7 @@ def test_follow_up_suggestions_share_the_server_generator_and_authenticated_mode
     llm_service = SimpleNamespace(
         create_chat_completion=AsyncMock(
             return_value=_mock_chat_result(
-                '{"should_suggest":true,"suggestions":[{"text":"Draft a reply","sources":["email"]}]}'
+                '{"should_suggest":true,"suggestions":[{"text":"Draft a reply","sources":["follow_up"]}]}'
             )
         )
     )
@@ -272,7 +272,7 @@ def test_follow_up_suggestions_share_the_server_generator_and_authenticated_mode
     ):
         response = TestClient(_build_app()).post("/llm/follow-up-suggestions", json={"messages": messages})
     assert response.status_code == 200
-    assert response.json() == {"suggestions": [{"text": "Draft a reply", "sources": ["email"]}] if enabled else []}
+    assert response.json() == {"suggestions": [{"text": "Draft a reply", "sources": ["follow_up"]}] if enabled else []}
     principal = service.resolve_helper_model.await_args.kwargs["principal"]
     assert principal.user_id == _test_user().user_id
     assert principal.tenant_name == "tenant-a"

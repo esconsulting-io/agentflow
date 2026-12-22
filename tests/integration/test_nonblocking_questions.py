@@ -135,8 +135,8 @@ async def _respond(user_id: str, request_id: str, answers: dict[str, Any]) -> ht
         return await client.post(f"/api/v1/questions/{request_id}/respond", json={"answers": answers})
 
 
-def _ask_call() -> SimpleNamespace:
-    arguments: dict[str, Any] = {"questions": [_QUESTION]}
+def _ask_call(question: dict[str, Any] = _QUESTION) -> SimpleNamespace:
+    arguments: dict[str, Any] = {"questions": [question]}
     return SimpleNamespace(
         id=f"call_{uuid4().hex[:10]}",
         function=SimpleNamespace(name="ask_question", arguments=json.dumps(arguments)),
@@ -154,7 +154,9 @@ def _agent(llm: MockLLMService) -> Agent:
     return agent
 
 
-async def _run_root_turn(question_chat: SimpleNamespace, agent: Agent, *, prompt: str) -> list[Any]:
+async def _run_root_turn(
+    question_chat: SimpleNamespace, agent: Agent, *, prompt: str, eval_environment: str | None = None
+) -> list[Any]:
     """Run one root turn exactly as a chat request does: persisted user part, then ``Agent.run``."""
     seq = await conversation_part_store.reserve_conversation_part_seq_block(question_chat.id, block_size=2)
     message_id = f"msg_{uuid4().hex[:10]}"
@@ -183,6 +185,7 @@ async def _run_root_turn(question_chat: SimpleNamespace, agent: Agent, *, prompt
                 memory_enabled=True,
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
                 interactive_client=True,
+                eval_environment=eval_environment,
                 context_snapshots={agent.name: {}},
             ),
         )
@@ -273,45 +276,57 @@ def _timeline_question_events(parts: list[Any]) -> list[dict[str, Any]]:
     ]
 
 
-async def test_answer_after_turn_triggers_exactly_one_follow_up_turn(question_chat, monkeypatch: pytest.MonkeyPatch):
-    llm = MockLLMService(
-        responses=[None, _ASSUMPTION_REPLY, _RECONCILED_REPLY],
-        tool_calls_responses=[[_ask_call()], [], []],
-    )
-    agent = _agent(llm)
-    events = await _run_root_turn(question_chat, agent, prompt="Export my report")
+@pytest.mark.parametrize("answer", ["pdf", "Excel workbook", None], ids=["option", "free-text", "skip"])
+async def test_response_after_turn_triggers_exactly_one_follow_up_turn(
+    question_chat, monkeypatch: pytest.MonkeyPatch, answer
+):
+    # A different worker must reconstruct the original task and the answer from storage alone.
+    question = _QUESTION if answer == "pdf" else {"id": "format", "prompt": _QUESTION["prompt"], "allow_freeform": True}
+    first = MockLLMService(responses=[None, _ASSUMPTION_REPLY], tool_calls_responses=[[_ask_call(question)], []])
+    events = await _run_root_turn(question_chat, _agent(first), prompt="Export my report", eval_environment="generic")
     request_id = next(e for e in events if e.type is EventType.QUESTION_REQUIRED).content["id"]
+    llm = MockLLMService(responses=["Acknowledged."])
 
     async def _create_from_db(_agent_id: str, **_kwargs: Any) -> Agent:
-        return agent
+        return _agent(llm)
 
     monkeypatch.setattr(AgentFactory, "create_from_db", _create_from_db)
 
-    response = await _respond(question_chat.user_id, request_id, {"format": "pdf"})
+    answers = {} if answer is None else {"format": answer}
+    status = "skipped" if answer is None else "answered"
+    response = await _respond(question_chat.user_id, request_id, answers)
     assert response.status_code == 200
     assert response.json() == {
         "success": True,
         "question_id": request_id,
         "responder": question_chat.user_id,
-        "status": "answered",
+        "status": status,
     }
 
     await _process_follow_up_job(question_chat, request_id)
 
-    assert len(llm.calls_made) == 3
-    follow_up_messages = _messages_text(llm.calls_made[2])
-    assert "<question_answered" in follow_up_messages
-    assert "Answer: PDF" in follow_up_messages
+    assert len(llm.calls_made) == 1
+    follow_up_messages = _messages_text(llm.calls_made[0])
+    assert "Export my report" in follow_up_messages
+    assert _ASSUMPTION_REPLY in follow_up_messages
+    assert follow_up_messages.count("<question_answered") == 1
+    if answer is None:
+        assert "The user skipped these questions:" in follow_up_messages
+        assert _QUESTION["prompt"] in follow_up_messages
+        assert "The user answered:" not in follow_up_messages
+        assert (await _respond(question_chat.user_id, request_id, {"format": "pdf"})).status_code == 404
+    else:
+        assert f"Answer: {'PDF' if answer == 'pdf' else answer}" in follow_up_messages
     seed_id = question_answer_follow_up_seed_part_id(request_id)
     assert await ConversationService.get_conversation_part(seed_id) is not None
 
     # A retried or duplicated job must not wake the agent a second time.
     await trigger_question_answer_follow_up(conversation_id=question_chat.id, request_id=request_id)
-    assert len(llm.calls_made) == 3
+    assert len(llm.calls_made) == 1
 
     parts = await ConversationService.get_conversation_parts(question_chat.id, limit=None)
     assert [(e["content"]["status"], e["content"]["answers"]) for e in _timeline_question_events(parts)] == [
-        ("answered", {"format": "pdf"})
+        (status, answers)
     ]
     answered_events = [
         p for p in parts if p.part_type == "system_event" and p.extra_metadata["trigger_type"] == "question_answered"
@@ -320,13 +335,14 @@ async def test_answer_after_turn_triggers_exactly_one_follow_up_turn(question_ch
     assert answered_events[0].extra_metadata["question_request_id"] == request_id
 
 
-async def test_answer_during_active_run_is_delivered_mid_turn_without_follow_up(question_chat):
+@pytest.mark.parametrize("skip", [False, True], ids=["answer", "skip"])
+async def test_response_during_active_run_is_delivered_mid_turn_without_follow_up(question_chat, skip):
     class _AnswersWhileFinalTurnStreams(MockLLMService):
         async def create_chat_completion(self, *args: Any, **kwargs: Any) -> Any:
             if self.call_count == 1:
                 # The user answers while the agent is producing what it thinks is its final reply.
                 (row,) = await _question_rows(question_chat.id)
-                response = await _respond(question_chat.user_id, row["id"], {"format": "pdf"})
+                response = await _respond(question_chat.user_id, row["id"], {} if skip else {"format": "pdf"})
                 assert response.status_code == 200
             return await super().create_chat_completion(*args, **kwargs)
 
@@ -342,7 +358,7 @@ async def test_answer_during_active_run_is_delivered_mid_turn_without_follow_up(
     # whose model call carried it as a delivered continuation.
     assert len(llm.calls_made) == 3
     assert "<question_answered" not in _messages_text(llm.calls_made[1])
-    assert "Answer: PDF" in _messages_text(llm.calls_made[2])
+    assert ("The user skipped these questions:" if skip else "Answer: PDF") in _messages_text(llm.calls_made[2])
     (row,) = await _question_rows(question_chat.id)
     assert (row["status"], row["delivered_root_call_id"]) == ("answered", root_call_id)
 

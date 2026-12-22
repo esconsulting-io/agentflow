@@ -75,6 +75,7 @@ SearchWebRecency = Annotated[
 
 
 @tool(
+    parallel_safe=True,
     label="Search Web",
     side_effects="none",
     description=SEARCH_WEB_DESCRIPTION,

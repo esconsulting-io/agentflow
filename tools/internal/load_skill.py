@@ -136,6 +136,7 @@ def _validated_search_query(action: SkillLoadAction, query: str | None, inputs: 
 
 
 @tool(
+    parallel_safe=True,
     label="Load Skill",
     tags=["skill", "capability"],
     group="Agent Capabilities",

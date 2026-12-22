@@ -26,8 +26,7 @@ from framework.spreadsheets.models import SpreadsheetContent
     default_export_format="xlsx",
     description=(
         "Create and edit saved spreadsheets with multiple sheets and calculated Excel-style formulas. "
-        "Present the spreadsheet artifact for XLSX requests. Its sidebar exports XLSX. "
-        "Use save_as_file for an actual attachment or an explicitly requested separate chat download."
+        "Present the spreadsheet artifact for XLSX requests. Its sidebar exports XLSX."
     ),
     agent=["MainAgent"],
 )

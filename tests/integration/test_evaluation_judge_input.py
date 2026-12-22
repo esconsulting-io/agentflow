@@ -67,7 +67,11 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
             {
                 "format_version": 2,
                 "eval_environment": "judge_aliases",
-                "initial_state": {"accounts": {"acc-adams-001": {"name": "Adams Group"}}},
+                "initial_state": {
+                    "accounts": {"acc-adams-001": {"name": "Adams Group"}},
+                    "injected_core_memories": ["The team's shorthand for a handoff is Relay."],
+                    "memories": ["Private lookup-only record"],
+                },
                 "interactions": [],
             }
         ),
@@ -222,6 +226,8 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
         assert persisted is not None
         assert core[JUDGE_SECTION_HEADINGS[-1]]["events"] == [
             {"kind": "user_message", "turn": 1, "text": core_question},
+        ]
+        assert core[JUDGE_SECTION_HEADINGS[-1]]["artifacts"] == [
             {"kind": "artifact", "id": persisted.id, "type": persisted.artifact_type, "content": persisted.content},
         ]
         assert (core["Context"]["eval_user"], core["Context"]["eval_reference_datetime"]) == (
@@ -230,6 +236,9 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
         )
         # The UUID the environment hands candidates for Adams Group (run eval_f13c5bea50c347a99b93ad39).
         assert core["Context"]["entity_aliases"]["acc-adams-001"] == "b9413571-3409-407d-a1fc-3cf11087abef"
+        assert core["Context"]["injected_core_memories"] == ["The team's shorthand for a handoff is Relay."]
+        assert "Private lookup-only record" not in json.dumps(core)
+        assert no_environment["Context"]["injected_core_memories"] is None
         assert no_environment["Context"]["entity_aliases"] is None
     finally:
         async with database.async_session_factory() as session, session.begin():

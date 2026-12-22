@@ -54,8 +54,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     Responsive layouts must keep every supplied field and chart label readable: reflow or use a contained
     horizontal scroll region for tables; never hide columns or shorten factual labels on small screens.
     Do not use this for short inline answers or simple tables.
-    To attach the magazine to an outbound message, call `save_as_file(ref="<art_id>", format="pdf")` for a static printable document or `format="html"` for the interactive version, then pass the returned file_id to the message tool.
-    PDF export uses the authored print CSS without running JavaScript. For slide decks, include an explicit @page size, print layouts and a page break after each slide; embed required assets or use public HTTPS URLs.
+    HTML preserves interactivity. PDF export uses the authored print CSS without running JavaScript. For slide decks, include an explicit @page size, print layouts and a page break after each slide; embed required assets or use public HTTPS URLs.
     To revise: read it with `read_artifact`, then call `update_artifact` with its id and the returned `content_hash`.
     """
     html = content.get("html") or ""

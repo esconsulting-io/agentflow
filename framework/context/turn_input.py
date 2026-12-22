@@ -107,7 +107,7 @@ def _point_deferred_images_to_view_file(text: str) -> str:
     return _ATTACHED_DOCUMENT_TAG_RE.sub(_replace, text)
 
 
-def _defer_next_attached_document_tag(content: str) -> tuple[str, bool]:
+def _defer_next_attached_document_tag(content: str, *, shrinking_only: bool) -> tuple[str, bool]:
     matches = list(_ATTACHED_DOCUMENT_TAG_RE.finditer(content))
     for match in reversed(matches):
         attrs = match.group("attrs")
@@ -115,11 +115,13 @@ def _defer_next_attached_document_tag(content: str) -> tuple[str, bool]:
         if status_match and status_match.group(1) not in {"ready", "inline", "partial"}:
             continue
         replacement = _defer_document_tag(match)
+        if shrinking_only and len(replacement) >= len(match.group(0)):
+            continue
         return content[: match.start()] + replacement + content[match.end() :], True
     return content, False
 
 
-def defer_next_attached_document(content: Any) -> tuple[Any, bool]:
+def defer_next_attached_document(content: Any, *, shrinking_only: bool = False) -> tuple[Any, bool]:
     """Defer the last inline attachment body in a message, if one is present.
 
     The returned value keeps every attachment tag's ``id`` and ``file``
@@ -132,7 +134,9 @@ def defer_next_attached_document(content: Any) -> tuple[Any, bool]:
     if isinstance(content, str):
         contexts = list(_TURN_CONTEXT_RE.finditer(content))
         for context in reversed(contexts):
-            updated_context, changed = _defer_next_attached_document_tag(context.group(0))
+            updated_context, changed = _defer_next_attached_document_tag(
+                context.group(0), shrinking_only=shrinking_only
+            )
             if changed:
                 return content[: context.start()] + updated_context + content[context.end() :], True
         return content, False
@@ -143,7 +147,7 @@ def defer_next_attached_document(content: Any) -> tuple[Any, bool]:
             part = copied[index]
             if not isinstance(part, dict) or not isinstance(part.get("text"), str):
                 continue
-            updated, changed = defer_next_attached_document(part["text"])
+            updated, changed = defer_next_attached_document(part["text"], shrinking_only=shrinking_only)
             if changed:
                 copied[index] = {**part, "text": updated}
                 return copied, True

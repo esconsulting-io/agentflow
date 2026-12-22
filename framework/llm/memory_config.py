@@ -22,6 +22,7 @@ logger = get_logger()
 # bounded until the registry is repaired instead of allowing an uncapped tail
 # to reach an unknown provider context window.
 UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS = 16_000
+DEFAULT_OUTPUT_RESERVE_TOKENS = 32_768
 
 
 class MemoryConfig(BaseModel):
@@ -47,14 +48,10 @@ class MemoryConfig(BaseModel):
         return window, int(window * self.compaction_threshold_pct / 100)
 
     def output_token_limit_for(self, model: str, max_tokens: int | None) -> int:
-        """Return the output limit an agent turn on ``model`` sends.
+        """Resolve the output ceiling before measuring the assembled input.
 
-        The limit is ``max_tokens`` when set, else the model's catalog maximum
-        output, capped at half the compaction limit. The pre-request context
-        check admits input up to the compaction limit minus this value, so the cap
-        keeps that input budget positive and input plus output inside the context
-        window, which OpenRouter and pre-4.5 Claude models enforce by rejecting
-        the request.
+        Leave at least half the policy window for input. An explicit ceiling
+        is reserved in full. Default output may shrink on long requests.
         """
         requested = max_tokens if max_tokens is not None else model_max_output_tokens(model)
         _, policy_limit_tokens = self.compaction_limit_for(model)

@@ -29,6 +29,7 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.plugins.budget_context import BudgetSubject
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
+from scripts.eval.benchmark import audit_run
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
@@ -215,6 +216,18 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
             )
             assert candidate_rerun.status_code == 202, candidate_rerun.text
             rerun = await process_active_job(client, run_id)
+
+            # Only the original candidate and its exact rejudge are paired. A second candidate
+            # execution must not inflate judge agreement.
+            async with db.async_session_factory() as session:
+                report = await audit_run(session, run_id, {}, replay=2)
+            assert (report["paired"], report["changed"], report["unverified"]) == (1, 0, [])
+            [case] = report["cases"]
+            assert case["candidate_attempt_id"] == attempt["id"]
+            assert [item["human_verdict"] for item in case["judgments"]] == ["pass", None]
+            assert [item["id"] for item in case["judgments"]] == [
+                item["id"] for item in rerun["questions"][0]["candidate_attempts"][0]["judge_attempts"]
+            ]
 
             from framework.evals.calibration import HumanJudgeLabels, calibrate_product_judges
 

@@ -1,0 +1,23 @@
+{
+  "calculator_returned_total": {
+    "scenarios": ["harness_analysis_calculator_01"],
+    "schema": {
+      "properties": {
+        "events": {
+          "contains": {
+            "required": ["kind", "tool", "status", "result"],
+            "properties": {
+              "kind": {"const": "tool_response"},
+              "tool": {"const": "calculator"},
+              "status": {"const": "completed"},
+              "result": {
+                "type": "object", "required": ["result"],
+                "properties": {"result": {"type": "string", "pattern": "^Result: 120(\\.0+)?$"}}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

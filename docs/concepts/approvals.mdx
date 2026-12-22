@@ -202,7 +202,9 @@ curl -X POST "https://api.example.com/api/v1/questions/$QUESTION_ID/respond" \
   }'
 ```
 
-- **Blocking questions**: Resumes the live waiting tool call immediately. Sending `{"answers": {}}` skips a live blocking question (`status: "skipped"`).
-- **Durable non-blocking questions**: Answered exactly once (`status: "answered"`), persisting the user's answers and triggering a `question_answer_follow_up` wake so the agent continues cleanly even if the user answers hours later.
+Submit `{"answers": {}}` to skip the entire question request. The receipt returns `status: "skipped"`. A skip closes the request without choosing an option, granting approval or cancelling the task. The agent should finish independent work and identify what remains blocked. Leave a question pending if you intend to answer it later.
+
+- A blocking question resumes its waiting tool call on answer or skip.
+- The built-in `ask_question` returns `pending` immediately. The first valid response closes the request. Core delivers the response to the active turn or starts a follow-up if needed. Reopening the conversation shows `pending`, `answered` or `skipped` on the original question. A second response returns HTTP 404.
 
 See [SDK: Approvals](/sdk/approvals) and the [Approval Workflows guide](/guides/approval-workflows) for client code and event-handling recipes.

@@ -56,8 +56,6 @@ logger = get_logger()
 
 NonblockingQuestionStatus = Literal["pending", "answered"]
 
-_QUESTION_ANSWERED_TRIGGER_DISPLAY = "Question answered"
-
 
 @dataclass(frozen=True, slots=True)
 class NonblockingQuestionRecord:
@@ -165,6 +163,13 @@ def render_question_answer_body(
     answers: dict[str, QuestionAnswer],
 ) -> str:
     """Model-facing body: the user's late answer and how to reconcile it."""
+    if not answers:
+        prompts = "\n".join(f"Question: {escape(question.prompt)}" for question in questions)
+        return (
+            f"The user skipped these questions:\n{prompts}\n"
+            "Do not ask again, guess the answers or treat the skip as approval. "
+            "Complete independent work and identify any action that remains blocked."
+        )
     lines = ["The user answered:"]
     for question in questions:
         if question.id not in answers:
@@ -182,7 +187,7 @@ async def answer_nonblocking_question(
     principal: AuthenticatedPrincipal,
     session: AsyncSession | None = None,
 ) -> bool:
-    """Record the single answer to a pending non-blocking question.
+    """Resolve a pending non-blocking question exactly once with answers or an explicit skip.
 
     Resolves the request before judging the payload, in the same order as the
     blocking path: unknown or already answered returns ``False`` ("not found,
@@ -203,12 +208,13 @@ async def answer_nonblocking_question(
         raise QuestionPermissionError(responder, request_id)
     if record.status != "pending":
         return False
-    normalized_answers = validate_question_answers(record.questions, answers)
+    # A closed request stores the submitted map. Only an explicit empty map means skip.
+    normalized_answers = validate_question_answers(record.questions, answers) if answers != {} else {}
 
     part_id = question_answered_part_id(request_id)
     event = build_system_event(
         kind=SystemEventKind.QUESTION_ANSWERED_ASYNC,
-        trigger_display=_QUESTION_ANSWERED_TRIGGER_DISPLAY,
+        trigger_display="Question answered" if normalized_answers else "Question skipped",
         body=render_question_answer_body(record.questions, normalized_answers),
         attrs={"request_id": request_id},
         metadata={
@@ -283,8 +289,8 @@ async def answer_nonblocking_question(
         schedule_outbox_apply(outbox_id, HANDLER_QUESTION_ANSWER_FOLLOW_UP, follow_up_payload)
         await notify_conversation_stream_changed(record.conversation_id)
     logger.info(
-        "Non-blocking question answered",
-        event="nonblocking_question.answered",
+        "Non-blocking question resolved",
+        event="nonblocking_question.answered" if normalized_answers else "nonblocking_question.skipped",
         data={
             "request_id": request_id,
             "conversation_id": record.conversation_id,

@@ -351,32 +351,6 @@ def extract_persisted_runtime_user_context_blocks(request_context: RuntimeContex
     return blocks
 
 
-def prepend_to_user_content(content: Any, prefix_block: str) -> Any:
-    """Prepend prompt-block context while preserving message content shape."""
-    if isinstance(content, str):
-        base = content.lstrip()
-        return f"{prefix_block}\n\n{base}" if base else prefix_block
-    if isinstance(content, list):
-        return [{"type": "text", "text": prefix_block}, *list(content)]
-    if content is None:
-        return prefix_block
-    return f"{prefix_block}\n\n{str(content).lstrip()}"
-
-
-def append_to_user_content(content: Any, context_block: str) -> Any:
-    """Append generated context while preserving message content shape."""
-    if isinstance(content, str):
-        base = content.rstrip()
-        return f"{base}\n\n{context_block}" if base else context_block
-    if isinstance(content, list):
-        updated = list(content)
-        updated.append({"type": "text", "text": context_block})
-        return updated
-    if content is None:
-        return context_block
-    return f"{str(content).rstrip()}\n\n{context_block}"
-
-
 def compose_user_content_with_runtime_context(
     content: Any,
     *,
@@ -384,19 +358,20 @@ def compose_user_content_with_runtime_context(
     context_blocks: list[str] | None = None,
     reminders: list[str] | None = None,
 ) -> Any:
-    """Compose user-visible text with hidden current-turn runtime context."""
-    prefix_parts = _validate_block_list(prefixes, "prefixes")
-    prefix_block = "\n\n".join(prefix_parts)
-    turn_context_parts = _validate_block_list(context_blocks, "context_blocks")
-    system_reminder_parts = _validate_block_list(reminders, "reminders")
-    updated = content
-    if prefix_block:
-        updated = prepend_to_user_content(updated, prefix_block)
-    if turn_context_parts:
-        updated = append_to_user_content(updated, wrap_turn_context("\n\n".join(turn_context_parts)))
-    if system_reminder_parts:
-        updated = append_to_user_content(updated, wrap_system_reminders("\n\n".join(system_reminder_parts)))
-    return updated
+    """Keep generated material before the original content, including any verbatim text at its end."""
+    parts = _validate_block_list(prefixes, "prefixes")
+    context = _validate_block_list(context_blocks, "context_blocks")
+    notices = _validate_block_list(reminders, "reminders")
+    if context:
+        parts.append(wrap_turn_context("\n\n".join(context)))
+    if notices:
+        parts.append(wrap_system_reminders("\n\n".join(notices)))
+    if not parts:
+        return content
+    prefix = "\n\n".join(parts)
+    if isinstance(content, list):
+        return [{"type": "text", "text": prefix}, *content]
+    return prefix if content is None or content == "" else f"{prefix}\n\n{content}"
 
 
 def build_user_turn_input_with_runtime_context(
@@ -434,13 +409,11 @@ __all__ = [
     "PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS",
     "RuntimePromptBlockGroups",
     "add_prompt_block_groups_to_request_context",
-    "append_to_user_content",
     "build_user_turn_input_with_runtime_context",
     "compose_user_content_with_runtime_context",
     "configured_dynamic_block_names",
     "extract_persisted_runtime_user_context_blocks",
     "merge_prompt_block_groups",
-    "prepend_to_user_content",
     "route_configured_registered_prompt_blocks",
     "route_registered_prompt_blocks",
     "route_prompt_blocks",

@@ -24,9 +24,8 @@ from framework.observability.enhanced_logger import get_logger
 logger = get_logger()
 
 _TURN_BUDGET_NOTE_PREFIX = "Turn budget: "
-_TURN_BUDGET_WRAP_UP_GUIDANCE = (
-    " Prioritize completing the core of the request; batch any remaining independent "
-    "tool calls into this turn, then deliver your reply."
+_TURN_BUDGET_GUIDANCE = (
+    " Prioritize the remaining requirements. Use the remaining turns for dependencies or verification when needed."
 )
 
 
@@ -52,11 +51,7 @@ def build_turn_budget_note(
         content += f" The limit for this request is {limit}" + (
             f", not the {stated_max_turns} stated in the system prompt." if stated_max_turns > 0 else "."
         )
-    content += (
-        _TURN_BUDGET_WRAP_UP_GUIDANCE
-        if within_threshold
-        else " It is a ceiling, not a target; use what the task needs."
-    )
+    content += _TURN_BUDGET_GUIDANCE if within_threshold else " It is a ceiling, not a target; use what the task needs."
     return {"role": MessageRole.SYSTEM, "content": content, ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True}
 
 

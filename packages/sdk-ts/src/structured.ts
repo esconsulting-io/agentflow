@@ -8,6 +8,7 @@ export type StructuredOutput =
       generation: number;
       fields: Readonly<Record<string, unknown>>;
     }
+  | { status: "blocked"; message: string }
   | { status: "validated"; value: Record<string, unknown> };
 
 /** One instance per structured root turn. Only complete top-level fields are exposed
@@ -30,6 +31,12 @@ export class StructuredOutputReader {
       return;
     const content = event.content;
     if (typeof content === "string") {
+      if (
+        event.metadata?.terminal_outcome === "blocked" ||
+        event.metadata?.guardrail_block === true
+      )
+        return { status: "blocked", message: content };
+      if (event.metadata?.structured_result !== true) return;
       const value = JSON.parse(content);
       if (!value || typeof value !== "object" || Array.isArray(value))
         throw new StreamProtocolError("Expected a structured response object");
@@ -56,11 +63,14 @@ export class StructuredOutputReader {
       this.field = "";
       this.fields = {};
     }
+    const previous = this.fields;
     for (const char of fragment) {
       if (!this.quoted && this.depth === 1 && (char === "," || char === "}")) {
         // An invalid draft may still be repaired by Core. Never promote it to a result.
         try {
-          this.fields = { ...this.fields, ...JSON.parse("{" + this.field + "}") };
+          const parsed = JSON.parse("{" + this.field + "}");
+          if (this.fields === previous) this.fields = { ...previous };
+          Object.defineProperties(this.fields, Object.getOwnPropertyDescriptors(parsed));
         } catch {
           this.fields = {};
         }

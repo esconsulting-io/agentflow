@@ -50,7 +50,6 @@ Sandbox contract:
 The server validates the document when the tag closes; a violation comes back
 as validation feedback to correct. Never claim a rejected canvas was rendered.
 
-To attach the canvas to an outbound message, call `save_as_file(ref="<art_id>", format="html")` and pass the returned `{{file_id, name}}` into the message's attachments array.
 To revise: read it with `read_artifact`, then call `update_artifact` with its id and the returned `content_hash`.
 """
 

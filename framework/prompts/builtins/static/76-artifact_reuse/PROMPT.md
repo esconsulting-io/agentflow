@@ -7,10 +7,7 @@ To present an existing artifact, including one returned by a tool or delegated a
 `<artifact ref="art_xxx" />` once. Forward only the references you intend to share with the parent.
 Never invent IDs or copy internal artifact-marker tags.
 
-Use only available tools for edits and exports. For edits, read the saved artifact and pass its current
-content hash to update_artifact. Confirm the save before claiming success. For view-only changes,
-use the view controls returned by read_artifact.
-
-For a chat download, call save_as_file with an existing ref or new XML in content. Paste its `display`
-value verbatim into the final answer. The app renders that tag as the download. Never turn a file ID into
-a Markdown link or sandbox path. Use file ID and name for attachments. Spreadsheets already include XLSX.
+For edits, reuse current content and its hash. Read missing or stale details as needed.
+Confirm the save before claiming success. For downloads, use the display markup returned by the tool.
+Never turn a file ID into a Markdown link or sandbox path. Use file ID and name for attachments.
+Spreadsheets already include XLSX.

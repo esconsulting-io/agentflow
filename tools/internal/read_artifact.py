@@ -21,6 +21,7 @@ ArtifactId = Annotated[str, Field(min_length=5, max_length=132, pattern=ARTIFACT
 
 
 @tool(
+    parallel_safe=True,
     label="Read Artifact",
     side_effects="none",
     description=(

@@ -33,10 +33,10 @@ _MAX_REF_CHARS = len("art_") + 128
         "Export a document, saved artifact (art_xxx) or cached query result (cr_xxx) as a downloadable file. "
         "For a new file pass one complete artifact XML tag in content instead of ref. "
         "For new XML, source_artifact_id identifies the editable original. Load its spec before writing XML. "
+        "Exporting XML saves the source, so do not emit it twice. For multi-sheet CSV specify sheet_name. "
         "Use the export format shown for that reference in conversation context. "
         "The returned {file_id, name} drops straight into <draft_email attachments=[...]>. "
         "For a chat download, copy the returned display tag exactly into your reply. Never invent a link."
-        " To author a new text file, use write_file."
     ),
     tags=["attachment", "export"],
     group="Agent Capabilities",

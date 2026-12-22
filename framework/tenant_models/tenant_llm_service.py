@@ -1646,8 +1646,8 @@ def resolved_agent_llm_config(policy: TenantModelPolicy, llm_config: Mapping[str
     explicit choice, and a stored ``response_format`` adds its JSON capability (with no fallback past a
     stored model, as at run time). Each sampling value is the stored one fitted to the model, else what the
     provider applies: the catalog default temperature, and the API defaults for ``top_p`` and penalties on
-    models that accept them (``None`` where the model does not). ``max_tokens`` is the output limit the turn sends:
-    the stored budget, else the model's catalog maximum, fitted under the context guard
+    models that accept them (``None`` where the model does not). ``max_tokens`` is the ceiling before input fitting:
+    the stored budget, else the model's catalog maximum. Long requests can lower the default at dispatch
     (:meth:`MemoryConfig.output_token_limit_for`). ``model`` is ``None`` only when nothing can run the agent.
     """
     response_format = llm_config.get("response_format")

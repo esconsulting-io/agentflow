@@ -196,7 +196,7 @@ async def test_turn_context_renders_producer_output_exactly(tmp_path: Path) -> N
     resolution = await entity_resolvers.resolve_entities(_REFS, db=_AvailabilityDb())
 
     packed = build_llm_input_with_context_tags(
-        message="What changed?",
+        message="  What changed?\n\n    indented code\n",
         kb_results=_kb_results(),
         attachments=[attached_document(payload) for payload in await _attachment_payloads(tmp_path)],
         entities=resolution.entities,
@@ -328,7 +328,7 @@ EXPECTED_FULL_TURN = "\n".join(
         "</attached_document>",
         "</turn_context>",
         "",
-        "What changed?",
+        "  What changed?\n\n    indented code\n",
     ]
 )
 

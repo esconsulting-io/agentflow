@@ -28,6 +28,10 @@ export class ConversationRecovery {
         const { delta } = event.content;
         if (!this.snapshot || event.content.conversation_id !== this.conversationId)
           throw new StreamProtocolError("Conversation update without matching snapshot");
+        if (!delta.messages.length && !delta.removed_message_ids.length) {
+          this.snapshot = { ...delta, messages: this.snapshot.messages };
+          break;
+        }
         const messages = new Map(
           this.snapshot.messages.map((message) => [identity(message), message]),
         );

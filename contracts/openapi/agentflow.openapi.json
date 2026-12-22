@@ -719,7 +719,7 @@
             "type": "string"
           },
           "placement": {
-            "description": "`system`: the system message. On the user message: `user_prefix` precedes the user's text, `turn_context` and `reminder` follow it inside <turn_context> and <system_reminders>.",
+            "description": "`system` is in the system message. Before the user's content, `user_prefix` comes first, then `turn_context` and `reminder` inside <turn_context> and <system_reminders>.",
             "enum": [
               "system",
               "user_prefix",
@@ -43751,7 +43751,7 @@
                 }
               ]
             },
-            "description": "Question ID to selected option ID(s) or freeform text. Send an empty object to skip a blocking request.",
+            "description": "Question ID to selected option ID(s) or freeform text. Send an empty object to skip the request.",
             "title": "Answers",
             "type": "object"
           }
@@ -95264,7 +95264,7 @@
     },
     "/api/v1/questions/{question_id}/respond": {
       "post": {
-        "description": "Answer a structured question, or skip a live blocking request.\n\nA live blocking request resolves its waiting tool call. Otherwise the id\nmay name a durable non-blocking question, answered exactly once.",
+        "description": "Answer a structured question, or skip a pending request.\n\nA live blocking request resolves its waiting tool call. Otherwise the id\nmay name a durable non-blocking question, answered exactly once.",
         "operationId": "respond_to_question_api_v1_questions__question_id__respond_post",
         "parameters": [
           {

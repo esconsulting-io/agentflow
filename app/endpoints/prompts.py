@@ -679,8 +679,8 @@ class RenderedAgentRequest:
 
     ``messages`` are the system message and the user message. ``system_parts`` are the named parts of the system
     message in order (its content is their texts joined by blank lines). ``user_parts`` are the named prompt blocks
-    placed on the user message: ``prefix`` blocks precede the user's text, ``turn_context`` and ``reminder`` blocks
-    follow it inside their envelopes. ``tools`` are the function definitions the turn sends.
+    placed before the user's text in order, with ``turn_context`` and ``reminder`` blocks inside their
+    respective envelopes. ``tools`` are the function definitions the turn sends.
     """
 
     agent: Agent

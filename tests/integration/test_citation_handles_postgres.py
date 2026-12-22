@@ -21,7 +21,11 @@ import sqlalchemy as sa
 from app.endpoints import conversations
 from framework.agents.response_write_fences import standalone_conversation_writer
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.citations.assignment import assign_kb_search_citations, assign_web_search_citations
+from framework.citations.assignment import (
+    assign_kb_search_citations,
+    assign_page_citations,
+    assign_web_search_citations,
+)
 from framework.citations.authority import admitted_citation_authority, search_source_hint
 from framework.citations.egress import (
     expand_citation_arguments,
@@ -43,7 +47,7 @@ from framework.citations.keys import (
 )
 from framework.citations.read_pages import cited_read_page
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
-from framework.citations.store import assign_citation_handles
+from framework.citations.store import assign_citation_handles, load_admitted_citations
 from framework.citations.web_model_view import build_web_search_model_view
 from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationPartData
@@ -484,3 +488,32 @@ async def test_admitted_sources_survive_stream_and_reload_without_disclosing_gue
         }
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+
+
+async def test_fetched_page_handles_only_authorize_visible_readable_pages():
+    conversation = await ConversationService.create_conversation(
+        owner_user_id=canonical_test_user_id("page-reader"), title="Page citations"
+    )
+    pages = [
+        {"status": "ok", "text": "See c2", "url": "https://example.org/start", "final_url": "https://example.org/end"},
+        {"status": "error", "url": "https://example.org/error"},
+        {"status": "ok", "text": "", "url": "https://example.org/empty"},
+        {"status": "ok", "text": "other", "url": "https://example.org/other"},
+    ]
+    await assign_page_citations(pages, conversation_id=conversation.id)
+    assert [page.get("cite") for page in pages] == ["c1", None, None, "c2"]
+    result = {"type": "url_context_result", "pages": pages}
+    hint = search_source_hint(
+        result, tool_name="get_url_context", conversation_id=conversation.id, source_call_id="pages"
+    )
+    message = {
+        "role": "tool",
+        "tool_call_id": "pages",
+        "name": "get_url_context",
+        CITATION_SOURCE_HINT_KEY: hint,
+        "content": json.dumps({**result, "pages": pages[:3]}),
+    }
+    authority = admitted_citation_authority([message], conversation_id=conversation.id, call_id="root")
+    assert authority.ordinals == (1,)
+    (citation,) = (await load_admitted_citations([authority])).values()
+    assert citation.to_json()["url"] == "https://example.org/end"

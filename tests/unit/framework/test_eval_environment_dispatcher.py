@@ -732,16 +732,28 @@ async def test_generic_environment_lists_multiple_kbs_and_writes_minimal_q3_page
         "Legal and Compliance",
     }
 
-    page = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="generic",
+    # A different write once silently replaced the Q3 page and reported success.
+    before = await dispatcher.eval_environment_state_snapshot("generic", "core-q3-page-minimal")
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError):
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="generic",
+            conversation_id="core-q3-page-minimal",
+            tool_name="write_wiki",
+            arguments={"path": "home.md", "content": "Juniper"},
+        )
+    assert await dispatcher.eval_environment_state_snapshot("generic", "core-q3-page-minimal") == before
+    importlib.import_module("tools.wiki.wiki_tools")
+    write = tool_registry.get_tool("write_wiki")
+    assert write is not None
+    page = {"path": "notes/q3-planning.md", "content": "# Q3 Planning\n\nDate: July 15, 2026"}
+    await _events(
+        write,
+        context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
         conversation_id="core-q3-page-minimal",
-        tool_name="write_wiki",
-        arguments={
-            "path": "notes/q3-planning.md",
-            "content": "# Q3 Planning\n\nDate: July 15, 2026",
-        },
+        input=page,
     )
-    assert page["content"] == "# Q3 Planning\n\nDate: July 15, 2026"
+    saved = await dispatcher.eval_environment_state_snapshot("generic", "core-q3-page-minimal")
+    assert saved["wiki_pages"][page["path"]]["content"] == page["content"]
 
 
 async def test_generic_environment_load_wiki_search_default_is_empty_not_incident_page():
@@ -835,3 +847,17 @@ async def test_declared_filters_narrow_rows_and_a_result_without_a_count_keeps_n
         await dispatch("list_rows", {"filters": [{"field": "stage", "op": "starts_with", "value": "O"}]})
     assert exc_info.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
     assert await dispatch("read_rows", {"ids": ["r-2"]}) == {"records": [rows[1]]}
+
+
+async def test_generic_environment_computes_unseeded_calculator_inputs():
+    """A catch-all mock once returned 36 for every unmatched calculation."""
+    importlib.import_module("tools.basic.calculator")
+    tool = tool_registry.get_tool("calculator")
+    assert tool is not None
+    events = await _events(
+        tool,
+        context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
+        conversation_id="unseeded-calculation",
+        input={"number1": 15, "number2": 8, "operator": "*"},
+    )
+    assert events[1].content == "Result: 120"

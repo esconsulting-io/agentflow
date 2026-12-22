@@ -3415,7 +3415,10 @@ async def test_invalid_inline_chart_returns_its_violation_and_later_turns_replay
     replayed_request = [message for message in data_view_harness.llm.requests[-1] if message["role"] != "system"]
     (replayed,) = validation_results(replayed_request)
     # A later turn replays why the chart failed, without the rejected tag quoted after the block.
-    assert replayed["content"] == result["content"].partition("\n<system_events>\n<artifact_correction>")[0]
+    # Current-only reminders may precede the live event. The timestamp and validation must replay byte for byte.
+    live_event = result["content"].partition("\n<system_events>\n<artifact_correction>")[0]
+    assert "<system_reminders>" not in replayed["content"]
+    assert replayed["content"] == live_event.rpartition("</system_reminders>\n\n")[2]
     assert replayed["content"].endswith("</artifact_validation>\n</system_events>")
     assert "label_key" not in replayed["content"] and "Write your full response again" not in replayed["content"]
     assert "Unknown field 'profit'" in replayed["content"]

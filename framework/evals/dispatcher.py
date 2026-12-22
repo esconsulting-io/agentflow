@@ -541,6 +541,14 @@ def _tool_name_hint_words(tool_name: str) -> set[str]:
     return _hint_words(subject or verb)
 
 
+def eval_environment_available_tools(eval_environment: str) -> frozenset[str] | None:
+    """Names permitted by this environment, or None when it imposes no restriction on the agent catalog."""
+    environment = _load_environment(eval_environment)
+    if environment.live_tools is None:
+        return None
+    return environment.known_tools | environment.live_tools
+
+
 def require_eval_environment_tool_available(
     *, eval_environment: str, tool_name: str, arguments: dict[str, Any]
 ) -> None:
@@ -549,9 +557,10 @@ def require_eval_environment_tool_available(
     The refusal names the mocked tools the environment declares for that tool, or else the ones that share a word
     with the call, so the model can switch to the environment's own answer for the same entity instead of retrying.
     """
-    environment = _load_environment(eval_environment)
-    if environment.live_tools is None or tool_name in environment.known_tools or tool_name in environment.live_tools:
+    permitted = eval_environment_available_tools(eval_environment)
+    if permitted is None or tool_name in permitted:
         return
+    environment = _load_environment(eval_environment)
     if tool_name in environment.tool_alternatives:
         alternatives = list(environment.tool_alternatives[tool_name])
     else:
@@ -1348,6 +1357,7 @@ __all__ = [
     "EvalInteraction",
     "EvalEnvironment",
     "dispatch_eval_environment_tool",
+    "eval_environment_available_tools",
     "eval_environment_includes_tool",
     "eval_environment_live_tools",
     "eval_environment_mocked_tools",

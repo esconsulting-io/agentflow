@@ -51,8 +51,8 @@ class DraftEmailContent(BaseModel):
     display_mode="panel",
     description=(
         "An email draft the user can review, edit, and send. Emit <draft_email> "
-        "when the user wants to compose, reply to, or send an email. Use grounded "
-        "recipient and message context, and infer the sender's natural sign-off "
+        "when the user wants to compose, reply to, or send an email. Omit unknown addresses. "
+        "Ground the message in the supplied facts and infer the sender's natural sign-off "
         "using canonical Name from <current_user> when reliable. Never emit a signature placeholder "
         "such as [Your Name]. In an interactive flow, ask for the user's standard "
         "signature when it is needed but cannot be inferred. For a reply, set reply_to_email_id "
@@ -63,9 +63,9 @@ class DraftEmailContent(BaseModel):
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Email Draft:**
     `<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`
-    Required: to, subject, body. Optional: cc, bcc, attachments, reply_to_email_id,
-    and reply_all. Use grounded email addresses from the request, provided context,
-    or enabled tools; if the recipient is ambiguous, ask instead of guessing.
+    Required: subject, body. Optional: to, cc, bcc, attachments, reply_to_email_id, reply_all.
+    Only include addresses supplied by the user, context or tools. Leave unresolved
+    recipients out of the draft. Preserve the facts and commitments provided.
 
     For a reply, set `<reply_to_email_id>` to the `email_id` being answered
     so saving or sending keeps the thread; add `<reply_all>true</reply_all>` for

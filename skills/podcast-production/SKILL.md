@@ -45,9 +45,3 @@ When no style signal exists, use the default of `ara` (host A) + `rex` (host B).
 ## After Saving
 
 A saved episode's script, hosts, voices and language cannot be revised; write a new episode for a different script. The user can change voices from the episode card.
-
-If the user asks to attach the recorded MP3 to an email or Slack draft, call:
-
-```text
-save_as_file(ref="<podcast artifact id>", format="mp3")
-```

@@ -38,10 +38,14 @@ test("chat delivery controls the actual request and rejects contradictory modes 
     () => receipt({ ...input, body: { ...input.body, structured_preview: true } }),
     /require streaming/,
   );
-  await assert.rejects(receipt({
-    ...options, throwOnError: true,
-    client: client(async () => sse('{}')),
-  }), /Expected application\/json/);
+  await assert.rejects(
+    receipt({
+      ...options,
+      throwOnError: true,
+      client: client(async () => sse("{}")),
+    }),
+    /Expected application\/json/,
+  );
   assert.deepEqual(calls, [false, true]);
 });
 test("watch surfaces permanent and exhausted errors, aborts backoff and retries only transient reads", async () => {
@@ -111,7 +115,12 @@ test("structured previews survive split UTF-8, reset on repair, and yield the ca
       draft(1, '{"bad":false,'),
       draft(2, '{"a":["é,}",'),
       draft(2, '1],"b":'),
-      { type: "delta", call_id: "a", content: '{"a":["é,}",1],"b":2}' },
+      {
+        type: "delta",
+        call_id: "a",
+        metadata: { structured_result: true },
+        content: '{"a":["é,}",1],"b":2}',
+      },
       { type: "end", call_id: "a" },
     ]
       .map(data)
@@ -179,11 +188,36 @@ test("same-sequence status patches and late titles survive replay after an old c
   };
   const result = recovery.apply(update);
   assert.equal(result.snapshot.conversation.title, "Late");
-  assert.deepEqual(result.snapshot.messages, content.messages);
+  assert.equal(result.snapshot.messages, content.messages);
   assert.equal(recovery.apply(update), undefined);
   assert.equal(
     recovery.apply({ ...base, event_id: "two:complete", type: "conversation_stream_complete" })
       .complete,
     true,
   );
+});
+
+test("blocked text and JSON replacements never become validated answers", () => {
+  const reader = new StructuredOutputReader();
+  const root = { type: "delta", call_id: "a" };
+  for (const content of ["Policy declined.", '{"other":true}']) {
+    assert.deepEqual(reader.read({ ...root, content, metadata: { terminal_outcome: "blocked" } }), {
+      status: "blocked",
+      message: content,
+    });
+    assert.equal(reader.read({ ...root, content }), undefined);
+  }
+});
+test("preview fields are immutable across fragments including unusual property names", () => {
+  const reader = new StructuredOutputReader();
+  const read = (fragment) =>
+    reader.read({
+      type: "delta",
+      call_id: "a",
+      content: { type: "structured_preview", generation: 1, fragment },
+    });
+  const before = read('{"a":1,');
+  const after = read('"__proto__":2,"b":3}');
+  assert.deepEqual(before.fields, { a: 1 });
+  assert.deepEqual(after.fields, { a: 1, ["__proto__"]: 2, b: 3 });
 });

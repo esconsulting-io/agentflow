@@ -54,6 +54,7 @@ def _raise_loader_error(error_type: str, message: str, name: str) -> NoReturn:
 
 
 @tool(
+    parallel_safe=True,
     label="Load Artifact Spec",
     side_effects="none",
     tags=["artifact", "capability"],

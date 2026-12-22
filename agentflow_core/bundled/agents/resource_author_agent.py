@@ -22,19 +22,6 @@ exact draft references to the parent.""",
 )
 
 
-static_block(
-    "resource_author_dispatch",
-    "For creating, editing or deleting reusable skills (including their files), tools, agents, guardrails, "
-    "artifact types, knowledge bases or prompt blocks, delegate to ResourceAuthorAgent with the request and known IDs. "
-    "Include agent resource assignments and prompt composition in this delegation. Workspace file tools do not "
-    "register or edit catalog resources. User preferences remain settings operations.",
-    agents=[MAIN_AGENT_NAME],
-    category="core",
-    order=21,
-    description="Route catalog authoring to its delegated owner.",
-)
-
-
 @sub_agent(
     agent_id="3795144a-9d91-47b2-a5f0-928f82a9fd21",
     parents=[MAIN_AGENT_NAME],
@@ -42,7 +29,8 @@ static_block(
     label="Resource Author",
     icon="code_bracket",
     description="Create, edit or delete skills and their files, tools, agents, guardrails, artifact types and prompt "
-    "blocks and knowledge bases. Pass the user's request, relevant context, and exact resource or draft IDs. "
+    "blocks and knowledge bases. Handles agent resource assignments and prompt composition. "
+    "Pass the user's request, relevant context, and exact resource or draft IDs. "
     "Uses its own catalog tools and obtains approval before mutations.",
 )
 class ResourceAuthorAgent(SubAgent):

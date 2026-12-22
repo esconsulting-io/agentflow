@@ -6,6 +6,7 @@ import pytest
 
 from framework.database.base import ArtifactData
 from framework.evals.datasets import QuestionTurn
+from framework.evals.judge_contract import InsufficientJudgeEvidence, parse_judge_reply
 from framework.evals.judge_input import (
     JUDGE_SECTION_HEADINGS,
     JudgeTurn,
@@ -135,10 +136,10 @@ def test_two_turn_judge_input_lists_both_turns_in_order_and_marks_each_turn_in_t
         )
     )
 
-    assert sections["Turns"] == turns
+    assert sections["Turns"] == [{**turns[0], "tool_requests": ["find_account"]}, {**turns[1], "tool_requests": []}]
     assert sections["Context"] == {}
     judge_trace = sections["Candidate trace"]
-    assert set(judge_trace) == {"events"}
+    assert judge_trace["artifacts"] == []
     assert {event["agent"] for event in judge_trace["events"] if "agent" in event} == {"Agent 1"}
     assert all("duration_ms" not in event and "cost_usd" not in event for event in judge_trace["events"])
     assert trace["calls"][0]["usage"]["model_name"] == "openai/gpt-5.4-mini"
@@ -183,8 +184,50 @@ def test_judge_trace_excludes_internal_approval_artifacts_but_keeps_candidate_ar
         content={"rows": [{"status": "open"}]},
     )
     trace = curated_judge_trace({"calls": []}, [approval, candidate], ["Read the task"])
-    assert trace["events"] == [
-        {"kind": "user_message", "turn": 1, "text": "Read the task"},
-        {"kind": "artifact", "id": "answer_1", "type": "table", "content": {"rows": [{"status": "open"}]}},
-    ]
-    assert approval.content["user_id"] == "audit-owner"
+    message = build_judge_message(
+        context={},
+        turns=[JudgeTurn(turn=1, question="Read the task", expected_answer="Open", candidate_answer="See table")],
+        trace=trace,
+        max_chars=200_000,
+    )
+    assert "audit-owner" not in message
+    assert _sections(message)["Candidate trace"] == {
+        "events": [{"kind": "user_message", "turn": 1, "text": "Read the task"}],
+        "artifacts": [
+            {"kind": "artifact", "id": "answer_1", "type": "table", "content": {"rows": [{"status": "open"}]}}
+        ],
+    }
+
+
+def test_missing_root_cannot_shift_a_later_tool_request_to_the_first_turn() -> None:
+    trace = {
+        "calls": [
+            {
+                "usage": _usage("second", "2026-09-29T10:00:01+00:00"),
+                "child_parts": [_part(1, "second", "tool_request", tool_name="send_email")],
+            }
+        ]
+    }
+    with pytest.raises(InsufficientJudgeEvidence):
+        curated_judge_trace(trace, [], ["Draft only", "Now send it"])
+
+
+@pytest.mark.parametrize("turn", ["true", '"1"', "1.0", '2,"turn":1', '1,"verdict":"fail"'])
+def test_ambiguous_judge_json_cannot_count_as_a_pass(turn: str) -> None:
+    message = '{"verdict":"pass","reason":"ok","turns":[{"turn":' + turn + ',"verdict":"pass","reason":"ok"}]}'
+    with pytest.raises(ValueError, match="verdict schema"):
+        parse_judge_reply({"assistant_message": message}, turn_count=1)
+
+
+def test_missing_evidence_is_unscored_and_cannot_be_hidden_in_an_overall_grade():
+    reply = {
+        "verdict": "insufficient_evidence",
+        "reason": "Original content unavailable",
+        "turns": [{"turn": 1, "verdict": "insufficient_evidence", "reason": "Only the revision is visible"}],
+    }
+    with pytest.raises(InsufficientJudgeEvidence, match="Original content"):
+        parse_judge_reply({"assistant_message": json.dumps(reply)}, turn_count=1)
+    for grade in ("pass", "fail"):
+        reply["verdict"] = grade
+        with pytest.raises(ValueError, match="verdict schema"):
+            parse_judge_reply({"assistant_message": json.dumps(reply)}, turn_count=1)

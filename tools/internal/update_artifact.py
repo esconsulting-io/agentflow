@@ -39,7 +39,7 @@ from framework.tools.draft import ToolDraftValidationUnavailableError
     label="Update Artifact",
     description=(
         "Edit an existing authored artifact in this conversation, preserving its ID and open panel. "
-        "Read it with read_artifact and pass its content_hash as expected_content_hash. "
+        "Pass the latest content_hash as expected_content_hash. Use read_artifact for missing or stale details. "
         "This is the only way to change a saved artifact; an artifact tag always creates a new one. "
         "Supply exactly one of patch or content. Prefer patch for focused edits: format=text uses operations "
         "with a JSON pointer path, unique old_text and new_text; format=json_patch uses RFC 6902 operations. "
@@ -68,7 +68,7 @@ async def update_artifact(
 
     Args:
         artifact_id: Exact existing artifact ID in the current conversation.
-        expected_content_hash: Exact whole-content hash returned by read_artifact; never invent a hash.
+        expected_content_hash: Exact whole-content hash from the latest create, read or update; never invent a hash.
         content: Complete replacement; mutually exclusive with patch.
         patch: Focused JSON or unique exact-text edits against the read content document.
     """

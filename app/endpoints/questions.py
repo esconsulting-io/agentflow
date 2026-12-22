@@ -30,7 +30,7 @@ class QuestionResponseRequest(BaseModel):
     answers: dict[str, str | list[str]] = Field(
         ...,
         description=(
-            "Question ID to selected option ID(s) or freeform text. Send an empty object to skip a blocking request."
+            "Question ID to selected option ID(s) or freeform text. Send an empty object to skip the request."
         ),
     )
 
@@ -49,7 +49,7 @@ async def respond_to_question(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> QuestionAnswerReceipt:
     """
-    Answer a structured question, or skip a live blocking request.
+    Answer a structured question, or skip a pending request.
 
     A live blocking request resolves its waiting tool call. Otherwise the id
     may name a durable non-blocking question, answered exactly once.

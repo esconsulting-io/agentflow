@@ -3,6 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -196,7 +197,12 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
             )
             assert len(jobs) == 1
             assert await session.scalar(select(SkillModel.id).where(SkillModel.name == definition.name)) is None
-        await drain_lane_worker(state.tenant)
+        # Both candidates share one draft. Publish once outside the settled judge chats.
+        with monkeypatch.context() as isolated:
+            publish = AsyncMock(wraps=evals.publish_preview)
+            isolated.setattr(evals, "publish_preview", publish)
+            await drain_lane_worker(state.tenant)
+            publish.assert_awaited_once_with(run_id)
         recovered = await client.get(path, params={"request_id": request["request_id"]})
         assert recovered.status_code == 200, recovered.text
         receipt = recovered.json()["receipt"]

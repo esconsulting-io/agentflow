@@ -387,7 +387,7 @@ async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch:
     """
     store = _install_checkpoint_store(monkeypatch)
     service = LiteLLMService()
-    agent = _guard_agent(service, "CheckpointedGuardAgent")
+    agent = Agent(name="CheckpointedGuardAgent", llm_service=service, llm_config={"model": SUMMARY_MODEL}, max_turns=1)
     summarizer = _FakeSummarizerService()
     agent.memory_manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=summarizer)
     tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
@@ -400,14 +400,14 @@ async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch:
         patch.object(
             agent.memory_manager,
             "count_outbound_context_tokens",
-            new=AsyncMock(side_effect=[10_000_000, 1_000, 10]),
+            new=AsyncMock(side_effect=[10_000_000, 1_000, 900_000]),
         ),
         patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request,
     ):
         async for _event, _payload in agent.chat(
             messages=list(context.conversation_history),
             context=context,
-            params=LLMCallOverrides(model=SUMMARY_MODEL, max_tokens=20),
+            params=LLMCallOverrides(model=SUMMARY_MODEL),
             tools=tools,
             system_messages=[{"role": "system", "content": "assembled instructions"}],
         ):
@@ -423,6 +423,8 @@ async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch:
     assert store["conv_guard_checkpoint"]["covered_until_seq"] == 7
     assert store["conv_guard_checkpoint"]["recent_user_messages"] == ["turn 6", "turn 7"]
     request.assert_awaited_once()
+    # The rebuilt request leaves 45k of its 945k policy budget, above the reserve.
+    assert request.await_args.kwargs["max_tokens"] == 45_000
     sent = request.await_args.kwargs["messages"]
     assert [message["role"] for message in sent] == ["system", "user", "user"]
     assert "<conversation_summary>\nsummary-1\n</conversation_summary>" in sent[1]["content"]
@@ -435,7 +437,9 @@ async def test_context_guard_defers_attachment_body_but_keeps_uuid_manifest() ->
     agent = _guard_agent(service, "AttachmentContextGuardAgent")
     context = ExecutionContext(call_id="guard_attachment", root_call_id="guard_attachment")
     attachment_message = (
-        '<turn_context><attached_document id="file-1" file="report.txt" type="file">secret body</attached_document>'
+        '<turn_context><attached_document id="file-1" file="report.txt" type="file">'
+        + "secret body" * 100
+        + "</attached_document>"
         "</turn_context>"
     )
     tool_message = (
@@ -519,7 +523,9 @@ async def test_context_guard_raises_when_compaction_cannot_fit_the_request(
     request.assert_not_awaited()
 
 
-async def _sent_output_limit(model: str, llm_config: dict[str, Any]) -> int:
+async def _sent_output_limit(
+    model: str, llm_config: dict[str, Any], *, input_tokens: int | None = None, call_limit: int | None = None
+) -> int:
     """Run one real agent turn on ``model`` and return the ``max_tokens`` its provider request carries."""
     service = LiteLLMService()
     agent = Agent(
@@ -528,19 +534,58 @@ async def _sent_output_limit(model: str, llm_config: dict[str, Any]) -> int:
         llm_config={"model": model, **llm_config},
         max_turns=1,
     )
+    if input_tokens is not None:
+        agent.memory_manager.count_outbound_context_tokens = AsyncMock(return_value=input_tokens)
     with patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request:
         async for _event, _payload in agent.chat(
             **model_turn_inputs(
                 agent,
                 messages=[{"role": "user", "content": "a short question"}],
                 context=ExecutionContext(call_id="output_limit", root_call_id="output_limit"),
-                params=LLMCallOverrides(model=model),
+                params=LLMCallOverrides(model=model, max_tokens=call_limit),
                 system_messages=[{"role": "system", "content": "assembled instructions"}],
             )
         ):
             pass
     request.assert_awaited_once()
     return request.await_args.kwargs["max_tokens"]
+
+
+@pytest.mark.parametrize(
+    ("input_tokens", "configured", "override", "expected"),
+    [
+        (122_400, None, None, 122_400),
+        (180_000, None, None, 64_800),
+        (212_032, None, None, 32_768),
+        (212_033, None, None, None),
+        (180_801, 64_000, None, None),
+        (180_801, 64_000, 8_192, 8_192),
+        (180_801, None, 64_000, None),
+    ],
+)
+async def test_long_turn_fits_output_to_remaining_space_without_silently_cutting_explicit_limits(
+    monkeypatch, input_tokens, configured, override, expected
+):
+    model = "openai/gpt-5.4-mini"
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={model}), tenant_id=SESSION_TENANT)
+    config = {"max_tokens": configured} if configured else {}
+    call = _sent_output_limit(model, config, input_tokens=input_tokens, call_limit=override)
+    if expected is None:
+        with pytest.raises(OutboundContextBudgetExceeded) as error:
+            await call
+        assert error.value.output_reserve_tokens == (override or configured or 32_768)
+    else:
+        assert await call == expected
+
+
+async def test_explicit_thinking_budget_keeps_room_for_answer_tokens(monkeypatch):
+    model = "anthropic/claude-haiku-4-5-20251001"
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={model}), tenant_id=SESSION_TENANT)
+    config = {"reasoning": {"mode": "budget", "reasoning_budget_tokens": 8192}}
+    assert await _sent_output_limit(model, config, input_tokens=139_040) == 40_960
+    with pytest.raises(OutboundContextBudgetExceeded) as error:
+        await _sent_output_limit(model, config, input_tokens=139_041)
+    assert error.value.output_reserve_tokens == 40_960
 
 
 @pytest.mark.parametrize(

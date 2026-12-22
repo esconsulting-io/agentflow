@@ -692,6 +692,34 @@ class ConversationMemoryManager:
         kept.reverse()
         return kept
 
+    async def _portable_handoff(self, messages: list[dict[str, Any]], model: str) -> str:
+        """Keep complete assistant answers for switches that cannot replay provider state.
+
+        User inputs and retrieval references already travel in their own sections.
+        Never transfer private reasoning, tool arguments or partial action requests.
+        """
+        prior, turns = self._extract_prior_summary(messages)
+        remaining = self.config.summary_max_tokens
+        kept: list[str] = []
+        for message in reversed(turns):
+            if len(kept) >= self.config.keep_messages:
+                break
+            if normalize_role(message.get("role")) != "assistant" or message.get("tool_calls"):
+                continue
+            text = sanitize_assistant_artifacts(self._message_text(message)).strip()
+            if not text:
+                continue
+            tokens = await self.count_history_tokens([{"role": "assistant", "content": text}], model=model)
+            if tokens > remaining:
+                break
+            kept.append(text)
+            remaining -= tokens
+        if prior and await self.count_history_tokens([{"role": "user", "content": prior}], model=model) <= remaining:
+            kept.append(prior)
+        return "Partial conversation history. Verify action outcomes from records before repeating work." + "".join(
+            f"\n\nEarlier answer: {answer}" for answer in reversed(kept)
+        )
+
     async def _native_compaction(
         self,
         *,
@@ -1707,10 +1735,7 @@ class _HistoryCompaction:
                     old_msgs=self.old_msgs,
                     material_sink=self.summary_material if self.root_source is not None else None,
                 )
-                self.summary_text = (
-                    f"{self.request.model} compacted the earlier conversation natively; another model receives only "
-                    "the references and recent user messages below."
-                )
+                self.summary_text = await self.manager._portable_handoff(self.old_msgs, self.request.model)
                 summary_result["native_compaction"] = True
             else:
                 self.summary_text = await self.manager._resolve_summary_text(

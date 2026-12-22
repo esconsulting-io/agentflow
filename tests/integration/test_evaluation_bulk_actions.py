@@ -596,7 +596,7 @@ async def test_multiturn_tool_violation_persists_a_deterministic_failure_without
     assert [call[0] for call in provider.judge_calls] == ["judge:Q3"]
     assert judge["metrics"]["cost"]["value"] == 0
     assert judge["metrics"]["llm_calls"] == 0
-    assert judge["judge_contract"]["serialization_version"] == "agentflow-judge-json-sections/v3"
+    assert judge["judge_contract"]["serialization_version"] == "agentflow-judge-json-sections/v6"
     model_judge = model_question["candidate_attempts"][0]["judge_attempts"][0]
     for score in (judge, model_judge):
         reviewed = await bulk.client.put(

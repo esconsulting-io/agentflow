@@ -338,7 +338,10 @@ async def test_production_missing_redis_cannot_start_a_locally_admitted_tool(mon
     assert rejected.value.is_retryable is True
 
 
-async def test_safe_read_groups_surround_ordered_mutations_without_blocking_coordination():
+async def test_safe_read_groups_surround_ordered_mutations_without_blocking_coordination(monkeypatch):
+    from tools.internal.load_artifact_spec import load_artifact_spec
+    from tools.internal.load_skill import load_skill
+
     value = 0
     readers = writers = 0
     reads_ready, release_reads, mutations_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -378,9 +381,19 @@ async def test_safe_read_groups_surround_ordered_mutations_without_blocking_coor
         await mutations_done.wait()
         return "observed completion"
 
+    async def spec_read(name, **kwargs):
+        return await read(name)
+
+    async def skill_read(skill_name, **kwargs):
+        return await read(skill_name)
+
+    spec, skill = load_artifact_spec.get(), load_skill.get()
+    monkeypatch.setattr(spec, "func", spec_read)
+    monkeypatch.setattr(skill, "func", skill_read)
     parent = SubAgent(name="OrderedCalls", description="Read and update state")
     for instance in (
-        Tool(name="read", description="Read a value", func=read, auth="service", parallel_safe=True),
+        spec,
+        skill,
         Tool(name="mutate", description="Change a value", func=mutate, auth="service"),
         Tool(
             name="coordinate",
@@ -398,11 +411,11 @@ async def test_safe_read_groups_surround_ordered_mutations_without_blocking_coor
     context = ExecutionContext(call_id=root, root_call_id=root, cancellation_token=asyncio.Event(), verbose=True)
     calls = [
         _call("coordinate", {}),
-        _call("read", {"label": "first"}),
-        _call("read", {"label": "second"}),
+        _call("load_artifact_spec", {"name": "first"}),
+        _call("load_skill", {"skill_name": "second"}),
         _call("mutate", {"label": "one"}),
         _call("mutate", {"label": "two"}),
-        _call("read", {"label": "after"}),
+        _call("load_skill", {"skill_name": "after"}),
     ]
 
     async def dispatch():

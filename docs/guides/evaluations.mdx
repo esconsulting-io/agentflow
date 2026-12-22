@@ -13,7 +13,7 @@ flowchart LR
   Pre --> Run["Durable Eval Run\n(Tenant-Fair Concurrency)"]
   Run --> Det{"Tool Constraints\nViolated?"}
   Det -- "Yes" --> DetFail["Deterministic Fail\n(method=tool_requirements)"]
-  Det -- "No" --> Judge["Blinded Versioned Judge\n(EvaluationJudgeAgent v3)"]
+  Det -- "No" --> Judge["Blinded Versioned Judge\n(EvaluationJudgeAgent v5)"]
   DetFail --> Report["Run Report + Hoeffding CI\n+ Human Calibration"]
   Judge --> Report
   Report --> Act["Adopt / Apply Winner\nor Compare Offline CLI"]
@@ -202,8 +202,10 @@ All active runs in a tenant share both pools fairly: when a turn finishes, the f
 
 ### Deterministic tool checks vs. `EvaluationJudgeAgent`
 
-1. **Deterministic tool requirements (`verdict.method = "tool_requirements"`):** If a candidate violates any turn's `required_tools` or `forbidden_tools`, AgentFlow immediately records a deterministic `fail` verdict with **zero judge LLM calls** and lists only the violating turns.
-2. **Blinded versioned LLM judge (`verdict.method = "model"`):** Candidates passing tool constraints are evaluated by **`EvaluationJudgeAgent`** using serialization contract **`agentflow-judge-json-sections/v3`**. Before provider dispatch, the worker freezes the judge's instructions, role prompt, strict JSON verdict schema, serialization version, and SHA-256 contract digest onto the judge attempt.
+1. **Deterministic tool requirements (`verdict.method = "tool_requirements"`):** If a candidate violates any turn's `required_tool_calls` or `forbidden_tool_calls`, AgentFlow immediately records a deterministic `fail` verdict with **zero judge LLM calls** and lists only the violating turns.
+2. **Blinded versioned LLM judge (`verdict.method = "model"`):** Candidates passing tool constraints are evaluated by **`EvaluationJudgeAgent`** using serialization contract **`agentflow-judge-json-sections/v5`**. Before provider dispatch, the worker freezes the judge's instructions, role prompt, strict JSON verdict schema, serialization version, and SHA-256 contract digest onto the judge attempt.
+   - A turn can receive `insufficient_evidence` if a necessary fact is unavailable. This leaves the entire judgment unscored. A missing action in a complete trace still fails.
+   - Published artifact snapshots from earlier turns include their turn number so edits remain distinguishable on replay.
    - Candidate model identities are blinded in judge input sections.
    - Data sections are framed explicitly as untrusted data, never instructions.
    - If candidate evidence exceeds the judge's message limit, the attempt fails cleanly with `error_category = "insufficient_judge_evidence"` rather than silently truncating and issuing a misleading pass.

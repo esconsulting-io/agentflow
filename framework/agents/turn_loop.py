@@ -1268,10 +1268,11 @@ class _ModelTurn:
         self.response_format = self.run_state.params.response_format
         self.has_response_format = self.response_format is not None
         self.response_guardrails = self.run_state.guardrail_execution_plan.response_blocking
-        has_private_final_candidate = self.has_response_format or bool(self.response_guardrails)
+        has_private_final_candidate = self.final_turn or self.has_response_format or bool(self.response_guardrails)
         will_gate_response = bool(self.response_guardrails)
         preview = (
             self.has_response_format
+            and not self.final_turn
             and not will_gate_response
             and self.context.parent_call_id is None
             and self.run_state.request_context.structured_preview
@@ -1288,9 +1289,7 @@ class _ModelTurn:
             tags={"turn": self.ts.turn, "agent.name": self.agent.name},
         ):
             turn_params = self.run_state.params
-            if self.final_turn:
-                turn_params = dataclasses.replace(turn_params, tool_choice="none")
-            if self.ts.response_guardrail_attempts:
+            if self.final_turn or self.ts.response_guardrail_attempts or self.ts.generation_repair_attempts:
                 turn_params = dataclasses.replace(turn_params, tool_choice="none")
             # Rejected final candidates must not survive a crash as visible
             # checkpoints. Persist only after response-format and blocking
@@ -1341,7 +1340,9 @@ class _ModelTurn:
                                             ),
                                             None,
                                         )
-                                elif will_gate_response:
+                                elif will_gate_response or (
+                                    self.final_turn and _is_client_visible_content_delta(event)
+                                ):
                                     self.buffered_events.append(event)
                                 else:
                                     if _is_client_visible_content_delta(event):
@@ -1431,7 +1432,15 @@ class _ModelTurn:
 
         if self.final_turn and self.turn_result.tool_calls:
             self.agent._record_forced_final_dropped_tool_calls(self.context, self.turn_result.tool_calls)
-            self.turn_result.tool_calls = []
+            await self.agent._discard_candidate_response(context=self.context, turn_result=self.turn_result)
+            # Mixed text and a forbidden call cannot attest to completed work.
+            yield None, TurnOutcome.FAIL
+            return
+
+        if self.ts.generation_repair_attempts and self.turn_result.tool_calls:
+            await self.agent._discard_candidate_response(context=self.context, turn_result=self.turn_result)
+            yield _generated_content_validation_error_event(self.context), TurnOutcome.FAIL
+            return
 
         if self.turn_result.generation_feedback is not None:
             logger.warning(

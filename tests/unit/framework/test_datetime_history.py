@@ -25,12 +25,13 @@ from framework import conversation_part_store
 from framework.agents._prompt_mixin import PromptMixin
 from framework.artifacts.context_writer import build_artifact_summary_event_payload
 from framework.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
-from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
+from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY
 from framework.conversations.conversation_records import message_records
 from framework.conversations.history_rebuilder import resolve_user_turn_started_at, stamp_user_message
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.model_requests.message_seq import SEQ_KEY
+from framework.prompts.runtime_blocks import RuntimePromptBlockGroups
 
 
 class _MixinHost(PromptMixin):
@@ -122,7 +123,6 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
     """
     host = _MixinHost()
     started_at = datetime(2026, 4, 20, 14, 30, 0)
-    replay_safe_content = "look this up\n\n<turn_context>\n<page_context>Pipeline</page_context>\n</turn_context>"
     tool_call_id = str(uuid4())
     root_call_id = str(uuid4())
     conversation_id = str(uuid4())
@@ -170,7 +170,11 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
             part_type="user",
             seq=1,
             content="look this up",
-            enrichment_data={TURN_INPUT_ENRICHMENT_KEY: build_turn_input_artifact(replay_safe_content)},
+            enrichment_data={
+                TURN_INPUT_ENRICHMENT_KEY: chat_message_persistence._build_persisted_turn_input(
+                    "look this up", request_context=request_context, runtime_prompt_groups=RuntimePromptBlockGroups()
+                )
+            },
             started_at=started_at,
         ),
         ConversationPartData(
@@ -210,6 +214,8 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
         for message in replayed
     ]
     assert live_stable_prefix == replayed_stable_prefix
+    assert replayed[0]["content"].endswith("</turn_context>\n\nlook this up")
+    assert replayed[0]["content"].count("<page_context>Pipeline</page_context>") == 1
     # The stamped user turn carries the time, so the trailing runtime-context
     # message has nothing left to say and is not emitted at all.
     assert len(live_rendered) == 4

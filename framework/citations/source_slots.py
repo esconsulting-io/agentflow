@@ -7,7 +7,7 @@ from typing import Any, Literal
 from framework.citations.handles import citation_handle, citation_handle_ordinal
 from framework.utils.result_paths import parse_result_path
 
-SourceKind = Literal["retrieval", "search_web"]
+SourceKind = Literal["retrieval", "search_web", "get_url_context"]
 SourcePath = tuple[str | int, ...]
 _MISSING = object()
 
@@ -41,6 +41,15 @@ def _canonical_paths(value: Any, kind: SourceKind, layout: Literal["natural", "m
     if not isinstance(value, Mapping):
         return []
     paths: list[SourcePath] = []
+    if kind == "get_url_context":
+        pages = value.get("pages")
+        if isinstance(pages, list):
+            paths.extend(
+                ("pages", i, "cite")
+                for i, page in enumerate(pages)
+                if isinstance(page, Mapping) and page.get("status") == "ok"
+            )
+        return paths
     if kind == "search_web":
         sources = value.get("sources")
         if isinstance(sources, list):
@@ -79,7 +88,7 @@ def citation_source_slots(
     Central preview envelopes preserve their source's paths; only their preview
     payload is evidence. Truncation manifests, locators and metadata are not.
     """
-    if source_kind not in {"retrieval", "search_web"} or slot_layout not in {"natural", "model"}:
+    if source_kind not in {"retrieval", "search_web", "get_url_context"} or slot_layout not in {"natural", "model"}:
         raise ValueError("Invalid citation source kind")
     payload, prefix = _preview(value)
     if expected_slots is None:
@@ -113,6 +122,8 @@ def search_source_kind(tool_name: str | None, result: Any) -> SourceKind | None:
     """The producer layout of a natural search result, or ``None`` when ``result`` is not one."""
     if not isinstance(result, Mapping):
         return None
+    if tool_name == "get_url_context" and result.get("type") == "url_context_result":
+        return "get_url_context"
     if tool_name == "retrieval":
         return "retrieval"
     if tool_name == "search_web" and result.get("type") == "search_web_result":

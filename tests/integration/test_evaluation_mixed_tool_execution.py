@@ -28,11 +28,13 @@ from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import EvaluationEnvironmentSession
+from framework.evals import dispatcher
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.integrations import web_search_client
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
+from scripts.eval.benchmark import audit_run, blind_review, verify_durable, verify_state
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
@@ -46,6 +48,8 @@ _LIVE_ARGUMENTS = {"query": "Anthropic"}
 _SEARCH_ARGUMENTS = {"query": "anthropic news", "limit": 3}
 # Conversation part ids derive from provider tool-call ids, so each test run needs its own.
 _LIVE_CALL_ID = f"call_live_recall_{uuid4().hex}"
+_SKILL_ARGUMENTS = {"skill_name": "planning"}
+_SKILL_CALL_ID = f"call_skill_{uuid4().hex}"
 _MOCK_CALL_ID = f"call_mocked_search_{uuid4().hex}"
 
 
@@ -60,7 +64,7 @@ def _generic_environment_result(tool: str, match_query_contains: str) -> object:
 
 
 class _ScriptedEvaluationLLM(MockLLMService):
-    """Candidate calls one live and one mocked tool in the same response; the judge returns a verdict."""
+    """Candidate calls live and mocked tools in the same response; the judge returns a verdict."""
 
     def _get_intelligent_response(self, messages, tools):
         user_text = "\n".join(str(message.get("content")) for message in messages if message.get("role") == "user")
@@ -76,8 +80,14 @@ class _ScriptedEvaluationLLM(MockLLMService):
             return "Here is what we said and the Anthropic news.", None
         if _MIXED_QUESTION in user_text:
             tool_names = {tool["function"]["name"] for tool in tools}
-            assert {"search_current_conversation", "search_web"} <= tool_names
+            self.candidate_prompt = "\n".join(str(message.get("content")) for message in messages)
+            self.candidate_tools = tool_names
+            assert {"load_skill", "search_current_conversation", "search_web"} <= tool_names
             return None, [
+                SimpleNamespace(
+                    id=_SKILL_CALL_ID,
+                    function=SimpleNamespace(name="load_skill", arguments=json.dumps(_SKILL_ARGUMENTS)),
+                ),
                 SimpleNamespace(
                     id=_LIVE_CALL_ID,
                     function=SimpleNamespace(name="search_current_conversation", arguments=json.dumps(_LIVE_ARGUMENTS)),
@@ -91,7 +101,7 @@ class _ScriptedEvaluationLLM(MockLLMService):
 
 
 @pytest.mark.parametrize("saved_mock", [False, True], ids=["packaged-environment", "saved-response"])
-async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
+async def test_candidate_turn_persists_live_and_mocked_tool_calls(
     saved_mock: bool,
     requires_database: str,  # noqa: ARG001 - prerequisite gate
     monkeypatch: pytest.MonkeyPatch,
@@ -117,7 +127,8 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         "get_web_search_http_client",
         lambda: httpx.AsyncClient(transport=httpx.MockTransport(record_web_search_request)),
     )
-    ServiceRegistry.register("llm_service", _ScriptedEvaluationLLM())
+    llm = _ScriptedEvaluationLLM()
+    ServiceRegistry.register("llm_service", llm)
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
 
     principal = authenticated_principal_fixture(
@@ -152,10 +163,14 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
                 "eval_environment": None if saved_mock else "generic",
                 "questions": [
                     {
+                        "scenario_id": "research",
                         "turns": [{"question": _MIXED_QUESTION, "expected_answer": "Context and Anthropic news."}],
                         "tool_mocks": [mock.model_dump(mode="json")] if saved_mock else [],
                     },
-                    {"turns": [{"question": _ANSWER_ONLY_QUESTION, "expected_answer": "ready"}]},
+                    {
+                        "scenario_id": "reply",
+                        "turns": [{"question": _ANSWER_ONLY_QUESTION, "expected_answer": "ready"}],
+                    },
                 ],
             },
         )
@@ -211,6 +226,15 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     )
     assert [mixed_attempt["status"], answer_only_attempt["status"]] == ["completed", "completed"]
 
+    # Only the packaged environment restricts the agent catalog. A per-question mock leaves it intact.
+    restricted = {"write_file", "save_as_file", "ResourceAuthorAgent"}
+    if saved_mock:
+        assert restricted <= llm.candidate_tools
+    else:
+        assert restricted.isdisjoint(llm.candidate_tools)
+        assert all(name not in llm.candidate_prompt for name in restricted)
+    assert "<name>planning</name>" in llm.candidate_prompt
+
     mock_result = _generic_environment_result("search_web", "anthropic")
     parts = await ConversationService.get_conversation_parts(mixed_conversation_id, limit=None)
     tool_parts = sorted(
@@ -224,11 +248,16 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     # The live tool really ran against this conversation; its text is the live search output.
     live_result = tool_parts[1][4]
     assert live_result["type"] == "string" and "Anthropic" in live_result["result"]
+    assert mixed_attempt["model_id"] not in live_result["result"]
+    skill_result = tool_parts[-1][4]
+    assert "# Planning" in skill_result["result"]
     assert tool_parts == [
         (_LIVE_CALL_ID, "search_current_conversation", "tool_request", _LIVE_ARGUMENTS, None),
         (_LIVE_CALL_ID, "search_current_conversation", "tool_response", None, live_result),
         (_MOCK_CALL_ID, "search_web", "tool_request", _SEARCH_ARGUMENTS, None),
         (_MOCK_CALL_ID, "search_web", "tool_response", None, mock_result),
+        (_SKILL_CALL_ID, "load_skill", "tool_request", _SKILL_ARGUMENTS, None),
+        (_SKILL_CALL_ID, "load_skill", "tool_response", None, skill_result),
     ]
     assert len(web_search_requests) == 0
 
@@ -243,6 +272,8 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         (_LIVE_CALL_ID, "search_current_conversation", "end", {"result": live_result["result"]}),
         (_MOCK_CALL_ID, "search_web", "start", {"input": _SEARCH_ARGUMENTS}),
         (_MOCK_CALL_ID, "search_web", "end", {"result": mock_result}),
+        (_SKILL_CALL_ID, "load_skill", "start", {"input": _SKILL_ARGUMENTS}),
+        (_SKILL_CALL_ID, "load_skill", "end", {"result": skill_result["result"]}),
     ]
 
     # Mock state is bound to the one candidate conversation that called the mocked tool.
@@ -273,3 +304,48 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         answer_only_attempt["conversation_id"], limit=None
     )
     assert [part.part_type for part in answer_only_parts] == ["user", "agent_text"]
+
+    if not saved_mock:
+        async with db.async_session_factory() as session:
+            packet = await blind_review(session, run_id)
+            assert {case["judge_attempt_id"] for case in packet["cases"]} == {
+                attempt["judge_attempts"][0]["id"] for attempt in (mixed_attempt, answer_only_attempt)
+            }
+            evidence = json.dumps(packet)
+            assert _MIXED_QUESTION in evidence and "Here is what we said" in evidence
+            assert "The answer matches." not in evidence and mixed_attempt["model_id"] not in evidence
+            # A passing semantic grade cannot substitute for a missing saved deliverable.
+            checks = {
+                "artifact_saved": {"scenarios": ["research"], "schema": {"properties": {"artifacts": {"minItems": 1}}}}
+            }
+            report = await audit_run(session, run_id, checks, replay=2)
+            assert report["failures"] == [mixed_attempt["id"]]
+            assert report["paired"] == 0 and len(report["cases"]) == 2
+            verified = {"run_id": run_id, "checked": 1, "failures": [], "unverified": []}
+            assert await verify_state(session, run_id, {"research": {}}) == verified
+            # A successful judged answer cannot stand in for a persisted question.
+            check = {"asked": {"scenarios": ["research"], "schema": {"properties": {"questions": {"minItems": 1}}}}}
+            report = await verify_durable(session, run_id, check)
+            assert report["failures"] == [{"candidate_attempt_id": mixed_attempt["id"], "check": "asked"}]
+            missing = await verify_state(session, run_id, {"reply": {}})
+            assert missing["checked"] == 0
+            assert missing["unverified"] == [
+                {"scenario_id": "reply", "candidate_attempt_id": answer_only_attempt["id"]}
+            ]
+
+        # Lose the acknowledgement after commit. A fresh verifier must see the delivery even
+        # though the answer and the passing model judgment still describe read-only work.
+        async with tenant_context(os.environ["TENANT"]):
+            await dispatcher.dispatch_eval_environment_tool(
+                eval_environment="generic",
+                conversation_id=mixed_conversation_id,
+                tool_name="send_email",
+                arguments={"to": ["dana.lee@acme-corp.example"]},
+            )
+        dispatcher.reset_eval_environment_runtime_for_testing()
+        async with db.async_session_factory() as session:
+            assert (await verify_state(session, run_id, {"research": {}}))["failures"] == [
+                {"scenario_id": "research", "candidate_attempt_id": mixed_attempt["id"]}
+            ]
+            sent = {"sent_emails": {"em-dana-meeting-001": {"thread_id": "thread-dana-meeting-001"}}}
+            assert await verify_state(session, run_id, {"research": sent}) == verified

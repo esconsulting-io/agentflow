@@ -93,8 +93,7 @@ def script(provider: httpx.Client, *steps: dict[str, Any]) -> str:
 def provider_requests(provider: httpx.Client, needle: str) -> list[dict]:
     """Requests the scripted provider saw whose user text (or answer) contains ``needle``.
 
-    The log keeps only the tail of the user text, and agent turns now append ``<system_reminders>`` after the
-    user message, which can push the marker out of it; an echo turn's answer still carries its token.
+    The log keeps only the tail of the user text. An echo turn's answer also carries its token.
     """
     return [
         entry

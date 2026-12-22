@@ -29,22 +29,6 @@ _FOLLOW_UP_MAX_TOKENS = 300
 _FOLLOW_UP_TEMPERATURE = 0.3
 
 
-_ALLOWED_FOLLOW_UP_SOURCES = frozenset(
-    {
-        "email",
-        "calendar",
-        "tasks",
-        "crm",
-        "knowledge_base",
-        "web_search",
-        "slack",
-        "reminders",
-        "meeting_notes",
-        "follow_up",
-    }
-)
-
-
 FOLLOW_UP_PROMPT = """You will receive the last few messages from a conversation between a user and an AI assistant
 Your job is to suggest 0-3 things the user might want to ask
 next based on the conversation history.
@@ -67,34 +51,12 @@ WRITING RULES:
 - Never write generic filler ("Tell me more", "Search for more information").
 - Never write from the assistant's perspective.
 
-SOURCE MAPPING:
-Each suggestion needs a "sources" array indicating which capability it would use.
-- Allowed values: email, calendar, tasks, crm, knowledge_base, web_search, slack, reminders, meeting_notes, follow_up
-- Use follow_up for conversational questions or clarifications that don't require a specific tool.
-- Use a capability source only when the suggestion explicitly requires that system.
-- Default to follow_up when uncertain.
+Suggest only conversational next steps that can be answered from these messages.
+Do not assume access to any tools, integrations or external data. Use ["follow_up"] as the only source.
+Example: "How does this affect our **Q2 targets**?"
 
-GOOD (user-voiced, specific, actionable):
-- "**draft** a reply to Sarah?" -> ["email"]
-- "**create** a task for the Friday review" -> ["tasks"]
-- "**update** this opp to Negotiation?" -> ["crm"]
-- "How does this affect our **Q2 targets**?" -> ["follow_up"]
-
-Return ONLY valid JSON:
-{
-  "should_suggest": true | false,
-  "suggestions": [
-    {
-      "text": "user-voiced suggestion (<= 60 chars) with **bold** action",
-      "sources": ["source1"] or ["source1", "source2"]
-    }
-  ]
-}
-
-Rules:
-- 0-3 suggestions (0 if should_suggest is false)
-- sources must be lowercase, 1-2 per suggestion
-- sources must be from the allowed values listed above"""
+Return only JSON with a boolean should_suggest and an array of suggestions.
+{"should_suggest":true,"suggestions":[{"text":"What are the **tradeoffs**?","sources":["follow_up"]}]}"""
 
 
 class LLMConversationMessage(TypedDict):
@@ -173,7 +135,9 @@ def parse_follow_up_suggestions(raw_content: str) -> list[FollowUpSuggestion]:
     parsed = json.loads(raw_content)
     if not isinstance(parsed, dict):
         raise ValueError("Invalid follow-up suggestions response: expected an object")
-    if parsed.get("should_suggest") is False:
+    if not isinstance(parsed.get("should_suggest"), bool):
+        raise ValueError("Invalid follow-up suggestions response: expected boolean should_suggest")
+    if not parsed["should_suggest"]:
         return []
 
     suggestions = parsed.get("suggestions")
@@ -190,16 +154,9 @@ def parse_follow_up_suggestions(raw_content: str) -> list[FollowUpSuggestion]:
         sources = suggestion.get("sources")
         if not isinstance(text, str) or not text.strip() or not isinstance(sources, list):
             raise ValueError("Invalid follow-up suggestions response: each suggestion must have text and sources")
-        clean_sources: list[str] = []
-        for source in sources:
-            if not isinstance(source, str):
-                raise ValueError("Invalid follow-up suggestions response: source must be a string")
-            if source not in _ALLOWED_FOLLOW_UP_SOURCES:
-                raise ValueError(f"Invalid follow-up suggestions response: unknown source '{source}'")
-            clean_sources.append(source)
-        if len(clean_sources) < 1 or len(clean_sources) > 2:
-            raise ValueError("Invalid follow-up suggestions response: sources must contain 1-2 items")
-        result.append({"text": text, "sources": clean_sources})
+        if sources != ["follow_up"]:
+            raise ValueError("Invalid follow-up suggestions response: only conversational follow-ups are available")
+        result.append({"text": text, "sources": sources})
     return result
 
 

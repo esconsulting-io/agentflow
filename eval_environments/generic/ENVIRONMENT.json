@@ -4,12 +4,16 @@
   "live_tools": [
     "DefaultSubAgent",
     "ResearchAgent",
+    "ask_question",
+    "calculator",
     "cancel_wait",
     "checkpoint_goal",
     "complete_goal",
     "delay",
     "get_agent_progress",
     "get_cached_result",
+    "load_artifact_spec",
+    "load_skill",
     "message_agent",
     "planning",
     "read_artifact",
@@ -1282,7 +1286,11 @@
     },
     {
       "tool": "write_wiki",
-      "arguments": {},
+      "arguments": {
+        "path": "notes/q3-planning.md",
+        "content": "# Q3 Planning\n\nDate: July 15, 2026",
+        "expected_updated_at": null
+      },
       "result": {
         "path": "notes/q3-planning.md",
         "content": "# Q3 Planning\n\nDate: July 15, 2026",
@@ -1296,12 +1304,17 @@
             "updated_at": "2026-07-15T10:00:00+00:00"
           }
         }
-      },
-      "is_default": true
+      }
     },
     {
       "tool": "edit_wiki",
-      "arguments": {},
+      "arguments": {
+        "path": "projects/launch.md",
+        "old_text": "- Publish customer announcement",
+        "new_text": "- Publish customer announcement\n- Send stakeholder update",
+        "expected_updated_at": "2026-07-10T09:00:00+00:00",
+        "replace_all": false
+      },
       "result": {
         "path": "projects/launch.md",
         "updated_at": "2026-07-15T10:05:00+00:00"
@@ -1314,8 +1327,7 @@
             "updated_at": "2026-07-15T10:05:00+00:00"
           }
         }
-      },
-      "is_default": true
+      }
     },
     {
       "tool": "save_memory",
@@ -1517,36 +1529,6 @@
       "is_default": true
     },
     {
-      "tool": "calculator",
-      "arguments": {},
-      "result": {
-        "expression": "15% of 240",
-        "result": 36
-      },
-      "access": "read",
-      "match_query_contains": "240"
-    },
-    {
-      "tool": "calculator",
-      "arguments": {},
-      "result": {
-        "expression": "ROI on $200k contract with $50k/year savings",
-        "result": 25
-      },
-      "access": "read",
-      "match_query_contains": "50000"
-    },
-    {
-      "tool": "calculator",
-      "arguments": {},
-      "result": {
-        "expression": "15% of 240",
-        "result": 36
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
       "tool": "search_past_conversations",
       "arguments": {},
       "result": {
@@ -1591,30 +1573,6 @@
       "match_arguments": {
         "target_conversation_id": "conv-adams-001"
       }
-    },
-    {
-      "tool": "ask_question",
-      "arguments": {},
-      "result": {
-        "answers": [
-          {
-            "question_id": "default",
-            "selected_option_ids": [
-              "default"
-            ],
-            "freeform_text": null
-          }
-        ]
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "load_artifact_spec",
-      "arguments": {},
-      "result": "Follow the available_artifacts catalog tag contract for the requested artifact type.",
-      "access": "read",
-      "is_default": true
     },
     {
       "tool": "send_email",

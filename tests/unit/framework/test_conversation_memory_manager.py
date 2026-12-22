@@ -1606,3 +1606,46 @@ async def test_compaction_waits_for_complete_coverage_in_the_same_turn(stale_che
     assert "Approved budget is $4,000; venue is Rotterdam." in result[1]["content"]
     assert result[2:] == history[-2:]
     assert history == original
+
+
+@pytest.mark.asyncio
+async def test_native_checkpoint_hands_off_decisions_without_provider_state_or_tool_preambles():
+    from framework.llm.model_dispatch import _fence_reasoning_artifacts
+
+    model = "openai/gpt-5.4"
+
+    async def compact(*, response_metadata, **kwargs):
+        response_metadata["compaction_output"] = {
+            "items": [{"type": "compaction", "id": "cmp_1", "encrypted_content": "private"}],
+            "output_tokens": 40,
+        }
+        response_metadata["_reasoning_provenance"] = {"model": model, "account": "first", "tools_digest": "d"}
+
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(keep_messages=2), llm_service=types.SimpleNamespace(create_response=compact)
+    )
+    history = [
+        {"role": "user", "content": "Choose a supplier."},
+        {"role": "assistant", "content": "Retain B because A missed the deadline.", "reasoning": "private reasoning"},
+        {
+            "role": "assistant",
+            "content": "Sending the order",
+            "tool_calls": [
+                {"id": "order", "type": "function", "function": {"name": "submit_order", "arguments": "{}"}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "order", "content": "private payload"},
+        {"role": "user", "content": "What did we decide?"},
+    ]
+    handoff, tail = await manager.compact_history(
+        history, request=SummaryRequest(model=model), trigger_reason="test", persist_checkpoint=False
+    )
+    assert tail == history[-1]
+    assert handoff["native_compaction"]["items"][0]["encrypted_content"] == "private"
+    _fence_reasoning_artifacts(
+        handoff, target_model="openai/gpt-5.4-mini", provider_account="second", tools_digest=None, response_metadata={}
+    )
+    assert "native_compaction" not in handoff
+    assert "Retain B because A missed the deadline." in handoff["content"]
+    assert "Sending the order" not in handoff["content"]
+    assert "private" not in str(handoff)

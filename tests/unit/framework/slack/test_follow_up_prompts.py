@@ -50,20 +50,8 @@ def _message_turn():
 
 
 def test_parse_follow_up_suggestions_accepts_spa_contract() -> None:
-    raw = json.dumps(
-        {
-            "should_suggest": True,
-            "suggestions": [
-                {"text": "**draft** a reply to Sarah?", "sources": ["email"]},
-                {"text": "What changed in the **Slack thread**?", "sources": ["slack", "follow_up"]},
-            ],
-        }
-    )
-
-    assert parse_follow_up_suggestions(raw) == [
-        {"text": "**draft** a reply to Sarah?", "sources": ["email"]},
-        {"text": "What changed in the **Slack thread**?", "sources": ["slack", "follow_up"]},
-    ]
+    suggestions = [{"text": "What are the **tradeoffs**?", "sources": ["follow_up"]}]
+    assert parse_follow_up_suggestions(json.dumps({"should_suggest": True, "suggestions": suggestions})) == suggestions
 
 
 def test_parse_follow_up_suggestions_returns_empty_when_model_declines() -> None:
@@ -75,6 +63,9 @@ def test_parse_follow_up_suggestions_returns_empty_when_model_declines() -> None
 @pytest.mark.parametrize(
     "raw",
     [
+        json.dumps({"should_suggest": "false", "suggestions": [{"text": "more", "sources": ["follow_up"]}]}),
+        json.dumps({"should_suggest": True, "suggestions": [{"text": "Send it", "sources": ["slack"]}]}),
+        json.dumps({"should_suggest": True, "suggestions": [{"text": "more", "sources": ["follow_up", "follow_up"]}]}),
         json.dumps({"should_suggest": True, "suggestions": [{}, {}, {}, {}]}),
         json.dumps({"should_suggest": True, "suggestions": [{"text": "bad", "sources": ["unknown"]}]}),
         json.dumps({"should_suggest": True, "suggestions": [{"text": "bad", "sources": []}]}),
@@ -161,7 +152,7 @@ async def test_generate_slack_follow_up_prompts_calls_llm_like_spa(
                                 {
                                     "should_suggest": True,
                                     "suggestions": [
-                                        {"text": "**draft** a reply to Sarah?", "sources": ["email"]},
+                                        {"text": "**draft** a reply to Sarah?", "sources": ["follow_up"]},
                                     ],
                                 }
                             )

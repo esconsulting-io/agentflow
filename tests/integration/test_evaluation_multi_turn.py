@@ -185,8 +185,20 @@ async def test_a_two_turn_question_runs_both_turns_in_one_conversation_and_passe
     # The judge saw each turn's own expected and candidate answers, and where each turn's trace begins.
     lines = provider.judge_inputs["A1"].split("\n")
     assert json.loads(lines[lines.index("## Turns") + 1]) == [
-        {"turn": 1, "question": "A1: six times seven?", "expected_answer": "42", "candidate_answer": "42 for A1"},
-        {"turn": 2, "question": "A2: and that plus nothing?", "expected_answer": "42", "candidate_answer": "42 for A2"},
+        {
+            "turn": 1,
+            "question": "A1: six times seven?",
+            "expected_answer": "42",
+            "candidate_answer": "42 for A1",
+            "tool_requests": [],
+        },
+        {
+            "turn": 2,
+            "question": "A2: and that plus nothing?",
+            "expected_answer": "42",
+            "candidate_answer": "42 for A2",
+            "tool_requests": [],
+        },
     ]
     trace_events = json.loads(lines[lines.index("## Candidate trace") + 1])["events"]
     # This provider's usage rows carry no call id, so no agent parts attach to the trace; the turn boundaries do.
@@ -375,3 +387,39 @@ async def test_rejudging_an_attempt_recorded_before_turns_finds_its_answer(multi
         [{"turn": 1, "verdict": "pass", "reason": "Turn 1 compared with 42."}],
     )
     assert provider.requests[-1] == "judge:B1"
+
+
+async def test_judge_sees_the_original_draft_and_its_revision(multi_turn_harness, monkeypatch):
+    api, _, database = multi_turn_harness
+    wait = evals_endpoint.await_evaluation_chat_response
+    created = await api.run([["A1: draft", "A2: revise"]])
+    draft = None
+
+    async def publish_draft(submitted):
+        nonlocal draft
+        response = await wait(submitted)
+        if response["assistant_message"] == "42 for A1":
+            draft = await evals_endpoint.ArtifactService.create_artifact(
+                conversation_id=response["conversation_id"],
+                artifact_type="draft_email",
+                content={"subject": "Original"},
+                created_by_part_id="draft-creation",
+                validate_content=False,
+            )
+        elif response["assistant_message"] == "42 for A2":
+            assert draft is not None
+            async with database.async_session_factory() as session, session.begin():
+                await session.execute(
+                    text("UPDATE artifact_instances SET content = :revision WHERE id = :id"),
+                    {"revision": json.dumps({"subject": "Revised"}), "id": draft.id},
+                )
+        return response
+
+    monkeypatch.setattr(evals_endpoint, "await_evaluation_chat_response", publish_draft)
+    finished = await api.process(created["id"])
+    judge = _attempt(finished, 0)["judge_attempts"][0]
+    assert judge["status"] == "completed"
+    part = await ConversationService.get_conversation_part("message_" + judge["id"])
+    artifacts = json.loads(part.content.splitlines()[-1])["artifacts"]
+    assert {(a.get("turn"), a["content"]["subject"]) for a in artifacts} == {(1, "Original"), (None, "Revised")}
+    assert len({a["id"] for a in artifacts}) == 1

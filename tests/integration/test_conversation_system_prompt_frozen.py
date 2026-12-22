@@ -84,6 +84,15 @@ def _text(message: dict[str, Any]) -> str:
     return content if isinstance(content, str) else "\n".join(str(part.get("text", "")) for part in content)
 
 
+def _without_live_reminders(text: str) -> str:
+    prefix, marker, rest = text.partition("<system_reminders>")
+    if not marker:
+        return text
+    _, end, user = rest.partition("</system_reminders>\n\n")
+    assert end
+    return prefix + user
+
+
 def _newest_user(messages: list[dict[str, Any]]) -> dict[str, Any]:
     return [message for message in messages if message.get("role") == "user"][-1]
 
@@ -320,7 +329,8 @@ async def test_system_prompt_bytes_survive_memory_date_and_catalog_changes(conve
     await conversation.remember("Prefers metric units.")
     conversation.llm.before_child_call = lambda: conversation.remember("Owns a sailboat.")
 
-    conversation_id = await conversation.send("What changed this week?")
+    request = "What changed this week? Copy this text exactly:\n# Release notes\n\nDate: March 2"
+    conversation_id = await conversation.send(request)
     first_root, mid_turn_root = conversation.llm.root_calls
     (first_child,) = conversation.llm.child_calls
     root_system = _system(first_root)
@@ -331,6 +341,8 @@ async def test_system_prompt_bytes_survive_memory_date_and_catalog_changes(conve
     assert child_system != root_system
     assert _system(mid_turn_root) == root_system
     first_user_message = _newest_user(first_root)
+    assert _text(first_user_message).endswith(request)
+    assert _text(_newest_user(mid_turn_root)).endswith(request)
     assert '<local_date timezone="America/New_York">Monday, 2026-03-02</local_date>' in _text(first_user_message)
 
     conversation.llm.before_child_call = None
@@ -391,7 +403,7 @@ async def test_persisted_company_edits_and_clear_reach_chat_and_wake_without_rew
     assert "https://old.example/" in prefix
     assert "<company_context_update" not in _newest_user_text(conversation.llm.root_calls[0])
     # Live reminders intentionally do not enter historical user content.
-    original_user = _text(_newest_user(conversation.llm.root_calls[0])).split("<system_reminders>")[0].rstrip()
+    original_user = _without_live_reminders(_text(_newest_user(conversation.llm.root_calls[0])))
     stored = await _stored_prompts(conversation_id)
 
     # A real committed edit, with untrusted markup and enough content to require a bounded reminder.
@@ -613,7 +625,7 @@ async def test_a_response_preference_override_applies_to_its_own_turn_only(conve
     conversation_id = await conversation.send("Turn one.")
     root_system = _system(llm.root_calls[0])
     child_system = _system(llm.child_calls[0])
-    turn_one_user = _newest_user_text(llm.root_calls[0]).split("<system_reminders>")[0].rstrip()
+    turn_one_user = _without_live_reminders(_newest_user_text(llm.root_calls[0]))
 
     llm.delegation_overrides = {"voice": "candid"}
     await conversation.send("Turn two.", conversation_id, voice="quirky")
@@ -635,7 +647,7 @@ async def test_a_response_preference_override_applies_to_its_own_turn_only(conve
     assert _OVERRIDE not in _newest_user_text(turn_three_root)
     assert _OVERRIDE not in _newest_user_text(llm.child_calls[2])
     replayed_turn_two = [message for message in turn_three_root if message.get("role") == "user"][-2]
-    assert _text(replayed_turn_two) == turn_two_user.split("<system_reminders>")[0].rstrip()
+    assert _text(replayed_turn_two) == _without_live_reminders(turn_two_user)
 
 
 async def test_agent_and_caller_block_edits_reach_the_next_turn(

@@ -1323,15 +1323,18 @@ def test_sub_agent_inject_runtime_context_keeps_replay_safe_user_turn_with_no_su
     assert "goal_1" not in user_content
 
 
-def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context():
+def test_runtime_context_keeps_verbatim_user_input_last_even_with_reminders():
+    """Generated dates once became part of the text the model copied into a wiki write."""
+    original = "  Copy exactly:\n<turn_context>literal example</turn_context>\n  "
     host = _MixinHost()
     messages = [
         {"role": "system", "content": "stable system prefix"},
-        {"role": "user", "content": "what should I do?"},
+        {"role": "user", "content": original},
     ]
     request_context = RuntimeContext(
         memory_enabled=True,
         memory_policy=MemoryPolicy(),
+        runtime_prompt_blocks={"page": "<page_context>Sheet</page_context>"},
         user_prompt_prefix_blocks=["<selected_account>\nAcme\n</selected_account>"],
         user_prompt_reminder_blocks=["<datetime>\nToday\n</datetime>"],
     )
@@ -1342,11 +1345,11 @@ def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context(
     )
 
     user_content = updated[1]["content"]
-    assert user_content.startswith("<selected_account>")
-    assert "what should I do?" in user_content
-    assert user_content.endswith("</system_reminders>")
+    assert user_content.endswith("\n\n" + original)
+    assert messages[1]["content"] == original
+    assert user_content.index("<selected_account>") < user_content.index("<page_context>")
+    assert user_content.index("<page_context>") < user_content.index("<system_reminders>")
     assert "<datetime>\nToday\n</datetime>" in user_content
-    assert "<system_reminders>" in user_content
 
 
 # ---------------------------------------------------------------------------

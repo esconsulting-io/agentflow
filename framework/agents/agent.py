@@ -82,6 +82,7 @@ from framework.database.connection import get_database, tenant_write_scope
 from framework.database.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
 from framework.database.job_control.job_identity import sub_agent_async_job_id
 from framework.database.job_control.root_turn_authority import RootTurnAuthorityUnavailable, recording_own_cancellation
+from framework.evals.dispatcher import eval_environment_available_tools
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.executable import Executable
 from framework.execution.recording import ExecutionService
@@ -867,6 +868,7 @@ class Agent(
     ) -> list[dict[str, Any]]:
 
         eval_environment = request_context.eval_environment if request_context is not None else None
+        permitted = eval_environment_available_tools(eval_environment) if eval_environment is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
         # A catalog read with no request context has no resolved memory consent, so memory is off, as for runs.
         memory_enabled = request_context is not None and request_context.memory_enabled
@@ -913,7 +915,9 @@ class Agent(
                 contributions.extension_contribution_registry.is_tool_runtime_enabled(tool_name)
             ):
                 continue
-            if eval_environment is not None and tool is None:
+            if eval_environment is not None and (
+                tool is None or (permitted is not None and tool_name not in permitted)
+            ):
                 continue
             if not executable_is_enabled_by_runtime_decisions(
                 resource_decisions,

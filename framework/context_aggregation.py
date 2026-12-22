@@ -277,17 +277,15 @@ def build_llm_input_with_context_tags(
     ]
 
     # Deterministic ordering inside turn_context: mentions -> unavailable -> KB -> documents.
-    parts: list[str] = []
+    llm_input = message
     context_parts = [*entity_tags, *([unavailable_tag] if unavailable_tag else []), *kb_blocks, *doc_tags]
     if context_parts:
         connected_source_data = data_provenance_disclosure(
             "\n\n".join(context_parts),
             source=CONNECTED_SOURCE_PROVENANCE,
         )
-        parts.append(wrap_turn_context(connected_source_data))
-    parts.append(message)
-
-    llm_input = "\n\n".join([p for p in parts if p and str(p).strip()]).strip()
+        prefix = wrap_turn_context(connected_source_data)
+        llm_input = f"{prefix}\n\n{message}" if message else prefix
 
     # Build structured enrichment_data for persistence alongside original user content.
     # This allows the LLM to receive the enriched input while the UI shows only
