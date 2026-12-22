@@ -83,7 +83,7 @@ from framework.llm.tenant_default_models import (
     set_credentialed_default,
 )
 from framework.llm.tenant_llm_types import OpenRouterLiteLLMParams, ResolvedAgentLlmConfig, ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
+from framework.llm.tenant_model_policy import NoChatModelError, TenantModelPolicy, TenantModelPolicyError
 from framework.llm.tenant_resolution import ResolvedTenantModel, chat_model_waterfall
 from framework.llm.tenant_resolver import tenant_resolver_factory
 from framework.memory.reembed_queue import enqueue_memory_reembed_in_session
@@ -415,7 +415,7 @@ class TenantLLMService(TenantModelSettings):
             return ResolvedTenantModel(
                 model=candidate, policy=policy, was_remapped=model is not None and candidate != model
             )
-        raise TenantModelPolicyError(
+        raise NoChatModelError(
             tenant_resolution.no_model_message(
                 task or f"model '{model}'",
                 tenant_id=tenant_id,

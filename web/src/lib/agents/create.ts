@@ -2,16 +2,14 @@
 import {
   listAgentSubAgentsApiV1AgentsAgentIdSubAgentsGet, listArtifactTypesApiV1ArtifactTypesGet,
   listCatalogSkillsApiV1SkillsGet, listCatalogToolsApiV1ToolsGet, listGuardrailsApiV1GuardrailsGet,
-  listKnowledgeBasesApiV1KnowledgeBasesGet, putScopedResourceBindingApiV1AdminScopesResourceBindingsPut,
+  putScopedResourceBindingApiV1AdminScopesResourceBindingsPut,
 } from "@es-agentflow/sdk";
 import { parseAgent } from "../responses/agents.ts";
 import { parseArtifactTypeSummary } from "../responses/artifacts.ts";
 import { parseGuardrailSummary } from "../responses/guardrails.ts";
-import { parseKnowledgeBaseSummary } from "../responses/knowledge-bases.ts";
 import { parseSkill } from "../responses/skills.ts";
 import { parseToolSummary } from "../responses/tools.ts";
 import { parseScopedResourceBinding } from "../responses/resources/admin_scopes.ts";
-import type { KnowledgeBaseSummary } from "../responses/knowledge-bases.ts";
 import type { ModelInfo } from "../responses/models.ts";
 import type { ScopePath, ScopedResourceBinding } from "../responses/resources/admin_scopes.ts";
 import type { AgentCreateOptions as SubAgentCreateOptions } from "../responses/resources/agents.ts";
@@ -19,6 +17,7 @@ import type { AgentSummary } from "../agents.ts";
 import { sdkRecordIcon } from '../record-icons.ts';
 import type { CreationSession, CreationSetupStep } from "./creation-session.ts";
 import { operations } from "./errors.ts";
+import { everyKnowledgeBase } from "./knowledge-base-pages.ts";
 import type { SdkAgentsContext } from "./sdk-context.ts";
 import { availability, labelFor, policy, sameScope } from "./sdk-context.ts";
 import { WriteRejectedError } from "./write-outcome.ts";
@@ -157,21 +156,6 @@ export function unfinishedSetupSummary(scope: ScopePath | null, name: string, pe
   if (uncertain) return "One step may not have been saved.";
   return !below || pending.includes("p07.suppress-root") ? `Until it is, ${name} is available to the whole tenant, not only ${here}.` : `Until it is, ${name} is unavailable at ${here}.`;
 }
-/**
- * Every available knowledge base. `knowledge_bases.list` is the one catalog read the SDK pages
- * (100 rows per request by default), so it is read until a page is empty or brings nothing new: a
- * server that caps `limit` or ignores `offset` still ends the loop. The same rule as the saved
- * agent's read in ./resources.ts, which is private to that module.
- */
-async function everyKnowledgeBase(request: ReturnType<SdkAgentsContext["core"]>) {
-  const all: KnowledgeBaseSummary[] = [], seen = new Set<string>();
-  for (let page = 0; page < 500; page++) {
-    const rows = (await listKnowledgeBasesApiV1KnowledgeBasesGet({ ...request(), query: { include_unavailable: false, management_view: false, limit: 100, offset: all.length } })).data.map(row => parseKnowledgeBaseSummary(row)).filter(row => !seen.has(row.id));
-    if (!rows.length) break;
-    for (const row of rows) { seen.add(row.id);all.push(row); }
-  }
-  return all;
-}
 export function sdkCreate(context: SdkAgentsContext): CreateRepository {
   const mainAgent = () => [...context.handles.values()].find(handle => handle.row.kind === "main");
   /** Empty/omitted parents use the main administration route; a non-empty set uses one of its parents. */
@@ -227,7 +211,7 @@ export function sdkCreate(context: SdkAgentsContext): CreateRepository {
       const rows: CreationChoice[] = kind === "skills" ? (await listCatalogSkillsApiV1SkillsGet(options)).data.map(row => parseSkill(row)).map(item => ({ id: item.id, label: item.name, description: item.description, available: item.available }))
         : kind === "artifacts" ? (await listArtifactTypesApiV1ArtifactTypesGet(options)).data.map(row => parseArtifactTypeSummary(row)).map(item => ({ id: item.id, label: item.label || item.name, description: item.description ?? "", available: item.available }))
           : kind === "tools" ? (await listCatalogToolsApiV1ToolsGet(options)).data.map(row => parseToolSummary(row)).map(item => ({ id: item.id, label: item.display_name || item.name, description: item.description ?? "", ...(item.group ? { group: item.group } : {}), available: item.available !== false }))
-            : (await everyKnowledgeBase(request)).map(item => ({ id: item.id, label: item.name, description: item.description ?? "", available: item.available !== false }));
+            : (await everyKnowledgeBase(request, { include_unavailable: false })).map(item => ({ id: item.id, label: item.name, description: item.description ?? "", available: item.available !== false }));
       signal.throwIfAborted();
       // Tools are grouped, so keep each group together; the catalog order is kept within a group.
       return kind === "tools" ? [...rows].sort((a, b) => (a.group ?? "￿").localeCompare(b.group ?? "￿")) : rows;

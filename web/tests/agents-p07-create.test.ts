@@ -47,12 +47,12 @@ test("p07/ creation offers every available knowledge base, past the SDK's first 
   assert.deepEqual([choices[0].label, choices.at(-1)!.label], ["Base 1", "Base 230"]);
   assert.equal(choices.some(item => item.label === "Base 8"), false, "a knowledge base unavailable in this scope is not offered");
   assert.equal(new Set(choices.map(item => item.id)).size, 229);
-  const pages = api.calls.slice(since).filter(call => call.path === "/api/v1/knowledge-bases").map(call => new URLSearchParams(call.search).get("offset"));
-  assert.deepEqual(pages, ["0", "100", "200", "229"]);
+  const pages = api.calls.slice(since).filter(call => call.path === "/api/v1/knowledge-bases").map(call => new URLSearchParams(call.search).get("cursor"));
+  assert.deepEqual(pages, [null, "after-100", "after-200"]);
 });
-test("p07/ the knowledge-base read ends when a server ignores the offset or caps the page size", async () => {
-  const ignoring = await setup({ prepare: api => { api.state.catalogs.knowledgeBases.length = 0;api.state.catalogs.knowledgeBases.push(...bases(130));knowledgeBasePaging(api.state).ignoreOffset = true; } });
-  assert.equal((await ignoring.repository.creationCatalog("knowledge-bases", signal())).length, 100);
+test("p07/ the knowledge-base read fails when the cursor does not advance and follows a capped page size", async () => {
+  const ignoring = await setup({ prepare: api => { api.state.catalogs.knowledgeBases.length = 0;api.state.catalogs.knowledgeBases.push(...bases(130));knowledgeBasePaging(api.state).ignoreCursor = true; } });
+  await assert.rejects(ignoring.repository.creationCatalog("knowledge-bases", signal()), /did not advance/);
   const capped = await setup({ prepare: api => { api.state.catalogs.knowledgeBases.length = 0;api.state.catalogs.knowledgeBases.push(...bases(130));knowledgeBasePaging(api.state).cap = 50; } });
   assert.equal((await capped.repository.creationCatalog("knowledge-bases", signal())).length, 130);
 });

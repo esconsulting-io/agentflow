@@ -58,6 +58,7 @@ def checkout(tmp_path):
     for name in ("local_up.py", "local_dev.py"):
         shutil.copy(REPO / "scripts" / name, tmp_path / "scripts" / name)
     (tmp_path / "scripts/migrate_tenants.py").touch()
+    (tmp_path / "scripts/create_tenant_bucket.py").touch()
     (tmp_path / "main.py").write_text(API)
     (tmp_path / "config").mkdir()
     (tmp_path / "config/uvicorn_logging.json").write_text('{"version": 1}')
@@ -73,10 +74,11 @@ def checkout(tmp_path):
 
 
 def _choose_ports(checkout: Path, web_port: int | None = None) -> tuple[int, int]:
-    api, web, postgres, redis = _free_port(), web_port or _free_port(), _free_port(), _free_port()
+    api, web, postgres, redis, s3 = _free_port(), web_port or _free_port(), _free_port(), _free_port(), _free_port()
     (checkout / ".env.local").write_text(
         f"AGENTFLOW_LOCAL_API_PORT={api}\nAGENTFLOW_LOCAL_WEB_PORT={web}\n"
         f"AGENTFLOW_LOCAL_POSTGRES_PORT={postgres}\nAGENTFLOW_LOCAL_REDIS_PORT={redis}\n"
+        f"AGENTFLOW_LOCAL_S3_PORT={s3}\n"
     )
     return api, web
 

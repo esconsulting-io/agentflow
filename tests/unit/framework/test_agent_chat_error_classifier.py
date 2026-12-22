@@ -4,6 +4,7 @@ import pytest
 from framework.agent_chat_error_classifier import (
     classify_agent_chat_error,
     enrich_error_info,
+    error_part_content,
     error_part_extra_metadata,
     project_public_error_content,
 )
@@ -18,6 +19,7 @@ from framework.llm.providers.errors import (
     ProviderTransportError,
     raise_for_provider_status,
 )
+from framework.llm.tenant_model_policy import NoChatModelError
 
 
 def _exception_named(name: str, message: str) -> BaseException:
@@ -167,6 +169,14 @@ def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget(
     assert rate_limit["retry_after_seconds"] == 12
     assert classify_agent_chat_error(error_type="TenantModelPolicyError")["error_category"] == "model_policy"
     assert classify_agent_chat_error(error_type="HistoryBudgetExceeded")["error_category"] == "request_too_large"
+
+
+def test_a_missing_chat_model_tells_the_user_where_to_fix_it_live_and_after_a_refresh() -> None:
+    classified = classify_agent_chat_error(exc=NoChatModelError("internal detail for tenant 'acme'"))
+
+    assert (classified["error_category"], classified["retryable"]) == ("model_policy", False)
+    assert "Model Access" in classified["user_message"]
+    assert error_part_content("NoChatModelError") == f"**Error**: {classified['user_message']}"
 
 
 def _runtime_error_types(base: type) -> list[str]:

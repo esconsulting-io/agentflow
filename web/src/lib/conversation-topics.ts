@@ -76,7 +76,8 @@ export class TopicsRequestError extends Error {
 
 export class TopicsAccessError extends Error {}
 export class TaggingModelConflict extends Error {
-  constructor(readonly saved: string | null) { super("The tagging model changed."); }
+  readonly saved: string | null;
+  constructor(saved: string | null) { super("The tagging model changed.");this.saved = saved; }
 }
 
 export interface TopicDraft {

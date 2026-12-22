@@ -28,6 +28,7 @@ import {
 import { workspaceSession, type WorkspaceSession } from "../core-session.ts";
 import { scopedCoreSession } from "../scoped-core-session.ts";
 import { principalId } from "../agents/grant.ts";
+import { hasSessionAuthorization } from "../local-session.ts";
 import { artifactText, nativeChatArtifactTypes } from "../chat-artifact-data.ts";
 import { chatObject, chatShowsReasoning } from "../chat-configuration.ts";
 import { createSwrCache } from "../query-cache.ts";
@@ -378,15 +379,15 @@ export function createSdkEvaluationsRepository(options: {
     const headers = unscoped(await options.client.auth.headers());
     fence.throwIfAborted();
     const authHeaders = new Headers(headers);
-    const bearer = /^Bearer (\S+)$/i.exec(authHeaders.get("Authorization") ?? "");
-    if (!bearer || authHeaders.has("x-agentflow-tenant")) {
+    const bearer = /^Bearer (\S+)$/i.exec(authHeaders.get("Authorization") ?? "")?.[1];
+    if (!hasSessionAuthorization(options.client, authHeaders) || authHeaders.has("x-agentflow-tenant")) {
       throw new Error("Your evaluation session could not be verified.");
     }
     const sdk = buildSdk(headers, fence);
     const sdkFor = (shared: AbortSignal) => buildSdk(headers, AbortSignal.any([lifetime.signal, shared]));
     const facts = record((await getSettingsApiV1SettingsGet(sdk.request())).data);
     const tenantName = text(facts.tenant_name);
-    const userId = text(facts.user_id ?? principalId(bearer[1], options.client.auth.principalProvider));
+    const userId = text(facts.user_id ?? (bearer ? principalId(bearer, options.client.auth.principalProvider) : undefined));
     const next = JSON.stringify([tenantName, userId]);
     if (tenant !== null && tenant !== tenantName) {
       retire();

@@ -237,7 +237,7 @@ test("p12/ reads ask for disabled and unavailable records, page knowledge bases,
   assert.equal(sub["knowledge-bases"].length, 130);
   assert.deepEqual(sub["knowledge-bases"].filter(item => item.assigned).map(item => [item.name, (item as AssignedResource).status]), [["Base 5", "unavailable"], ["Base 125", "available"]]);
   const pages = api.calls.slice(since).filter(call => call.path === "/api/v1/knowledge-bases").map(call => call.search);
-  assert.ok(pages.every(search => /include_unavailable=true/.test(search ?? "")) && pages.some(search => /offset=100/.test(search ?? "")), JSON.stringify(pages));
+  assert.ok(pages.every(search => /include_unavailable=true/.test(search ?? "")) && pages.some(search => /cursor=after-100/.test(search ?? "")), JSON.stringify(pages));
   // Disabled or scope-unavailable records that are assigned keep their names: the reads ask for them.
   assert.deepEqual(read.tools.filter(item => item.assigned).map(item => [item.name, (item as AssignedResource).status]), [["Same tool name", "available"], ["Off", "unavailable"]]);
   assert.deepEqual(read.skills.filter(item => item.assigned).map(item => [item.name, (item as AssignedResource).status]), [["Scoped skill", "unavailable"]]);
@@ -278,25 +278,23 @@ test("p12/ a change reads its own section again and nothing else; a full read as
   assert.equal(result.tools.length, 4);assert.equal(result.guardrails.length, 2);
 });
 
-test("p12/ knowledge-base paging ends, and reads everything it can, when the server ignores the offset or caps the limit", async () => {
+test("p12/ knowledge-base paging ends, and reads everything it can, when the server caps the limit, and reports a failed read when the cursor does not advance", async () => {
   const many = Array.from({ length: 130 }, (_, index) => ({ id: `b2000000-0000-4000-8000-${String(index).padStart(12, "0")}`, name: `Base ${index + 1}`, description: "", available: true }));
   const seed = (api: ReturnType<typeof sdkApiFixture>) => { api.state.catalogs.knowledgeBases.length = 0;api.state.catalogs.knowledgeBases.push(...many); };
-  const pages = (api: ReturnType<typeof sdkApiFixture>, since: number) => api.calls.slice(since).filter(call => call.path === "/api/v1/knowledge-bases").map(call => new URLSearchParams(call.search ?? "").get("offset"));
+  const pages = (api: ReturnType<typeof sdkApiFixture>, since: number) => api.calls.slice(since).filter(call => call.path === "/api/v1/knowledge-bases").map(call => new URLSearchParams(call.search ?? "").get("cursor"));
   // The limit is capped at 40: every page is followed from where the last one ended, so all 130 arrive.
   let { api, repository } = await setup(api => { seed(api);knowledgeBasePaging(api.state).cap = 40; });
   let since = api.calls.length;
   assert.equal((await repository.resources(specialistId, signal()))["knowledge-bases"].length, 130);
-  assert.deepEqual(pages(api, since), ["0", "40", "80", "120", "130"]);
-  // The offset is ignored: the second page brings nothing new, and the loop ends there with the first 100.
-  ({ api, repository } = await setup(api => { seed(api);knowledgeBasePaging(api.state).ignoreOffset = true; }));
+  assert.deepEqual(pages(api, since), [null, "after-40", "after-80", "after-120"]);
+  ({ api, repository } = await setup(api => { seed(api);knowledgeBasePaging(api.state).ignoreCursor = true; }));
   since = api.calls.length;
-  assert.equal((await repository.resources(specialistId, signal()))["knowledge-bases"].length, 100);
-  assert.deepEqual(pages(api, since), ["0", "100"]);
-  // A well-behaved server: three requests, the last one empty.
+  assert.deepEqual(failedSections(await repository.resources(specialistId, signal())), ["knowledge-bases"]);
+  assert.deepEqual(pages(api, since), [null, "after-100"]);
   ({ api, repository } = await setup(seed));
   since = api.calls.length;
   assert.equal((await repository.resources(specialistId, signal()))["knowledge-bases"].length, 130);
-  assert.deepEqual(pages(api, since), ["0", "100", "130"]);
+  assert.deepEqual(pages(api, since), [null, "after-100"]);
 });
 
 test("p12/ an approval change is what later reads of other sections show; an unconfirmed one makes the next read fetch tools again", async () => {

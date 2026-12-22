@@ -17,6 +17,9 @@ import sys
 from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parent.parent
+# compose.local-s3.yml starts the local file storage with these.
+LOCAL_S3_KEY = "agentflow-local"
+S3_ENDPOINT_SETTINGS = ("S3_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3")
 # Settings a hosted shell may carry that would load code into the local API. Only `.env.local` can set them here.
 LOCAL_OPT_IN_DEFAULTS = {"AGENTFLOW_EXTENSION_MODULES": "", "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED": "false"}
 
@@ -44,7 +47,8 @@ def local_environment() -> dict[str, str]:
     env = {**os.environ, **values}
     postgres_port = env.get("AGENTFLOW_LOCAL_POSTGRES_PORT", "15432")
     redis_port = env.get("AGENTFLOW_LOCAL_REDIS_PORT", "16379")
-    for port in (postgres_port, redis_port, env.get("AGENTFLOW_LOCAL_API_PORT", "8001")):
+    s3_port = env.get("AGENTFLOW_LOCAL_S3_PORT", "14566")
+    for port in (postgres_port, redis_port, s3_port, env.get("AGENTFLOW_LOCAL_API_PORT", "8001")):
         require_valid_port(port)
     env.update(
         ENVIRONMENT="development",
@@ -63,13 +67,28 @@ def local_environment() -> dict[str, str]:
         WORKER_MODE="both",
     )
     env.update({key: values.get(key, default) for key, default in LOCAL_OPT_IN_DEFAULTS.items()})
+    if not any(name in values for name in S3_ENDPOINT_SETTINGS):
+        # A key pair for S3 alone, so AWS credentials for Bedrock stay usable and never sign local storage requests.
+        env.update(
+            S3_ENDPOINT_URL=f"http://127.0.0.1:{s3_port}",
+            S3_ACCESS_KEY_ID=LOCAL_S3_KEY,
+            S3_SECRET_ACCESS_KEY=LOCAL_S3_KEY,
+            S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT="true",
+        )
     return env
 
 
-def compose_command() -> list[str]:
+def uses_local_s3(env: dict[str, str]) -> bool:
+    """Whether this start runs its own file storage, rather than an endpoint that `.env.local` names."""
+    return env.get("S3_ACCESS_KEY_ID") == LOCAL_S3_KEY
+
+
+def compose_command(*, local_s3: bool = True) -> list[str]:
     """Compose invocation for this checkout's own storage project."""
     project = "agentflow-local-" + hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]
     files = ["--project-directory", str(ROOT), "-f", str(ROOT / "docker/compose.local.yml")]
+    if local_s3:
+        files += ["-f", str(ROOT / "docker/compose.local-s3.yml")]
     return ["docker", "compose", "-p", project, *files]
 
 
@@ -78,12 +97,15 @@ def main() -> None:
     parser.add_argument("action", choices=("start", "stop"), nargs="?", default="start")
     args = parser.parse_args()
     env = local_environment()
-    compose = compose_command()
     if args.action == "stop":
-        subprocess.run([*compose, "down"], cwd=ROOT, env=env, check=True)
+        subprocess.run([*compose_command(), "down"], cwd=ROOT, env=env, check=True)
         return
+    local_s3 = uses_local_s3(env)
+    compose = compose_command(local_s3=local_s3)
     subprocess.run([*compose, "up", "-d", "--wait"], cwd=ROOT, env=env, check=True)
     subprocess.run([sys.executable, "scripts/migrate_tenants.py"], cwd=ROOT, env=env, check=True)
+    if local_s3:
+        subprocess.run([sys.executable, "-m", "scripts.create_tenant_bucket"], cwd=ROOT, env=env, check=True)
     port = env.get("AGENTFLOW_LOCAL_API_PORT", "8001")
     print(f"Local Core: http://127.0.0.1:{port} (one installation, no sign-in)", flush=True)
     if env["AGENTFLOW_EXTENSION_MODULES"]:

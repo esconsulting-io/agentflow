@@ -64,12 +64,15 @@ def port_in_use(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
-def busy_port(env: dict[str, str], compose: list[str], api_port: int, web_port: int) -> str | None:
+def busy_port(env: dict[str, str], compose: list[str], api_port: int, web_port: int, local_s3: bool) -> str | None:
     wanted = [("AGENTFLOW_LOCAL_API_PORT", api_port, "the API"), ("AGENTFLOW_LOCAL_WEB_PORT", web_port, "the web app")]
-    for service, container_port, setting, default in (
+    storage = [
         ("postgres", "5432", "AGENTFLOW_LOCAL_POSTGRES_PORT", "15432"),
         ("redis", "6379", "AGENTFLOW_LOCAL_REDIS_PORT", "16379"),
-    ):
+    ]
+    if local_s3:
+        storage.append(("s3", "7070", "AGENTFLOW_LOCAL_S3_PORT", "14566"))
+    for service, container_port, setting, default in storage:
         port = env.get(setting, default)
         command = [*compose, "port", service, container_port]
         published = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, check=False).stdout
@@ -172,7 +175,8 @@ def run() -> int:
         print(f"{error}. Check the AGENTFLOW_LOCAL_*_PORT settings in .env.local.", file=sys.stderr)
         return 1
     api_port, web_port = int(env.get("AGENTFLOW_LOCAL_API_PORT", "8001")), int(web_setting)
-    problem = busy_port(env, local_dev.compose_command(), api_port, web_port)
+    local_s3 = local_dev.uses_local_s3(env)
+    problem = busy_port(env, local_dev.compose_command(local_s3=local_s3), api_port, web_port, local_s3)
     if problem:
         print(problem, file=sys.stderr)
         return 1
@@ -194,7 +198,7 @@ def run() -> int:
                     f"  Web  http://127.0.0.1:{web_port}\n"
                     f"  API  {api_url}\n\n"
                     "Chat needs a model provider key: set it in .env.local and restart, or use Model Access.\n"
-                    "Ctrl-C stops both. `make local-stop` stops PostgreSQL and Redis and keeps their data.\n",
+                    "Ctrl-C stops both. `make local-stop` stops the storage containers and keeps their data.\n",
                     flush=True,
                 )
                 processes.wait_until(lambda: False)

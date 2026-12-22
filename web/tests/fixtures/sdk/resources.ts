@@ -1,5 +1,5 @@
 // Shapes must follow the installed SDK 2.2.23 parsers; never invent a response shape.
-import type { WireDomain } from "./types.ts";
+import type { WireDomain, WireRequest } from "./types.ts";
 import type { WireState } from "./state.ts";
 import { knowledgeBaseVisible } from "./knowledge-bases.ts";
 
@@ -9,11 +9,18 @@ export function toolApprovals(state: WireState) {
   if (!approvals.has(state)) approvals.set(state, new Map());
   return approvals.get(state)!;
 }
-const paging = new WeakMap<WireState, { ignoreOffset?: boolean; cap?: number }>();
-/** How the knowledge-base list misbehaves, for tests of the paging loop: a server that ignores `offset`, or caps `limit` below what was asked. */
+const paging = new WeakMap<WireState, { ignoreCursor?: boolean; cap?: number }>();
 export function knowledgeBasePaging(state: WireState) {
   if (!paging.has(state)) paging.set(state, {});
   return paging.get(state)!;
+}
+export function knowledgeBasePageReply(request: WireRequest, rows: unknown[]): Response {
+  const query = request.url.searchParams, mode = knowledgeBasePaging(request.state);
+  if (Number(query.get("offset") ?? 0) !== 0) return request.fail(422, "offset must be 0; use cursor");
+  const start = mode.ignoreCursor ? 0 : Number(query.get("cursor")?.replace("after-", "") ?? 0);
+  const end = start + Math.min(Number(query.get("limit") ?? 100), mode.cap ?? Infinity), response = request.reply(rows.slice(start, end));
+  if (end < rows.length) response.headers.set("X-Next-Cursor", `after-${end}`);
+  return response;
 }
 // Core leaves out disabled and scope-unavailable records unless the request asks for them, and pages knowledge bases.
 // The handlers honour the same query parameters the SDK sends, so a read that forgets one loses rows here too.
@@ -56,12 +63,9 @@ export const resourcesDomain: WireDomain = {
     if (path === "/api/v1/skills") return request.reply(asked("include_unavailable") ? state.catalogs.skills : state.catalogs.skills.filter(usable));
     if (path === "/api/v1/artifact-types") return request.reply(asked("include_unavailable") ? state.catalogs.artifactTypes : state.catalogs.artifactTypes.filter(usable));
     if (path === "/api/v1/knowledge-bases") {
-      // SDK `knowledge_bases.list`: include_unavailable (default false), limit (default 100) and offset.
       const listed = state.catalogs.knowledgeBases.filter(row => knowledgeBaseVisible(state, request.call, row));
       const rows = asked("include_unavailable") ? listed : listed.filter(usable);
-      const mode = knowledgeBasePaging(state);
-      const offset = mode.ignoreOffset ? 0 : Number(url.searchParams.get("offset") ?? 0), limit = Math.min(Number(url.searchParams.get("limit") ?? 100), mode.cap ?? Infinity);
-      return request.reply(rows.slice(offset, offset + limit));
+      return knowledgeBasePageReply(request, rows);
     }
     if (path === "/api/v1/tenant/guardrails") return request.reply({ guardrails: state.catalogs.guardrails });
     return undefined;

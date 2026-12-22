@@ -91,6 +91,9 @@ PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavail
 GENERATED_CONTENT_FAILURE_USER_MESSAGE = (
     "I couldn't create a valid result after trying to correct it. Please try again."
 )
+NO_CHAT_MODEL_MESSAGE = (
+    "No chat model is available for this request. An admin can add a provider key or enable a model in Model Access."
+)
 # A pricing refusal happens before dispatch: nothing was sent, nothing charged.
 _MODEL_PRICING_USER_MESSAGES = {
     "ModelPricingMissingError": (
@@ -342,6 +345,7 @@ def _category_from_platform_error_type(error_type: str) -> AgentChatErrorCategor
         error_type
         in {
             "TenantModelPolicyError",
+            "NoChatModelError",
             "tenant_model_policy_violation",
             REASONING_ERROR_TYPE,
             RESPONSES_API_REQUIRED_ERROR_TYPE,
@@ -562,6 +566,8 @@ def _apply_static_user_message(
     """Second half of the user-message precedence, for fixed or sanitized messages."""
     if effective_error_type in _APPROVAL_USER_MESSAGES:
         result["user_message"] = _APPROVAL_USER_MESSAGES[effective_error_type]
+    elif effective_error_type == "NoChatModelError":
+        result["user_message"] = NO_CHAT_MODEL_MESSAGE
     elif effective_error_type in _MODEL_PRICING_USER_MESSAGES:
         result["user_message"] = _MODEL_PRICING_USER_MESSAGES[effective_error_type]
     elif effective_error_type in _CHARGE_UNKNOWN_ERROR_TYPES:
@@ -642,10 +648,12 @@ def classification_from_error_info(error_info: Mapping[str, Any] | None) -> Mapp
     return {key: error_info[key] for key in ERROR_CLASSIFICATION_KEYS if key in error_info}
 
 
+_PERSISTED_ERROR_MESSAGES = {"DatabaseBusyError": DATABASE_BUSY_MESSAGE, "NoChatModelError": NO_CHAT_MODEL_MESSAGE}
+
+
 def error_part_content(error_type: str) -> str:
     # Only persist public copy here. Exception messages can contain provider or database details.
-    message = DATABASE_BUSY_MESSAGE if error_type == "DatabaseBusyError" else "Agent run failed."
-    return f"**Error**: {message}"
+    return f"**Error**: {_PERSISTED_ERROR_MESSAGES.get(error_type, 'Agent run failed.')}"
 
 
 def error_part_extra_metadata(

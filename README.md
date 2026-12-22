@@ -152,7 +152,7 @@ Choose the fastest path for your machine.
 
 ### Option 1: One-Command Full Stack (API + Vue Web App)
 
-`make up` boots the FastAPI backend, the Vue 3 web app, isolated PostgreSQL (`pgvector`), and Redis containers with no sign-in, tenant switching, or cloud accounts required.
+`make up` boots the FastAPI backend, the Vue 3 web app, isolated PostgreSQL (`pgvector`), Redis, and S3-compatible file storage containers with no sign-in, tenant switching, or cloud accounts required.
 
 **Prerequisites:** Docker with Compose v2, Python 3.11 or 3.12, [`uv`](https://docs.astral.sh/uv/) 0.13.x, Node `>=22.23.4 <25`, pnpm (`corepack enable pnpm`), and `GH_PACKAGES_TOKEN` (classic GitHub token with `read:packages`, required only to install private Acorn UI web packages).
 
@@ -165,7 +165,7 @@ Open **`http://127.0.0.1:5173`** (API runs at `http://127.0.0.1:8001`). On first
 
 - **API only (no Node, pnpm, or GitHub token required):** run `make local` instead.
 - **Stop containers while keeping local data:** press `Ctrl-C`, then run `make local-stop`.
-- **Isolated ports:** storage binds to loopback ports `15432` and `16379` (override via `AGENTFLOW_LOCAL_*_PORT` in `.env.local`). Never use this unauthenticated local mode as a hosted deployment.
+- **Isolated ports:** storage binds to loopback ports `15432`, `16379`, and `14566` (override via `AGENTFLOW_LOCAL_*_PORT` in `.env.local`). Never use this unauthenticated local mode as a hosted deployment.
 
 ### Option 2: Docker Compose Quick Start (Backend Stack)
 
@@ -220,7 +220,7 @@ Example `end` event (abridged):
 Pass the `conversation_id` from `stream_accepted` with a new `message_id` to continue the conversation. Interactive OpenAPI schemas are served at **`$BASE/docs`**.
 
 <details>
-<summary><strong>More local setups: Host Uvicorn · Extensions · Health-only mode · LocalStack S3 · Attachment limits</strong></summary>
+<summary><strong>More local setups: Host Uvicorn · Extensions · Health-only mode · S3 storage · Attachment limits</strong></summary>
 
 #### Running directly on the host
 
@@ -265,12 +265,16 @@ curl http://localhost:8000/ready    # 503 {"ready": false, "reason": "database n
 open http://localhost:8000/docs
 ```
 
-#### Local knowledge-base uploads with LocalStack S3
+#### S3 storage for uploads
+
+`make up` and `make local` start their own file storage and create its bucket, so uploads need no setup. To use another S3 endpoint with them, set `S3_ENDPOINT_URL` and its credentials in `.env.local`.
+
+The other setups can use LocalStack. It keeps files only while it runs. Bucket names contain `ENVIRONMENT`, so set it to the value your API uses:
 
 ```bash
 make local-s3-start
 export S3_ENDPOINT_URL=http://localhost:4566 AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1
-make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL="$S3_ENDPOINT_URL" PYTHON_BIN=.venv/bin/python
+ENVIRONMENT=development make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL="$S3_ENDPOINT_URL" PYTHON_BIN=.venv/bin/python
 ```
 
 Use `http://localstack:4566` when the API runs in Docker Compose, and restart the API after changing the endpoint.

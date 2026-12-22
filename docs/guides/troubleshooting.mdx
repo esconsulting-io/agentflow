@@ -93,7 +93,7 @@ A dropped network or SSE connection is **not** a cancellation and does **not** a
 
 ## S3 / LocalStack and FFmpeg podcast synthesis
 
-- **Imported toolkit or attachment upload fails locally:** Inline custom tools do not need S3, but imported toolkits, attachments, and KB files do. Set `S3_ENDPOINT_URL` (for LocalStack/MinIO/S3rver) and create the bucket with `make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL=<endpoint>`.
+- **Imported toolkit or attachment upload fails locally:** Inline custom tools do not need S3, but imported toolkits, attachments, and KB files do. `make up` and `make local` provide it. For other setups, set `S3_ENDPOINT_URL` (for LocalStack/MinIO/S3rver) and create the bucket with `make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL=<endpoint>`, using the same `ENVIRONMENT` as the API because bucket names contain it.
 - **Podcast audio synthesis fails with FFmpeg:** Podcast episodes stitch xAI TTS segments with FFmpeg (falling back to a packaged FFmpeg binary if system `ffmpeg` is absent). Run `make doctor` to check which FFmpeg backend is detected, and run `uv sync --locked` if missing.
 
 ## An agent is missing from `GET /api/v1/agents`

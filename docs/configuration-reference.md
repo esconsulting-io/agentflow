@@ -341,7 +341,9 @@ Declared in `config/environment.py`; code reads them through `EnvVar.get()`.
 | `OR_SITE_URL` | string, read at call time | `unset` |  | HTTP-Referer sent to OpenRouter. |
 | `POSTGRES_ADMIN_DB` | string, read at call time | `unset` |  | Maintenance database used to create tenant databases. |
 | `PREWARM_TENANTS` | string, read at call time | `unset` |  | Tenants whose database pools are opened at startup. |
+| `S3_ACCESS_KEY_ID` | string, read at call time | `unset` |  | Access key for S3 only, used instead of AWS_ACCESS_KEY_ID when both S3 key settings are set. |
 | `S3_ENDPOINT_URL` | string, read at call time | `unset` |  | S3-compatible endpoint override (e.g. LocalStack, MinIO). |
+| `S3_SECRET_ACCESS_KEY` | string, read at call time | `unset` |  | Secret key that goes with S3_ACCESS_KEY_ID. |
 | `TENANT` | string, read at call time | `unset` |  | Single tenant database a standalone process serves. |
 | `TENANT_DATABASES` | string, read at call time | `unset` |  | Explicit tenant database list (alternative to TENANT_NAMES). |
 | `TENANT_NAMES` | string, read at call time | `unset` |  | Comma- or space-separated tenant databases served by this deployment. |

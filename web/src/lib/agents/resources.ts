@@ -4,7 +4,6 @@ import {
   listArtifactTypesApiV1ArtifactTypesGet as listArtifactTypes,
   listGuardrailsApiV1GuardrailsGet as listGuardrails,
   listAgentToolsApiV1AgentsAgentIdToolsGet as listAgentTools,
-  listKnowledgeBasesApiV1KnowledgeBasesGet as listKnowledgeBases,
   assignAgentToolsApiV1AgentsAgentIdToolsToolIdPut as assignTools,
   unassignAgentToolsApiV1AgentsAgentIdToolsToolIdDelete as unassignTools,
   assignAgentSkillsApiV1AgentsAgentIdSkillsSkillIdPut as assignSkills,
@@ -20,13 +19,12 @@ import { parseToolSummary, parseAgentToolSummary } from "../responses/tools.ts";
 import { parseSkill } from "../responses/skills.ts";
 import { parseArtifactTypeSummary } from "../responses/artifacts.ts";
 import { parseGuardrailSummary } from "../responses/guardrails.ts";
-import { parseKnowledgeBaseSummary } from "../responses/knowledge-bases.ts";
-import type { KnowledgeBaseSummary } from "../responses/knowledge-bases.ts";
 import type { AgentGuardrail } from "../responses/guardrails.ts";
 import type { AgentResource, AgentResources, ResourceSection } from "../agents.ts";
 import { operations } from "./errors.ts";
 import {sdkRecordIcon} from '../record-icons.ts';
 import { unavailableName } from "./resource-details.ts";
+import { everyKnowledgeBase } from "./knowledge-base-pages.ts";
 import type { Handle, SdkAgentsContext } from "./sdk-context.ts";
 import { WriteRejectedError, WriteUnconfirmedError, confirmRead, isDefiniteRejection } from "./write-outcome.ts";
 
@@ -111,20 +109,6 @@ export class PartialToolChangeError extends WriteUnconfirmedError {
 export const resourcesOperations = operations<ResourcesRepository>()(["resources", "saveResources", "changeResources", "changeTools", "setGuardrails", "setToolApproval", "assignGuardrail", "detachGuardrail"]);
 export function sdkResources(context: SdkAgentsContext): ResourcesRepository {
   type CatalogRow = Omit<AssignedResource, "assigned" | "available">;
-  /**
-   * Every knowledge base, including those unavailable in this scope. `knowledge_bases.list` is the one catalog
-   * read the SDK pages (100 per request, available only, by default); the others return everything.
-   */
-  async function knowledgeBases(request: ReturnType<SdkAgentsContext["core"]>) {
-    const all: KnowledgeBaseSummary[] = [], seen = new Set<string>();
-    // Until a page is empty or brings nothing new: a server that caps `limit` or ignores `offset` still ends the loop.
-    for (let page = 0; page < 500; page++) {
-      const rows = (await listKnowledgeBases({ ...request(), query: { include_unavailable: false, ...context.listOptions(), management_view: false, limit: 100, offset: all.length } }).then(({ data }) => data.map(row => parseKnowledgeBaseSummary(row)))).filter(row => !seen.has(row.id));
-      if (!rows.length) break;
-      for (const row of rows) { seen.add(row.id);all.push(row); }
-    }
-    return all;
-  }
   // P16: a section the workspace has turned off is not shown, so its catalog is not read (and is not a failed read).
   const sections = (Object.keys(resourceFields) as ResourceSection[]).filter(section => !context.options.withoutSections?.includes(section));
   const listed = (available: boolean | null | undefined): ResourceStatus => available === false ? "unavailable" : "available";
@@ -137,7 +121,7 @@ export function sdkResources(context: SdkAgentsContext): ResourcesRepository {
     }
     if (section === "skills") return { rows: (await listCatalogSkills({ ...request(), query: context.listOptions() }).then(({ data }) => data.map(row => parseSkill(row)))).map(item => ({ id: item.id, name: item.name, description: item.description, status: listed(item.available) })) };
     if (section === "artifacts") return { rows: (await listArtifactTypes({ ...request(), query: context.listOptions() }).then(({ data }) => data.map(row => parseArtifactTypeSummary(row)))).map(item => ({ id: item.id, name: item.label || item.name, description: item.description ?? "", ...sdkRecordIcon(item), status: listed(item.available) })) };
-    if (section === "knowledge-bases") return { rows: (await knowledgeBases(request)).map(item => ({ id: item.id, name: item.name, description: item.description ?? "", ...sdkRecordIcon(item), ...(item.group ? { group: item.group } : {}), status: listed(item.available !== false) })) };
+    if (section === "knowledge-bases") return { rows: (await everyKnowledgeBase(request, { include_unavailable: false, ...context.listOptions() })).map(item => ({ id: item.id, name: item.name, description: item.description ?? "", ...sdkRecordIcon(item), ...(item.group ? { group: item.group } : {}), status: listed(item.available !== false) })) };
     return { rows: (await listGuardrails({ ...request(), query: context.listOptions() }).then(({ data }) => data.map(row => parseGuardrailSummary(row)))).map(item => ({ id: item.id, name: item.name || "Unnamed guardrail", description: item.description, status: listed(item.available) })) };
   }
   // The catalogs last read for each agent, so a change re-reads only the section it concerns. An entry is never

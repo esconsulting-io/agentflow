@@ -115,6 +115,10 @@ ANTHROPIC_ADMIN_KEY = EnvVar("ANTHROPIC_ADMIN_KEY", "Anthropic admin key for pro
 AWS_ACCESS_KEY_ID = EnvVar("AWS_ACCESS_KEY_ID", "Static AWS access key for S3 (credential chain when unset).")
 AWS_SECRET_ACCESS_KEY = EnvVar("AWS_SECRET_ACCESS_KEY", "Static AWS secret key for S3.")
 AWS_SESSION_TOKEN = EnvVar("AWS_SESSION_TOKEN", "AWS session token for S3.")
+S3_ACCESS_KEY_ID = EnvVar(
+    "S3_ACCESS_KEY_ID", "Access key for S3 only, used instead of AWS_ACCESS_KEY_ID when both S3 key settings are set."
+)
+S3_SECRET_ACCESS_KEY = EnvVar("S3_SECRET_ACCESS_KEY", "Secret key that goes with S3_ACCESS_KEY_ID.")
 AWS_REGION = EnvVar("AWS_REGION", "AWS region for S3 (default us-east-1).")
 S3_ENDPOINT_URL = EnvVar("S3_ENDPOINT_URL", "S3-compatible endpoint override (e.g. LocalStack, MinIO).")
 AWS_ENDPOINT_URL_S3 = EnvVar("AWS_ENDPOINT_URL_S3", "AWS SDK-standard S3 endpoint override.")

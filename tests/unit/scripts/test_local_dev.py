@@ -43,3 +43,28 @@ def test_extensions_load_only_when_env_local_opts_in(tmp_path, monkeypatch):
     assert opted_in["AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED"] == "true"
     assert opted_in["PYTHONPATH"] == "examples/hello_extension"
     assert opted_in["DEV_AUTH_BYPASS"] == "true"
+
+
+def test_uploads_use_local_storage_whatever_aws_settings_the_shell_has(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_dev, "ROOT", tmp_path)
+    monkeypatch.setenv("S3_ENDPOINT_URL", "https://s3.us-east-1.amazonaws.com")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "hosted-key")
+    (tmp_path / ".env.local").write_text("AGENTFLOW_LOCAL_S3_PORT=24566\n")
+
+    env = local_dev.local_environment()
+
+    assert local_dev.uses_local_s3(env)
+    assert env["S3_ENDPOINT_URL"] == "http://127.0.0.1:24566"
+    # Bedrock keeps the shell's AWS credentials.
+    assert env["AWS_ACCESS_KEY_ID"] == "hosted-key"
+
+
+def test_env_local_can_name_its_own_s3_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_dev, "ROOT", tmp_path)
+    monkeypatch.delenv("S3_ACCESS_KEY_ID", raising=False)
+    (tmp_path / ".env.local").write_text("S3_ENDPOINT_URL=http://127.0.0.1:9000\n")
+
+    env = local_dev.local_environment()
+
+    assert not local_dev.uses_local_s3(env)
+    assert env["S3_ENDPOINT_URL"] == "http://127.0.0.1:9000"

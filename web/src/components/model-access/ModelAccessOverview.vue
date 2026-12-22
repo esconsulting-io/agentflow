@@ -5,7 +5,7 @@ import AppIcon from '../AppIcon.vue';
 import TableRecordIdentity from '../tables/TableRecordIdentity.vue';
 import { AcornEmptyState, AcornInformationList, AcornStack, AcornTable } from '@esconsulting-io/acorn-ui-vue';
 import SettingsSection from '../settings/SettingsSection.vue';
-import { externalProviderRows, modelProviderRows, providerOptions, platformChatModels, platformChatEligible } from '../../lib/model-access';
+import { externalProviderRows, modelProviderRows, platformChatModels, platformChatEligible } from '../../lib/model-access';
 import type { ModelAccessConfiguration, ModelAccessCatalog } from '../../lib/model-access';
 
 const props = defineProps<{
@@ -46,9 +46,10 @@ const externalColumns = [
   { key: 'tenant' as const, label: 'Tenant key' },
   { key: 'platform' as const, label: 'Platform key' },
 ];
+const usableModels = computed(() => platformChatModels(props.catalog).filter(model => platformChatEligible(model) && props.config.enabled_models.includes(model.id) && !props.config.disabled_providers.includes(model.provider)));
 const facts = computed(() => platform.value ? [
-  ['Providers active', providerOptions(props.config).filter(provider => !props.config.disabled_providers.includes(provider.provider)).length],
-  ['Models available', platformChatModels(props.catalog).filter(model => platformChatEligible(model) && props.config.enabled_models.includes(model.id) && !props.config.disabled_providers.includes(model.provider)).length],
+  ['Providers active', new Set(usableModels.value.map(model => model.provider)).size],
+  ['Models available', usableModels.value.length],
 ] : [
   ['Provider keys configured', props.config.configurations.filter(item => item.provider_type !== 'external' && item.has_custom_key).length],
   ['Models allowed', new Set(props.config.allowed_models).size],

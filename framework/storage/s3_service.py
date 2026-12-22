@@ -24,6 +24,7 @@ import unicodedata
 from urllib.parse import urlparse
 from uuid import UUID
 
+from botocore.config import Config
 from botocore.exceptions import ClientError, NoCredentialsError, PartialCredentialsError
 
 from config import environment as envvars
@@ -51,6 +52,8 @@ _S3_DELETE_BATCH_SIZE = 1000
 _TENANT_BUCKET_DELETE_TIMEOUT_SECONDS = 600
 _DEFAULT_BUCKET_PREFIX = "agentflow"
 _LOCAL_S3_COMPATIBILITY_ENVIRONMENTS = {"dev", "development", "local", "test", "testing"}
+# boto3 signs presigned URLs with Signature Version 2 in us-east-1, which many S3-compatible servers refuse.
+CUSTOM_ENDPOINT_CONFIG = Config(signature_version="s3v4")
 _LOOPBACK_S3_COMPATIBILITY_HOSTS = {"127.0.0.1", "::1", "localhost"}
 _UNSUPPORTED_S3_HARDENING_ERROR_CODES = {"MalformedXML", "NotImplemented", "XNotImplemented"}
 
@@ -221,6 +224,13 @@ class S3Service:
         self.aws_access_key_id = envvars.AWS_ACCESS_KEY_ID.get()
         self.aws_secret_access_key = envvars.AWS_SECRET_ACCESS_KEY.get()
         self.aws_session_token = envvars.AWS_SESSION_TOKEN.get()
+        s3_access_key_id, s3_secret_access_key = (
+            envvars.S3_ACCESS_KEY_ID.get(),
+            envvars.S3_SECRET_ACCESS_KEY.get(),
+        )
+        if s3_access_key_id and s3_secret_access_key:
+            self.aws_access_key_id, self.aws_secret_access_key = s3_access_key_id, s3_secret_access_key
+            self.aws_session_token = None
         self.aws_region = envvars.AWS_REGION.get("us-east-1")
 
         resolved_endpoint = endpoint_url or envvars.S3_ENDPOINT_URL.get() or envvars.AWS_ENDPOINT_URL_S3.get() or None
@@ -241,6 +251,7 @@ class S3Service:
         kwargs: dict[str, Any] = {"region_name": self.aws_region}
         if self.endpoint_url:
             kwargs["endpoint_url"] = self.endpoint_url
+            kwargs["config"] = CUSTOM_ENDPOINT_CONFIG
         if self.aws_access_key_id and self.aws_secret_access_key:
             kwargs["aws_access_key_id"] = self.aws_access_key_id
             kwargs["aws_secret_access_key"] = self.aws_secret_access_key

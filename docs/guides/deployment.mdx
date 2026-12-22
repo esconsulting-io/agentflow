@@ -85,7 +85,7 @@ Target roughly 80% of PostgreSQL's `max_connections`; beyond that, introduce PgB
 Attachments, knowledge-base source documents, generated podcast audio, and imported SugarBun toolkit modules live in per-tenant S3 buckets:
 
 - **Production:** Attach an IAM role (or AWS credentials + `AWS_REGION`) with permissions to create/harden buckets in provisioning tasks and read/write objects in API/worker services.
-- **Local development:** Point `S3_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_S3`) at LocalStack, MinIO, or S3rver, then create the local tenant bucket with `make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL=<endpoint>`.
+- **Local development:** `make up` and `make local` run their own file storage. For other setups, point `S3_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_S3`) at LocalStack, MinIO, or S3rver, then create the local tenant bucket with `make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL=<endpoint>`, run with the same `ENVIRONMENT` as the API.
 
 ## Supervised workers and transactional outbox
 

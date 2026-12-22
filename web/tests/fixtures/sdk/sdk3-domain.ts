@@ -9,7 +9,7 @@ import {instructionsDomain,promptDefaults} from './instructions.ts';
 import {promptBuilderDomain} from './prompt-builder.ts';
 import {deleteDomain} from './delete.ts';
 import {knowledgeBaseVisible} from './knowledge-bases.ts';
-import {knowledgeBasePaging} from './resources.ts';
+import {knowledgeBasePageReply} from './resources.ts';
 import {toolApprovals} from './resources.ts';
 const resourceKinds={tools:['tools','tool_ids',toolWire],skills:['skills','skill_ids',skillWire],'artifact-types':['artifactTypes','artifact_type_ids',artifactTypeWire],'knowledge-bases':['knowledgeBases','knowledge_base_ids',baseWire],guardrails:['guardrails','guardrail_ids',guardrailWire]} as const;
 const assignedOnly=new WeakMap<WireState,Map<string,Record<string,unknown>>>();
@@ -67,7 +67,7 @@ export const sdk3Domain:WireDomain={name:'sdk3',async handle(request){
  const resource=/^\/api\/v1\/(tools|skills|artifact-types|knowledge-bases|guardrails)(?:\/([^/]+))?$/.exec(path);
  if(resource&&method==='GET'){
   const kind=resource[1]as keyof typeof resourceKinds,[,,build]=resourceKinds[kind],id=resource[2]&&decodeURIComponent(resource[2]);
-  if(!id){let rows=catalog(kind).filter(item=>(request.url.searchParams.get('include_unavailable')==='true'||item.available!==false&&item.enabled!==false)&&(kind!=='knowledge-bases'||knowledgeBaseVisible(state,request.call,item)));if(kind==='knowledge-bases'){const mode=knowledgeBasePaging(state),offset=mode.ignoreOffset?0:Number(request.url.searchParams.get('offset')??0),limit=Math.min(Number(request.url.searchParams.get('limit')??100),mode.cap??Infinity);rows=rows.slice(offset,offset+limit);}return request.reply(rows.map(item=>build(item)));}
+  if(!id){const rows=catalog(kind).filter(item=>(request.url.searchParams.get('include_unavailable')==='true'||item.available!==false&&item.enabled!==false)&&(kind!=='knowledge-bases'||knowledgeBaseVisible(state,request.call,item)));if(kind==='knowledge-bases')return knowledgeBasePageReply(request,rows.map(item=>build(item)));return request.reply(rows.map(item=>build(item)));}
   if(kind==='tools'||kind==='guardrails'){const item=catalog(kind).find(row=>row.id===id);return item?request.reply(build(item)):request.fail(404);}
  }
  return undefined;

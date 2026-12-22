@@ -8,6 +8,7 @@ import { parseConversationTopicOverview } from "./responses/topics.ts";
 import { parseLlmAdminConfigurationList, parseLlmAdminModelOptions } from "./responses/models.ts";
 import { parseTenantSettingsResponse } from "./responses/settings.ts";
 import { principalId, isTenantAdminScope, tokenGrants } from "./agents/grant.ts";
+import { isLocalSession } from "./local-session.ts";
 import { coreSession, type WorkspaceSession } from "./core-session.ts";
 import { reservedTopicId, TaggingModelConflict, TopicsAccessError, TopicsRequestError, type TaggingModel, type TopicsRepository } from "./conversation-topics.ts";
 import { tenantHeader } from "./standalone-access.ts";
@@ -25,11 +26,11 @@ export function createSdkTopicsRepository(client: WorkspaceSession, verifiedTena
     signal.throwIfAborted();
     const token = /^Bearer (\S+)$/i.exec(authorization ?? "")?.[1];
     const grants = tokenGrants(token);
-    if (!token || new Headers(client.transport.extra_headers).get(tenantHeader) !== tenant ||
+    if (!token && !isLocalSession(client) || new Headers(client.transport.extra_headers).get(tenantHeader) !== tenant ||
         (verifiedTenant ? verifiedTenant.tenant !== tenant || verifiedTenant.role !== "admin" : grants && !isTenantAdminScope(grants))) {
       throw new TopicsAccessError();
     }
-    const headers = new Headers({ Authorization: `Bearer ${token}` });
+    const headers = new Headers(token ? { Authorization: `Bearer ${token}` } : {});
     if (tenant) headers.set(tenantHeader, tenant);
     const request = coreSession(client.endpoint, headers, client.transport.timeout, signal, async req => {
       const response = await fetch(req.url, {
@@ -41,7 +42,7 @@ export function createSdkTopicsRepository(client: WorkspaceSession, verifiedTena
       return response;
     });
     const identity = parseTenantSettingsResponse((await getSettingsApiV1SettingsGet(request())).data);
-    const user = identity.user_id ?? principalId(token, client.auth.principalProvider);
+    const user = identity.user_id ?? (token ? principalId(token, client.auth.principalProvider) : undefined);
     const current = JSON.stringify([identity.tenant_name, user]);
     if (!identity.tenant_name || !user || (tenant && tenant !== identity.tenant_name) || (principal && principal !== current)) {
       throw new TopicsAccessError();

@@ -17,7 +17,7 @@ Choose how you want to start:
 
 ## Option 1: One-command local stack (`make up` or `make local`)
 
-`make up` starts the API, the standalone Vue 3 web app, and isolated PostgreSQL and Redis containers for this checkout with no sign-in, tenant switching, or cloud accounts required.
+`make up` starts the API, the standalone Vue 3 web app, and isolated PostgreSQL, Redis, and file storage containers for this checkout with no sign-in, tenant switching, or cloud accounts required.
 
 <Tabs>
   <Tab title="API + Web App (make up)">
@@ -36,7 +36,7 @@ Choose how you want to start:
         make up
         ```
 
-        `make up` checks prerequisites, installs locked Python and web dependencies, starts isolated PostgreSQL (port `15432`) and Redis (port `16379`) containers, migrates and seeds the `agentflow` tenant database, and starts the API on `http://127.0.0.1:8001` and the web app on `http://127.0.0.1:5173`.
+        `make up` checks prerequisites, installs locked Python and web dependencies, starts isolated PostgreSQL (port `15432`), Redis (port `16379`), and S3-compatible file storage (port `14566`) containers, migrates and seeds the `agentflow` tenant database, and starts the API on `http://127.0.0.1:8001` and the web app on `http://127.0.0.1:5173`.
       </Step>
 
       <Step title="Add a model provider key">
@@ -60,12 +60,12 @@ Choose how you want to start:
     make local
     ```
 
-    This starts the same isolated PostgreSQL (`15432`) and Redis (`16379`) containers, migrates and seeds the `agentflow` database, and exposes the API on `http://127.0.0.1:8001` (interactive OpenAPI docs at `http://127.0.0.1:8001/docs`). Add a provider key in `.env.local` and restart before sending your first chat.
+    This starts the same isolated PostgreSQL (`15432`), Redis (`16379`), and file storage (`14566`) containers, migrates and seeds the `agentflow` database, and exposes the API on `http://127.0.0.1:8001` (interactive OpenAPI docs at `http://127.0.0.1:8001/docs`). Add a provider key in `.env.local` and restart before sending your first chat.
   </Tab>
 </Tabs>
 
 <Tip>
-If ports `5173`, `8001`, `15432`, or `16379` are already in use, override `AGENTFLOW_LOCAL_WEB_PORT`, `AGENTFLOW_LOCAL_API_PORT`, `AGENTFLOW_LOCAL_POSTGRES_PORT`, or `AGENTFLOW_LOCAL_REDIS_PORT` in `.env.local`. Never expose this unauthenticated local mode on a public network.
+If ports `5173`, `8001`, `15432`, `16379`, or `14566` are already in use, override `AGENTFLOW_LOCAL_WEB_PORT`, `AGENTFLOW_LOCAL_API_PORT`, `AGENTFLOW_LOCAL_POSTGRES_PORT`, `AGENTFLOW_LOCAL_REDIS_PORT`, or `AGENTFLOW_LOCAL_S3_PORT` in `.env.local`. Never expose this unauthenticated local mode on a public network.
 </Tip>
 
 ---

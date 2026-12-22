@@ -498,7 +498,13 @@ def test_s3_service_passes_endpoint_url_from_env(monkeypatch):
     service = module.S3Service("tenant-a")
     assert service.endpoint_url == "http://[::1]:4569"
     assert service._get_s3_client() is fake_client
-    assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://[::1]:4569"}]
+    assert captured == [
+        {
+            "region_name": service.aws_region,
+            "endpoint_url": "http://[::1]:4569",
+            "config": module.CUSTOM_ENDPOINT_CONFIG,
+        }
+    ]
 
 
 def test_s3_service_falls_back_to_aws_endpoint_url_s3_env(monkeypatch):
@@ -521,7 +527,13 @@ def test_s3_service_falls_back_to_aws_endpoint_url_s3_env(monkeypatch):
     service = module.S3Service("tenant-a")
     assert service.endpoint_url == "http://localhost:4569"
     assert service._get_s3_client() is fake_client
-    assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://localhost:4569"}]
+    assert captured == [
+        {
+            "region_name": service.aws_region,
+            "endpoint_url": "http://localhost:4569",
+            "config": module.CUSTOM_ENDPOINT_CONFIG,
+        }
+    ]
 
 
 def test_s3_service_constructor_endpoint_url_overrides_env(monkeypatch):
@@ -544,7 +556,13 @@ def test_s3_service_constructor_endpoint_url_overrides_env(monkeypatch):
     service = module.S3Service("tenant-a", endpoint_url="http://[::1]:4569")
     assert service.endpoint_url == "http://[::1]:4569"
     assert service._get_s3_client() is fake_client
-    assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://[::1]:4569"}]
+    assert captured == [
+        {
+            "region_name": service.aws_region,
+            "endpoint_url": "http://[::1]:4569",
+            "config": module.CUSTOM_ENDPOINT_CONFIG,
+        }
+    ]
 
 
 def test_s3_service_endpoint_url_combines_with_credentials(monkeypatch):
@@ -572,10 +590,38 @@ def test_s3_service_endpoint_url_combines_with_credentials(monkeypatch):
         {
             "region_name": service.aws_region,
             "endpoint_url": "http://[::1]:4569",
+            "config": module.CUSTOM_ENDPOINT_CONFIG,
             "aws_access_key_id": "fake-key",
             "aws_secret_access_key": "fake-secret",
         }
     ]
+
+
+def test_s3_key_pair_replaces_the_aws_credentials_for_s3(monkeypatch):
+    from framework.storage import s3_service as module
+
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        monkeypatch.setenv(name, "hosted")
+    monkeypatch.setenv("S3_ACCESS_KEY_ID", "local-key")
+    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "local-secret")
+    captured: list[dict] = []
+    monkeypatch.setattr(module, "create_aws_client", lambda _name, **kwargs: captured.append(kwargs) or object())
+
+    module.S3Service("tenant-a", endpoint_url="http://127.0.0.1:14566")._get_s3_client()
+
+    assert (captured[0]["aws_access_key_id"], captured[0]["aws_secret_access_key"]) == ("local-key", "local-secret")
+    assert "aws_session_token" not in captured[0]
+
+
+def test_download_links_for_a_custom_endpoint_use_signature_version_4(monkeypatch):
+    from framework.storage import s3_service as module
+
+    monkeypatch.setenv("S3_ACCESS_KEY_ID", "local-key")
+    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "local-secret")
+    service = module.S3Service("tenant-a", endpoint_url="http://127.0.0.1:14566")
+    service.aws_region = "us-east-1"
+
+    assert "X-Amz-Algorithm=AWS4-HMAC-SHA256" in service.generate_presigned_url("file.txt")
 
 
 def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
@@ -602,7 +648,13 @@ def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
     service = module.S3Service("tenant-a")
     assert service.endpoint_url == "http://localhost:4569"
     assert service._get_s3_client() is fake_client
-    assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://localhost:4569"}]
+    assert captured == [
+        {
+            "region_name": service.aws_region,
+            "endpoint_url": "http://localhost:4569",
+            "config": module.CUSTOM_ENDPOINT_CONFIG,
+        }
+    ]
 
 
 async def test_platform_bedrock_role_auth_does_not_probe_secrets_manager(monkeypatch):

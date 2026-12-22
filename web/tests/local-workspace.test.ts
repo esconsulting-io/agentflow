@@ -6,6 +6,11 @@ import { isRuntimeConfig } from "../src/lib/runtime-config.ts";
 import { createLocalWorkspace, createSessionScopeDirectory, localContext, localDirectory } from "../src/lib/local-workspace.ts";
 import { localCoreTarget, localRuntimeConfig } from "../scripts/local-vite.ts";
 import { hasSessionAuthorization } from "../src/lib/local-session.ts";
+import { createSdkTopicsRepository } from "../src/lib/sdk-conversation-topics.ts";
+import { createSdkTopicAnalyticsRepository } from "../src/lib/sdk-topic-analytics.ts";
+import { createSdkEvaluationsRepository } from "../src/lib/evaluations/sdk-repository.ts";
+import { TopicsAccessError } from "../src/lib/conversation-topics.ts";
+import { workspaceSession } from "../src/lib/core-session.ts";
 
 test("local workspace uses real SDK requests without credentials or identity/scope selection", async (t) => {
   const requests: Request[] = [];
@@ -44,4 +49,30 @@ test("local mode rejects remote origins and cannot add tenant switching or scope
   }
   await assert.rejects(localDirectory.resolve(localContext.provider,
     { provider: "local", scope_type: "team", scope_id: "other" }, new AbortController().signal), /no scope/);
+});
+
+test("Topics, Analytics and Evaluations read local Core without a token, and a hosted session without one sends nothing", async (t) => {
+  const requests: Request[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);requests.push(request);
+    const path = new URL(request.url).pathname.replace("/api/agentflow", "");
+    if (path === "/api/v1/settings") return Response.json({ settings: {}, tenant_name: "agentflow", user_id: "local-user" });
+    if (path === "/api/v1/evals/runs") return Response.json({ runs: [], total: 0, limit: 25, offset: 0, has_more: false });
+    return Response.json({}, { status: 503 });
+  });
+  const signal = new AbortController().signal, bounds = { start: "2026-08-20", end: "2026-09-17" };
+  const local = createLocalWorkspace(localRuntimeConfig, "http://127.0.0.1:5173").agentflow;
+  await assert.rejects(createSdkTopicsRepository(local).read(signal), error => !(error instanceof TopicsAccessError));
+  await assert.rejects(createSdkTopicAnalyticsRepository({ client: local }).read(bounds, signal), { kind: "error" });
+  assert.deepEqual(await createSdkEvaluationsRepository({ client: local, admin: true }).runs(0, signal), { rows: [], hasMore: false });
+  const paths = requests.map(request => new URL(request.url).pathname);
+  for (const path of ["conversation-topics", "conversation-topics/analytics", "evals/runs"]) assert.ok(paths.includes(`/api/agentflow/api/v1/${path}`), path);
+  assert.equal(requests.some(request => request.headers.has("authorization")), false);
+
+  requests.length = 0;
+  const hosted = workspaceSession("https://app.example.invalid/api/agentflow", { async headers() { return {}; }, async refresh() {} });
+  await assert.rejects(createSdkTopicsRepository(hosted).read(signal), TopicsAccessError);
+  await assert.rejects(createSdkTopicAnalyticsRepository({ client: hosted }).read(bounds, signal), { kind: "session" });
+  await assert.rejects(createSdkEvaluationsRepository({ client: hosted, admin: true }).runs(0, signal), /could not be verified/);
+  assert.equal(requests.length, 0);
 });

@@ -347,16 +347,16 @@ redis-shell: ## Access Redis shell
 	@$(DOCKER_COMPOSE) exec redis redis-cli
 
 # S3 commands
-local-s3-start: ## Start persistent local S3-compatible storage on localhost:4566
+local-s3-start: ## Start LocalStack S3 on localhost:4566 (files last until it stops; `make up` has its own storage)
 	@$(DOCKER_COMPOSE) --profile local-s3 up -d --wait localstack
 
-local-s3-stop: ## Stop local S3-compatible storage without deleting its volume
+local-s3-stop: ## Stop LocalStack S3 and discard its files
 	@$(DOCKER_COMPOSE) --profile local-s3 stop localstack
 
 s3-create-bucket: ## Create and harden the tenant S3 bucket (usage: make s3-create-bucket TENANT=acme S3_ENDPOINT_URL=http://localhost:4569)
 	@echo -e "$(BLUE)Provisioning tenant S3 bucket...$(NC)"
 	@test -n "$(TENANT)" || (echo -e "$(RED)TENANT is required. Example: make s3-create-bucket TENANT=acme$(NC)" && exit 1)
-	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(PYTHON_BIN) -c "import asyncio, os; from framework.storage.s3_service import S3Service; svc = S3Service(os.environ['TENANT']); print('bucket=' + svc.bucket_name); print('endpoint_url=' + (svc.endpoint_url or '')); created = asyncio.run(svc.ensure_bucket_provisioned()); print('created=' + str(created))"
+	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(PYTHON_BIN) -m scripts.create_tenant_bucket
 
 # Monitoring and debugging
 monitor: ## Monitor resource usage

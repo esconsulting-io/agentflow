@@ -30,7 +30,7 @@ from framework.llm.tenant_default_models import (
     TenantProviderConfigurationSnapshot,
 )
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
+from framework.llm.tenant_model_policy import NoChatModelError, TenantModelPolicy
 from framework.llm.tenant_resolver import tenant_model_resolver
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 
@@ -269,7 +269,7 @@ def resolve_chat_model_from_policy(
 ) -> str:
     """The first model of :func:`chat_model_waterfall`, from an already-loaded policy.
 
-    Raises :class:`TenantModelPolicyError` naming ``task`` when no model qualifies.
+    Raises :class:`NoChatModelError` naming ``task`` when no model qualifies.
     Provider entitlement is applied by :meth:`TenantLLMService.resolve_model` at dispatch.
     """
     candidates = chat_model_waterfall(
@@ -281,7 +281,7 @@ def resolve_chat_model_from_policy(
         require_json_schema=require_json_schema,
     )
     if not candidates:
-        raise TenantModelPolicyError(
+        raise NoChatModelError(
             no_model_message(
                 task,
                 tenant_id=tenant_id,

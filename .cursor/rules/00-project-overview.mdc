@@ -71,7 +71,7 @@ skills/                    # Prompt-based agent playbooks
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
 migrations/versions/       # Alembic migrations
-docker/                    # Docker startup script and the Compose file for `make local`
+docker/                    # Docker startup script and the Compose files for `make local`
   postgres-init/           # SQL init scripts (extensions, tenant DB creation)
 knowledge_bases/           # Top-level KB data files
 ```

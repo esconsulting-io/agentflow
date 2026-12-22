@@ -76,3 +76,7 @@ class TenantModelPolicy:
 
 class TenantModelPolicyError(RuntimeError):
     """Raised when a tenant BYO model policy blocks an LLM call."""
+
+
+class NoChatModelError(TenantModelPolicyError):
+    """Raised when a tenant has no chat model for a request: none is enabled, or none has a needed capability."""
