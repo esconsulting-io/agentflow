@@ -2,7 +2,7 @@
   "name": "@es-agentflow/sdk",
   "version": "2.2.40",
   "description": "TypeScript client for the AgentFlow tenant API.",
-  "license": "LicenseRef-Proprietary",
+  "license": "Apache-2.0",
   "author": {
     "name": "Syncly",
     "email": "engineering@useagentflow.co"

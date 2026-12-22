@@ -127,3 +127,9 @@ See [`agentflow_core/migrations/README.md`](agentflow_core/migrations/README.md)
 - Fill in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
 - A reviewer must approve before merge. The automated AI code review runs only on branches in this repository, so
   pull requests from forks do not get it.
+
+## License
+
+AgentFlow is licensed under the [Apache License 2.0](LICENSE). As section 5 of the license says, a contribution you
+submit is under the same license unless you state otherwise. Third-party code or assets you add keep their own license:
+include its text and list it in [`NOTICE`](NOTICE).

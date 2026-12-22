@@ -412,6 +412,13 @@ All documentation lives in a single unified directory: **[`docs/`](docs/README.m
 
 ---
 
+## License
+
+AgentFlow is licensed under the [Apache License 2.0](LICENSE). You can use, change and redistribute it, including in
+commercial products. Bundled third-party material keeps its own license; [`NOTICE`](NOTICE) lists it.
+
+---
+
 <div align="center">
   <p>Built by <a href="https://esconsulting.io"><strong>ES Consulting</strong></a></p>
 </div>

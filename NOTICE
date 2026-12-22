@@ -1,0 +1,14 @@
+AgentFlow
+Copyright 2025-2026 ES Consulting
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes third-party material that keeps its own license:
+
+- Pi model catalog, MIT, Copyright (c) 2025 Mario Zechner: framework/llm/catalog/PI_LICENSE
+- Droid Sans Fallback font, Apache-2.0, Copyright (C) 2008 The Android Open Source Project:
+  framework/services/fonts/droid_sans_fallback/NOTICE.md
+- Pyodide builds of the Python standard library and packages: sandbox/pyodide/packages/NOTICE.md
+- Anthropic frontend-design skill: skills/html-canvas/references/frontend-design-license.md
+- HTML templates, MIT, Copyright (c) 2026 Zara Zhang: skills/html-template-registry/source-license.md
+- Web app icons, fonts and libraries: web/public/THIRD_PARTY_NOTICES.txt

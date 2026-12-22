@@ -6,7 +6,7 @@
     "url": "git+https://github.com/esconsulting-io/agentflow.git",
     "directory": "packages/cli"
   },
-  "license": "LicenseRef-Proprietary",
+  "license": "Apache-2.0",
   "type": "module",
   "bin": {
     "agentflow": "dist/cli.js"
