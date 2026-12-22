@@ -10,6 +10,7 @@ export async function everyKnowledgeBase(request: ReturnType<SdkAgentsContext["c
   let cursor: string | null = null;
   do {
     const { data, response }: Awaited<ReturnType<typeof page>> = await page(cursor);
+    if (!Array.isArray(data)) throw new Error("Invalid knowledge base list.");
     for (const row of data) {
       const base = parseKnowledgeBaseSummary(row);
       if (!all.has(base.id)) all.set(base.id, base);

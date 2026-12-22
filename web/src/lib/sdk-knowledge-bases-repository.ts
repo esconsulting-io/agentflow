@@ -6,12 +6,13 @@ import {
   uploadKbDocumentsApiV1KnowledgeBasesKnowledgeBaseIdDocumentsPost,
   browseKbContentApiV1KnowledgeBasesKnowledgeBaseIdContentGet,
   getDocumentViewerApiV1DocumentsViewerGet, getKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdGet,
-  listKbFilesApiV1KnowledgeBasesKnowledgeBaseIdFilesGet, listKnowledgeBasesApiV1KnowledgeBasesGet,
+  listKbFilesApiV1KnowledgeBasesKnowledgeBaseIdFilesGet,
 } from '@es-agentflow/sdk';
 import type {WorkspaceSession} from './core-session.ts';
+import { everyKnowledgeBase } from './agents/knowledge-base-pages.ts';
 import {readKbSourceInventory} from './sdk-kb-source-inventory.ts';
 import {readKnowledgeBaseIndexJob} from './knowledge-base-jobs.ts';
-import { parseKnowledgeBaseCreateJob, parseKBSearchResponse, parseKnowledgeBaseDocumentJob, parseKnowledgeBaseRefreshJob, parseKnowledgeBaseFile, parseKnowledgeBaseSummary, parseKnowledgeBaseDetail, parseKnowledgeBaseContentPage, parseDocumentContent } from "./responses/knowledge-bases.ts";
+import { parseKnowledgeBaseCreateJob, parseKBSearchResponse, parseKnowledgeBaseDocumentJob, parseKnowledgeBaseRefreshJob, parseKnowledgeBaseFile, parseKnowledgeBaseDetail, parseKnowledgeBaseContentPage, parseDocumentContent } from "./responses/knowledge-bases.ts";
 import { parseBatchJob, parseBatchOutput } from "./responses/evaluations.ts";
 import { knowledgeBaseSourceVersionSchema } from "./responses/resources/knowledge_base_sources.ts";
 import type { KnowledgeBaseDetail as KnowledgeBase, KnowledgeBaseSummary as SdkKnowledgeBaseSummary } from "./responses/knowledge-bases.ts";
@@ -69,9 +70,7 @@ export function createSdkKnowledgeBasesRepository(options: SdkKnowledgeBasesOpti
       signal.throwIfAborted();return { enabled: true, state: 'ready' };
     },
     async list({ include_unavailable, signal }) {
-      const {data} = await listKnowledgeBasesApiV1KnowledgeBasesGet({...request(signal)(), query:{include_unavailable, management_view:false, limit:100, offset:0}});
-      if (!Array.isArray(data)) throw new Error('Invalid knowledge base list.');
-      const rows = data.map(parseKnowledgeBaseSummary);
+      const rows = await everyKnowledgeBase(request(signal), { include_unavailable });
       signal.throwIfAborted();return parseKnowledgeBases(rows.map(summarizeKnowledgeBase));
     },
     async retrieve(id, signal) { const row = parseKnowledgeBaseDetail((await getKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdGet({...request(signal)(), path:{knowledge_base_id:id}})).data);signal.throwIfAborted();return mapKnowledgeBaseRecord(row); },

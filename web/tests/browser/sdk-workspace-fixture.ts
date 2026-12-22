@@ -25,7 +25,8 @@ export async function connect(context: BrowserContext, page: Page, query = "prov
     const response = await api.fetcher(request.url(), { method: request.method(), headers: request.headers(), body: request.postDataBuffer() as BodyInit | null });
     if(api.lostResponses.delete(`${request.method()} ${new URL(request.url()).pathname.replace(/^.*\/api\/v1\//,'/api/v1/')}`)){await route.abort('connectionreset');return;}
     if (api.creation.loseResponse && request.method() === 'POST' && new URL(request.url()).pathname.includes('/knowledge-bases')) { api.creation.loseResponse = false;await route.abort('connectionreset');return; }
-    await route.fulfill({ status: response.status, contentType: response.headers.get('content-type')??"application/json", body: await response.text() }).catch(() => {});
+    const cursor = response.headers.get("x-next-cursor");
+    await route.fulfill({ status: response.status, headers: { "content-type": response.headers.get("content-type") ?? "application/json", ...(cursor === null ? {} : { "x-next-cursor": cursor }) }, body: await response.text() }).catch(() => {});
   });
   await context.clearCookies({ name: /^(?:_legacy_)?auth0\.local-shared-client\.is\.authenticated$/ });
   await clearAuth0Cache(context, page);

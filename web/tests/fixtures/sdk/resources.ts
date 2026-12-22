@@ -16,7 +16,7 @@ export function knowledgeBasePaging(state: WireState) {
 }
 export function knowledgeBasePageReply(request: WireRequest, rows: unknown[]): Response {
   const query = request.url.searchParams, mode = knowledgeBasePaging(request.state);
-  if (Number(query.get("offset") ?? 0) !== 0) return request.fail(422, "offset must be 0; use cursor");
+  if (Number(query.get("offset") ?? 0) !== 0) return Response.json({ detail: [{ type: "less_than_equal", loc: ["query", "offset"], msg: "Input should be less than or equal to 0" }] }, { status: 422 });
   const start = mode.ignoreCursor ? 0 : Number(query.get("cursor")?.replace("after-", "") ?? 0);
   const end = start + Math.min(Number(query.get("limit") ?? 100), mode.cap ?? Infinity), response = request.reply(rows.slice(start, end));
   if (end < rows.length) response.headers.set("X-Next-Cursor", `after-${end}`);

@@ -68,6 +68,17 @@ test('sdk/knowledge-base.home.open uses authenticated SDK listing including unav
   expect(api.calls.filter(c => c.path === endpoint)).toHaveLength(1);expect(demo).toEqual([]);
 });
 
+test('sdk/knowledge-base.home.open finds a knowledge base past the first 100', async ({ context, page }) => {
+  await connect(context, page, `provider=standalone&scopeType=product&scopeId=${productId}`, api => {
+    for (let index = 0; index < 120; index++) api.knowledgeBases.push({ ...knowledgeBase(), id: `b1000000-0000-4000-8000-${String(index).padStart(12, '0')}`, name: `Base ${index + 1}` });
+    api.knowledgeBases.push(knowledgeBase());
+  }, '/context/knowledge-bases');
+  const table = page.getByRole('table', { name: 'Knowledge Bases', exact: true });
+  await expect(table.getByRole('button', { name: 'Open Base 1', exact: true })).toBeVisible();
+  await page.getByRole('searchbox', { name: 'Search knowledge bases', exact: true }).fill('SDK');
+  await expect(table.getByRole('rowheader').locator('[data-acorn-table-identity] > span:last-child')).toHaveText(['SDK knowledge base']);
+});
+
 test('sdk/knowledge-base.list.error retains rejected reads and recovers by a fresh tenant read', async ({ context, page }) => {
   const { api } = await connect(context, page, undefined, api => { api.knowledgeBases.push(knowledgeBase());api.failures.set(`GET ${endpoint}`, 403); });
   await expect(page.getByRole('link', { name: 'SDK Specialist', exact: true })).toBeVisible();await open(page);
