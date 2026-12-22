@@ -1,9 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/logo/light.png" />
-  <img alt="AgentFlow" src="docs/logo/light.png" width="320" />
+  <source media="(max-width: 600px)" srcset="docs/assets/brand/hero-mobile.png" />
+  <img src="docs/assets/brand/hero.png" width="1200" alt="AgentFlow, built by ES Consulting. Run agents in production. Own the whole stack. The self-hosted, extensible harness for multi-agent AI systems." />
 </picture>
 
 <h3>The self-hosted, extensible production harness for multi-agent AI systems.</h3>
@@ -13,13 +12,13 @@
 </p>
 
 <p>
-  <a href="https://agentflow-docs.esconsulting.io"><img src="https://img.shields.io/badge/Docs-agentflow--docs.esconsulting.io-18181B?style=flat-square" alt="Documentation" /></a>
-  <img src="https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11 | 3.12" />
-  <img src="https://img.shields.io/badge/FastAPI-Async%20SSE-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
-  <img src="https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL pgvector" />
-  <img src="https://img.shields.io/badge/Redis-Required-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis" />
-  <img src="https://img.shields.io/badge/Web%20App-Vue%203-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white" alt="Vue 3 Web App" />
-  <img src="https://img.shields.io/badge/MCP-Client%20%26%20Server-111827?style=flat-square" alt="MCP Client and Server" />
+  <a href="https://agentflow-docs.esconsulting.io"><img src="https://img.shields.io/badge/Docs-agentflow--docs.esconsulting.io-12492E?style=flat-square&labelColor=0E251B" alt="Documentation" /></a>
+  <img src="https://img.shields.io/badge/Python-3.11%20%7C%203.12-12492E?style=flat-square&labelColor=0E251B&logo=python&logoColor=CCF664" alt="Python 3.11 | 3.12" />
+  <img src="https://img.shields.io/badge/FastAPI-Async%20SSE-12492E?style=flat-square&labelColor=0E251B&logo=fastapi&logoColor=CCF664" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/PostgreSQL-pgvector-12492E?style=flat-square&labelColor=0E251B&logo=postgresql&logoColor=CCF664" alt="PostgreSQL pgvector" />
+  <img src="https://img.shields.io/badge/Redis-Required-12492E?style=flat-square&labelColor=0E251B&logo=redis&logoColor=CCF664" alt="Redis" />
+  <img src="https://img.shields.io/badge/Web%20App-Vue%203-12492E?style=flat-square&labelColor=0E251B&logo=vuedotjs&logoColor=CCF664" alt="Vue 3 Web App" />
+  <img src="https://img.shields.io/badge/MCP-Client%20%26%20Server-12492E?style=flat-square&labelColor=0E251B" alt="MCP Client and Server" />
 </p>
 
 <p>
@@ -54,43 +53,10 @@ Building an AI prototype takes an afternoon. Running multi-agent AI reliably in 
 
 Every request flows through a single, auditable pipeline from client surfaces to isolated tenant storage:
 
-```mermaid
-flowchart TB
-  subgraph Clients["Clients & Channels"]
-    Web["Vue 3 Web App (web/)"]
-    SDK["Python & TS SDKs / CLI"]
-    Chat["Slack & Microsoft Teams"]
-    MCPIn["External MCP Clients<br/>(Claude Code, Desktop)"]
-  end
-
-  subgraph Edge["API & Identity Layer (FastAPI)"]
-    Auth["Provider-Neutral Auth<br/>OIDC/JWKS · Static JWT · Runtime Sessions · MCP OAuth 2.1"]
-    Scope["Tenant & Scope Resolution<br/>Database-per-Tenant · Hierarchical Scopes · Chat-Only Policy"]
-  end
-
-  subgraph Engine["Multi-Agent Runtime Engine"]
-    Turn["Root-Turn Orchestrator<br/>Cooperative Cancel · Replayable SSE · Callbacks"]
-    Context["Prompt Builder & Context Window<br/>Hydration Retention · Compaction · Memory & Wiki"]
-    Control["Safety & Autonomy<br/>Approvals · Guardrails · Goals & Delegation Events"]
-    Eval["Agent Lab & Product Evals<br/>Multi-Candidate Trials · Blinded Judge · Calibration"]
-  end
-
-  subgraph Capabilities["Execution & Intelligence Surfaces"]
-    Models["6 LLM Providers · 84 Models<br/>Model Council · Native Decisions"]
-    Sandbox["Sandboxed Execution<br/>SugarBun JS/TS · Pyodide Python"]
-    RAG["Hybrid RAG & Vision<br/>pgvector · PPTX Slides · Citations"]
-    Out["Artifacts & Connections<br/>27+ Types · 60 A2MDX Components · MCP Client · OAuth"]
-  end
-
-  subgraph Data["Isolated Data & Ops Plane"]
-    PG[("PostgreSQL + pgvector<br/>1 Database per Tenant")]
-    Redis[("Redis (Required)<br/>Fail-Closed Budgets · SSE Journal · Approvals")]
-    S3[("Per-Tenant S3<br/>Files · KB Sources · Exports")]
-  end
-
-  Clients --> Edge --> Engine --> Capabilities --> Data
-  Engine --> Data
-```
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/assets/diagrams/architecture-mobile.png" />
+  <img src="docs/assets/diagrams/architecture.png" width="1200" alt="AgentFlow architecture in five layers. Clients (web app, SDKs and CLI, Slack and Teams, MCP clients) call the API and identity layer, which authenticates the caller and resolves the tenant and scope. The agent runtime then runs the turn with its orchestrator, context, safety and Agent Lab. It uses capabilities: models, sandboxes, hybrid RAG and outputs. Tenant data lives in PostgreSQL, Redis and S3 storage, which the runtime also reads and writes directly." />
+</picture>
 
 > Read the full visual architecture in [`docs/architecture.mdx`](docs/architecture.mdx) or trace every source module end to end in [`docs/architecture.md`](docs/architecture.md).
 

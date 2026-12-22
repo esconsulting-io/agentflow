@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AgentFlow README hero</title>
+<link rel="stylesheet" href="base.css">
+<style>
+body { background: var(--ink); color: var(--paper); }
+.logo { position: absolute; left: 64px; top: 56px; width: 268px; }
+h1 { position: absolute; left: 64px; top: 164px; font-size: 70px; font-weight: 500; letter-spacing: -0.035em; line-height: 78px; }
+h1 span { color: var(--mint); }
+.lead { position: absolute; left: 64px; top: 344px; font-size: 25px; line-height: 36px; }
+.by { position: absolute; left: 64px; bottom: 48px; display: flex; align-items: center; gap: 14px; font-size: 18px; line-height: 27px; }
+.by img { height: 27px; display: block; }
+.m { display: none; }
+.emblem { position: absolute; left: 900px; top: 50%; width: 440px; transform: translateY(-50%); }
+@media (max-width: 640px) {
+  .logo { left: 40px; top: 44px; width: 288px; }
+  h1 { left: 40px; top: 156px; font-size: 62px; line-height: 70px; }
+  .lead { left: 40px; top: 466px; font-size: 29px; line-height: 42px; }
+  .by { left: 40px; bottom: 48px; font-size: 24px; gap: 16px; }
+  .by img { height: 36px; }
+  .emblem { display: none; }
+  .m { display: block; }
+}
+</style>
+</head>
+<body>
+<img class="logo" src="../brand/agentflow-logo-on-ink.svg" alt="AgentFlow">
+<h1>Run agents <br class="m">in production.<br><span>Own the <br class="m">whole stack.</span></h1>
+<p class="lead">The self-hosted, extensible harness<br>for multi-agent AI systems.</p>
+<div class="by">Built by <img src="../brand/es-consulting-logo-on-ink.svg" alt="ES Consulting"></div>
+<!-- Emblem geometry is copied unchanged from the supplied logo. -->
+<svg class="emblem" viewBox="0 0 96.02 108.75" aria-hidden="true"><polygon fill="#CCF664" points="78.66 47.36 78.66 67.75 48.01 87.96 17.37 67.75 17.37 40.37 48.53 40.37 57.12 23.98 79.35 23.99 79.35 .01 62.37 0 50.49 22.83 9.89 22.83 0 41.77 0 77.11 48.01 108.75 96.02 77.11 96.02 47.36 78.66 47.36"/></svg>
+</body>
+</html>

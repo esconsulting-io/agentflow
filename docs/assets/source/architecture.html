@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AgentFlow architecture overview</title>
+<link rel="stylesheet" href="base.css">
+<style>
+body { background: var(--paper); color: var(--ink); padding: 50px 64px; }
+h1 { font-size: 50px; font-weight: 500; letter-spacing: -0.035em; line-height: 56px; }
+.lead { font-size: 23px; line-height: 32px; margin: 14px 0 40px; }
+section { border: 1px solid var(--forest); border-radius: 18px; padding: 26px 28px; display: flex; gap: 24px; min-height: 138px; }
+header { width: 226px; flex: none; }
+.mono { font-size: 15px; line-height: 18px; color: var(--forest); }
+h2 { font-size: 27px; font-weight: 500; letter-spacing: -0.025em; line-height: 32px; margin-top: 12px; }
+.items { flex: 1; display: grid; gap: 24px; }
+.n4 { grid-template-columns: repeat(4, 1fr); } .n3 { grid-template-columns: repeat(3, 1fr); } .n2 { grid-template-columns: repeat(2, 1fr); }
+h3 { font-size: 20px; font-weight: 500; letter-spacing: -0.015em; line-height: 24px; }
+.items p { font-size: 17px; line-height: 24px; margin-top: 6px; }
+.dark { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.dark .mono { color: var(--mint); }
+.mint { background: var(--mint); border-color: var(--mint); }
+.arrow { display: block; width: 24px; height: 30px; margin: 9px auto; }
+.note { font-size: 18px; line-height: 26px; color: var(--forest); margin-top: 30px; }
+@media (max-width: 640px) {
+  body { padding: 44px 40px; }
+  h1 { font-size: 46px; line-height: 52px; }
+  .lead { font-size: 26px; line-height: 36px; margin-bottom: 34px; }
+  section { display: block; padding: 28px; }
+  header { width: auto; }
+  .mono { font-size: 20px; line-height: 24px; }
+  h2 { font-size: 34px; line-height: 40px; }
+  .items { grid-template-columns: 1fr 1fr; margin-top: 24px; gap: 22px 24px; }
+  h3 { font-size: 25px; line-height: 30px; }
+  .items p { font-size: 22px; line-height: 30px; }
+  .note { font-size: 23px; line-height: 32px; }
+}
+</style>
+</head>
+<body>
+<h1>From request to result.</h1>
+<p class="lead">Every request follows one path through AgentFlow.</p>
+<section class="out">
+  <header><p class="mono">Clients</p><h2>Start anywhere</h2></header>
+  <div class="items n4">
+    <div><h3>Web app</h3><p>Vue 3 workspace</p></div>
+    <div><h3>SDKs and CLI</h3><p>Python, TypeScript</p></div>
+    <div><h3>Chat channels</h3><p>Slack and Teams</p></div>
+    <div><h3>MCP clients</h3><p>Claude Code, Desktop</p></div>
+  </div>
+</section>
+<svg class="arrow" viewBox="0 0 24 30" aria-hidden="true"><path d="M12 0V27M2 17L12 27L22 17" fill="none" stroke="#12492E" stroke-width="3"/></svg>
+<section class="out">
+  <header><p class="mono">API and identity</p><h2>Who is asking</h2></header>
+  <div class="items n2">
+    <div><h3>Authentication</h3><p>OIDC/JWKS, static JWT, runtime sessions, MCP OAuth 2.1</p></div>
+    <div><h3>Tenant and scope</h3><p>Database per tenant, hierarchical scopes, chat&#8209;only policy</p></div>
+  </div>
+</section>
+<svg class="arrow" viewBox="0 0 24 30" aria-hidden="true"><path d="M12 0V27M2 17L12 27L22 17" fill="none" stroke="#12492E" stroke-width="3"/></svg>
+<section class="dark">
+  <header><p class="mono">Agent runtime</p><h2>Run the turn</h2></header>
+  <div class="items n4">
+    <div><h3>Orchestrator</h3><p>Cancellation, replayable SSE, callbacks</p></div>
+    <div><h3>Context</h3><p>Prompts, compaction, memory and wiki</p></div>
+    <div><h3>Safety</h3><p>Approvals, guardrails, goals, delegation</p></div>
+    <div><h3>Agent Lab</h3><p>Trials, blinded judge, calibration</p></div>
+  </div>
+</section>
+<svg class="arrow" viewBox="0 0 24 30" aria-hidden="true"><path d="M12 0V27M2 17L12 27L22 17" fill="none" stroke="#12492E" stroke-width="3"/></svg>
+<section class="out">
+  <header><p class="mono">Capabilities</p><h2>Do the work</h2></header>
+  <div class="items n4">
+    <div><h3>Models</h3><p>Six providers, model council, decisions</p></div>
+    <div><h3>Sandboxes</h3><p>SugarBun JS/TS, Pyodide Python</p></div>
+    <div><h3>Hybrid RAG</h3><p>pgvector, slide vision, citations</p></div>
+    <div><h3>Outputs</h3><p>Artifacts, MCP tools, OAuth connections</p></div>
+  </div>
+</section>
+<svg class="arrow" viewBox="0 0 24 30" aria-hidden="true"><path d="M12 0V27M2 17L12 27L22 17" fill="none" stroke="#12492E" stroke-width="3"/></svg>
+<section class="mint">
+  <header><p class="mono">Your data</p><h2>Keep it isolated</h2></header>
+  <div class="items n3">
+    <div><h3>PostgreSQL</h3><p>pgvector, one database per tenant</p></div>
+    <div><h3>Redis</h3><p>Fail-closed budgets, SSE journal, approvals</p></div>
+    <div><h3>S3 storage</h3><p>Per-tenant files, sources and exports</p></div>
+  </div>
+</section>
+<p class="note">The runtime also reads and writes tenant data directly.</p>
+</body>
+</html>

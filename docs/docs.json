@@ -4,15 +4,15 @@
   "description": "Self-hosted, extensible production harness for multi-agent AI systems, with database-per-tenant isolation, RAG knowledge bases, sandboxed code execution, MCP, Agent Lab, and durable streaming.",
   "theme": "sequoia",
   "logo": {
-    "light": "/logo/light.png",
-    "dark": "/logo/dark.png",
+    "light": "/assets/brand/agentflow-logo-on-paper.svg",
+    "dark": "/assets/brand/agentflow-logo-on-ink.svg",
     "href": "https://esconsulting.io"
   },
-  "favicon": "/logo/light.png",
+  "favicon": "/logo/favicon.svg",
   "colors": {
-    "primary": "#18181B",
-    "light": "#FAFAFA",
-    "dark": "#09090B"
+    "primary": "#12492E",
+    "light": "#CCF664",
+    "dark": "#0E251B"
   },
   "appearance": {
     "default": "system"

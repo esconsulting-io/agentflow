@@ -10,6 +10,7 @@
 /testing/
 /scripts/
 /tests/
+/assets/source/
 /.cursor/
 /evidence/
 **/__pycache__/

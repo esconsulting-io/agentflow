@@ -1,0 +1,6 @@
+@import url("https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=block");
+:root { --ink: #0e251b; --paper: #f7f3ea; --forest: #12492e; --mint: #ccf664; --card: #fffefa; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 100vw; height: 100vh; overflow: hidden; }
+body { font-family: "Geist", sans-serif; -webkit-font-smoothing: antialiased; position: relative; }
+.mono { font-family: "Geist Mono", monospace; text-transform: uppercase; letter-spacing: 0.04em; }
