@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
@@ -49,7 +49,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 _TENANT_PREFIX = "processing-test-conversation-tools-"
 _USER = canonical_test_user_id("conversation-tools-integration")
 _OTHER_USER = canonical_test_user_id("conversation-tools-integration-other")
-_T0 = datetime(2026, 8, 31, 23, 50)
+_T0 = datetime(2026, 8, 31, 23, 50, tzinfo=timezone.utc)
 
 
 @dataclass(frozen=True)

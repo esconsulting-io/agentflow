@@ -28,7 +28,7 @@ from framework.database.base import (
     split_compare_variant_root_call_id,
 )
 from framework.database.connection import require_canonical_tenant_session, resolved_tenant_name
-from framework.evals.lab_seed_history import replayed_event_turns
+from framework.evals.lab_seed_history import SEED_HISTORY_METADATA_KEY, SEED_HISTORY_TURNS
 from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     is_execution_request_part_type,
@@ -131,8 +131,8 @@ _SYSTEM_EVENT_INNER_BLOCK_RE = re.compile(r"\A<system_events>\s*<([A-Za-z_][\w.-
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 12
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 11
+_HISTORY_CACHE_SCHEMA_VERSION = 13
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 12
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -251,9 +251,6 @@ def resolve_user_turn_started_at(
 ) -> datetime:
     """Resolve the send time stamped on this run's newest user message.
 
-    Time reaches the model only through ``<sent_at/>`` anchors, so every run
-    must produce one for its newest message.
-
     1. The persisted ``conversation_parts.started_at`` of the user row this run
        was started for. Immutable, so every future rebuild of that part renders
        the identical anchor and the prompt-cache prefix survives. An eval
@@ -315,28 +312,12 @@ def replayed_tool_call_arguments(tool_name: str, arguments: dict[str, Any], resp
     )
 
 
-def stamp_user_message(message: dict[str, Any], started_at: Any) -> None:
-    """Stamp one user-role message with its persisted send time, in place.
+def stamp_user_message(message: dict[str, Any], started_at: Any, *, is_event: bool = False) -> None:
+    """Date user-role input on the model-bound copy only.
 
-    This is the single rendering site for the ``<sent_at/>`` anchor. Every
-    producer of a user-role message routes through it -- the root rebuilder,
-    the sub-agent scoped rebuilder, the live turn-start append, and the
-    continuation-injection sites -- so the same conversation part renders the
-    same bytes no matter which path assembled the request. Any second
-    implementation would reintroduce a one-turn prompt-cache break the moment
-    the two drifted.
-
-    ``started_at`` is the part's immutable creation timestamp, never a wall
-    clock read at assembly time: the anchor must be reproducible on every
-    future rebuild of the same part, and existing conversations must pick up
-    anchors retroactively. A part with no ``started_at`` is left unstamped.
-    The stamp is rendered onto the model-bound copy and is never persisted, so
-    stored content stays the user's exact words for the audit trail and the
-    SPA's message bubbles.
-
-    The anchor is timezone-independent so root history snapshots can be cached
-    per conversation instead of per viewer timezone; the viewer's timezone
-    reaches the model once, statically, in the ``<current_user>`` block.
+    Live and replay paths must render identical bytes from the immutable part
+    time for prompt caching. Internal events share the transport role but have
+    their own clock marker so they never count as user sends.
     """
     if not isinstance(started_at, datetime):
         return
@@ -346,7 +327,8 @@ def stamp_user_message(message: dict[str, Any], started_at: Any) -> None:
         moment_utc = moment_utc.replace(tzinfo=timezone.utc)
     else:
         moment_utc = moment_utc.astimezone(timezone.utc)
-    anchor = wrap_turn_context(f'<sent_at utc="{xml_attr(moment_utc.isoformat())}"/>')
+    tag = "event_at" if is_event else "sent_at"
+    anchor = wrap_turn_context(f'<{tag} utc="{xml_attr(moment_utc.isoformat())}"/>')
     content = message.get("content")
     if isinstance(content, list):
         # Multipart content (vision messages) — prepend a text part so the
@@ -992,22 +974,21 @@ class _HistoryRebuilder:
                 i += 1
 
             elif part.part_type in SYSTEM_EVENT_PART_TYPES:
-                # Stored system-authored context/event rows replay as user-role messages because:
-                # 1. Some LLM APIs don't support multiple system messages
-                # 2. User-role context is more reliably attended to for injected content
-                # 3. The content is not LLM instructions but factual context (e.g., compaction markers)
-                #
-                # They carry the same ``<sent_at/>`` anchor as real user turns:
-                # an event says *when* something happened, and goal-transition
-                # events are read as a timeline, so an undated one is close to
-                # useless. The anchor is byte-stable for the same reason it is
-                # on user turns -- it derives from the part's immutable
-                # ``started_at``, never from a clock read at assembly.
-                # A seeded Lab conversation's history event replays as the source conversation's own turns.
-                for turn in replayed_event_turns(part.extra_metadata, part.content or "", part.started_at):
-                    event_message: dict[str, Any] = {"role": MessageRole(turn.role), "content": turn.content}
-                    stamp_user_message(event_message, turn.started_at)
-                    self._append(event_message, part.seq if isinstance(part.seq, int) else None)
+                # Lab seeds replay the original conversation's speakers and send times.
+                metadata = part.extra_metadata or {}
+                seq = part.seq if isinstance(part.seq, int) else None
+                if SEED_HISTORY_METADATA_KEY in metadata:
+                    for turn in SEED_HISTORY_TURNS.validate_python(metadata[SEED_HISTORY_METADATA_KEY]):
+                        message = {"role": MessageRole(turn.role), "content": turn.content}
+                        if turn.role == "user":
+                            stamp_user_message(message, turn.started_at)
+                        self._append(message, seq)
+                else:
+                    # Providers can restrict system messages to the prefix. Carry factual
+                    # updates as user-role context while keeping their provenance explicit.
+                    event = {"role": MessageRole.USER, "content": part.content or ""}
+                    stamp_user_message(event, part.started_at, is_event=True)
+                    self._append(event, seq)
                 i += 1
 
             elif getattr(part, "part_type", None) in AGENT_TRANSCRIPT_PART_TYPES:
@@ -1826,7 +1807,7 @@ def build_sub_agent_scoped_history(
             pending_reasoning = None
             part_seq = getattr(part, "seq", None)
             validation_message: dict[str, Any] = {"role": "user", "content": part.content}
-            stamp_user_message(validation_message, part.started_at)
+            stamp_user_message(validation_message, part.started_at, is_event=True)
             history.append(_stamp_scoped_message(validation_message, part_seq if isinstance(part_seq, int) else None))
             continue
         if part.part_type == AGENT_REASONING_PART_TYPE:

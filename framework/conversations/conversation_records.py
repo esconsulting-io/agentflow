@@ -69,11 +69,11 @@ RECALL_RECORDS_PREFACE = (
 # also includes matches whose history rebuild failed.
 CONVERSATION_SECTION_HEADER_PREFIX = "[Conversation] "
 
-# Rebuilt user turns carry generated ``<turn_context>`` blocks (the
-# ``<sent_at/>`` anchor and replay stubs). Records show the user's own words;
+# Rebuilt user turns carry generated ``<turn_context>`` blocks (time
+# anchors and replay stubs). Records show the user's own words;
 # the send time moves into the line prefix.
 _TURN_CONTEXT_RE = re.compile(r"<turn_context>\n.*?\n</turn_context>", re.DOTALL)
-_SENT_AT_RE = re.compile(r'<sent_at utc="([^"]+)"/>')
+_TURN_TIME_RE = re.compile(r'<turn_context>\n<(sent_at|event_at) utc="([^"]+)"/>')
 
 
 @dataclass(frozen=True)
@@ -131,17 +131,12 @@ def stringify(value: Any) -> str:
     return str(value)
 
 
-def _sent_at_label(moment: datetime | None) -> str | None:
+def _dated_label(label: str, moment: datetime | None) -> str:
     if moment is None:
-        return None
+        return label
     if moment.tzinfo is not None:
         moment = moment.astimezone(timezone.utc)
-    return moment.strftime("%Y-%m-%dT%H:%MZ")
-
-
-def _user_label(moment: datetime | None) -> str:
-    sent_at = _sent_at_label(moment)
-    return f"User | {sent_at}" if sent_at else "User"
+    return f"{label} | {moment:%Y-%m-%dT%H:%MZ}"
 
 
 def _message_text(content: Any) -> str:
@@ -151,12 +146,6 @@ def _message_text(content: Any) -> str:
             stringify(item.get("text")) for item in content if isinstance(item, dict) and item.get("type") == "text"
         )
     return stringify(content)
-
-
-def _lift_turn_context(content: str) -> tuple[str, datetime | None]:
-    """Strip generated ``<turn_context>`` blocks from a user turn and return its ``<sent_at/>`` moment."""
-    sent_at = _SENT_AT_RE.search(content)
-    return _TURN_CONTEXT_RE.sub("", content).strip(), datetime.fromisoformat(sent_at.group(1)) if sent_at else None
 
 
 def _tool_result_label(tool_name: Any, result: Any) -> str:
@@ -230,8 +219,11 @@ def message_records(message: dict[str, Any]) -> list[ConversationRecord]:
         return []
 
     if role == "user":
-        content, sent_at = _lift_turn_context(content)
-        return [ConversationRecord(seq, _user_label(sent_at), content)] if content else []
+        anchor = _TURN_TIME_RE.match(content)
+        label = "Event" if anchor and anchor[1] == "event_at" else "User"
+        moment = datetime.fromisoformat(anchor[2]) if anchor else None
+        content = _TURN_CONTEXT_RE.sub("", content).strip()
+        return [ConversationRecord(seq, _dated_label(label, moment), content)] if content else []
 
     if role == "assistant":
         # Historical assistant text can carry leaked tool-call syntax; scrub it
@@ -266,7 +258,7 @@ def part_record(part: Any) -> ConversationRecord | None:
     content = stringify(part.content).strip()
 
     if part_type == "user":
-        return ConversationRecord(seq, _user_label(part.started_at), content) if content else None
+        return ConversationRecord(seq, _dated_label("User", part.started_at), content) if content else None
 
     if part_type == AGENT_TEXT_PART_TYPE:
         content = sanitize_assistant_artifacts(content)

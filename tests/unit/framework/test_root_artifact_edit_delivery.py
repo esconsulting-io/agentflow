@@ -74,14 +74,13 @@ def _run_state(*, max_turns: int = 3, root_user_message_seq: int | None = 5) -> 
 
 
 _EDIT_STARTED_AT = datetime(2026, 8, 23, 17, 4, 5, tzinfo=timezone.utc)
-# The delivered continuation is a replayed user-role row, so it carries the
-# same ``<sent_at/>`` anchor every other replayed user row does.
-_EDIT_ANCHOR = '<turn_context>\n<sent_at utc="2026-08-23T17:04:05+00:00"/>\n</turn_context>\n\n'
+_EDIT_ANCHOR = '<turn_context>\n<event_at utc="2026-08-23T17:04:05+00:00"/>\n</turn_context>\n\n'
 
 
 def _edit_part(*, part_id: str = "ctx_action_art_1_user_edited_e1", seq: int = 10) -> SimpleNamespace:
     return SimpleNamespace(
         id=part_id,
+        part_type="system_event",
         seq=seq,
         content=_EDIT_CONTENT,
         extra_metadata={"trigger_type": "artifact_action"},

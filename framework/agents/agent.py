@@ -1638,7 +1638,7 @@ class _ChatTurn:
                     parent_call_id=self.context.call_id if self.context.parent_call_id else None,
                     root_call_id=self.context.root_call_id,
                 )
-                stamp_user_message(validation_message, validation_part.started_at)
+                stamp_user_message(validation_message, validation_part.started_at, is_event=True)
                 validation_message[SEQ_KEY] = validation_part.seq
                 # The event row takes the next conversation seq; this run's later rows follow it.
                 await adopt_owned_seq_block(self.context)

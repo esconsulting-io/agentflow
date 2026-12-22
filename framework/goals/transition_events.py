@@ -16,7 +16,7 @@ the most recent one is the current state.
 
 Rendering here is a pure function of durable rows. It never reads a clock:
 every timestamp printed is a column value, and the moment a transition happened
-is carried by the ``<sent_at/>`` anchor the history rebuilder stamps on the
+is carried by the ``<event_at/>`` anchor the history rebuilder stamps on the
 event's own part. That is what makes a rebuilt history byte-stable.
 """
 

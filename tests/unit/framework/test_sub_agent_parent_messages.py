@@ -49,6 +49,7 @@ _PARENT_MESSAGE_ANCHOR = '<turn_context>\n<sent_at utc="2026-08-23T17:04:05+00:0
 def _injected_parent_message() -> SimpleNamespace:
     return SimpleNamespace(
         id="inject_1",
+        part_type="user",
         seq=10,
         content="Can you give me a progress update?",
         extra_metadata={"continue_after_reply": True},
@@ -367,6 +368,7 @@ async def test_legacy_injection_without_continue_flag_completes_normally(monkeyp
     run_state = _run_state()
     legacy_part = SimpleNamespace(
         id="legacy_inject",
+        part_type="user",
         seq=20,
         content="Here is some additional context for you.",
         # Note: no ``continue_after_reply`` key — represents legacy/auxiliary injections.
@@ -401,6 +403,7 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
     never stranded unread."""
     late_part = SimpleNamespace(
         id="inject_late",
+        part_type="user",
         seq=30,
         content="One more thing: also flag the renewal date.",
         # No ``continue_after_reply`` — a plain late instruction the child folds in.

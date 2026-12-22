@@ -23,10 +23,12 @@ import pytest
 from app.endpoints import chat_message_persistence
 from framework import conversation_part_store
 from framework.agents._prompt_mixin import PromptMixin
+from framework.artifacts.context_writer import build_artifact_summary_event_payload
 from framework.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
+from framework.conversations.conversation_records import message_records
 from framework.conversations.history_rebuilder import resolve_user_turn_started_at, stamp_user_message
-from framework.database.base import ConversationPartData
+from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.model_requests.message_seq import SEQ_KEY
 
@@ -50,7 +52,7 @@ def _make_rebuilder_instance(parts: list[ConversationPartData]):
     return _HistoryRebuilder(conversation_id=parts[0].conversation_id, parent_call_id=None, all_parts=parts)
 
 
-def test_rebuilder_wraps_each_user_part_with_its_started_at():
+def test_artifact_summary_between_questions_does_not_add_a_user_send_time():
     user_part_a = ConversationPartData(
         id="p1",
         conversation_id="conv",
@@ -67,11 +69,28 @@ def test_rebuilder_wraps_each_user_part_with_its_started_at():
         content="follow_up",
         started_at=datetime(2026, 4, 21, 10, 0, 0),
     )
-    rb = _make_rebuilder_instance([user_part_a, user_part_b])
-    rb._append_user_message(user_part_a)
-    rb._append_user_message(user_part_b)
-
-    msg_a, msg_b = rb._history
+    payload = build_artifact_summary_event_payload(
+        artifact_id="art_123", artifact_type="chart", label="Signups", status="Ready", summary="Weekly signups"
+    )
+    event = ConversationPartData(
+        id=payload["part_id"],
+        conversation_id="conv",
+        part_type=SYSTEM_EVENT_PART_TYPE,
+        seq=1,
+        content=payload["content"],
+        extra_metadata=payload["extra_metadata"],
+        started_at=datetime(2026, 4, 20, 9, 0, 7),
+    )
+    history = _make_rebuilder_instance([user_part_a, event, user_part_b]).run()
+    msg_a, summary, msg_b = history
+    assert [m["content"].count("<sent_at ") for m in history] == [1, 0, 1]
+    assert '<event_at utc="2026-04-20T09:00:07+00:00"/>' in summary["content"]
+    assert "Weekly signups" in summary["content"]
+    assert [record.label for message in history for record in message_records(message)] == [
+        "User | 2026-04-20T09:00Z",
+        "Event | 2026-04-20T09:00Z",
+        "User | 2026-04-21T10:00Z",
+    ]
     assert 'utc="2026-04-20T09:00:00+00:00"' in msg_a["content"]
     assert "first question" in msg_a["content"]
     assert 'utc="2026-04-21T10:00:00+00:00"' in msg_b["content"]

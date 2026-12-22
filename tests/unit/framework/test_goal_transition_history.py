@@ -134,13 +134,13 @@ def test_goal_transitions_replay_as_dated_user_role_history() -> None:
     history = _rebuild(_goal_conversation_parts())
 
     assert [message["role"] for message in history] == [MessageRole.USER] * 5
-    assert '<sent_at utc="2026-04-20T09:00:05+00:00"/>' in history[1]["content"]
+    assert '<event_at utc="2026-04-20T09:00:05+00:00"/>' in history[1]["content"]
     assert '<goal_transition goal_id="goal_1" transition="created">' in history[1]["content"]
     assert "Goal started" in history[1]["content"]
-    assert '<sent_at utc="2026-04-21T09:00:05+00:00"/>' in history[3]["content"]
+    assert '<event_at utc="2026-04-21T09:00:05+00:00"/>' in history[3]["content"]
     assert "Goal is waiting" in history[3]["content"]
     assert "Status: waiting" in history[3]["content"]
-    assert '<sent_at utc="2026-04-22T09:00:05+00:00"/>' in history[4]["content"]
+    assert '<event_at utc="2026-04-22T09:00:05+00:00"/>' in history[4]["content"]
     assert "Goal completed" in history[4]["content"]
     # The newest transition is the current state, and the older ones stay put
     # as the goal's timeline rather than being rewritten.
@@ -161,7 +161,7 @@ def test_transition_stamps_come_from_the_part_row_not_the_assembly_clock() -> No
 
     history = _rebuild(parts)
 
-    rendered_anchors = [message["content"].split('<sent_at utc="', 1)[1].split('"', 1)[0] for message in history]
+    rendered_anchors = [message["content"].split(' utc="', 1)[1].split('"', 1)[0] for message in history]
     assert rendered_anchors == [part.started_at.isoformat() + "+00:00" for part in parts]
 
 

@@ -73,7 +73,7 @@ logger = get_logger()
 
 # Persisted system events carry the same canonical send-time envelope as user turns.
 _COMPACTION_MARKER_RE = re.compile(
-    r'\A(?:<turn_context>\n<sent_at utc="[^"\n]+"/>\n</turn_context>\n\n)?'
+    r'\A(?:<turn_context>\n<event_at utc="[^"\n]+"/>\n</turn_context>\n\n)?'
     r"<system_events>\s*<(?P<tag>history_compacted|history_compacted_visible)>.*</(?P=tag)>\s*</system_events>\Z",
     re.DOTALL,
 )

@@ -74,8 +74,8 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.agents.memory_checkpoint import SummaryRequest
 from framework.agents.tool_dispatch import _with_replay_stable_arguments
+from framework.agents.turn_loop import TurnLoopMixin
 from framework.context.message_roles import (
-    INJECTED_CONTINUATION_KEY,
     USER_TURN_STARTED_AT_KEY,
     MessageRole,
     normalize_role,
@@ -89,7 +89,6 @@ from framework.conversations import history_rebuilder as history_rebuilder_modul
 from framework.conversations.history_rebuilder import (
     _HistoryRebuilder,
     build_sub_agent_scoped_history,
-    stamp_user_message,
 )
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -372,21 +371,10 @@ def _live_tool_result_message(*, call_id: str, tool_name: str, output: dict[str,
     }
 
 
-def _live_continuation_message(*, content: str, started_at: datetime, seq: int) -> dict[str, Any]:
-    """A user-role continuation exactly as the agent injects it mid-turn.
-
-    Both injection sites (a parent's reply to a sub-agent, and a root-scope
-    artifact action) build this identical shape and stamp it through the shared
-    helper, so the bytes match the rebuilder's replay of the same part.
-    """
-    message: dict[str, Any] = {
-        "role": "user",
-        "content": content,
-        INJECTED_CONTINUATION_KEY: True,
-        SEQ_KEY: seq,
-    }
-    stamp_user_message(message, started_at)
-    return message
+def _live_continuation_message(part: ConversationPartData) -> dict[str, Any]:
+    context = SimpleNamespace(conversation_history=[])
+    TurnLoopMixin._append_conversation_input(context, part, set())
+    return context.conversation_history[0]
 
 
 def _assemble(
@@ -871,9 +859,7 @@ def _continuation_requests() -> list[list[dict[str, Any]]]:
                 body="<artifact_action>plan row checked</artifact_action>",
             )
             requests.append(_assemble(host, history, live=list(live)))
-            live.append(
-                _live_continuation_message(content=action_part.content, started_at=action_at, seq=action_part.seq)
-            )
+            live.append(_live_continuation_message(action_part))
         requests.append(_assemble(host, history, live=list(live)))
 
         seq += 1
@@ -1584,9 +1570,7 @@ def _mixed_stress_requests(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[st
             action_part = _artifact_action_part(
                 seq=seq + 2, started_at=action_at, body="<artifact_action>plan row checked</artifact_action>"
             )
-            live.append(
-                _live_continuation_message(content=action_part.content, started_at=action_at, seq=action_part.seq)
-            )
+            live.append(_live_continuation_message(action_part))
         messages = _assemble(host, history, live=live)
         replay_tool_result_evictions(messages, _HEAVY_RESULT_SEQ if index >= _EVICTION_BATCH_REQUEST else None)
         requests.append(messages)

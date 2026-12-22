@@ -6,7 +6,7 @@ turns before the seeded question. History replay renders that event as those use
 """
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
@@ -26,10 +26,3 @@ class SeedHistoryTurn(BaseModel):
 
 
 SEED_HISTORY_TURNS = TypeAdapter(list[SeedHistoryTurn])
-
-
-def replayed_event_turns(metadata: Any, content: str, started_at: datetime | None) -> list[SeedHistoryTurn]:
-    """The turns a stored system event replays as: its seed history, or the event itself as one user-role turn."""
-    if isinstance(metadata, dict) and SEED_HISTORY_METADATA_KEY in metadata:
-        return SEED_HISTORY_TURNS.validate_python(metadata[SEED_HISTORY_METADATA_KEY])
-    return [SeedHistoryTurn(role="user", content=content, started_at=started_at)]

@@ -53,7 +53,7 @@ from framework.conversation_management.conversation_service import ConversationS
 from framework.conversations.history_reads import attach_child_notice_result
 from framework.conversations.history_rebuilder import stamp_user_message
 from framework.conversations.system_events import persist_built_system_event
-from framework.database.base import ConversationPartData
+from framework.database.base import SYSTEM_EVENT_PART_TYPES, ConversationPartData
 from framework.database.job_control.job_claim import current_job_claim
 from framework.database.job_control.job_identity import sub_agent_async_job_id
 from framework.database.job_control.root_turn_authority import (
@@ -454,7 +454,7 @@ class TurnLoopMixin:
             SEQ_KEY: part.seq,
         }
         attach_child_notice_result(message, part)
-        stamp_user_message(message, part.started_at)
+        stamp_user_message(message, part.started_at, is_event=part.part_type in SYSTEM_EVENT_PART_TYPES)
         context.conversation_history.append(message)
         appended_part_ids.add(part.id)
 

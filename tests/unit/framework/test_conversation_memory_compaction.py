@@ -565,6 +565,9 @@ def test_strip_history_compaction_markers_drops_only_the_marker():
         "role": "user",
         "content": system_event_block("history_compacted", "use search_current_conversation"),
     }
+    from framework.conversations.history_rebuilder import stamp_user_message
+
+    stamp_user_message(marker, datetime(2026, 4, 20, tzinfo=timezone.utc), is_event=True)
     # The visible timeline marker also replays to the LLM and must be excluded
     # from the summarizer input just like the hidden one.
     visible_marker = {
