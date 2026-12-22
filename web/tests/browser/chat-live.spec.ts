@@ -438,7 +438,7 @@ test('sent files and image thumbnails reopen from saved messages', async ({ cont
  ]);
  const inspectImage = page.getByRole('button', { name: 'Inspect ' + imageName, exact: true });
  await inspectImage.press('Enter');
- await expect(page.locator('acorn-file-preview').getByRole('img', { name: imageName, exact: true })).toBeVisible();
+ await expect(page.locator('acorn-document-reader').getByRole('img', { name: imageName, exact: true })).toBeVisible();
  await page.getByRole('button', { name: 'Close file preview', exact: true }).click();
  await expect(inspectImage).toBeFocused();
  await page.getByRole('button', { name: 'Send', exact: true }).click();
@@ -492,7 +492,7 @@ test('sent files and image thumbnails reopen from saved messages', async ({ cont
  await expect(layout).toHaveCount(0);
  const imageHeading = page.getByRole('heading', { name: imageName, exact: true });
  await expect(imageHeading.locator('xpath=ancestor::acorn-split-layout[1]')).toHaveJSProperty('view', 'split');
- await expect(page.locator('acorn-file-preview').getByRole('img', { name: imageName, exact: true })).toBeVisible();
+ await expect(page.locator('acorn-document-reader').getByRole('img', { name: imageName, exact: true })).toBeVisible();
  const messageId = wire.calls.find(call => call.method === 'POST' && call.path.endsWith('/chat'))?.body.message_id;
  const downloads = wire.calls.filter(call => call.path.endsWith('/download'));
  expect(downloads).toHaveLength(2);

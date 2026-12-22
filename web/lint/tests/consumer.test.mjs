@@ -171,7 +171,7 @@ test('the shared placement rules reject loose copy and metadata in the wrong hea
     const [invalid] = await eslint.lintText(`<template>${template}</template>`, options);
     assert.ok(invalid.messages.some(message => message.ruleId === rule && message.severity === 2), `${rule} must reject a violation through the actual app configuration`);
   }
-  const [valid] = await eslint.lintText('<template><AcornMainContent><AcornContentSection><AcornText slot="description"><p>Applies to new agents.</p></AcornText></AcornContentSection></AcornMainContent><AcornNavigation data-header-scope="workspace"><AcornBadge data-metadata-scope="workspace">Active tenant</AcornBadge></AcornNavigation></template>', options);
+  const [valid] = await eslint.lintText('<template><AcornMainContent><AcornContentSection><AcornText slot="description"><p>Applies to new agents.</p></AcornText></AcornContentSection></AcornMainContent><AcornNavigation data-header-scope="workspace"><nav aria-label="Product areas"><div data-acorn-navigation-custom><AcornBadge data-metadata-scope="workspace">Active tenant</AcornBadge></div></nav></AcornNavigation></template>', options);
   assert.deepEqual(valid.messages, []);
 });
 
