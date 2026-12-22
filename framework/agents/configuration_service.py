@@ -85,6 +85,7 @@ from framework.prompts.prompt_config_service import (
     invalidate_prompt_block_caches,
     require_prompt_cache_tenant_name,
 )
+from framework.scoping.resource_binding_writes import delete_agent_bindings_in_session
 from framework.settings.tenant_config_service import invalidate_tenant_cache, set_agent_display_name_override
 from framework.tools.approval_policy import require_approval_overrides_within_policy
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
@@ -760,6 +761,7 @@ class AgentConfigurationService:
             delete_result = await scoped.execute(sa.delete(AgentModel).where(AgentModel.id == agent_id))
             success = bool(cast(sa.CursorResult[Any], delete_result).rowcount)
             if success:
+                await delete_agent_bindings_in_session(scoped, agent_id)
                 for active_parent_id in parent_ids:
                     await AgentConfigurationService._write_parent_sub_agent_count(scoped, active_parent_id)
                 await sync_agent_tool_requirements(db, agent_ids=parent_ids, session=scoped)

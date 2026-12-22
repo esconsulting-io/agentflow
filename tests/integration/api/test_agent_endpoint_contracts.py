@@ -26,8 +26,10 @@ from framework.artifacts.defaults import artifact_id_for
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.migration_models import ScopedResourceBindingModel
 from framework.execution.scoped_runtime import executable_is_enabled_by_runtime_decisions
 from framework.guardrails.constants import PII_GUARDRAIL_ID
+from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -353,6 +355,61 @@ async def test_sub_agent_links_are_idempotent_assignments(act_as, agent_contract
         assert removed.status_code == 204, removed.text
     listed = await agent_contract_client.get(f"/api/v1/agents/{parent['id']}/sub-agents")
     assert listed.json() == []
+
+
+async def test_deleting_agent_removes_only_its_bindings_across_scopes(
+    act_as, agent_contract_client: AsyncClient
+) -> None:
+    act_as(_admin())
+    agent_id = (await _create(agent_contract_client))["id"]
+    other_id = (await _create(agent_contract_client))["id"]
+    db = await get_database()
+    provider = f"contract-{uuid4().hex}"
+
+    async def remaining():
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                text("SELECT resource_type, resource_id, scope_id FROM scoped_resource_bindings WHERE provider = :p"),
+                {"p": provider},
+            )
+            return set(rows.all())
+
+    keep = {("sub_agent", other_id, "team"), ("tool", agent_id, "team")}
+    remove = {("agent", agent_id, "team"), ("sub_agent", agent_id, "team"), ("sub_agent", agent_id, "root")}
+    try:
+        async with db.async_session_factory() as session, session.begin():
+            for kind, key, scope in keep | remove:
+                session.add(
+                    ScopedResourceBindingModel(
+                        provider=provider,
+                        scope_type="group",
+                        scope_id=scope,
+                        resource_type=kind,
+                        resource_id=key,
+                        binding_action="remove" if scope == "root" else "add",
+                    )
+                )
+        act_as(_member())
+        assert (await agent_contract_client.delete(f"/api/v1/agents/{agent_id}")).status_code == 403
+        assert await remaining() == keep | remove
+        act_as(_admin())
+        assert (await agent_contract_client.delete(f"/api/v1/agents/{agent_id}")).status_code == 204
+        assert await remaining() == keep
+        # A delayed scope setup request must not recreate the deleted agent's ownership.
+        async with db.async_session_factory() as session, session.begin():
+            with pytest.raises(ValueError, match="Agent no longer exists"):
+                await upsert_scoped_resource_binding_in_session(
+                    session,
+                    provider=provider,
+                    scope_type="group",
+                    scope_id="team",
+                    resource_type="sub_agent",
+                    resource_id=agent_id,
+                    binding_document={"scoped_creation": True},
+                )
+    finally:
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(text("DELETE FROM scoped_resource_bindings WHERE provider = :p"), {"p": provider})
 
 
 async def test_delete_rules(act_as, agent_contract_client: AsyncClient) -> None:

@@ -50,6 +50,7 @@ from framework.models.agent_models import (
     SYSTEM_AGENT_OVERRIDDEN_FIELDS,
     AgentConfig,
 )
+from framework.scoping.resource_binding_writes import delete_agent_bindings_in_session
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
@@ -455,6 +456,7 @@ class AgentCatalogStore(ResourceAssignments):
                 await acquire_locks(session, [agent_lock_key(parent_id) for parent_id in parents])
                 await session.delete(row)
                 await session.flush()
+                await delete_agent_bindings_in_session(session, agent_id)
                 await sync_agent_tool_requirements(self.db, agent_ids=parents, session=session)
                 return True
         except SQLAlchemyError as e:

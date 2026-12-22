@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from framework.catalog_ownership import CatalogOwnershipUnavailable, require_catalog_writes_available
 from framework.database.closed_vocabularies import SCOPED_RESOURCE_TYPE_VALUES
-from framework.database.migration_models import ArtifactModel, ScopedResourceBindingModel, SkillModel
+from framework.database.migration_models import Agent, ArtifactModel, ScopedResourceBindingModel, SkillModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
@@ -26,7 +26,7 @@ from framework.security.redaction import is_sensitive_key
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    pass
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 SCOPED_RESOURCE_BINDING_ACTIONS = frozenset({"add", "remove", "override"})
@@ -120,6 +120,20 @@ def _binding_from_model(row: ScopedResourceBindingModel) -> ScopedResourceBindin
     )
 
 
+async def delete_agent_bindings_in_session(session: AsyncSession, agent_id: str) -> None:
+    """Remove both agent roles in the tenant transaction that deleted the agent."""
+    binding = ScopedResourceBindingModel
+    scopes = await session.execute(
+        sa.delete(binding)
+        .where(binding.resource_type.in_(("agent", "sub_agent")), binding.resource_id == agent_id)
+        .returning(binding.provider, binding.scope_type, binding.scope_id)
+    )
+    for provider, scope_type, scope_id in sorted(set(scopes.all())):
+        await revoke_runtime_snapshots_for_scope_in_session(
+            session, provider=provider, scope_type=scope_type, scope_id=scope_id
+        )
+
+
 async def upsert_scoped_resource_binding_in_session(
     session: Any,
     *,
@@ -149,6 +163,13 @@ async def upsert_scoped_resource_binding_in_session(
         raise ValueError(f"binding_action must be one of: {allowed}")
     binding_document = {} if binding_document is None else validate_json_object(binding_document, "binding_document")
     _reject_sensitive_binding_fields(binding_document)
+    if resource_type in {"agent", "sub_agent"} and (
+        binding_document.get("scoped_creation") is True or "scoped_creation_scope_id" in binding_document
+    ):
+        # Serialize scope setup with deletion, including a late retry of the ancestor suppression step.
+        agent = await session.scalar(sa.select(Agent.id).where(Agent.id == resource_id).with_for_update(read=True))
+        if agent is None:
+            raise ValueError("Agent no longer exists")
     inheritance_policy = validate_key(inheritance_policy, "inheritance_policy")
     included_external_scope_ids = validate_string_list(included_external_scope_ids, "included_external_scope_ids")
     excluded_external_scope_ids = validate_string_list(excluded_external_scope_ids, "excluded_external_scope_ids")
