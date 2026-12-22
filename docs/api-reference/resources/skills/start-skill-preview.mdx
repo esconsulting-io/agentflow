@@ -6,7 +6,7 @@ api: POST /api/v1/skills/drafts/{draft_id}/preview
 
 Use this operation when you need to start Skill Preview
 
-Request contract: path parameters: `draft_id` required; request body: `app__endpoints__skill_draft_preview__SkillPreviewRequest` required.
+Request contract: path parameters: `draft_id` required; request body: `SkillDraftPreviewRequest` required.
 
 Success: `202` `SkillPreviewState`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
 
