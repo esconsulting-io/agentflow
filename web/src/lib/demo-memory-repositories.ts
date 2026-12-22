@@ -88,7 +88,7 @@ export function createDemoMemoryCatalogRepository(contextKey: string): MemoryCat
 
   return {
     key: `demo-memory-catalog:${contextKey}`,
-    async list(filter, offset, signal) {
+    async list(filter, cursor, signal) {
       ensureAlive(signal);
       const matched = order
         .map(id => store.get(id))
@@ -97,15 +97,12 @@ export function createDemoMemoryCatalogRepository(contextKey: string): MemoryCat
           (filter.scope === 'all' || item.scope === 'user') &&
           (filter.kind === null || item.kind === filter.kind))
         .map(item => ({ ...item }));
-      const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? Math.min(offset, matched.length) : 0;
-      const limit = 25;
-      const memories = matched.slice(safeOffset, safeOffset + limit);
+      const limit = 25, start = Number(cursor ?? 0), end = start + limit;
       return {
-        memories,
+        memories: matched.slice(start, end),
         total: matched.length,
-        offset: safeOffset,
         limit,
-        nextOffset: safeOffset + memories.length < matched.length ? safeOffset + memories.length : null,
+        nextCursor: end < matched.length ? String(end) : null,
       };
     },
     async read(id, signal) {

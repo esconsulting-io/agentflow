@@ -1,3 +1,4 @@
+import { evaluationPage } from '../fixtures/core-pages';
 import { expect, test, type Page } from '@playwright/test';
 import { savedChatId, sdkChatApi } from '../fixtures/sdk-chat-api';
 import { connectLiveChat, waitForChatComposer } from './chat-live-fixture';
@@ -313,7 +314,10 @@ test('a lost create response can be recovered after reload without creating a se
       };
       return Response.json({ detail: 'The create response was lost' }, { status: 503 });
     }
-    if (pathname === '/api/v1/evals/question-sets') return Response.json({ question_sets: saved ? [saved] : [], offset: 0, has_more: false, supports_idempotent_create: true });
+    if (pathname === '/api/v1/evals/question-sets') {
+      const { json, status } = evaluationPage(new URL(String(input)), 'question_sets', saved ? [saved] : []);
+      return Response.json({ ...json, supports_idempotent_create: true }, { status });
+    }
     if (pathname === '/api/v1/evals/question-sets/recovered-checks') return Response.json(saved);
     if (pathname === '/api/v1/conversations/' + savedChatId && init?.method === 'PATCH') {
       const conversation = wire.conversations.get(savedChatId)!;

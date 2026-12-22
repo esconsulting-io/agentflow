@@ -152,7 +152,7 @@ test('demo Memory repositories preserve verbatim content, validate drafts, check
   await assert.rejects(() => memCap.read(signal), MemoryCapabilitySessionError);
 
   const memCat = createDemoMemoryCatalogRepository('demo:default');
-  const memPage = await memCat.list({ scope: 'all', kind: null }, 0, signal);
+  const memPage = await memCat.list({ scope: 'all', kind: null }, null, signal);
   assert.ok(memPage.memories.length >= 3);
   for (const memory of memPage.memories) assert.doesNotThrow(() => parseSavedMemory(memory));
 
@@ -160,14 +160,14 @@ test('demo Memory repositories preserve verbatim content, validate drafts, check
   const contentWithWhitespace = '  Remember this line\n';
   const created = await memCat.create!({ kind: 'core', content: contentWithWhitespace }, signal);
   assert.equal(created.current?.content, contentWithWhitespace);
-  const latest = await memCat.list({ scope: 'user', kind: null }, 0, signal);
+  const latest = await memCat.list({ scope: 'user', kind: null }, null, signal);
   assert.equal(latest.memories[0]?.id, created.receipt.id);
   const changedRemove = await memCat.remove!({ ...created.receipt, content: 'stale' }, signal);
   assert.equal(changedRemove.state, 'changed');
   assert.deepEqual(await memCat.remove!(created.receipt, signal), { state: 'absent' });
 
   memCat.retire();
-  await assert.rejects(() => memCat.list({ scope: 'user', kind: null }, 0, signal), MemoryCatalogSessionError);
+  await assert.rejects(() => memCat.list({ scope: 'user', kind: null }, null, signal), MemoryCatalogSessionError);
 });
 
 test('demo Brand repositories distinguish regenerate from reset, enforce conflicts, and retire', async () => {

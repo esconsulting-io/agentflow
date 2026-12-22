@@ -1,3 +1,4 @@
+import { evaluationPage } from "../fixtures/core-pages";
 import {labFulfill} from './lab-sdk3-wire';
 import {sdk3LabWire} from '../fixtures/sdk3-contract.ts';
 import { writeFile } from "node:fs/promises";
@@ -131,7 +132,7 @@ async function fixture(page: Page, context: BrowserContext, options: {
       if (path === "/evals/runs/baseline-evaluation") {
         await reply({ ...handoffRun, id: "baseline-evaluation", source_evaluation: null }); return;
       }
-      if (path === "/evals/question-sets") { await reply({ question_sets: [], offset: 0, has_more: false }); return; }
+      if (path === "/evals/question-sets") { await route.fulfill(evaluationPage(url, "question_sets", [])); return; }
     }
     if (path === "/conversations/lane-1/timeline") { await reply({ conversation: meta("lane-1"), messages: timeline() }); return; }
     if (path === "/conversations/lane-1/trace") { await reply({ detail: "Debug permission required" }, 403); return; }

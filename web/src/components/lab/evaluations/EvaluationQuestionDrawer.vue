@@ -13,7 +13,7 @@ import UnsavedChangesFooter from "../../settings/UnsavedChangesFooter.vue";
 import ItemDetailInformation from "../../item-detail/ItemDetailInformation.vue";
 import EvaluationEnvironmentPicker from "./EvaluationEnvironmentPicker.vue";
 import EvaluationToolBehavior from "./EvaluationToolBehavior.vue";
-import type { CaseInput, EvaluationsRepository, Turn } from "../../../lib/evaluations/contracts";
+import type { CaseInput, QuestionSetRepository, Turn } from "../../../lib/evaluations/contracts";
 import { settleToolsFocus, toolsActiveElement } from "../../../lib/tools-focus";
 
 const props = defineProps<{
@@ -24,7 +24,7 @@ const props = defineProps<{
   editable: boolean;
   locked: boolean;
   removable: boolean;
-  repository: EvaluationsRepository;
+  repository: QuestionSetRepository;
   agentId?: string;
   environments: { value: string; label: string }[];
   sharedEnvironment: string | null;

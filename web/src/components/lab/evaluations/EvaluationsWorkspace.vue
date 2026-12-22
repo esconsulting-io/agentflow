@@ -155,30 +155,29 @@ function requestLeave(proceed: () => void) {
   else finish();
 }
 
-function catalog<T extends { id: string }>(read: (offset: number, signal: AbortSignal) => Promise<CatalogPage<T>>, failure: string) {
+function catalog<T extends { id: string }>(read: (cursor: string | null, signal: AbortSignal) => Promise<CatalogPage<T>>, failure: string) {
   const rows = shallowRef<T[]>([]), known = shallowRef<ReadonlyMap<string, T>>(new Map());
   const loading = ref(false), hasNext = ref(false), loaded = ref(false), message = ref(""), unavailable = ref(false);
   const page = ref(1), failedPage = ref<number | null>(null);
-  const offsets = [0];
+  const cursors: (string | null)[] = [null];
 
   async function load(target = page.value) {
-    const offset = offsets[target - 1];
-    if (loading.value || offset === undefined) return;
+    const cursor = cursors[target - 1];
+    if (loading.value || cursor === undefined) return;
     loading.value = true;
     message.value = "";
     failedPage.value = null;
     try {
-      const result = await read(offset, lifetime.signal);
+      const result = await read(cursor, lifetime.signal);
       if (lifetime.signal.aborted) return;
-      const nextOffset = result.hasMore && result.rows.length ? offset + result.rows.length : undefined;
-      if (offsets[target] !== nextOffset) {
-        offsets.splice(target);
-        if (nextOffset !== undefined) offsets.push(nextOffset);
+      if ((cursors[target] ?? null) !== result.next) {
+        cursors.splice(target);
+        if (result.next !== null) cursors.push(result.next);
       }
       rows.value = result.rows;
       remember(result.rows);
       page.value = target;
-      hasNext.value = nextOffset !== undefined;
+      hasNext.value = result.next !== null;
       loaded.value = true;
       unavailable.value = false;
     } catch (error) {
@@ -189,7 +188,7 @@ function catalog<T extends { id: string }>(read: (offset: number, signal: AbortS
         known.value = new Map();
         page.value = 1;
         hasNext.value = false;
-        offsets.splice(1);
+        cursors.splice(1);
       }
       message.value = error instanceof EvaluationUnavailable ? error.message : failure;
       failedPage.value = target;

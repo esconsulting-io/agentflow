@@ -188,7 +188,7 @@ export interface Preflight extends Admission { candidate_slots: number; judge_sl
 export interface BulkPreflight extends Admission { count: number; projected_cost_usd: string | null }
 export type BulkKind = "rerun-failed" | "rejudge";
 export type BulkInput = { include_unknown?: boolean; only_verdict?: "fail"; judge?: ModelConfig };
-export interface CatalogPage<T> { rows: T[]; hasMore: boolean }
+export interface CatalogPage<T> { rows: T[]; next: string | null }
 export interface SetupOptions {
   agents: { id: string; name: string }[];
   models: { id: string; name: string; provider?: string; reasoning: string[]; judge: boolean }[];
@@ -204,11 +204,11 @@ export type RetryKind = "candidate-attempts" | "judge-attempts" | "questions";
 export interface EvaluationsRepository {
   readonly key: string;
   viewer(signal: AbortSignal): Promise<Viewer>;
-  runs(offset: number, signal: AbortSignal): Promise<CatalogPage<RunSummary>>;
+  runs(cursor: string | null, signal: AbortSignal): Promise<CatalogPage<RunSummary>>;
   run(id: string, signal: AbortSignal): Promise<Run>;
   report(run: Run, signal: AbortSignal): Promise<Report>;
   answers(run: Run, questionId: string, signal: AbortSignal): Promise<QuestionAnswers>;
-  sets(offset: number, signal: AbortSignal): Promise<CatalogPage<QuestionSet>>;
+  sets(cursor: string | null, signal: AbortSignal): Promise<CatalogPage<QuestionSet>>;
   questionSet(id: string, signal: AbortSignal): Promise<QuestionSet>;
   environments(signal: AbortSignal): Promise<Environment[]>;
   mockTools(agentId: string | undefined, signal: AbortSignal): Promise<MockTool[]>;
@@ -236,3 +236,4 @@ export interface EvaluationsRepository {
   validate(run: Run, position: number, input: { question_set_ids: string[]; max_cost_usd: string }, key: string, signal: AbortSignal): Promise<Run>;
   retire(): void;
 }
+export type QuestionSetRepository = Pick<EvaluationsRepository, "questionSet" | "environments" | "mockTools" | "mockTemplate" | "saveQuestion" | "saveSet" | "deleteSet">;

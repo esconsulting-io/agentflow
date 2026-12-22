@@ -64,7 +64,7 @@ test("Topics, Analytics and Evaluations read local Core without a token, and a h
   const local = createLocalWorkspace(localRuntimeConfig, "http://127.0.0.1:5173").agentflow;
   await assert.rejects(createSdkTopicsRepository(local).read(signal), error => !(error instanceof TopicsAccessError));
   await assert.rejects(createSdkTopicAnalyticsRepository({ client: local }).read(bounds, signal), { kind: "error" });
-  assert.deepEqual(await createSdkEvaluationsRepository({ client: local, admin: true }).runs(0, signal), { rows: [], hasMore: false });
+  assert.deepEqual(await createSdkEvaluationsRepository({ client: local, admin: true }).runs(null, signal), { rows: [], next: null });
   const paths = requests.map(request => new URL(request.url).pathname);
   for (const path of ["conversation-topics", "conversation-topics/analytics", "evals/runs"]) assert.ok(paths.includes(`/api/agentflow/api/v1/${path}`), path);
   assert.equal(requests.some(request => request.headers.has("authorization")), false);
@@ -73,6 +73,6 @@ test("Topics, Analytics and Evaluations read local Core without a token, and a h
   const hosted = workspaceSession("https://app.example.invalid/api/agentflow", { async headers() { return {}; }, async refresh() {} });
   await assert.rejects(createSdkTopicsRepository(hosted).read(signal), TopicsAccessError);
   await assert.rejects(createSdkTopicAnalyticsRepository({ client: hosted }).read(bounds, signal), { kind: "session" });
-  await assert.rejects(createSdkEvaluationsRepository({ client: hosted, admin: true }).runs(0, signal), /could not be verified/);
+  await assert.rejects(createSdkEvaluationsRepository({ client: hosted, admin: true }).runs(null, signal), /could not be verified/);
   assert.equal(requests.length, 0);
 });

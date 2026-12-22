@@ -1,3 +1,4 @@
+import { evaluationPage } from "../fixtures/core-pages";
 import { addFirstManualQuestion, chooseSetAction, setActionTrigger, expectSetActionDisabled } from './evaluation-set-actions';
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { grantScope, grantAccessToken } from "./auth0-fixture";
@@ -66,11 +67,12 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
       if (!route.startsWith(endpoint)) return existing(input, init);
       const method = init?.method ?? "GET", body = init?.body ? JSON.parse(String(init.body)) : {};
       wire.requests.push({ path: route, method, headers: new Headers(init?.headers), body });
-      const offset = Number(url.searchParams.get("offset") ?? 0);
       if (route === endpoint + "/runs") {
         if (wire.unavailable) return Response.json({ detail: "Not Found" }, { status: 404 });
         if (wire.failNextRunRead) { wire.failNextRunRead = false; return Response.json({}, { status: 503 }); }
-        return Response.json({ runs: offset === 0 ? [summary] : [{ ...summary, id: "run-two", first_question: "Earlier support evaluation" }], offset, has_more: offset === 0 });
+        url.searchParams.set("limit", "1");
+        const { json, status } = evaluationPage(url, "runs", [summary, { ...summary, id: "run-two", first_question: "Earlier support evaluation" }]);
+        return Response.json(json, { status });
       }
       if (route === endpoint + "/runs/run-one") {
         const isHeldRead = ++wire.runReads === 1 && wire.holdRun;
@@ -84,10 +86,11 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
         return Response.json({ run_id: "run-one", status: "completed", questions: [{ question_id: "question-one" }], candidates: wire.reportCandidates, total_cost: metric, total_execution_time: metric });
       }
       if (route === endpoint + "/environments") return Response.json({ environments: wire.environments });
-      if (route === endpoint + "/question-sets") return Response.json({
-        question_sets: [...wire.sets.values()].slice(offset, offset + wire.setPageSize), offset,
-        has_more: offset + wire.setPageSize < wire.sets.size,
-      });
+      if (route === endpoint + "/question-sets") {
+        url.searchParams.set("limit", String(wire.setPageSize));
+        const { json, status } = evaluationPage(url, "question_sets", [...wire.sets.values()]);
+        return Response.json(json, { status });
+      }
       const parent = endpoint + "/question-sets/";
       if (route.startsWith(parent)) {
         const [id, resource, itemId] = route.slice(parent.length).split("/");
@@ -312,11 +315,11 @@ test("the evaluation question-set picker retries a failed page and searches the 
     candidates: [{ id: "support", agent_id: "support", name: "Support", display_name: "Support",
       kind: "agent", tool_count: 0, is_available: true }],
   } }));
-  const offsets: number[] = [];
+  const cursors: (string | null)[] = [];
   await page.route("**/api/agentflow/api/v1/evals/question-sets?**", async route => {
-    const offset = Number(new URL(route.request().url()).searchParams.get("offset"));
-    offsets.push(offset);
-    if (offset === 1 && offsets.filter(value => value === 1).length === 1) {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor");
+    cursors.push(cursor);
+    if (cursor === "after-1" && cursors.filter(value => value === "after-1").length === 1) {
       await route.fulfill({ status: 503, json: {} });
     } else await route.fallback();
   });
@@ -326,7 +329,7 @@ test("the evaluation question-set picker retries a failed page and searches the 
   await page.getByRole("combobox", { name: "Question sets", exact: true }).fill("reference");
   await page.getByRole("option", { name: builtin.name, exact: true }).click();
   await expect(page.getByRole("button", { name: `Remove ${builtin.name}`, exact: true })).toBeVisible();
-  expect(offsets).toEqual([0, 1, 0, 1, 2]);
+  expect(cursors).toEqual([null, "after-1", null, "after-1", "after-2"]);
 });
 
 test("candidate details resolve the saved agent and stack configuration and performance", async ({ page, context }, info) => {
@@ -603,7 +606,7 @@ test("local/lab.evals.runs.browse New evaluation uses light text in the light th
 
 test("local/lab.evals.runs.browse shows the shared empty collection panel on desktop and phone", async ({ page, context }, info) => {
   await page.route(/\/api\/v1\/evals\/runs(?:\?|$)/, route =>
-    route.fulfill({ json: { runs: [], offset: 0, has_more: false } }));
+    route.fulfill(evaluationPage(new URL(route.request().url()), "runs", [])));
   await open(context, page);
 
   const heading = page.getByRole("heading", { name: "No evaluation runs yet", exact: true });

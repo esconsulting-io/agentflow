@@ -240,12 +240,15 @@ function parseReport(value: unknown, run: Run): Report {
   verifyMetric(report.total_execution_time);
   return value as Report;
 }
-function parsePage<T extends { id: string }>(value: unknown, key: string, parse: (item: unknown) => T): CatalogPage<T> {
+function parsePage<T extends { id: string }>(value: unknown, key: string, cursor: string | null, parse: (item: unknown) => T): CatalogPage<T> {
   const data = record(value);
   const rows = list(data[key]).map(parse);
   unique(rows.map(row => row.id));
   if (typeof data.has_more !== "boolean" || data.has_more && !rows.length) invalid();
-  return { rows, hasMore: data.has_more };
+  if (!data.has_more) return { rows, next: null };
+  const next = text(data.next_cursor);
+  if (next === cursor) invalid();
+  return { rows, next };
 }
 function parseMonthlyBudget(value: unknown) {
   const result = record(value);
@@ -428,10 +431,9 @@ export function createSdkEvaluationsRepository(options: {
   return {
     key, retire,
     viewer: signal => withClient(signal, async (_sdk, viewer) => viewer),
-    runs: (offset, signal) => withClient(signal, async (sdk, _viewer, signal) => {
-      const value = (await listEvaluationRunsApiV1EvalsRunsGet({...sdk.request(),query:{limit:pageSize,offset}})).data;
-      if (record(value).offset !== offset) invalid();
-      return parsePage(value, "runs", parseSummary);
+    runs: (cursor, signal) => withClient(signal, async (sdk, _viewer, signal) => {
+      const value = (await listEvaluationRunsApiV1EvalsRunsGet({...sdk.request(),query:{limit:pageSize,...(cursor === null ? {} : {cursor})}})).data;
+      return parsePage(value, "runs", cursor, parseSummary);
     }),
     run: (id, signal) => withClient(signal, async (sdk, _viewer, signal) => {
       const cached = terminalRunCache.peek(id);
@@ -453,10 +455,9 @@ export function createSdkEvaluationsRepository(options: {
     answers: (run, questionId, signal) => withClient(signal, async (sdk, _viewer, signal) =>
       parseQuestionAnswers((await sdk.client.get({ ...sdk.request(), url: `${runPath(run.id)}/questions/${part(questionId)}/answers` })).data, run, questionId),
     ),
-    sets: (offset, signal) => withClient(signal, async (sdk, _viewer, signal) => {
-      const value = (await listEvaluationQuestionSetsApiV1EvalsQuestionSetsGet({...sdk.request(),query:{limit:pageSize,offset}})).data;
-      if (record(value).offset !== offset) invalid();
-      return parsePage(value, "question_sets", item => parseSet(item));
+    sets: (cursor, signal) => withClient(signal, async (sdk, _viewer, signal) => {
+      const value = (await listEvaluationQuestionSetsApiV1EvalsQuestionSetsGet({...sdk.request(),query:{limit:pageSize,...(cursor === null ? {} : {cursor})}})).data;
+      return parsePage(value, "question_sets", cursor, item => parseSet(item));
     }),
     questionSet: (id, signal) => withClient(signal, async (sdk, _viewer, signal) => {
       try { return parseSet(await questionSet(sdk,id), id); }
@@ -528,7 +529,7 @@ export function createSdkEvaluationsRepository(options: {
         const current = await editable(sdk, viewer, id, signal);
         if (baseline && !sameQuestionSetRevision(current, baseline)) throw new EvaluationQuestionSetError("conflict", id);
       } else if (idempotencyKey) {
-        const catalog = record((await listEvaluationQuestionSetsApiV1EvalsQuestionSetsGet({...sdk.request(),query:{limit:1,offset:0}})).data);
+        const catalog = record((await listEvaluationQuestionSetsApiV1EvalsQuestionSetsGet({...sdk.request(),query:{limit:1}})).data);
         if (catalog.supports_idempotent_create !== true) throw new EvaluationQuestionSetError("unavailable");
       }
       let savedId = id ?? undefined;

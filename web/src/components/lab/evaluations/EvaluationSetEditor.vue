@@ -21,7 +21,7 @@ import { canExportCsv, exportQuestions, importQuestions } from "../../../lib/eva
 import EvaluationConfirmation from "./EvaluationConfirmation.vue";
 import UnsavedChangesFooter from "../../settings/UnsavedChangesFooter.vue";
 import { EvaluationQuestionSetError } from "../../../lib/evaluations/contracts";
-import type { CaseInput, Environment, EvaluationsRepository, QuestionSet, SetInput, Turn } from "../../../lib/evaluations/contracts";
+import type { CaseInput, Environment, QuestionSetRepository, QuestionSet, SetInput, Turn } from "../../../lib/evaluations/contracts";
 import { deepEqual } from "../../../lib/agents/draft";
 import { retryRead } from "../../../lib/read-recovery";
 import { confirmsQuestionSave, emptyCase, evaluationTurnTextLimit, exceedsEvaluationTurnTextLimit, newQuestionId, questionInput, questionSetInput, sameQuestionContent, sameQuestionSetContent, sameQuestionSetRevision, supportsQuestionSave } from "../../../lib/evaluations/state";
@@ -33,7 +33,7 @@ const creationSources = [
   { id: "manual", label: "Add manually", icon: "action.edit" },
 ] as const;
 
-const props = defineProps<{ repository: EvaluationsRepository; set: QuestionSet | null; initialDraft?: SetInput; editable: boolean; agentId?: string; creator?: string;
+const props = defineProps<{ repository: QuestionSetRepository; set: QuestionSet | null; initialDraft?: SetInput; editable: boolean; agentId?: string; creator?: string;
   createDraft?: (input: SetInput, signal: AbortSignal) => Promise<QuestionSet>;
   panelTargets?: { name: HTMLElement; actions: HTMLElement };
   createActionsTarget?: HTMLElement | null;

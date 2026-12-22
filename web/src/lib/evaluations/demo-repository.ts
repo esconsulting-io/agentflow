@@ -108,8 +108,9 @@ function questionAnswers(run: Run, questionId: string): QuestionAnswers {
     })),
   };
 }
-function listPage<T>(rows: T[], offset: number) {
-  return { rows: rows.slice(offset, offset + 50), hasMore: offset + 50 < rows.length };
+function listPage<T>(rows: T[], cursor: string | null) {
+  const start = Number(cursor ?? 0), end = start + 50;
+  return { rows: rows.slice(start, end), next: end < rows.length ? String(end) : null };
 }
 export function createDemoEvaluationsRepository(): EvaluationsRepository {
   const sets = new Map(demoSets.map(set => [set.id, copy(set.source === "user" ? {
@@ -160,7 +161,7 @@ export function createDemoEvaluationsRepository(): EvaluationsRepository {
   return {
     key: "demo-evaluations", retire() {},
     viewer: signal => done(signal, viewer),
-    sets: (offset, signal) => done(signal, listPage([...sets.values()], offset)),
+    sets: (cursor, signal) => done(signal, listPage([...sets.values()], cursor)),
     async questionSet(id, signal) {
       const set = sets.get(id);
       if (!set) throw new EvaluationQuestionSetError("missing", id);
@@ -201,11 +202,11 @@ export function createDemoEvaluationsRepository(): EvaluationsRepository {
       if (!canEditQuestionSet(find(sets, id), viewer)) throw new Error("This question set is read-only.");
       sets.delete(id);
     },
-    runs: (offset, signal) => done(signal, listPage([...runs.values()].reverse().map(run => ({
+    runs: (cursor, signal) => done(signal, listPage([...runs.values()].reverse().map(run => ({
       ...run, first_question: runName(run), question_count: run.questions.length,
       candidate_attempt_count: attempts(run).length, completed_candidate_attempt_count: attempts(run).filter(item => item.status === "completed").length,
       total_cost: metric(run.id === "demo-onboarding" ? 0.029 : null, "usd"), total_execution_time: metric(null, "seconds"),
-    })), offset)),
+    })), cursor)),
     run: (id, signal) => done(signal, summaryRun(find(runs, id))),
     answers: (run, questionId, signal) => done(signal, questionAnswers(find(runs, run.id), questionId)),
     report: (run, signal) => {

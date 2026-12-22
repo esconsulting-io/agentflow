@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixtureSession } from "./fixtures/workspace-session.ts";
+import { memoryPage } from './fixtures/core-pages.ts';
 import {MemoryCatalogSessionError,type SavedMemory} from '../src/lib/memory-catalog.ts';
 import {createMemoryCreation,MemoryCreationError,memoryCreationValidation} from '../src/lib/memory-creation.ts';
 import {createSdkMemoryCatalogRepository,retireSdkMemoryCatalogSession} from '../src/lib/sdk-memory-catalog.ts';
@@ -14,7 +15,7 @@ function fixture(){
  const fetcher:typeof fetch=async(input,init)=>{const url=new URL(String(input)),method=init?.method??'GET';calls.push({url,method,headers:new Headers(init?.headers),body:init?.body?JSON.parse(String(init.body)):null});
   if(url.pathname.endsWith('/settings'))return Response.json({settings:{capabilities:{memoryEnabled:true}},user_id:state.user,tenant_name:state.tenant});
   if(method==='POST'){state.posted.release();if(state.postHold)await state.postHold.promise;if(state.postStatus!==201)return Response.json({detail:'Fictitious rejection'},{status:state.postStatus});const body=JSON.parse(String(init?.body));state.memory={...row(),kind:body.kind,content:body.content,scope:'user'};state.exists=!state.missingAfterPost;const ack={...state.memory,...state.ackPatch};if(state.afterPostUser)state.user=state.afterPostUser;if(state.lose)throw new TypeError('Fictitious lost acknowledgment');return Response.json(ack,{status:201});}
-  if(url.pathname.endsWith('/memories')){if(state.scopeRequired)return Response.json({detail:'A verified selected scope is required for personal Wiki and Memory.'},{status:403});if(state.listStatus!==200)return Response.json({detail:'Unavailable'},{status:state.listStatus});const limit=Number(url.searchParams.get('limit')),offset=Number(url.searchParams.get('offset'));return Response.json({memories:state.exists?[state.memory]:[],total:state.exists?1:0,limit,offset});}
+  if(url.pathname.endsWith('/memories')){if(state.scopeRequired)return Response.json({detail:'A verified selected scope is required for personal Wiki and Memory.'},{status:403});if(state.listStatus!==200)return Response.json({detail:'Unavailable'},{status:state.listStatus});const {json,status}=memoryPage(url,state.exists?[state.memory]:[]);return Response.json(json,{status});}
   if(state.getStatus!==200)return Response.json({detail:'Unavailable'},{status:state.getStatus});return state.exists?Response.json(state.memory):Response.json({detail:'Memory not found'},{status:404});
  };
  const client=fixtureSession({endpoint:'https://memory-create.invalid',extra_headers:{'x-agentflow-tenant':'tenant-a'},strategy:{headers:async()=>{if(state.authHold)await state.authHold.promise;return{authorization:'Bearer fictitious-creation'};},refresh:async()=>{throw Error('Unexpected refresh');}} });

@@ -1,3 +1,4 @@
+import { memoryPage } from '../fixtures/core-pages';
 import {test,expect} from '@playwright/test';
 import type {BrowserContext,Page} from '@playwright/test';
 import {connect} from './sdk-workspace-fixture';
@@ -10,7 +11,7 @@ function deferred(){let resolve!:()=>void;const promise=new Promise<void>(r=>res
 async function setup(context:BrowserContext,page:Page,prepare?:(w:Wire)=>void){
  await connect(context,page);await expect(page.getByRole('link',{name:'SDK Specialist',exact:true})).toBeVisible();
  const wire:Wire={enabled:true,patches:[],headers:[],user:'sdk-user',tenant:'sdk-tenant',status:200,readStatus:200,lose:false,hold:null};prepare?.(wire);
- await context.route('**/api/agentflow/api/v1/memories**',r=>r.fulfill({json:{memories:[],total:0,limit:25,offset:0}}));
+ await context.route('**/api/agentflow/api/v1/memories**',r=>r.fulfill(memoryPage(new URL(r.request().url()),[])));
  await context.route('**/api/agentflow/api/v1/settings',async route=>{const request=route.request();if(request.method()==='PATCH'){wire.headers.push(request.headers());wire.patches.push(request.postDataJSON());if(wire.hold)await wire.hold.promise;if(wire.status!==200){await route.fulfill({status:wire.status,json:{detail:'Rejected'}});return;}wire.enabled=request.postDataJSON().settings.capabilities.memoryEnabled;if(wire.lose){wire.lose=false;await route.abort('connectionreset');return;}}else if(wire.readStatus!==200){await route.fulfill({status:wire.readStatus,json:{detail:'Unavailable'}});return;}await route.fulfill({json:{settings:{capabilities:{memoryEnabled:wire.enabled},personalization:{nickname:'Fictitious Alex'}},user_id:wire.user,tenant_name:wire.tenant}}).catch(()=>{});});
  await page.getByRole('navigation',{name:'Product areas',exact:true}).getByRole('link',{name:'Agent Context',exact:true}).click();await area(page,'Memory').click();return wire;
 }

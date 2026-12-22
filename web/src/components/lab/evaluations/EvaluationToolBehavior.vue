@@ -5,9 +5,9 @@ import { AcornHeading, AcornText } from "../../AcornTypography";
 import ItemDetailInformation from "../../item-detail/ItemDetailInformation.vue";
 import SettingsSection from "../../settings/SettingsSection.vue";
 import EvaluationSelect from "./EvaluationSelect.vue";
-import type { CaseInput, EvaluationsRepository, MockTool, ToolMock, Turn } from "../../../lib/evaluations/contracts";
+import type { CaseInput, QuestionSetRepository, MockTool, ToolMock, Turn } from "../../../lib/evaluations/contracts";
 
-const props = defineProps<{ repository: EvaluationsRepository; question: CaseInput; number: number; editable: boolean; busy: boolean; agentId?: string;
+const props = defineProps<{ repository: QuestionSetRepository; question: CaseInput; number: number; editable: boolean; busy: boolean; agentId?: string;
   turnIndex?: number; splitMocks?: boolean; mockTarget?: HTMLElement | null }>();
 const emit = defineEmits<{ update: [question: CaseInput]; invalid: [value: boolean]; mock: [toolName: string | null, opener?: HTMLElement] }>();
 const tools = ref<MockTool[] | null>(null), tool = ref(""), loading = ref(false), error = ref("");

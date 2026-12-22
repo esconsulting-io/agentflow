@@ -3,6 +3,8 @@ import test from 'node:test';
 import { findRecoveredQuestionSet, projectQuestionSetDraft, questionSetCreateKey, questionSetDigest } from '../src/lib/chat-question-set.ts';
 import type { ChatEntry } from '../src/lib/live-chat.ts';
 import type { QuestionSet, SetInput } from '../src/lib/evaluations/contracts.ts';
+import { chatEvaluationsRepository } from '../src/lib/chat-evaluations.ts';
+import { createDemoEvaluationsRepository } from '../src/lib/evaluations/demo-repository.ts';
 import { evaluationTurnTextLimit, questionSetInput } from '../src/lib/evaluations/state.ts';
 
 const input: SetInput = {
@@ -61,16 +63,17 @@ test('an uncertain create only recovers a unique, independently read match owned
   const signal = new AbortController().signal;
   const receipt = { phase: 'unconfirmed', startedAt, digest } as const;
   const repo = {
+    ...createDemoEvaluationsRepository(),
     viewer: async () => ({ userId: 'author', admin: false }),
-    sets: async (offset: number) => offset === 0
-      ? { rows: [old, other], hasMore: true } : { rows: [made], hasMore: false },
+    sets: async (cursor: string | null) => cursor === null
+      ? { rows: [old, other], next: 'after-other' } : { rows: [made], next: null },
     questionSet: async (id: string) => { assert.equal(id, made.id); return made; },
   };
-  assert.equal((await findRecoveredQuestionSet(repo, receipt, signal))?.id, made.id);
-  assert.equal(await findRecoveredQuestionSet({
-    ...repo, sets: async () => ({ rows: [made, { ...made, id: 'second' }], hasMore: false }),
-  }, receipt, signal), undefined);
-  assert.equal(await findRecoveredQuestionSet({
+  assert.equal((await findRecoveredQuestionSet(chatEvaluationsRepository(repo), receipt, signal))?.id, made.id);
+  assert.equal(await findRecoveredQuestionSet(chatEvaluationsRepository({
+    ...repo, sets: async () => ({ rows: [made, { ...made, id: 'second' }], next: null }),
+  }), receipt, signal), undefined);
+  assert.equal(await findRecoveredQuestionSet(chatEvaluationsRepository({
     ...repo, questionSet: async () => ({ ...made, name: 'Updated separately' }),
-  }, { ...receipt, setId: made.id }, signal), undefined);
+  }), { ...receipt, setId: made.id }, signal), undefined);
 });

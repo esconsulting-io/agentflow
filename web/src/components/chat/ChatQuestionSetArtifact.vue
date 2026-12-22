@@ -2,14 +2,14 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from 'vue';
 import { AcornButton, AcornInlineAlert, AcornLoadingIndicator, AcornStack, AcornText } from '@esconsulting-io/acorn-ui-vue';
 import EvaluationSetEditor from '../lab/evaluations/EvaluationSetEditor.vue';
-import { EvaluationQuestionSetError, evaluationsPath, type EvaluationsRepository, type QuestionSet, type SetInput } from '../../lib/evaluations/contracts';
+import { EvaluationQuestionSetError, evaluationsPath, type QuestionSet, type SetInput } from '../../lib/evaluations/contracts';
 import type { ChatRepository } from '../../lib/live-chat';
 import { retryRead } from '../../lib/read-recovery';
-import { findRecoveredQuestionSet, questionSetCreateKey, questionSetDigest, readQuestionSetSaveReceipt, type QuestionSetSaveReceipt } from '../../lib/chat-question-set';
+import { findRecoveredQuestionSet, questionSetCreateKey, questionSetDigest, readQuestionSetSaveReceipt, type ChatQuestionSetContext, type QuestionSetSaveReceipt } from '../../lib/chat-question-set';
 import { sameQuestionSetContent } from '../../lib/evaluations/state';
 
 const props = defineProps<{
-  repository: EvaluationsRepository;
+  repository: ChatQuestionSetContext['repository'];
   chatLinks: NonNullable<ChatRepository['questionSets']>;
   conversationId: string;
   artifactId: string;

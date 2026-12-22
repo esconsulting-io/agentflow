@@ -1,6 +1,7 @@
 import { chartProblem, snapshotChartValue } from "../node_modules/@esconsulting-io/acorn-ui-elements/dist/internal/chart-data.js";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { evaluationPage } from "./fixtures/core-pages.ts";
 import { fixtureSession } from "./fixtures/workspace-session.ts";
 import { createDemoEvaluationsRepository } from "../src/lib/evaluations/demo-repository.ts";
 import { savedChatId, sdkChatApi } from "./fixtures/sdk-chat-api.ts";
@@ -218,15 +219,44 @@ test("tenant lists retain the trusted tenant binding and never forward hierarchy
     assert.equal(headers.get("x-agentflow-tenant"), "verified-tenant");
     assert.equal(headers.get("X-AgentFlow-Scope-Id"), null);
     if (path.endsWith("/settings")) return settings();
-    return Response.json({ offset: 0, question_sets: [saved], has_more: false });
+    return Response.json({ offset: 0, question_sets: [saved], has_more: false, next_cursor: null });
   });
-  assert.equal((await repository.sets(0, signal)).rows[0]?.id, saved.id);
+  assert.equal((await repository.sets(null, signal)).rows[0]?.id, saved.id);
   assert.deepEqual(calls, ["/api/v1/settings", "/api/v1/evals/question-sets"]);
+});
+test("run and question-set lists page by Core's cursor and refuse one that does not advance", async () => {
+  const run = (id: string) => ({ id, owner_user_id: "creator", status: "completed", created_at: "2026-11-19T15:30:00Z", updated_at: "2026-11-19T15:30:00Z",
+    question_set_ids: [], max_cost_usd: null, first_question: id, question_count: 1, candidate_attempt_count: 0, completed_candidate_attempt_count: 0,
+    judge: { model_id: "judge", reasoning: { mode: "default" } },
+    total_cost: { value: null, status: "incomplete", unit: "usd_total" }, total_execution_time: { value: null, status: "incomplete", unit: "seconds" } });
+  let stuck = false;
+  const queries: Record<string, string>[] = [];
+  const repository = adapter(async request => {
+    const path = route(request);
+    if (path.endsWith("/settings")) return settings();
+    const url = new URL(request instanceof Request ? request.url : String(request));
+    queries.push(Object.fromEntries(url.searchParams));
+    url.searchParams.set("limit", "1");
+    if (stuck) url.searchParams.delete("cursor");
+    const { json, status } = path.endsWith("/runs") ? evaluationPage(url, "runs", [run("one"), run("two")])
+      : evaluationPage(url, "question_sets", [saved, { ...saved, id: "second" }]);
+    return Response.json(json, { status });
+  });
+  for (const [read, ids] of [[repository.runs, ["one", "two"]], [repository.sets, [saved.id, "second"]]] as const) {
+    queries.length = 0;
+    stuck = false;
+    const first = await read(null, signal), last = await read(first.next, signal);
+    assert.deepEqual([...first.rows, ...last.rows].map(row => row.id), ids);
+    assert.equal(last.next, null);
+    assert.deepEqual(queries, [{ limit: "50" }, { limit: "50", cursor: first.next }]);
+    stuck = true;
+    await assert.rejects(read(first.next, signal));
+  }
 });
 test("the standalone adapter refuses a mismatched server tenant before loading an evaluation", async () => {
   const paths: string[] = [];
   const repository = adapter(async request => { paths.push(route(request)); return settings("creator", "other-tenant"); });
-  await assert.rejects(repository.runs(0, signal), EvaluationUnavailable);
+  await assert.rejects(repository.runs(null, signal), EvaluationUnavailable);
   assert.deepEqual(paths, ["/api/v1/settings"]);
 });
 test("saved evaluation file previews recheck membership and file identity before reading bytes", async () => {
@@ -330,11 +360,11 @@ test("retiring a workspace discards a late response even when transport complete
     reached();
     return response;
   });
-  const pending = repository.sets(0, signal);
+  const pending = repository.sets(null, signal);
   const rejected = assert.rejects(pending, { name: "AbortError" });
   await entered;
   repository.retire();
-  release(Response.json({ offset: 0, question_sets: [saved], has_more: false }));
+  release(Response.json({ offset: 0, question_sets: [saved], has_more: false, next_cursor: null }));
   await rejected;
 });
 

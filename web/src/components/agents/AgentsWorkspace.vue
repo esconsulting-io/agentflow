@@ -150,6 +150,7 @@ import P17DeleteAgent from "./edit/P17DeleteAgent.vue";
 import "./agents.css";
 import type KnowledgeBaseRecoveryPanelType from '../knowledge-bases/KnowledgeBaseRecoveryPanel.vue';
 import {createKbRecoveryActivity} from '../../lib/kb-recovery-activity';
+import { chatEvaluationsRepository } from '../../lib/chat-evaluations';
 import type {KbRecoveryRepository} from '../../lib/kb-recovery';
 import type {KbAvailabilityRepository} from '../../lib/kb-availability';
 import type {KbReplacementRepository} from '../../lib/kb-replacement';
@@ -498,7 +499,7 @@ const isEvaluations = computed(() => route.value.pathname === evaluationsPath);
 const evaluationsRepository = computed(() => isDemo.value && (isEvaluations.value || isChat.value)
   ? (demoFactories.value ? (demoEvaluations ??= demoFactories.value.createDemoEvaluationsRepository()) : undefined) : props.evaluationsRepository);
 const chatQuestionSets = computed(() => evaluationsRepository.value && {
-  repository: evaluationsRepository.value, href: navigationPath, navigate: navigationLink,
+  repository: chatEvaluationsRepository(evaluationsRepository.value), href: navigationPath, navigate: navigationLink,
 });
 const evaluationHash = computed(() => { void route.value; return window.location.hash; });
 const isLab = computed(() => Boolean(labRepository.value && labRoute.value?.page === "experiments"));

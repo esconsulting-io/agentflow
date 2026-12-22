@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { AcornButton, AcornCombobox, AcornFormField, AcornInlineAlert, AcornStack } from "@esconsulting-io/acorn-ui-vue";
 import type { AcornComboboxRef, ComboboxChangeDetail } from "@esconsulting-io/acorn-ui-vue";
-import type { EvaluationsRepository, QuestionSet } from "../../../lib/evaluations/contracts";
+import type { CatalogPage, EvaluationsRepository, QuestionSet } from "../../../lib/evaluations/contracts";
 
 const props = defineProps<{ repository: EvaluationsRepository; disabled: boolean }>();
 const emit = defineEmits<{ loaded: [sets: QuestionSet[]] }>();
@@ -23,15 +23,13 @@ async function load() {
   status.value = "loading";
   try {
     const sets = new Map<string, QuestionSet>();
-    let offset = 0;
-    while (!signal.aborted) {
-      const { rows, hasMore } = await props.repository.sets(offset, signal);
+    let cursor: string | null = null;
+    do {
+      const page: CatalogPage<QuestionSet> = await props.repository.sets(cursor, signal);
       if (signal.aborted) return;
-      for (const set of rows) sets.set(set.id, set);
-      if (!hasMore || !rows.length) break;
-      offset += rows.length;
-    }
-    if (signal.aborted) return;
+      for (const set of page.rows) sets.set(set.id, set);
+      cursor = page.next;
+    } while (cursor !== null);
     const all = [...sets.values()];
     choices.value = all.map(set => ({ value: set.id, label: set.name.trim() || set.id }));
     emit("loaded", all);
