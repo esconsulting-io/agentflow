@@ -1,0 +1,8 @@
+{
+  "keep": [
+    {
+      "path": "scripts/eslint/routed-views.mjs",
+      "does": "checks that each routed view, its regions, data states, report regions, section navigation and Agent Lab layout match the app's route registry in src/lib/routed-views.ts and scripts/ui-compositions.mjs"
+    }
+  ]
+}

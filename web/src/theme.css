@@ -8,7 +8,7 @@
   --acorn-drawer-width-lg: 64rem;
   --acorn-form-control-lg-min-block-size: 36px;
   /* Keep the light-palette backdrop identical in light and dark themes. */
-  /* stylelint-disable-next-line function-disallowed-list, acorn/no-raw-color -- User-requested fixed light gray backdrop reuses the approved light separator color. */
+  /* stylelint-disable-next-line acorn/no-raw-color -- User-requested fixed light gray backdrop reuses the approved light separator color. */
   --acorn-dialog-backdrop: rgb(229 231 235 / 0.5);
 }
 

@@ -336,7 +336,7 @@ test('management collections keep the header divider and omit body row dividers'
   ]);
 });
 
-async function viewDiagnostics(template: string, filePath = 'src/components/lab/TopicAnalyticsPage.vue', rule = 'standalone-ui/require-declared-') {
+async function viewDiagnostics(template: string, filePath = 'src/components/lab/TopicAnalyticsPage.vue', rule = 'routed-views/require-declared-') {
   const [result] = await eslint.lintText(`<template>${template}</template>`, { filePath });
   assert.equal(result.fatalErrorCount, 0);
   return result.messages.filter(item => item.ruleId?.startsWith(rule))
@@ -392,7 +392,7 @@ test('the Cost Overview report marker belongs to the spending section', async ()
 
 test('registered navigation shells supply section links and both SurfaceHeaders by default', async () => {
   const lint = (template: string, file = 'src/components/WorkspaceSectionLayout.vue') =>
-    viewDiagnostics(template, file, 'standalone-ui/require-section-navigation-headers');
+    viewDiagnostics(template, file, 'routed-views/require-section-navigation-headers');
   const header = '<template #surface-header><AcornSurfaceHeader><AcornHeading slot="heading"><h2><AppIcon name="page.evaluations" data-acorn-heading-icon />Evaluations</h2></AcornHeading></AcornSurfaceHeader></template>';
   const navigationHeader = '<template #navigation-header><AcornSurfaceHeader><AcornHeading slot="heading"><h2>Agent Lab</h2></AcornHeading></AcornSurfaceHeader></template>';
   const view = (surface = header, areaHeader = navigationHeader) =>
@@ -429,7 +429,7 @@ test('registered navigation shells supply section links and both SurfaceHeaders 
 });
 
 test('Lab routing mounts its registered content inside the shared layout', async () => {
-  const rule = 'standalone-ui/require-agent-lab-layout';
+  const rule = 'routed-views/require-agent-lab-layout';
   const file = 'src/components/agents/AgentsWorkspace.vue';
   const evaluations = '<EvaluationsWorkspace />';
   const body = '<AcornMainContent :data-composition-type="routedViews.experiments.type"><AcornCollection /></AcornMainContent>';
@@ -448,7 +448,7 @@ test('Lab view-header treatments require a reason and a different Lab parent wit
       { id: 'evaluations' ${value ? `, viewHeader: ${value}` : ''} },
     ] as const;`, { filePath: 'src/lib/workspace-navigation.ts' });
     assert.equal(result.fatalErrorCount, 0);
-    return result.messages.filter(x => x.ruleId === 'standalone-ui/validate-agent-lab-view-header').map(x => x.messageId);
+    return result.messages.filter(x => x.ruleId === 'routed-views/validate-agent-lab-view-header').map(x => x.messageId);
   };
   const choice = "{ kind: 'breadcrumbs', parent: 'experiments', reason: 'The view opens from experiments.' }";
   assert.deepEqual(await lint(''), []);
@@ -520,7 +520,7 @@ test('workspace navigation requires a route registration', async () => {
   ];`, { filePath: 'src/lib/workspace-navigation.ts' });
   assert.equal(result.fatalErrorCount, 0);
   assert.deepEqual(result.messages.map(message => message.ruleId), [
-    'standalone-ui/require-declared-navigation-path', 'standalone-ui/require-declared-navigation-path',
+    'routed-views/require-declared-navigation-path', 'routed-views/require-declared-navigation-path',
   ]);
 });
 

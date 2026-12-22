@@ -7,6 +7,7 @@ import tseslint from 'typescript-eslint';
 import vueParser from 'vue-eslint-parser';
 import acorn from '@es-agentflow/acorn-ui-lint/eslint';
 import standaloneUi from './scripts/eslint/standalone-ui.mjs';
+import routedViewChecks from './scripts/eslint/routed-views.mjs';
 import { agentLabLayoutViews, sectionNavigationHostFiles, sectionNavigationLayoutFile } from './scripts/ui-compositions.mjs';
 import { routedViews } from './src/lib/routed-views.ts';
 
@@ -114,42 +115,42 @@ export default [
   },
   {
     files: ['src/lib/workspace-navigation.ts'],
-    plugins: { 'standalone-ui': standaloneUi },
+    plugins: { 'routed-views': routedViewChecks },
     rules: {
-      'standalone-ui/require-declared-navigation-path': 'error',
-      'standalone-ui/validate-agent-lab-view-header': 'error',
+      'routed-views/require-declared-navigation-path': 'error',
+      'routed-views/validate-agent-lab-view-header': 'error',
     },
   },
   {
     files: [sectionNavigationLayoutFile],
-    plugins: { 'standalone-ui': standaloneUi },
+    plugins: { 'standalone-ui': standaloneUi, 'routed-views': routedViewChecks },
     rules: {
-      'standalone-ui/require-section-navigation-headers': ['error', 'layout'],
+      'routed-views/require-section-navigation-headers': ['error', 'layout'],
       'standalone-ui/navigation-toggle-is-leading': 'error',
     },
   },
   {
     files: sectionNavigationHostFiles,
-    plugins: { 'standalone-ui': standaloneUi },
-    rules: { 'standalone-ui/require-section-navigation-headers': ['error', 'host'] },
+    plugins: { 'routed-views': routedViewChecks },
+    rules: { 'routed-views/require-section-navigation-headers': ['error', 'host'] },
   },
   ...agentLabLayoutViews.map(({ id, file, layoutHost }) => ({
     files: [layoutHost ?? file],
-    plugins: { 'standalone-ui': standaloneUi },
-    rules: { 'standalone-ui/require-agent-lab-layout': ['error', id] },
+    plugins: { 'routed-views': routedViewChecks },
+    rules: { 'routed-views/require-agent-lab-layout': ['error', id] },
   })),
   ...migratedViews.map(({ file, tabs, header, recovery }) => ({
     files: [file],
-    plugins: { 'standalone-ui': standaloneUi },
+    plugins: { 'routed-views': routedViewChecks },
     rules: {
-      'standalone-ui/require-declared-view-regions': ['error', { tabs, header }],
-      'standalone-ui/require-declared-data-states': ['error', recovery],
+      'routed-views/require-declared-view-regions': ['error', { tabs, header }],
+      'routed-views/require-declared-data-states': ['error', recovery],
     },
   })),
   ...Object.entries(reportRegions).map(([file, owner]) => ({
     files: [file],
-    plugins: { 'standalone-ui': standaloneUi },
-    rules: { 'standalone-ui/require-declared-report-region': ['error', owner] },
+    plugins: { 'routed-views': routedViewChecks },
+    rules: { 'routed-views/require-declared-report-region': ['error', owner] },
   })),
   {
     files: usageReportBodies,
@@ -157,7 +158,7 @@ export default [
   },
   {
     files: ['src/lib/routed-views.ts'],
-    plugins: { 'standalone-ui': standaloneUi },
-    rules: { 'standalone-ui/require-declared-routed-view': 'error' },
+    plugins: { 'routed-views': routedViewChecks },
+    rules: { 'routed-views/require-declared-routed-view': 'error' },
   },
 ];

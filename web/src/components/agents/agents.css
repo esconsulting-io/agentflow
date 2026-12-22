@@ -75,7 +75,6 @@
 .agent-section-card { min-inline-size: 0; }
 .agent-card-heading { display: flex; justify-content: space-between; align-items: start; gap: var(--acorn-space-md); flex-wrap: wrap; }
 .agent-chips { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); }
-/* stylelint-disable-next-line declaration-property-value-allowed-list -- standalone/spacing-scale-only waiver: section separation is wider than the largest scale step (xl); remove when Acorn publishes a section-gap token. */
 .agent-form-fields { position: relative; display: grid; gap: calc(var(--acorn-space-xl) + var(--acorn-space-lg)); min-inline-size: 0; border: 0; padding: 0; margin: 0; }
 .settings-page-title { padding-inline-start: var(--acorn-space-sm); }
 .agent-section-card, .agent-resource-list, .agent-section-card details { display: grid; gap: var(--acorn-space-md); }
