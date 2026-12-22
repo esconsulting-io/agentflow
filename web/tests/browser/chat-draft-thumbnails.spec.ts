@@ -97,9 +97,9 @@ test('draft tiles show image, first PDF page and code previews and open the comp
       const split = heading.locator('xpath=ancestor::acorn-split-layout[1]');
       const panel = heading.locator('xpath=ancestor::acorn-panel[1]');
       await expect(split).toHaveJSProperty('view', 'split');
-      if (name.endsWith('.pdf')) await expect(panel.locator('[data-acorn-pdf-viewport] canvas')).toBeVisible();
+      if (name.endsWith('.pdf')) await expect(panel.locator('acorn-document-reader canvas')).toBeVisible();
       else if (name.endsWith('.png')) await expect(panel.getByRole('img', { name })).toBeVisible();
-      else await expect(panel.locator('[data-acorn-file-preview-content] pre')).toContainText('def check_health');
+      else await expect(panel.locator('acorn-document-reader pre')).toContainText('def check_health');
       await panel.getByRole('button', { name: 'Close file preview' }).press('Enter');
       await expect(inspect).toBeFocused();
     }

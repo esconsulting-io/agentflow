@@ -38,7 +38,7 @@ const runBanners = {
         <AcornText v-if="activity" size="sm" tone="secondary"><span>{{ activity }}</span></AcornText>
         <AcornText v-if="progress.etaSeconds !== null" size="sm" tone="secondary"><span>{{ formatRemaining(progress.etaSeconds) }} left at the current rate</span></AcornText>
       </div>
-      <AcornMetricGrid presentation="responsive" role="group" aria-label="Attempt outcomes">
+      <AcornMetricGrid surface="cards" role="group" aria-label="Attempt outcomes">
         <MetricCard v-for="metric in metrics" :key="metric.outcome" tile :info="null"
           :label="metric.label" :value="metric.count" :action-label="`${metric.accessibleLabel}, ${metric.count}`"
           :action-opens-dialog="false" @inspect="$emit('outcome', metric.outcome)">

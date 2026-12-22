@@ -263,8 +263,8 @@ test('saved PDFs render in the companion using the packaged Acorn PDF worker', a
   const { close } = await connectLiveChat(context, page, wire);
   try {
     const file = await openArtifact(page, 'saved_file');
-    await expect(file.locator('acorn-file-preview canvas')).toBeVisible({ timeout: 20_000 });
-    await expect(file.getByText('Page 1 of 1', { exact: true })).toBeVisible();
+    await expect(file.locator('acorn-document-reader canvas')).toBeVisible({ timeout: 20_000 });
+    await expect(file.getByText('1 / 1', { exact: true })).toBeVisible();
     await closeArtifact(page, 'saved_file');
   } finally { await close(); }
 });
