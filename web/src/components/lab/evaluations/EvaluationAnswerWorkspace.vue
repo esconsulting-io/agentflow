@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from "vue";
+import { computed, provide, ref, useId, watch } from "vue";
+import { sectionWidthKey } from "../../../lib/workspace-navigation";
 import { AcornBox, AcornSplitLayout } from "@es-agentflow/acorn-ui-vue";
 import type { AcornSplitLayoutRef, SplitResizeDetail } from "@es-agentflow/acorn-ui-vue";
 import DrawerCompanionPanel from "../../DrawerCompanionPanel.vue";
@@ -25,6 +26,12 @@ const compact = computed(() => width.value <= bounds.value.primaryMin + bounds.v
 const view = computed(() => props.title ? (compact.value || props.expanded ? "companion" : "split") : "primary");
 const primarySize = computed(() => resizedPrimarySize.value ?? Math.round(width.value * (props.primaryFraction ?? 0.57)));
 const bodyScroll = computed(() => props.expanded && short.value ? "panel" : props.companionScroll);
+
+provide(sectionWidthKey, computed(() => {
+  if (view.value === "primary") return width.value || undefined;
+  if (view.value !== "split" || !props.stablePrimary) return undefined;
+  return Math.max(bounds.value.primaryMin, Math.min(primarySize.value, width.value - 1 - bounds.value.companionMin));
+}));
 
 function resize(event: CustomEvent<SplitResizeDetail>) {
   if (event.detail.phase === "update") resizedPrimarySize.value = event.detail.primarySize;

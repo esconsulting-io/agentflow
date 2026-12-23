@@ -1,7 +1,10 @@
+import type { InjectionKey, Ref } from "vue";
 import type { AppIconName } from "./icons";
 import { routedViews } from "./routed-views.ts";
 
 export const chatConfigurationPath = routedViews.chatConfiguration.path;
+
+export const sectionWidthKey: InjectionKey<Readonly<Ref<number | undefined>>> = Symbol("sectionWidth");
 
 export interface WorkspacePage { id: string; label: string; icon: AppIconName; path: typeof routedViews[keyof typeof routedViews]["path"] }
 export interface WorkspaceArea { id: string; label: string; icon: AppIconName; pages: readonly WorkspacePage[] }

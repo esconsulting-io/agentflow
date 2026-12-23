@@ -1245,6 +1245,59 @@ test("the leaderboard combines and clears filters as the chart target changes", 
   await expect(comparison.getByRole("row")).toHaveCount(3);
 });
 
+for (const width of [1440, 1725]) {
+  test(`candidate entry keeps the leaderboard stable at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 905 });
+    await page.goto(entry + "?run=demo-onboarding");
+    const table = page.getByRole("table", { name: "Candidate comparison" });
+    const candidate = table.getByRole("button", { name: /Claude Haiku/ });
+    await candidate.evaluate(button => button.scrollIntoView({ block: "center" }));
+    await page.evaluate(() => document.fonts.ready);
+    await candidate.hover();
+    const samples = await candidate.evaluateHandle(button => ({ done: new Promise<number[][]>(resolve => {
+      const row = button.closest("tr")!;
+      const headers = row.closest("table")!.tHead!.rows[0];
+      const chart = document.querySelector(".evaluation-overview-split")!;
+      const frames: number[][] = [];
+      button.addEventListener("click", () => {
+        const start = performance.now();
+        const sample = () => {
+          frames.push([chart.clientWidth, [...headers.cells].filter(cell => cell.offsetWidth).length,
+            Math.round(row.getBoundingClientRect().top)]);
+          if (performance.now() - start < 650) requestAnimationFrame(sample);
+          else resolve(frames);
+        };
+        sample();
+      }, { once: true, capture: true });
+    }) }));
+    await candidate.click();
+    await expect(page.getByRole("button", { name: "Close candidate details" })).toBeVisible();
+    const frames = await samples.evaluate(sample => sample.done);
+    const widths = frames.map(frame => frame[0]).filter((width, i) => !i || width !== frames[i - 1][0]);
+    expect(widths).toHaveLength(2);
+    expect(widths[1]).toBeLessThan(widths[0]);
+    const columns = frames.map(frame => frame[1]).filter((count, i) => !i || count !== frames[i - 1][1]);
+    expect(columns).toHaveLength(2);
+    expect(columns[1]).toBeLessThan(columns[0]);
+    expect(Math.max(...frames.map(frame => Math.abs(frame[2] - frames[0][2])))).toBeLessThanOrEqual(1);
+  });
+}
+
+test("an attempt selected during candidate entry keeps its answer open", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(entry + "?run=demo-onboarding");
+  const candidate = page.getByRole("table", { name: "Candidate comparison" }).getByRole("button", { name: /Claude Haiku/ });
+  const failed = page.getByRole("grid", { name: "Every attempt" }).getByRole("button", { name: /question 1: failed$/ });
+  await candidate.evaluate(async (button, attempt) => {
+    (button as HTMLButtonElement).click();
+    (attempt as HTMLButtonElement).click();
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  }, await failed.elementHandle());
+  const question = "What should I do on my first day?";
+  await expect(answerPanel(page, question).getByRole("heading", { name: question, exact: true })).toBeFocused();
+  await expect(failed).toBeInViewport();
+});
+
 test("the leaderboard opens candidate details and filtered questions with sibling answer evidence", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(entry + "?run=demo-onboarding");

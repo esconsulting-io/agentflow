@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, inject, ref, watch } from "vue";
 import { AcornBreadcrumb, AcornButton, AcornMainWorkArea, AcornSurfaceHeader } from "@es-agentflow/acorn-ui-vue";
 import type { AcornMainWorkAreaRef } from "@es-agentflow/acorn-ui-vue";
 import type { AppIconName } from "../lib/icons";
-import type { WorkspacePage, WorkspaceSectionShell } from "../lib/workspace-navigation";
+import { sectionWidthKey, type WorkspacePage, type WorkspaceSectionShell } from "../lib/workspace-navigation";
 import { AcornHeading, AcornText } from "./AcornTypography";
 import AppIcon from "./AppIcon.vue";
 import WorkspaceSectionLinks from "./WorkspaceSectionLinks.vue";
@@ -31,12 +31,13 @@ defineEmits<{
 
 const layout = ref<AcornMainWorkAreaRef | null>(null);
 const heading = ref<HTMLElement | null>(null);
-const measuredCompact = ref(false);
-const compactNavigation = computed(() => props.compact ?? measuredCompact.value);
+const sectionWidth = inject(sectionWidthKey, null);
+const measuredWidth = ref(Infinity);
+const compactNavigation = computed(() => props.compact ?? ((sectionWidth?.value ?? measuredWidth.value) < 960));
 
 watch([() => layout.value?.element, () => props.compact], ([element, compact], _, onCleanup) => {
   if (!element || compact !== undefined) return;
-  const measure = (width: number) => { if (width) measuredCompact.value = width < 960; };
+  const measure = (width: number) => { if (width) measuredWidth.value = width; };
   measure(element.getBoundingClientRect().width);
   let frame = 0;
   const observer = new ResizeObserver(([entry]) => {

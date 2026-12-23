@@ -1450,7 +1450,9 @@ export const routedViews = {
                 'src/components/lab/evaluations/EvaluationWorkspaceCompanion.vue', 'src/components/lab/evaluations/EvaluationAnswerWorkspace.vue'],
               facts: { placement: 'root-workspace-companion', keeps: 'run-comparison', opensFrom: 'chart-quick-view-or-leaderboard' },
               modes: {
-                split: { name: 'Keep the run comparison and candidate details side by side', facts: { layout: 'responsive-split' } },
+                split: { name: 'Keep the run comparison and candidate details side by side', facts: {
+                  layout: 'responsive-split', entry: 'animate-companion-only', preserves: 'leaderboard-row-position',
+                } },
                 compact: { name: 'Review candidate details and return to the run comparison', facts: { layout: 'companion-only' } },
                 answer: { name: 'Use candidate details as the main pane while reviewing an answer', facts: { layout: 'full-work-area-siblings', keeps: 'filtered-attempts' } },
               },

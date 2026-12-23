@@ -6,7 +6,7 @@ import { computed, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, 
 import { AcornModelChip, AcornBadge, AcornBox, AcornButton, AcornContentSection, AcornDisclosure, AcornInformationList,
   AcornPageContent, AcornStack,
   AcornTabs, AcornTooltip, AcornViewResult } from "@es-agentflow/acorn-ui-vue";
-import type { PageContentValue, ViewResultValue } from "@es-agentflow/acorn-ui-vue";
+import type { PageContentValue, SplitLayoutElement, ViewResultValue } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import EvaluationAnswer from "./EvaluationAnswer.vue";
@@ -74,7 +74,32 @@ watch([() => props.repository, () => candidateAttempt.value?.agent_id], ([reposi
 function changeTab(tab: string | null) {
   if (tab !== activeTab.value && runTabs.some(({ id }) => id === tab)) emit("params", { runTab: tab });
 }
+const candidatePaneMin = 400;
+const anchorSpace = ref(0);
+let candidateRequest = 0;
 function openCandidate(position: number, opener: HTMLElement) {
+  const request = ++candidateRequest;
+  const split = opener.closest<SplitLayoutElement>(".evaluation-run-workspace");
+  if (!split || split.view !== "primary" || split.clientWidth <= (split.bounds.primaryMin ?? 0) + candidatePaneMin) {
+    selectCandidate(position, opener);
+    return;
+  }
+  const row = opener.closest("tr");
+  const results = opener.closest<HTMLElement>(".evaluation-results-page");
+  void split.transition(async () => {
+    if (request !== candidateRequest || !opener.isConnected) return;
+    const top = row?.getBoundingClientRect().top;
+    selectCandidate(position, opener);
+    await nextTick();
+    if (request === candidateRequest && row?.isConnected && results && top !== undefined && split.view === "split") {
+      const target = results.scrollTop + row.getBoundingClientRect().top - top;
+      anchorSpace.value = Math.max(0, target - (results.scrollHeight - results.clientHeight));
+      if (anchorSpace.value) await nextTick();
+      if (request === candidateRequest) results.scrollTop = target;
+    }
+  });
+}
+function selectCandidate(position: number, opener: HTMLElement) {
   matrixAttemptId.value = null;
   companionOpener.value = opener;
   candidateTab.value = "overview";
@@ -82,6 +107,8 @@ function openCandidate(position: number, opener: HTMLElement) {
   candidatePosition.value = position;
 }
 function closeCandidate() {
+  candidateRequest++;
+  anchorSpace.value = 0;
   candidatePosition.value = undefined;
 }
 function changeCandidateTab(tab: string | null) {
@@ -381,7 +408,7 @@ async function improve(attemptId: string) {
       <AcornText v-if="error && activeTab === 'overview' && !answerReview" size="sm" role="alert"><p>{{ error }}</p></AcornText>
     </template>
     <template #default="{ tab }">
-      <section v-if="tab === 'overview'" data-composition-type="report">
+      <section v-if="tab === 'overview'" data-composition-type="report" :style="{ paddingBlockEnd: anchorSpace ? anchorSpace + 'px' : undefined }">
         <AcornStack>
           <AcornContentSection role="region" aria-label="Run summary">
             <EvaluationRunProgress :run="run" :progress="progress"
@@ -468,7 +495,8 @@ async function improve(attemptId: string) {
     :close-label="detailsCandidate && !reviewAnswerTitle ? 'Close candidate details' : 'Close answer'"
     :return-label="detailsCandidate && !reviewAnswerTitle ? 'Back to run' : matrixAttempt ? 'Back to attempts' : 'Back to results'"
     :companion-label="detailsCandidate && !reviewAnswerTitle ? 'Candidate details' : 'Answer review'"
-    :companion-min="detailsCandidate ? 400 : undefined"
+    :companion-min="detailsCandidate ? candidatePaneMin : undefined"
+    :stable-primary="Boolean(detailsCandidate)"
     :companion-scroll="detailsCandidate || answerReview ? 'content' : 'panel'"
     :primary-fraction="answerReview && answerLayout === 'question-browser' ? 0.6 : answerReview && answerLayout === 'compare-answers' ? 0.5 : undefined"
     :expanded="Boolean(answerReview) && answerLayout === 'review-conversations'"

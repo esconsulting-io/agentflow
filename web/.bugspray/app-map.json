@@ -2634,7 +2634,9 @@
           "id": "split",
           "name": "Keep the run comparison and candidate details side by side",
           "facts": {
-            "layout": "responsive-split"
+            "layout": "responsive-split",
+            "entry": "animate-companion-only",
+            "preserves": "leaderboard-row-position"
           }
         },
         {
