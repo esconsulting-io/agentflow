@@ -1084,12 +1084,12 @@ test('Chat can switch agents in the same conversation and remembers the agent af
  await expect(page.getByRole('article', { name: /^SDK Coordinator.*response$/ })).toContainText('Hello from Core');
  await expect(page.getByRole('article', { name: /^Research agent.*response$/ })).toContainText('The dates match the schedule.');
 });
-test('saved Chat searches titles on the server and retries a failed search without losing the selected draft', async ({page,context})=>{
+test('saved Chat retries a title search and reaches the second page without losing the draft', async ({page,context})=>{
  const wire=sdkChatApi();
  const saved=wire.conversations.get(savedChatId)!;
- for(let index=1;index<50;index++){
+ for(let index=1;index<=50;index++){
   const id=crypto.randomUUID();
-  wire.conversations.set(id,{...saved,id,title:'Planning discussion '+index});
+  wire.conversations.set(id,{...saved,id,title:'Budget discussion '+index});
  }
  const older=crypto.randomUUID();
  wire.conversations.set(older,{...saved,id:older,title:'Quarterly budget archive'});
@@ -1119,8 +1119,9 @@ test('saved Chat searches titles on the server and retries a failed search witho
  expect(pageFailures).toBe(0);
  await expect(message(page)).toHaveText('Keep this draft while I look up the budget');
  await searchFailure.getByRole('button',{name:'Retry search',exact:true}).press('Enter');
- await expect(result).toBeVisible();
  await expect(search).toBeFocused();
+ await list.getByRole('button',{name:'Budget discussion 50',exact:true}).press('End');
+ await expect(result).toBeVisible();
  await expect(list.getByRole('button',{name:'Saved conversation',exact:true})).toHaveCount(0);
  await result.click();
  await expect(page.getByText('The budget notes are in this saved chat.',{exact:true})).toBeVisible();
