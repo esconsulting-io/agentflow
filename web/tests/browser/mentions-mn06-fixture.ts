@@ -1,3 +1,4 @@
+import { availabilityButton } from './availability-actions';
 import { expect, type Page } from '@playwright/test';
 import { installMentionSearch } from './mentions-mn05-fixture';
 import { mentionTable } from './mentions-fixture';
@@ -21,7 +22,7 @@ export async function installMentionAvailability(page: Page) {
   return {...api,availability,availabilityWrites};
 }
 export const availabilityRow=(page:Page,name='Priority')=>mentionTable(page).getByRole('row').filter({has:page.getByRole('button',{name:`View ${name} details`,exact:true})});
-export const enabledSwitch=(page:Page,name='Priority')=>availabilityRow(page,name).getByRole('switch',{name:`Enable ${name}`,exact:true});
+export const enabledSwitch=(page:Page,name='Priority')=>availabilityButton(availabilityRow(page,name),name);
 export const invalidations=(page:Page)=>page.evaluate(()=>(window as any).mentionInvalidations as {contextKey:string;id:string;key:string;reason:string;invalidate:string[]}[]);
 export async function switchToBoreal(page:Page){
   const picker=page.getByRole('button',{name:/^Switch scope\. Current:/}).filter({visible:true});await picker.press('Enter');await page.getByRole('combobox',{name:'Product',exact:true}).click();await page.getByRole('option',{name:'Boreal',exact:true}).click();await page.getByRole('button',{name:'Apply context',exact:true}).click();return picker;

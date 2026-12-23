@@ -22,6 +22,6 @@ test('Older confirmation cannot undo a newer independent guardrail save',async({
  api.read=async(view,context)=>{if(view==='list'&&hold){hold=false;const snapshot=api.inspect();entered.resolve();await held.promise;return {status:200,value:{guardrails:snapshot}};}return read(view,context);};
  await guardrailPanel(page).getByRole('button',{name:'Save',exact:true}).click();await entered.promise;
  await openGuardrail(page,'Adherence detection');await editGuardrail(page);await policy(page).fill('Newer confirmed B');await guardrailPanel(page).getByRole('button',{name:'Save',exact:true}).click();await expect(guardrailPanel(page).getByRole('button',{name:'Save',exact:true})).toHaveCount(0);
- held.resolve();await expect(guardrailsTable(page).getByRole('row',{name:/PII detection/}).getByRole('switch')).toBeEnabled();
+ held.resolve();await expect(guardrailsTable(page).getByRole('row',{name:/PII detection/}).getByRole('button',{name:/ availability,/})).toBeEnabled();
  await expect(guardrailPanel(page).getByRole('button',{name:'Save',exact:true})).toHaveCount(0);await expect(guardrailPanel(page).getByText('Newer confirmed B',{exact:true})).toBeVisible();expect(api.inspect()[1].policy).toBe('Newer confirmed B');
 });

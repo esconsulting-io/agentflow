@@ -1,3 +1,4 @@
+import { availabilityButton } from './availability-actions';
 import { expect, test } from '@playwright/test';
 import { expectRowHighlight, keyboardFocus } from './table-row-highlight';
 
@@ -54,7 +55,7 @@ test('Agents highlights a single-link row and keeps the link underline beside a 
   await expectRowHighlight(page, table.getByRole('link', { name: 'Main agent', exact: true }), 'lighter-than-hover');
 
   const link = table.getByRole('link', { name: 'Appointment Scheduler', exact: true });
-  await expect(table.getByRole('switch', { name: 'Available: Appointment Scheduler' })).toBeVisible();
+  await expect(availabilityButton(table,'Appointment Scheduler')).toBeVisible();
   await keyboardFocus(page, link);
   await expect(link).toHaveCSS('text-decoration-line', 'underline');
 });

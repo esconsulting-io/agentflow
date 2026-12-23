@@ -1,3 +1,4 @@
+import { availabilityButton, changeAvailability } from '../availability-actions';
 import { enterAgentEdit, expectAgentReadState } from "../agent-edit-actions";
 import { removeAssignedResource } from "../agent-assignment-actions";
 import type { BrowserContext, Page, Route } from "@playwright/test";
@@ -570,7 +571,7 @@ test("p17/a message about a deleted agent's availability is not left above the l
   // An availability change for the specialist is refused, and says so in the table.
   await backToList(page);
   api.failNth("PUT /api/v1/admin/scopes/resource-bindings", 1, 403);
-  await page.getByRole("switch", { name: "Available: SDK Specialist", exact: true }).click();
+  await changeAvailability(availabilityButton(page,'SDK Specialist'));
   await expect(page.getByRole("alert")).toContainText("Couldn’t change availability for SDK Specialist.");
   await openSpecialist(page);
   await confirmDelete(page);
@@ -1158,7 +1159,8 @@ test("p17/while a timed-out delete has not answered, the agent's availability on
   const row = page.getByRole("table", { name: "Agents", exact: true }).getByRole("row").filter({ has: page.getByRole("link", { name: "SDK Specialist", exact: true }) });
   await expect(row).toHaveCount(1);
   await expect(row.getByRole("switch")).toHaveCount(0);
-  await expect(row.locator("[data-availability-reason]")).toHaveText("Delete not confirmed");
+  await expect(availabilityButton(row, "SDK Specialist")).toHaveCount(0);
+  await expect(row.locator('[aria-description="Delete not confirmed"]')).toBeVisible();
   expect(writeSequence(api, since)).toEqual([deleteSpecialist]);
   // The answer arrives: Core deleted it, and the row goes.
   held.release();

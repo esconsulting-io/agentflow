@@ -191,10 +191,5 @@
     "standalone-ui/dialog-close-uses-header-icon": {
       "count": 1
     }
-  },
-  "src/components/tools/ToolsCatalogTable.vue": {
-    "standalone-ui/dialog-close-uses-header-icon": {
-      "count": 1
-    }
   }
 }

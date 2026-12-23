@@ -278,10 +278,12 @@ async function cancelAvailability(){const operation=availability.value;if(operat
 async function changeAvailability(){
  const operation=availability.value;if(!operation||!['confirm','rejected'].includes(operation.phase))return;
  availability.value={...operation,phase:'pending',error:''};
- try{const signal=new AbortController().signal;if(operation.reset){
+ try{const signal=new AbortController().signal;
+ const bindingId=operation.record.availabilitySource?.localResourceId??operation.record.id;
+ if(operation.reset){
   if(!operation.owner.resetAvailability||!operation.record.availabilitySource?.local)throw Error('No override to reset.');
-  await operation.owner.resetAvailability(operation.record.id,signal);
- }else if(operation.target.path.length)await operation.owner.upsertBinding(skillsAvailabilityBinding(operation.target,operation.record.id,operation.enabled),signal);else await operation.owner.setEnabled(operation.record.id,operation.enabled,signal);}
+  await operation.owner.resetAvailability(bindingId,signal);
+ }else if(operation.target.path.length)await operation.owner.upsertBinding(skillsAvailabilityBinding(operation.target,bindingId,operation.enabled),signal);else await operation.owner.setEnabled(operation.record.id,operation.enabled,signal);}
  catch(error){availability.value={...operation,phase:error instanceof SkillsAvailabilityError&&error.outcome==='rejected'?'rejected':'unconfirmed',error:error instanceof SkillsAvailabilityError&&error.outcome==='rejected'?'Unable to change availability. Retry the original target when ready.':'Couldn’t confirm availability. Check the original target before trying another change.'};return;}
  await checkAvailability();
 }

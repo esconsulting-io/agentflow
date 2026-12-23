@@ -232,7 +232,7 @@ holdStartupWhile(() => props.active && loading.value && (props.section !== "inte
             <span v-else-if="columnId === 'description'" class="tools-table-description" data-acorn-table-description>{{ value }}</span>
             <ResourceAvailability v-else-if="columnId === 'enabled'" :name="row.name" :enabled="row.enabled === 'Enabled'"
               :disabled="!host.permissions.manage || host.configurationScope === 'override' || !row.toolInfo || !!changingAvailability || Boolean(pendingToolWrite({key:contextKey,host},row.id))"
-              @save="changeAvailability(row,$event)" />
+              :impact="`Change tenant catalog availability for ${targetLabel}. Existing agent assignments are preserved.`" @save="changeAvailability(row,$event)" />
             <span v-else>{{ value }}</span>
           </template>
           <template #state="{kind,message,requestRetry}">

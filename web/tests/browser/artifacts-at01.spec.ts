@@ -1,3 +1,4 @@
+import { availabilityButton, expectAvailability } from './availability-actions';
 import { startupStatus } from "./startup-status";
 import { viewportWidths } from './viewport-lanes';
 import {expect,test} from '@playwright/test';
@@ -21,7 +22,7 @@ test('local/artifact-type.catalog.loading',async({page})=>{
  await expect(startupStatus(page)).toBeVisible();await expect(artifactSearch(page)).toHaveCount(0);await expect(page.getByRole('button',{name:'New artifact',exact:true})).toHaveCount(0);await expect(page.getByText('No artifact types registered',{exact:true})).toHaveCount(0);hold.resolve();await expect(typesTable(page).locator('tbody tr')).toHaveCount(4);
 });
 test('local/artifact-type.catalog.ready',{ tag: '@viewport-matrix' }, async({page})=>{
- const api=await installArtifacts(page);await page.setViewportSize({width:1440,height:844});await openArtifactCatalog(page);const table=typesTable(page);await expect(table).toBeVisible();await expect(table.getByRole('columnheader')).toHaveText(['Name','Description','Display mode','Source','Available']);await expect(table.locator('tbody tr')).toHaveCount(4);const unavailable=table.getByRole('row',{name:/Risk report/});await expect(unavailable.getByRole('switch',{name:'Make Risk report available',exact:true})).not.toBeChecked();await expect(unavailable.getByRole('cell').last()).toHaveText('');await expect(table.getByRole('row',{name:/fallback_name/})).toContainText('Panel');expect(api.calls.every(c=>c.method==='GET')).toBe(true);
+ const api=await installArtifacts(page);await page.setViewportSize({width:1920,height:844});await openArtifactCatalog(page);const table=typesTable(page);await expect(table).toBeVisible();await expect(table.getByRole('columnheader')).toHaveText(['Name','Description','Display mode','Source','Availability','Created in']);await expect(table.locator('tbody tr')).toHaveCount(4);const unavailable=table.getByRole('row',{name:/Risk report/});await expectAvailability(availabilityButton(unavailable,'Risk report'), false);await expect(table.getByRole('row',{name:/fallback_name/})).toContainText('Panel');expect(api.calls.every(c=>c.method==='GET')).toBe(true);
  const record=page.getByRole('button',{name:'View Records table details',exact:true});
  await page.getByRole('link',{name:'Model Access',exact:true}).focus();
  let reached=false;for(let step=0;step<40&&!reached;step++){await page.keyboard.press('Tab');reached=await record.evaluate(node=>node===document.activeElement);}
@@ -70,7 +71,7 @@ test('main Artifacts filters combine with search and clear together', async ({ p
  await openArtifacts(page);
  const table = typesTable(page);
  const filters = page.getByRole('group', { name: 'Filter artifact types', exact: true });
- await expect(table.getByRole('columnheader')).toHaveText(['Name', 'Description', 'Display mode', 'Source', 'Available']);
+ await expect(table.getByRole('columnheader')).toHaveText(['Name', 'Description', 'Display mode', 'Source', 'Availability']);
 
  await filters.getByRole('button', { name: 'Display mode', exact: true }).click();
  await page.getByRole('option', { name: 'Panel', exact: true }).click();

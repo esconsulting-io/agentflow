@@ -20,7 +20,7 @@ async function expectResultRowLayout(page: import('@playwright/test').Page) {
       return Math.abs((bounds.left + bounds.right) / 2 - center);
     }), 'result content stays centered in the visible table viewport').toBeLessThanOrEqual(1);
   };
-  await expect(table(page).getByRole('columnheader')).toHaveText(['Name', 'Description', 'Source', 'Tags', 'Available', 'Scope']);
+  await expect(table(page).getByRole('columnheader')).toHaveText(['Name', 'Description', 'Source', 'Tags', 'Availability', 'Created in']);
   await expect.poll(() => table(page).evaluate(element => {
     const port = element.closest('acorn-table')!;
     return port.scrollWidth - port.clientWidth;
@@ -50,8 +50,8 @@ test('local/skill.catalog.open', async ({ page }) => {
   const api = await installSkills(page);
   await page.goto('/configuration/skills');
   await expect(names(page)).toHaveText(['appointment-scheduling', 'meeting-notes', 'system-planning']);
-  await expect(table(page).getByRole('columnheader')).toHaveText(['Name', 'Description', 'Source', 'Tags', 'Available', 'Scope']);
-  await expect(table(page).getByRole('switch', { name: 'Available: meeting-notes', exact: true })).not.toBeChecked();
+  await expect(table(page).getByRole('columnheader')).toHaveText(['Name', 'Description', 'Source', 'Tags', 'Availability', 'Created in']);
+  await expect(table(page).getByRole('button', { name: 'meeting-notes availability, Off', exact: true })).toBeVisible();
   expect(api.writes).toEqual([]);
 });
 
@@ -124,7 +124,7 @@ test('local/skill.catalog.no-match', async ({ page }) => {
   await expect(names(page)).toHaveCount(3);
   await page.setViewportSize({ width: 1920, height: 1000 });
   await page.evaluate(() => { document.documentElement.dir = 'ltr'; document.documentElement.style.fontSize = ''; });
-  await expect(table(page).getByRole('columnheader')).toHaveText(['Name', 'Description', 'Source', 'Tags', 'Available', 'Scope']);
+  await expect(table(page).getByRole('columnheader')).toHaveText(['Name', 'Description', 'Source', 'Tags', 'Availability', 'Created in']);
 });
 
 test('local/skill.catalog.clear', async ({ page }) => {
@@ -159,7 +159,7 @@ test('local/skill.catalog.sort', async ({ page }) => {
 test('local/skill.catalog.standalone-columns', async ({ page }) => {
   await installSkills(page); await page.goto('/configuration/skills');
   await expect(table(page).getByRole('columnheader', { name: 'Tags', exact: true })).toBeVisible();
-  const available = table(page).getByRole('columnheader', { name: 'Available', exact: true });
+  const available = table(page).getByRole('columnheader', { name: 'Availability', exact: true });
   await available.getByRole('button').click();
   await expect(available).toHaveAttribute('aria-sort', 'ascending');
   await expect(names(page).first()).toHaveText('meeting-notes');
@@ -187,7 +187,7 @@ test('SP01 keeps availability visible and full skill names accessible as the con
   await create.click();
   const menu = page.getByRole('menu', { name: 'Create skill', exact: true });
   await expect(menu).toBeVisible();
-  const provenance = table(page).getByRole('cell', { name: 'Department override', exact: true });
+  const provenance = table(page).getByRole('cell', { name: 'Tenant', exact: true }).first();
   await provenance.scrollIntoViewIfNeeded();
   expect(await provenance.evaluate(cell => {
     const range = document.createRange(); range.selectNodeContents(cell);
@@ -206,7 +206,7 @@ test('SP01 keeps availability visible and full skill names accessible as the con
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(table(page).getByRole('columnheader', { name: 'Description', exact: true })).toBeHidden();
-  for (const control of await table(page).getByRole('switch').all()) await expect(control).toBeInViewport();
+  for (const control of await table(page).getByRole('button',{name:/ availability,/}).all()) await expect(control).toBeInViewport();
   await expect.poll(() => table(page).evaluate(element => {
     const viewport = element.closest('acorn-table')!;
     return viewport.scrollWidth <= viewport.clientWidth;
@@ -229,7 +229,7 @@ test('SP01 keeps availability visible and full skill names accessible as the con
       const viewport = element.closest('acorn-table')!;
       return viewport.scrollWidth > viewport.clientWidth;
     })).toBe(true);
-    const unavailable = table(page).getByRole('switch', { name: 'Available: meeting-notes', exact: true });
+    const unavailable = table(page).getByRole('button', { name: 'meeting-notes availability, Off', exact: true });
     await unavailable.scrollIntoViewIfNeeded();
     await expect(unavailable).toBeInViewport();
     await page.evaluate(() => { document.documentElement.dir = 'rtl';document.documentElement.style.fontSize = '20px'; });

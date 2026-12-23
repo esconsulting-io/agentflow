@@ -1,3 +1,4 @@
+import { availabilityButton, changeAvailability, expectAvailability } from '../availability-actions';
 import { removeAssignedResource } from "../agent-assignment-actions";
 import { enterAgentEdit, expectAgentReadState } from "../agent-edit-actions";
 import type { BrowserContext, Locator, Page } from "@playwright/test";
@@ -48,7 +49,7 @@ const heading = (page: Page) => page.locator("#agents-page-heading");
 const agentsTable = (page: Page) => page.getByRole("table", { name: "Agents", exact: true });
 const agentRow = (page: Page, name: string) => agentsTable(page).getByRole("row").filter({ has: page.getByRole("link", { name, exact: true }) });
 const agentLink = (page: Page, name: string) => agentsTable(page).getByRole("link", { name, exact: true });
-const availability = (page: Page, name: string) => agentsTable(page).getByRole("switch", { name: `Available: ${name}`, exact: true });
+const availability = (page: Page, name: string) => availabilityButton(page,name);
 const newAgent = (page: Page) => page.getByRole("button", { name: "New agent", exact: true });
 const editAgent = (page: Page) => page.getByRole("button", { name: "Edit agent", exact: true });
 const saveChanges = (page: Page) => page.getByRole("button", { name: "Save changes", exact: true });
@@ -152,8 +153,8 @@ test("sdk/config.agents.access.viewer", async ({ page, context, browser }) => {
     await expect(newAgent(page)).toHaveCount(0);
     await expect(main(page).getByText("You have view access. A tenant admin can create agents and change their settings or availability.", { exact: true })).toBeVisible();
     await expect(agentsTable(page).getByRole("switch")).toHaveCount(0);
-    await expect(agentRow(page, "SDK Specialist").getByRole("cell").nth(1)).toHaveText("On");
-    await expect(agentRow(page, "SDK Coordinator").getByRole("cell").nth(1)).toHaveText("Always on");
+    await expect(agentRow(page, "SDK Specialist").getByRole("cell").nth(1)).toHaveText("On",{useInnerText:true});
+    await expect(agentRow(page, "SDK Coordinator").getByRole("cell").nth(1)).toHaveText("On", {useInnerText:true});
     // The create page cannot be opened by its address either.
     await page.goto(`${agentsPath}/new/config?${query}`);
     await expect(page.getByRole("dialog", { name: "New agent", exact: true })).toBeHidden();
@@ -198,11 +199,11 @@ test("sdk/config.agents.access.viewer", async ({ page, context, browser }) => {
   // Availability, from the list.
   api.failures.set(bindingPut, 403);
   let since = mark(api);
-  await availability(stale, "SDK Specialist").click();
+  await changeAvailability(availability(stale, "SDK Specialist"));
   const rowAlert = main(stale).getByRole("alert").filter({ hasText: "SDK Specialist" });
   await expectToldInView(stale, rowAlert);
   await expect(rowAlert).toHaveText("Couldn’t change availability for SDK Specialist. You don’t have permission to change it. It is still on for Connected product.");
-  await expect(availability(stale, "SDK Specialist")).toBeChecked();
+  await expectAvailability(availability(stale, "SDK Specialist"), true);
   expect(writeSequence(api, since)).toEqual([bindingPut]);
   api.failures.delete(bindingPut);
   // Edit the agent created here, then: a tool assignment, a parent, Save changes and Delete.
@@ -292,7 +293,7 @@ test("sdk/config.agents.access.owner", async ({ page, context, browser }) => {
   await expect(heading(page)).toContainText("Product agent");
   await expect(description(page)).toBeEditable();
   await expect(accessNote(page)).toHaveCount(0);
-  await expect(metadata(page)).toContainText("Connected product");
+  await expect(metadata(page)).toContainText("This product");
   await enterAgentEdit(page);
   await description(page).fill("Edited where it was created");
   const since = mark(api);
@@ -311,8 +312,8 @@ test("sdk/config.agents.access.inherited", async ({ page, context }) => {
   const { api } = await connect(context, page, product, variants);
   await agentsReady(page);
   // The list says where it was created, and that it is inherited here.
-  await expect(agentRow(page, "SDK Specialist").getByRole("cell").nth(3)).toHaveText(/Tenant\s*Inherited/);
-  await expect(agentRow(page, "Product agent").getByRole("cell").nth(3)).toHaveText(/Connected product\s*Created here/);
+  await expect(agentRow(page, "SDK Specialist").getByRole("cell").nth(2)).toHaveText("Tenant");
+  await expect(agentRow(page, "Product agent").getByRole("cell").nth(2)).toHaveText("This product");
 
   // The agent's page: read only, with where it can be edited, and nothing that would change it.
   await agentLink(page, "SDK Specialist").click();
@@ -330,18 +331,18 @@ test("sdk/config.agents.access.inherited", async ({ page, context }) => {
   // Availability stays separate: it is changed here, for this scope, and only that binding is written.
   await page.goto(`${agentsPath}?${product}`);await agentsReady(page);
   await expect(availability(page, "SDK Specialist")).toBeEnabled();
-  await expect(agentRow(page, "SDK Specialist").getByRole("cell").nth(2)).toHaveText(/Tenant\s*Inherited/);
+  await expect(availability(page,"SDK Specialist")).toHaveAttribute("aria-description",/from Tenant/);
   const since = mark(api);
-  await availability(page, "SDK Specialist").click();
-  await expect(agentRow(page, "SDK Specialist").getByRole("cell").nth(2)).toHaveText(/Connected product\s*Set here/);
-  await expect(availability(page, "SDK Specialist")).not.toBeChecked();
+  await changeAvailability(availability(page, "SDK Specialist"));
+  await expect(availability(page,"SDK Specialist")).toHaveAttribute("aria-description",/Overridden for Connected product/);
+  await expectAvailability(availability(page, "SDK Specialist"), false);
   expect(writeSequence(api, since)).toEqual([bindingPut]);
   expect(writes(api, since)[0].body).toMatchObject({ scope_type: "product", scope_id: productId, resource_type: "sub_agent", resource_id: specialistId, binding_action: "remove" });
   // It is still read only afterwards, and its page shows the availability set here.
   await agentLink(page, "SDK Specialist").click();
   await expect(heading(page)).toContainText("SDK Specialist");
   await expect(editAgent(page)).toHaveCount(0);
-  await expect(metadata(page)).toContainText("Unavailable");await expect(metadata(page)).toContainText("Set here");
+  await expect(metadata(page)).toContainText("Off");await expect(metadata(page)).toContainText("Overridden for");
   await expectCalls(api, isWrite, 1, since);
   expect(warnings).toEqual([]);
 });
@@ -435,16 +436,16 @@ test("sdk/config.agents.access.main-always-on", async ({ page, context }) => {
     const { api } = await connect(context, page, query, variants);
     await agentsReady(page);
     const row = agentRow(page, "SDK Coordinator");
-    await expect(row.getByRole("cell").nth(1)).toHaveText("Always on");
+    await expect(row.getByRole("cell").nth(1)).toHaveText("On", {useInnerText:true});
     await expect(row.getByRole("switch")).toHaveCount(0);await expect(row.getByRole("checkbox")).toHaveCount(0);
     // Nothing says where its availability was set: it is not a setting.
-    await expect(row.getByRole("cell").nth(2)).toHaveText("—");
+    await expect(row.getByRole("cell").nth(2)).toHaveText(query === tenant ? "This tenant" : "Tenant");
     // Every other agent of the list has the switch (usable where this scope may set availability).
     await expect(availability(page, "SDK Specialist")).toBeVisible();
     await agentLink(page, "SDK Coordinator").click();
     await expect(heading(page)).toContainText("SDK Coordinator");
     await expect(main(page).getByText("Main agent", { exact: true })).toBeVisible();
-    await expect(metadata(page)).toContainText("Always on");
+    await expect(metadata(page)).toContainText("On");
     await expect(metadata(page)).not.toContainText(/Set here|Inherited|Unavailable/);
     await expect(main(page).getByRole("switch", { name: /^Available/ })).toHaveCount(0);
     // At the tenant it can be edited; at a product it is inherited, and the reason does not speak of availability.

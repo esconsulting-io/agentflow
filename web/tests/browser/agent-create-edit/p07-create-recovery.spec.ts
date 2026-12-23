@@ -1,3 +1,4 @@
+import { availabilityButton, changeAvailability, expectAvailability } from '../availability-actions';
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { acornWarnings, agentsReady, callsTo, connect, expect, expectBody, expectCalls, expectNoWrites, mark, productId, rootId, specialistId, test, writeSequence } from "./helpers";
 import type { SdkApiFixture, WireCall } from "./helpers";
@@ -40,7 +41,7 @@ const main = (page: Page) => page.getByRole("main");
 const alertWith = (page: Page, text: string) => creationDialog(page).getByRole("alert").filter({ hasText: text });
 const backToAgents = (page: Page) => page.getByRole("link", { name: "Back to agents", exact: true });
 const agentLink = (page: Page, name = validName) => page.getByRole("link", { name, exact: true });
-const available = (page: Page, name = validName) => page.getByRole("switch", { name: `Available: ${name}`, exact: true });
+const available = (page: Page, name = validName) => availabilityButton(page,name);
 const listRow = (page: Page, name = validName) => page.getByRole("table", { name: "Agents", exact: true }).getByRole("row").filter({ has: agentLink(page, name) });
 /** P07's notices. */
 const setupFailed = (page: Page) => alertWith(page, `${validName} was created, but its scope setup isn’t finished.`);
@@ -211,12 +212,12 @@ test("sdk/config.subagent.create", async ({ page, context, browser }) => {
   // After a completed create the list shows the new agent's row and nothing else of P07's.
   await backToAgents(page).click();
   await expectListQuiet(page);
-  await expect(available(page)).toBeChecked();await expect(listRow(page)).toContainText("Created here");
+  await expectAvailability(available(page), true);await expect(listRow(page)).toContainText(/^.*This (product|division|team|account)/);
   expect(savedBindings(api)).toEqual([{ scope: productId, action: "remove", enabled: false }, { scope: "division-support", action: "add", enabled: true }]);
   // After a reload the agent is available at, and belongs to, the scope it was created at.
   await reloadList(page, divisionQuery);
-  await expect(available(page)).toBeChecked();
-  await expect(listRow(page)).toContainText("Created here");
+  await expectAvailability(available(page), true);
+  await expect(listRow(page)).toContainText(/^.*This (product|division|team|account)/);
   expect(creates(api)).toHaveLength(1);
 
   const { context: second, page: atProduct } = await another(browser);
@@ -229,7 +230,7 @@ test("sdk/config.subagent.create", async ({ page, context, browser }) => {
   expect(creates(productApi)[0].body).toMatchObject({ name: validName, parent_ids: [rootId], llm_config: { model: "model-ready" }, guardrail_ids: [creationIds.piiGuardrail] });
   expect(bindings(productApi).map(call => call.body)).toMatchObject([enableScope(product)]);
   await reloadList(atProduct, productQuery);
-  await expect(available(atProduct)).toBeChecked();await expect(listRow(atProduct)).toContainText("Created here");
+  await expectAvailability(available(atProduct), true);await expect(listRow(atProduct)).toContainText(/^.*This (product|division|team|account)/);
 
   const { context: third, page: atTenant } = await another(browser);
   const tenantApi = await openCreation(atTenant, third, tenantQuery, fixture => { fixture.state.roots.push({ id: specialistId, name: "specialist-internal", display_name: "SDK Specialist", description: "Specialist description", capabilities: { reflection: false }, metadata: {}, is_system: false } as typeof fixture.state.roots[number]); });
@@ -279,7 +280,7 @@ test("sdk/config.agents.create.busy", async ({ page, context }) => {
   await onDetail(page);
   expect(writeSequence(api, since)).toEqual([createCall, bindingPut, bindingPut]);
   await reloadList(page, divisionQuery);
-  await expect(available(page)).toBeChecked();
+  await expectAvailability(available(page), true);
   expect(creates(api)).toHaveLength(1);
   expect(warnings).toEqual([]);
 });
@@ -309,7 +310,7 @@ test("sdk/config.agents.create.retry", async ({ page, context, browser }) => {
   await expect(heading(page)).toHaveText(validName);
   await expect(refused).toHaveCount(0);
   await reloadList(page, divisionQuery);
-  await expect(available(page)).toBeChecked();await expect(listRow(page)).toContainText("Created here");
+  await expectAvailability(available(page), true);await expect(listRow(page)).toContainText(/^.*This (product|division|team|account)/);
 
   // Core's refusal of a parent set is a rejection like any other (422, with a list as its detail).
   const { context: other, page: tenant } = await another(browser);
@@ -374,7 +375,7 @@ test("sdk/config.agents.create.scope-setup", async ({ page, context, browser }) 
   expect(JSON.stringify(creates(api)[0].body)).not.toContain("scoped_creation");
   // Read back: on at the division it was created at; the product's other scopes do not get it.
   await reloadList(page, divisionQuery);
-  await expect(available(page)).toBeChecked();await expect(listRow(page)).toContainText("Created here");
+  await expectAvailability(available(page), true);await expect(listRow(page)).toContainText(/^.*This (product|division|team|account)/);
   await reloadList(page, productQuery);
   await expect(agentLink(page)).toHaveCount(0);
 
@@ -413,8 +414,8 @@ test("sdk/config.agents.create.scope-error", async ({ page, context, browser }) 
   await closeCreation(page).click();
   await onList(page);
   await expect(agentLink(page)).toBeVisible();
-  await expect(listRow(page)).toContainText("Tenant");await expect(listRow(page)).not.toContainText("Created here");
-  await expect(available(page)).toBeChecked();
+  await expect(listRow(page)).toContainText("Tenant");await expect(listRow(page)).not.toContainText(/^.*This (product|division|team|account)/);
+  await expectAvailability(available(page), true);
   await expect(listNotice(page)).toHaveText(`${validName} was created, but its scope setup isn’t finished. Finish it before you change workspace or reload.Finish scope setup`, { useInnerText: false });
   await expect(listNotice(page)).not.toContainText(createdId);
   // Said on arrival as a status, without taking focus from the page heading.
@@ -441,7 +442,7 @@ test("sdk/config.agents.create.scope-error", async ({ page, context, browser }) 
   // A reload shows the same: the agent exists, with no scope of its own yet.
   await reloadList(page, divisionQuery);
   await expect(agentLink(page)).toBeVisible();
-  await expect(listRow(page)).not.toContainText("Created here");
+  await expect(listRow(page)).not.toContainText(/^.*This (product|division|team|account)/);
   await expect(listNotice(page)).toHaveCount(0);
   expect(savedBindings(api)).toEqual([]);
 
@@ -466,7 +467,7 @@ test("sdk/config.agents.create.scope-error", async ({ page, context, browser }) 
   await expect(listNotice(later)).toHaveCount(0);await expect(finishSetup(later)).toHaveCount(0);
   await reloadList(later, divisionQuery);
   await expectListQuiet(later);
-  await expect(available(later)).not.toBeChecked();
+  await expectAvailability(available(later), false);
   expect(savedBindings(laterApi)).toEqual([{ scope: productId, action: "remove", enabled: false }]);
 
   // A scope write with no definite answer: it is not known whether it was applied, and the notice says so.
@@ -485,7 +486,7 @@ test("sdk/config.agents.create.scope-error", async ({ page, context, browser }) 
   await abandonDialog(lost).getByRole("button", { name: "Abandon scope setup", exact: true }).click();
   await expectListQuiet(lost);
   await expect(announced(lost, `Scope setup for ${validName} was abandoned.`)).toHaveCount(1);
-  await expect(agentLink(lost)).toBeVisible();await expect(listRow(lost)).not.toContainText("Created here");
+  await expect(agentLink(lost)).toBeVisible();await expect(listRow(lost)).not.toContainText(/^.*This (product|division|team|account)/);
   expect(writeSequence(lostApi, lostSince)).toEqual([]);
   await newAgent(lost).click();
   await expect(nameField(lost)).toHaveValue("");await expect(setupFailed(lost)).toHaveCount(0);
@@ -514,12 +515,12 @@ test("sdk/config.agents.create.scope-retry", async ({ page, context, browser }) 
   await expect(heading(page)).toHaveText(validName);
   await expect(main(page).getByText("Agent created. It’s available at Support.", { exact: true })).toBeVisible();
   await backToAgents(page).click();
-  await expect(available(page)).toBeChecked();
+  await expectAvailability(available(page), true);
   // Creation is closed: New agent starts a fresh draft.
   await newAgent(page).click();
   await expect(nameField(page)).toHaveValue("");await expect(setupFailed(page)).toHaveCount(0);
   await reloadList(page, divisionQuery);
-  await expect(available(page)).toBeChecked();
+  await expectAvailability(available(page), true);
   expect(savedBindings(api)).toEqual([{ scope: productId, action: "remove", enabled: false }, { scope: "division-support", action: "add", enabled: true }]);
 
   // A write that was applied though its answer was lost is read first and not sent again.
@@ -545,7 +546,7 @@ test("sdk/config.agents.create.scope-retry", async ({ page, context, browser }) 
   await expectCalls(appliedApi, effectiveRead, { atLeast: 1 }, appliedSince);
   expect(writeSequence(appliedApi, appliedSince)).toEqual([]);
   await backToAgents(applied).click();
-  await expect(available(applied)).toBeChecked();
+  await expectAvailability(available(applied), true);
   expect(creates(appliedApi)).toHaveLength(1);
 
   // A write that was not applied is read first, then sent once.
@@ -573,7 +574,7 @@ test("sdk/config.agents.create.scope-retry", async ({ page, context, browser }) 
   await listError.getByRole("button", { name: "Retry loading agents" }).click();
   await expect(listError).toBeHidden();
   await backToAgents(dropped).click();
-  await expect(listRow(dropped)).toContainText("Created here");
+  await expect(listRow(dropped)).toContainText(/^.*This (product|division|team|account)/);
 
   // The agent was deleted while its setup was pending: Retry sends no scope write and says what is true.
   const { context: fourth, page: deleted } = await another(browser);
@@ -626,7 +627,7 @@ test("sdk/config.agents.create.scope-retry", async ({ page, context, browser }) 
   expect(sequence.findIndex(call => effectiveRead.test(call))).toBeLessThan(sequence.indexOf(bindingPut));
   expect(writeSequence(droppedApi, droppedSince)).toEqual([bindingPut]);
   expect(creates(droppedApi)).toHaveLength(1);
-  await expect(available(dropped)).toBeChecked();
+  await expectAvailability(available(dropped), true);
   expect(warnings).toEqual([]);
 });
 
@@ -647,12 +648,12 @@ test("sdk/config.agents.create.confirmation-error", async ({ page, context }) =>
   // The kept row is in the list, as the agent now is: available at, and created at, this scope.
   await backToAgents(page).click();
   await expect(agentLink(page)).toBeVisible();
-  await expect(available(page)).toBeChecked();await expect(listRow(page)).toContainText("Created here");
+  await expectAvailability(available(page), true);await expect(listRow(page)).toContainText(/^.*This (product|division|team|account)/);
   await expect(agentLink(page, "SDK Specialist")).toBeVisible();
   expect(writeSequence(api, since)).toEqual([createCall, bindingPut, bindingPut]);
   // The failed refresh never sends the create again, and a reload reads the same state.
   await reloadList(page, divisionQuery);
-  await expect(available(page)).toBeChecked();await expect(listRow(page)).toContainText("Created here");
+  await expectAvailability(available(page), true);await expect(listRow(page)).toContainText(/^.*This (product|division|team|account)/);
   expect(creates(api)).toHaveLength(1);
   expect(warnings).toEqual([]);
 });
@@ -680,7 +681,7 @@ test("sdk/config.agents.create.uncertain-result", async ({ page, context, browse
   expect(writeSequence(api, since)).toEqual([createCall, bindingPut, bindingPut]);
   expect(bindings(api).map(call => call.body)).toMatchObject([suppressProduct(), enableScope(division)]);
   await reloadList(page, divisionQuery);
-  await expect(available(page)).toBeChecked();await expect(listRow(page)).toContainText("Created here");
+  await expectAvailability(available(page), true);await expect(listRow(page)).toContainText(/^.*This (product|division|team|account)/);
   expect(creates(api)).toHaveLength(1);
 
   // Not created: the check proves it absent, and only then may the draft be sent again.
@@ -710,7 +711,7 @@ test("sdk/config.agents.create.uncertain-result", async ({ page, context, browse
   await retrySetup(partial).click();
   await onDetail(partial);
   await backToAgents(partial).click();
-  await expect(available(partial)).toBeChecked();
+  await expectAvailability(available(partial), true);
   expect(writeSequence(partialApi)).toEqual([createCall, bindingPut, bindingPut]);
   expect(warnings).toEqual([]);
 });
@@ -752,7 +753,7 @@ test("sdk/config.agents.create.context-change", async ({ page, context, browser 
   await onList(failed);
   expect(writeSequence(failedApi, since)).toEqual([]);
   await expect(agentLink(failed)).toBeVisible();
-  await expect(listRow(failed)).toContainText("Created here");await expect(available(failed)).not.toBeChecked();
+  await expect(listRow(failed)).toContainText(/^.*This (product|division|team|account)/);await expectAvailability(available(failed), false);
   await expect(listNotice(failed)).toBeVisible();await expect(finishSetup(failed)).toBeVisible();
   // From the list, leaving the workspace is still asked about.
   await failed.getByRole("button", { name: "Change workspace", exact: true }).click();
@@ -774,10 +775,10 @@ test("sdk/config.agents.create.context-change", async ({ page, context, browser 
   expect(writeSequence(failedApi, since)).toEqual([]);
   await expectListQuiet(failed);
   await expect(announced(failed, `Scope setup for ${validName} was abandoned.`)).toHaveCount(1);
-  await expect(agentLink(failed)).toBeVisible();await expect(available(failed)).not.toBeChecked();
+  await expect(agentLink(failed)).toBeVisible();await expectAvailability(available(failed), false);
   // What the confirmation said is true: the Available switch finishes it here, and the agent is this scope's own.
-  await available(failed).click();
-  await expect(available(failed)).toBeChecked();await expect(listRow(failed)).toContainText("Created here");
+  await changeAvailability(available(failed));
+  await expectAvailability(available(failed), true);await expect(listRow(failed)).toContainText(/^.*This (product|division|team|account)/);
   await expect.poll(() => writeSequence(failedApi, since), { message: "Available saves one scope binding before New agent opens" }).toEqual([bindingPut]);
   const afterSwitch = mark(failedApi);
   await newAgent(failed).click();
@@ -785,7 +786,7 @@ test("sdk/config.agents.create.context-change", async ({ page, context, browser 
   expect(creates(failedApi)).toHaveLength(1);expect(writeSequence(failedApi, afterSwitch)).toEqual([]);
   // A reload reads the same: suppressed at the product, switched on here.
   await reloadList(failed, divisionQuery);
-  await expect(available(failed)).toBeChecked();await expect(listRow(failed)).toContainText("Created here");
+  await expectAvailability(available(failed), true);await expect(listRow(failed)).toContainText(/^.*This (product|division|team|account)/);
   expect(savedBindings(failedApi).map(item => item.scope)).toEqual([productId, "division-support"]);
 
   // With the setup still held, the Available switch on the list finishes the last step: the notice
@@ -797,8 +798,8 @@ test("sdk/config.agents.create.context-change", async ({ page, context, browser 
   await expect(setupFailed(switched)).toBeVisible();
   await closeCreation(switched).click();
   await expect(listNotice(switched)).toBeVisible();
-  await available(switched).click();
-  await expect(available(switched)).toBeChecked();
+  await changeAvailability(available(switched));
+  await expectAvailability(available(switched), true);
   await expect(listNotice(switched)).toHaveCount(0);await expect(finishSetup(switched)).toHaveCount(0);
   await expect(main(switched).getByText(`Scope setup finished. ${validName} is available at Support.`, { exact: true })).toBeVisible();
   await newAgent(switched).click();

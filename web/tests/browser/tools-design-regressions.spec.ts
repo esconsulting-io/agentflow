@@ -1,3 +1,4 @@
+import { availabilityButton, availabilityEditor, expectAvailability } from './availability-actions';
 import {createToolVia, toolCreateButton, toolCreationMenu} from './tools-creation-actions';
 import { expect, test } from '@playwright/test';
 import { installSettings } from './tools-settings-fixture';
@@ -8,17 +9,17 @@ import { installToolAuthoring } from './tool-authoring-fixture';
 import { expectActionMenuIcons } from './table-actions';
 import { clickSettledClose } from './drawer-actions';
 
-test('tool rows open from any ordinary cell and compact switches keep their own action', async ({page}) => {
+test('tool rows open from any ordinary cell and availability controls keep their own action', async ({page}) => {
  await installMaintenance(page);await page.goto('/configuration/tools');
  const row=page.getByRole('row').filter({has:page.getByRole('button',{name:'View Fetch customer',exact:true})});
  await expect(row).toBeVisible({timeout:15_000});
  await expect(row).toHaveCSS('cursor','pointer');
  await expect(row.getByText('Enabled',{exact:true})).toHaveCount(0);
- const toggle=row.getByRole('switch',{name:'Fetch customer availability',exact:true});await expect(toggle).toBeChecked();
- await row.getByRole('cell').first().click();await expect(page.locator('#tool-details-panel')).toBeVisible();
+ const toggle=availabilityButton(row,'Fetch customer');await expectAvailability(toggle, true);
+ await row.getByRole('cell',{name:'Toolkit',exact:true}).click();await expect(page.locator('#tool-details-panel')).toBeVisible();
  await clickSettledClose(page.getByRole('button',{name:'Close tool details',exact:true}));await toggle.click();
- const confirmation=page.getByRole('dialog',{name:'Disable Fetch customer?',exact:true});await expect(confirmation).toBeVisible();await expect(page.locator('#tool-details-panel')).toHaveCount(0);
- await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();await expect(toggle).toBeChecked();await expect(toggle).toBeFocused();
+ const confirmation=availabilityEditor(page);await expect(confirmation).toBeVisible();await expect(page.locator('#tool-details-panel')).toHaveCount(0);
+ await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();await expectAvailability(toggle, true);await expect(toggle).toBeFocused();
 });
 
 test('Tools uses Collection actions, preserves availability at narrow widths and explains read-only access', async ({page}) => {
@@ -64,7 +65,7 @@ test('Tools uses Collection actions, preserves availability at narrow widths and
  });expect(contrast).toBeGreaterThanOrEqual(4.5);
  await page.setViewportSize({width:390,height:844});const table=page.getByRole('table',{name:'Tools',exact:true});
  await expect(table.getByRole('columnheader',{name:'Description',exact:true})).toBeHidden();
- await expect(table.getByRole('switch',{name:'Fetch customer availability',exact:true})).toBeInViewport();
+ await expect(availabilityButton(table,'Fetch customer')).toBeInViewport();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await page.screenshot({path:test.info().outputPath('tools-narrow.png'),fullPage:true});
  await page.setViewportSize({width:390,height:560});

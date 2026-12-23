@@ -81,6 +81,7 @@ function fixedAvailability(agent: AgentSummary): string | null {
 const noTarget = computed(() => scene.repository.value.mode === "live" && !props.singleTenant && !props.loading && !props.error && !scene.activeContext.value.path);
 /** Why a switch that is shown cannot be used, in a few words under it. Empty while a change is being saved: the row shows that itself. */
 function switchReason(agent: AgentSummary) {
+  if (viewer.value) return "";
   if (noTarget.value) return legacyHierarchy(scene.activeContext.value.provider) ? legacyCopy.select : "Select a scope.";
   if (!catalog.value?.permissions.availability && !availabilityState.pending(agent.id)) return "View-only access.";
   return "";

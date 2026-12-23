@@ -18,8 +18,8 @@ test.beforeEach(async ({ page }) => { await page.setViewportSize({ width: 1600, 
 
 test("sdk/config.agents.list", async ({ page, context }) => {
   await connect(context, page);await ready(page);
-  await expect(page.locator("thead th")).toHaveText(["Name", "Description", "Available", "Availability scope", "Created in"]);await expect(rows(page)).toHaveCount(2);
-  await expect(page.getByText("Always on", { exact: true })).toBeVisible();
+  await expect(page.locator("thead th")).toHaveText(["Name", "Description", "Availability", "Created in"]);await expect(rows(page)).toHaveCount(2);
+  await expect(page.getByRole("row",{name:/SDK Coordinator/}).getByText("On",{exact:true})).toBeVisible();
 });
 test("sdk/config.agents.list.loading", async ({ page, context }) => {
   const gate = deferred();await connect(context, page, undefined, api => api.setBeforeRequest(async call => { if (call.path === "/api/v1/agents") await gate.promise; }));

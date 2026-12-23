@@ -1,3 +1,4 @@
+import { availabilityButton, expectAvailability } from './availability-actions';
 import { startupStatus } from "./startup-status";
 import { viewportValues, viewportWidths } from './viewport-lanes';
 import { expect, test } from '@playwright/test';
@@ -44,7 +45,7 @@ test('local/mention.list.loading', async ({ page }) => {
     await page.goto('/configuration/agents');
     await page.getByRole('navigation', { name: 'Area pages' }).getByRole('link', { name: 'Mentions', exact: true }).click();
     const table = mentionTable(page);
-    await expect(table.getByRole('columnheader')).toHaveText(['Name', 'Description', 'Trigger', 'Provider', 'Enabled']);
+    await expect(table.getByRole('columnheader')).toHaveText(['Name', 'Description', 'Trigger', 'Provider', 'Availability']);
     await expect(table.locator('acorn-loading-indicator')).toBeVisible();
     await expect(table).toHaveAttribute('aria-busy', 'true');
     const loading = page.getByRole('status').filter({ hasText: 'Loading mention types…' });
@@ -61,9 +62,9 @@ test('local/mention.list.load', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   const api = await installMentions(page);
   await page.goto('/configuration/mentions');
-  await expect(mentionTable(page).getByRole('columnheader')).toHaveText(['Name', 'Description', 'Trigger', 'Provider', 'Enabled']);
+  await expect(mentionTable(page).getByRole('columnheader')).toHaveText(['Name', 'Description', 'Trigger', 'Provider', 'Availability']);
   await expect(mentionTable(page).locator('[data-acorn-table-identity]')).toHaveText(['Account', 'Priority', 'Support case']);
-  await expect(mentionTable(page).getByRole('switch', { name: 'Enable Support case', exact: true })).not.toBeChecked();
+  await expectAvailability(availabilityButton(mentionTable(page), 'Support case'), false);
   expect(api.calls.filter(c => c.view === 'mention_types').map(c => c.enabledOnly)).toEqual(['false']);
 });
 
@@ -135,7 +136,7 @@ test('local/mention.list.sort', async ({ page }) => {
     await table.getByRole('button', { name: label, exact: true }).click();
     await expect(table.getByRole('columnheader', { name: label, exact: true })).toHaveAttribute('aria-sort', 'ascending');
   }
-  await expect(table.getByRole('columnheader', { name: 'Enabled', exact: true }).getByRole('button')).toHaveCount(0);
+  await expect(table.getByRole('columnheader', { name: 'Availability', exact: true }).getByRole('button')).toHaveCount(0);
 });
 
 test('local/mention.providers.error', async ({ page }) => {
@@ -177,7 +178,7 @@ test('MN01 native collection preserves readable identities, keyboard actions and
     if (process.env.MENTIONS_SHOTS) await page.screenshot({ path: `${process.env.MENTIONS_SHOTS}/mn01-${width}.png` });
   }
   await page.evaluate(() => { document.documentElement.dir = 'rtl'; });
-  const enabled = mentionTable(page).getByRole('columnheader', { name: 'Enabled', exact: true });
+  const enabled = mentionTable(page).getByRole('columnheader', { name: 'Availability', exact: true });
   await enabled.scrollIntoViewIfNeeded();
   await expect(enabled).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

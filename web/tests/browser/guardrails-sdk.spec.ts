@@ -1,3 +1,4 @@
+import { availabilityButton, changeAvailability, resetAvailability, expectAvailability } from './availability-actions';
 import {expect,test,type Request} from '@playwright/test';
 import {connect} from './sdk-workspace-fixture';
 import {sdkGuardrailsWire} from '../fixtures/sdk-guardrails-api';
@@ -27,7 +28,7 @@ test('SDK Guardrails tenant entry edits, validates, independently confirms Save 
 
 test('SDK tenant enablement preserves an invalid hidden configuration draft and changes only confirmed settings',async({page,context})=>{
  const fixture=sdkGuardrailsWire();fixture.state().records[0].available=true;const {wire}=await live(page,context,false,fixture);await table(page).getByRole('button',{name:'PII detection',exact:true}).click();await panel(page).getByRole('button',{name:'Edit configuration',exact:true}).click();await panel(page).getByRole('textbox',{name:'Policy',exact:true}).fill('');await clickSettledClose(panel(page).getByRole('button',{name:'Close guardrail details',exact:true}));
- const row=table(page).getByRole('row',{name:/PII detection/});await row.getByRole('switch').click();await expect(row.getByRole('switch')).not.toBeChecked();await expect.poll(()=>wire.inspect().records[0].available).toBe(false);expect(wire.inspect().records[0].policy).toBe('Do not disclose personal data.');expect(wire.inspect().records[0].available).toBe(false);
+ const row=table(page).getByRole('row',{name:/PII detection/});await changeAvailability(row.getByRole('button',{name:/ availability,/}));await expectAvailability(row.getByRole('button',{name:/ availability,/}), false);await expect.poll(()=>wire.inspect().records[0].available).toBe(false);expect(wire.inspect().records[0].policy).toBe('Do not disclose personal data.');expect(wire.inspect().records[0].available).toBe(false);
  await row.getByRole('button',{name:'PII detection',exact:true}).click();await expect(panel(page).getByRole('textbox',{name:'Policy',exact:true})).toHaveValue('');expect(wire.calls.filter(c=>c.method==='PATCH').at(-1)!.body).toMatchObject({available:false,policy:'Do not disclose personal data.'});expect(wire.calls.filter(c=>c.method==='PATCH')).toHaveLength(1);
 });
 
@@ -56,8 +57,8 @@ test('SDK standalone tenant replacement retains Keep editing and opens fresh aut
  expect(wire.calls.filter(call=>call.path==='/api/v1/guardrails').map(call=>call.headers.get('x-agentflow-tenant'))).toEqual(expect.arrayContaining(['guardrails-a','guardrails-b']));expect(wire.calls.filter(call=>call.method==='PATCH')).toHaveLength(0);expect(wire.inspect('guardrails-a').records[0].policy).toBe('Do not disclose personal data.');
 });
 test('SDK scoped Guardrails uses binding availability and local Reset with read-only detail',async({page,context})=>{
- const {wire,errors}=await live(page,context,true),row=table(page).getByRole('row',{name:/PII detection/});await expect(row).toBeVisible();await row.getByRole('switch').click();await expect(row.getByRole('switch')).toBeChecked();await expect(row).toContainText('Product override');await capture(page,'sdk-scoped-local-override');
- await row.getByRole('button',{name:'Reset availability override: PII detection',exact:true}).click();await expect(row).toContainText('Tenant default');await expect(row.getByRole('switch')).not.toBeChecked();
+ const {wire,errors}=await live(page,context,true),row=table(page).getByRole('row',{name:/PII detection/});await expect(row).toBeVisible();await changeAvailability(row.getByRole('button',{name:/ availability,/}));await expectAvailability(row.getByRole('button',{name:/ availability,/}), true);await expect(row.getByRole('button',{name:/ availability,/})).toHaveAttribute('aria-description',/Overridden for/);await capture(page,'sdk-scoped-local-override');
+ await resetAvailability(availabilityButton(row,'PII detection'));await expect(row.getByRole('button',{name:/ availability,/})).toHaveAttribute('aria-description',/from Tenant/);await expectAvailability(row.getByRole('button',{name:/ availability,/}), false);
  await row.getByRole('button',{name:'PII detection',exact:true}).click();await expect(panel(page)).toBeVisible();await expect(panel(page).getByRole('button',{name:'Edit configuration',exact:true})).toHaveCount(0);
  expect(wire.inspect().records[0].enabled).toBe(true);expect(wire.calls.filter(c=>c.path.includes('/guardrails/')&&c.method!=='GET')).toHaveLength(0);expect(errors).toEqual([]);
 });
@@ -67,7 +68,7 @@ for (const scoped of [false, true]) {
   const fixture=sdkGuardrailsWire();
   if(!scoped)fixture.state().records[0].available=true;
   const {wire}=await live(page,context,scoped,fixture);
-  const row=table(page).getByRole('row',{name:/PII detection/}),control=row.getByRole('switch');
+  const row=table(page).getByRole('row',{name:/PII detection/}),control=row.getByRole('button',{name:/ availability,/});
   const method=scoped?'PUT':'PATCH';
   const path=scoped?'/api/v1/admin/scopes/resource-bindings':'/api/v1/guardrails/pii_detection';
   const writes=()=>wire.calls.filter(call=>call.method===method&&call.path===path);
@@ -76,28 +77,28 @@ for (const scoped of [false, true]) {
   wire.failures.set(`${method} ${path}`,422);
 
   const initial=scoped?false:true;
-  await expect(control).toBeChecked({checked:initial});
-  await control.click();
+  await expectAvailability(control, initial);
+  await changeAvailability(control);
   try {
    await expect.poll(()=>writes().length).toBe(1);
-   await expect(control).toBeChecked({checked:!initial});
+   await expectAvailability(control, !initial);
    await expect(control).toBeDisabled();
-   if(scoped)await expect(row).toContainText('Tenant default');
+   if(scoped)await expect(row.getByRole('button',{name:/ availability,/})).toHaveAttribute('aria-description',/from Tenant/);
   } finally {
    held.resolve();
   }
   const alert=scoped?page.getByRole('alert').filter({hasText:'Couldn’t update scoped guardrail availability.'}):row.getByRole('alert');
   await expect(alert).toBeVisible();
-  await expect(control).toBeChecked({checked:initial});
+  await expectAvailability(control, initial);
   expect(writes()).toHaveLength(1);
 
   wire.failures.clear();
   if(scoped)await page.getByRole('button',{name:'Retry guardrails',exact:true}).click();
   await expect(control).toBeEnabled();
-  await control.click();
+  await changeAvailability(control);
   await expect(control).toBeEnabled();
-  await expect(control).toBeChecked({checked:!initial});
-  if(scoped)await expect(row).toContainText('Product override');
+  await expectAvailability(control, !initial);
+  if(scoped)await expect(row.getByRole('button',{name:/ availability,/})).toHaveAttribute('aria-description',/Overridden for/);
   await expect(alert).toHaveCount(0);
   expect(writes()).toHaveLength(2);
  });
@@ -107,17 +108,17 @@ test('SDK Guardrails availability stays optimistic until an unconfirmed write is
  const fixture=sdkGuardrailsWire();
  fixture.state().records[0].available=true;
  const {wire}=await live(page,context,false,fixture);
- const control=table(page).getByRole('switch',{name:'Enabled: PII detection',exact:true});
+ const control=availabilityButton(table(page),'PII detection');
  const writePath='/api/v1/guardrails/pii_detection';
  wire.outcomes.set(`PATCH ${writePath}`,'lost-before');
- await expect(control).toBeChecked();
- await control.click();
+ await expectAvailability(control, true);
+ await changeAvailability(control);
  const check=page.getByRole('button',{name:'Check saved state: PII detection',exact:true});
  await expect(check).toBeVisible();
- await expect(control).not.toBeChecked();
+ await expectAvailability(control, false);
  await expect(control).toBeDisabled();
  await check.click();
- await expect(control).toBeChecked();
+ await expectAvailability(control, true);
  await expect(control).toBeEnabled();
  expect(wire.calls.filter(call=>call.method==='PATCH'&&call.path===writePath)).toHaveLength(1);
 });

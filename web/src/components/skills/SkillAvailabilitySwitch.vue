@@ -13,6 +13,6 @@ onMounted(()=>{
 });
 </script>
 <template>
- <ResourceAvailability ref="editor" :name="record.name" :enabled="record.available" :source="record.availabilitySource"
+ <ResourceAvailability ref="editor" :name="record.name" impact="Changes apply to downstream scopes that inherit this setting. Existing agent assignments remain in place." :enabled="record.available" :source="record.availabilitySource"
    :disabled="disabled" :reason="disabledReason" @save="(value,source)=>emit('request',record,source,value)" />
 </template>

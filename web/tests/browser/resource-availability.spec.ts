@@ -14,6 +14,7 @@ test('availability saves an override, cancels a reset and restores inheritance',
   await page.getByRole('switch',{name:'Available: Customer Support'}).click();
   await page.getByRole('button',{name:'Save',exact:true}).click();
   await expect(button).toHaveAccessibleName('Customer Support availability, Off');
+  await expect(button).toBeFocused();
   await button.locator('[data-app-icon="availability.override"]').hover();
   await expect(page.getByText(/Overridden for Customer success/)).toBeVisible();
   await expect(button).toHaveAttribute('aria-description',/On from Atlas/);

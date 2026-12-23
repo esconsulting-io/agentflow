@@ -1,3 +1,4 @@
+import { availabilityButton, changeAvailability, expectAvailability } from './availability-actions';
 import { chooseDrawerAction, drawerActionTrigger, clickSettledClose } from './drawer-actions';
 import { viewportWidths } from './viewport-lanes';
 import {addMcpVia} from './mcp-add-actions';
@@ -201,7 +202,7 @@ for(const tenantHost of ['standalone','tenantSwitching'] as const)test(`SDK ${te
 });
 test('SDK scope availability writes only the accepted leaf path and confirms policy independently',async({page,context})=>{
  const wire=sdkToolsApi();await connect(context,page,`provider=standalone&scopeType=product&scopeId=${productId}`,api=>{api.fetcher=wire.fetcher;},'/configuration/tools');
- await openSettingsSection(page,/^Availability at/);const region=page.getByRole('region',{name:'Scope availability',exact:true}),toggle=region.getByRole('switch',{name:'SDK Echo availability',exact:true});await expect(toggle).toBeEnabled();await toggle.click();await page.getByRole('alertdialog',{name:'Change availability?',exact:true}).getByRole('button',{name:'Confirm change',exact:true}).click();await expect(toggle).not.toBeChecked();
+ await openSettingsSection(page,/^Availability at/);const region=page.getByRole('region',{name:'Scope availability',exact:true}),toggle=availabilityButton(region,'SDK Echo');await expect(toggle).toBeEnabled();await changeAvailability(toggle);await expectAvailability(toggle, false);
  const call=wire.calls.find(call=>call.method==='PUT'&&call.path.endsWith('/resource-bindings'))!;expect(call.body.scope_id).toBe(productId);expect(call.body.path).toEqual([{provider:'standalone',scope_type:'product',scope_id:productId}]);expect(wire.inspect().tools[0]?.enabled).toBe(true);
 });
 test('SDK direct tool testing runs with the selected scope instead of tenant defaults',async({page,context})=>{

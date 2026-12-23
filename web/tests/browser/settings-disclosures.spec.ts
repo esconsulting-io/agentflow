@@ -1,3 +1,4 @@
+import { availabilityButton, availabilityEditor, saveAvailability, expectAvailability } from './availability-actions';
 import { viewportWidths } from './viewport-lanes';
 import { enterAgentEdit } from "./agent-edit-actions";
 import {expect,test,type Locator,type Page} from '@playwright/test';
@@ -268,10 +269,10 @@ test('settings/platform provider access and chat models are visible in separate 
 test('settings/scoped availability stays visible and preserves confirmation behavior',async({page})=>{
  const api=await installScope(page,{override:true});await page.goto(scopeUrl);
  const group=page.getByRole('region',{name:/^Availability at /});await expect(group).toBeVisible();
- const control=group.getByRole('switch',{name:'lookup_account availability',exact:true});await control.click();
- const confirm=page.getByRole('alertdialog');await expect(confirm).toContainText('Account A');
+ const control=availabilityButton(group,'lookup_account');await control.click();
+ const confirm=availabilityEditor(page);await expect(confirm).toContainText('Account A');
  expect(api.calls.filter(call=>call.operation==='save-leaf-binding')).toHaveLength(0);
- await confirm.getByRole('button',{name:'Confirm change',exact:true}).click();await expect(control).not.toBeChecked();
+ await saveAvailability(page);await expectAvailability(control,false);
 });
 
 test('settings/agent instructions open for editing and retain drafts between previews',async({page})=>{

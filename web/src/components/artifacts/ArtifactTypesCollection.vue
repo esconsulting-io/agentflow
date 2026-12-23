@@ -9,7 +9,7 @@ import TableRecordIdentity from '../tables/TableRecordIdentity.vue';
 import {artifactLabel,artifactSource,artifactDisplayMode} from '../../lib/artifacts';
 import type {ArtifactTypeRecord} from '../../lib/artifacts';
 import {availabilityFilter,choiceFilter,emptyFilters,filterChoices,matchesAvailability} from '../../lib/collection-filters';
-const props=defineProps<{scoped?:boolean;types:ArtifactTypeRecord[];state:'loading'|'ready'|'error';canCreate:boolean;canSetAvailability?:boolean;availabilityBusy?:boolean;errorMessage?:string;panelOpen?:boolean}>();
+const props=defineProps<{targetLabel?:string;scoped?:boolean;types:ArtifactTypeRecord[];state:'loading'|'ready'|'error';canCreate:boolean;canSetAvailability?:boolean;availabilityBusy?:boolean;errorMessage?:string;panelOpen?:boolean}>();
 const emit=defineEmits<{retry:[];create:[];select:[type:ArtifactTypeRecord,source:HTMLButtonElement];availability:[type:ArtifactTypeRecord,available:boolean|null,source:HTMLElement]}>();
 const query=ref('');
 const filters=ref(emptyFilters);
@@ -83,7 +83,7 @@ function action(event:CustomEvent<CollectionActionRequestDetail>){if(event.detai
   <TypesTable :value="table"><template #cell="{row,columnId,value}">
    <TableRecordIdentity v-if="columnId==='name'" :name="artifactLabel(row)" :description="row.description??''" icon="page.artifacts" :record-icon="row" :action-label="`View ${artifactLabel(row)} details`" @activate="emit('select',row,$event.currentTarget as HTMLButtonElement)" />
    <AcornBadge v-else-if="columnId==='source'" :tone="value==='User'?'info':'neutral'" size="sm">{{value}}</AcornBadge>
-   <ResourceAvailability v-else-if="columnId==='availability'" :name="artifactLabel(row)" :source="row.availabilitySource"
+   <ResourceAvailability v-else-if="columnId==='availability'" :name="artifactLabel(row)" :source="row.availabilitySource ?? {target:targetLabel||'This tenant',createdIn:'Tenant',local:false}" impact="Existing agent assignments remain in place."
      :enabled="row.available" :disabled="!canSetAvailability||availabilityBusy" @save="(value,trigger)=>emit('availability',row,value,trigger)" />
    <span v-else-if="columnId==='description'" class="artifact-type-description-text" data-acorn-table-description>{{ value }}</span>
    <AcornText v-else>{{ value }}</AcornText>

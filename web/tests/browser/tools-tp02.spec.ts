@@ -1,3 +1,4 @@
+import { availabilityButton, changeAvailability, expectAvailability } from './availability-actions';
 import { viewportWidths } from './viewport-lanes';
 import { expect,test } from '@playwright/test';
 import { deferred,edit,installSettings,openTool,panel } from './tools-settings-fixture';
@@ -70,12 +71,12 @@ test('local/tool.metadata.refresh.retry',async({page})=>{
 });
 
 test('local/tool.availability.toggle',async({page})=>{
- const service=await installSettings(page);await page.goto('/configuration/tools');const control=page.getByRole('switch',{name:'Fetch customer availability',exact:true});
+ const service=await installSettings(page);await page.goto('/configuration/tools');const control=availabilityButton(page,'Fetch customer');
  await test.step('TP02/tool.availability.toggle/01',async()=>{await expect(control).toBeVisible({timeout:45_000});await control.click();await expect(page.getByRole('dialog')).toContainText('assignments');});
- await test.step('TP02/tool.availability.toggle/02',async()=>{await page.getByRole('dialog').getByRole('button',{name:'Cancel',exact:true}).click();expect(service.calls.filter(c=>c.operation==='availability')).toHaveLength(0);await expect(control).toBeChecked();});
+ await test.step('TP02/tool.availability.toggle/02',async()=>{await page.getByRole('dialog').getByRole('button',{name:'Cancel',exact:true}).click();expect(service.calls.filter(c=>c.operation==='availability')).toHaveLength(0);await expectAvailability(control, true);});
  const pending=deferred();service.beforeOperation=async c=>{if(c.operation==='availability')await pending.promise;};
- await test.step('TP02/tool.availability.toggle/03',async()=>{await control.click();await page.getByRole('dialog').getByRole('button',{name:'Disable Fetch customer',exact:true}).click();await expect(control).not.toBeChecked();await expect(control).toBeDisabled();pending.resolve();await expect(control).toBeEnabled();expect(service.inspect().enabled).toBe(false);});
- await test.step('TP02/tool.availability.toggle/04',async()=>{service.failures.set('availability',{status:503,message:'Could not change availability.'});await control.click();await page.getByRole('dialog').getByRole('button',{name:'Enable Fetch customer',exact:true}).click();await expect(page.getByRole('alert')).toContainText('availability');await expect(control).not.toBeChecked();expect(service.inspect().enabled).toBe(false);});
+ await test.step('TP02/tool.availability.toggle/03',async()=>{await changeAvailability(control);await expectAvailability(control, false);await expect(control).toBeDisabled();pending.resolve();await expect(control).toBeEnabled();expect(service.inspect().enabled).toBe(false);});
+ await test.step('TP02/tool.availability.toggle/04',async()=>{service.failures.set('availability',{status:503,message:'Could not change availability.'});await changeAvailability(control);await expect(page.getByRole('alert')).toContainText('availability');await expectAvailability(control, false);expect(service.inspect().enabled).toBe(false);});
 });
 
 test('local/tool.approval.toggle',async({page})=>{
@@ -104,7 +105,9 @@ test('tool settings keep native keyboard focus and fit wide and narrow companion
   await page.screenshot({path:test.info().outputPath(`agentflow-tools-tp02-${width}.png`)});
   await panel(page).getByRole('button',{name:'Discard tool changes',exact:true}).click();await expect(panel(page).getByRole('heading',{name:'Fetch customer',exact:true})).toBeFocused();
   await clickSettledClose(page.getByRole('button',{name:'Close tool details',exact:true}));
-  const toggle=page.getByRole('switch',{name:'Fetch customer availability',exact:true});await toggle.focus();await toggle.press('Space');await expect(page.getByRole('dialog')).toContainText('tenant');await expect(page.getByRole('dialog')).toContainText('assignments');await expect(page.getByRole('dialog').getByRole('button',{name:'Disable Fetch customer',exact:true})).toBeInViewport();await page.screenshot({path:test.info().outputPath(`agentflow-tools-tp02-confirm-${width}.png`)});await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);await expect(toggle).toBeFocused();await expect(toggle).toBeChecked();
+  await expect(page.getByRole('button',{name:'View Fetch customer',exact:true})).toBeFocused();
+  await expect.poll(()=>page.evaluate(()=>document.getAnimations().some(animation=>animation.playState==='running'&&animation.effect?.getTiming().iterations!==Infinity))).toBe(false);
+  const toggle=availabilityButton(page,'Fetch customer');await toggle.focus();await toggle.press('Space');await expect(page.getByRole('dialog').getByRole('switch')).toBeFocused();await expect(page.getByRole('dialog')).toContainText('tenant');await expect(page.getByRole('dialog')).toContainText('assignments');await expect(page.getByRole('dialog').getByRole('button',{name:'Save',exact:true})).toBeInViewport();await page.screenshot({path:test.info().outputPath(`agentflow-tools-tp02-confirm-${width}.png`)});await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);await expect(toggle).toBeFocused();await expectAvailability(toggle, true);
   await page.getByRole('tab',{name:'MCPs',exact:true}).click();await page.getByRole('tab',{name:'Tools',exact:true}).click();await expect(toggle).toBeVisible();
  }
  expect(errors).toEqual([]);
