@@ -1586,6 +1586,7 @@ export const routedViews = {
               modes: {
                 plotted: { name: 'Match models to markers in the selected chart', facts: { shows: 'candidate-name-and-marker' } },
                 unavailable: { name: 'Identify models missing from the selected plot', facts: { shows: 'candidate-name-without-marker' } },
+                key: { name: 'Identify reasoning shapes and the frontier line', facts: { placement: 'below-models', separator: 'horizontal', tone: 'secondary' } },
               },
             },
             'evaluation-candidate-quick-view': {

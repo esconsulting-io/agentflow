@@ -2927,6 +2927,15 @@
           "facts": {
             "shows": "candidate-name-without-marker"
           }
+        },
+        {
+          "id": "key",
+          "name": "Identify reasoning shapes and the frontier line",
+          "facts": {
+            "placement": "below-models",
+            "separator": "horizontal",
+            "tone": "secondary"
+          }
         }
       ],
       "declaredIn": "src/lib/routed-views.ts"

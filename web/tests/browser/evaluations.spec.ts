@@ -795,6 +795,11 @@ test("Model performance keeps the measures inline and opens chart settings on de
   await expect(anthropic.getByRole("listitem")).toHaveText("Claude Haiku 4.5");
   await expect(openai.getByRole("listitem")).toHaveText("GPT-5.4 · Low");
   expect((await openai.boundingBox())!.x).toBeGreaterThan((await anthropic.boundingBox())!.x);
+  const model = openai.getByText("GPT-5.4 · Low", { exact: true });
+  const reasoning = legend.getByRole("group", { name: "Reasoning", exact: true });
+  const description = reasoning.getByText("Low reasoning", { exact: true });
+  await expect(description).not.toHaveCSS("color", await model.evaluate(el => getComputedStyle(el).color));
+  await expectMatchingStyle(reasoning.locator('[data-app-icon="chart.marker.square"]'), description, ["color"]);
   await expect(chart.locator('[data-chart-mark="line"]')).toHaveCSS("stroke-dasharray", "none");
   await expect(chart.locator("[data-chart-annotations] line")).toHaveCSS("stroke-dasharray", "4px, 3px");
   await expect(legend.getByText("Frontier", { exact: true })).toBeVisible();

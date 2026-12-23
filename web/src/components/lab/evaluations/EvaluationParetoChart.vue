@@ -147,15 +147,19 @@ function selectWithKeyboard(event: KeyboardEvent) {
                 </ul>
               </div>
             </div>
-            <div v-if="chart.hasFrontierLine" class="evaluation-pareto-legend-item">
-              <AppIcon name="chart.marker.line" />
-              <AcornText size="sm"><span>Frontier</span></AcornText>
-            </div>
-            <div v-if="chart.reasoningLegend.length" class="evaluation-pareto-legend-row" role="group" aria-label="Reasoning">
-              <span v-for="item in chart.reasoningLegend" :key="item.shape" class="evaluation-pareto-legend-item">
-                <AppIcon :name="`chart.marker.${item.shape}`" /><AcornText size="sm"><span>{{ item.label }}</span></AcornText>
-              </span>
-            </div>
+            <template v-if="chart.hasFrontierLine || chart.reasoningLegend.length">
+              <hr data-acorn-renderer-divider aria-hidden="true">
+              <div class="evaluation-pareto-key-row">
+                <AcornText v-if="chart.hasFrontierLine" size="xs" tone="secondary">
+                  <span class="evaluation-pareto-key-item"><AppIcon name="chart.marker.line" />Frontier</span>
+                </AcornText>
+                <div v-if="chart.reasoningLegend.length" class="evaluation-pareto-key-row" role="group" aria-label="Reasoning">
+                  <AcornText v-for="item in chart.reasoningLegend" :key="item.shape" size="xs" tone="secondary">
+                    <span class="evaluation-pareto-key-item"><AppIcon :name="`chart.marker.${item.shape}`" />{{ item.label }}</span>
+                  </AcornText>
+                </div>
+              </div>
+            </template>
           </div>
           <AcornText v-if="chart.partial" size="sm" tone="secondary"><p>Some candidates have partial scoring coverage.</p></AcornText>
           <AcornText v-if="chart.omitted && !awaitingScores" size="sm" tone="secondary">
@@ -209,6 +213,10 @@ function selectWithKeyboard(event: KeyboardEvent) {
   gap: var(--acorn-space-xs);
 }
 .evaluation-pareto-model acorn-text { grid-column: 2; }
-.evaluation-pareto-legend-row, .evaluation-pareto-legend-item { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-xs); }
-.evaluation-pareto-legend-row { column-gap: var(--acorn-space-md); }
+.evaluation-pareto-key-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--acorn-space-xs) var(--acorn-space-md);
+}
+.evaluation-pareto-key-item { display: flex; align-items: center; gap: var(--acorn-space-xs); }
 </style>
