@@ -2,20 +2,24 @@
 
 from dataclasses import replace
 from datetime import datetime, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 
 from framework.budget.funder_authority import AuthorityUnavailable
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.llm.billing import dispatch_admission
 from framework.llm.billing.errors import LLMUsageAccountingError
 from framework.llm.billing.provider_charge_plan import capture_provider_charge_plan
+from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
+from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
 MODEL = "openai/gpt-5.4-mini"
 
 
-async def test_openrouter_embedding_reserves_each_input_without_replacing_receipt_settlement():
+async def test_openrouter_embedding_reserves_each_input_without_replacing_receipt_settlement(monkeypatch):
     model = "openrouter/openai/text-embedding-3-small"
     plan = await capture_provider_charge_plan(
         model=model,
@@ -35,6 +39,31 @@ async def test_openrouter_embedding_reserves_each_input_without_replacing_receip
     # Two 8191-token windows at $0.02 per million input tokens.
     assert ceiling == "0.00032764"
     assert plan.rate_card is None
+
+    # OpenRouter returns the bare OpenAI model ID in the embedding response.
+    attempt = ProviderDispatchAttempt("attempt", "tenant", "event", snapshot)
+    finalized = capture_dispatch_finalization(monkeypatch)
+
+    async def settle(served_model):
+        await record_raw_embedding_usage(
+            tenant_id="tenant",
+            context=None,
+            model=model,
+            response=SimpleNamespace(model=served_model, usage={"prompt_tokens": 5, "cost": Decimal("1e-7")}),
+            duration_ms=10,
+            usage_event_key="event",
+            provider_dispatch_attempt=attempt,
+            charge_plan=plan,
+        )
+
+    await settle("text-embedding-3-small")
+    payload = finalized[0].payload
+    assert payload["model_name"] == model
+    assert payload["served_model_name"] == "text-embedding-3-small"
+    assert Decimal(payload["total_cost_usd"]) == Decimal("1e-7")
+    with pytest.raises(ValueError, match="price snapshot model_name"):
+        await settle("text-embedding-3-large")
+    assert len(finalized) == 1
 
 
 def _plan(**overrides):

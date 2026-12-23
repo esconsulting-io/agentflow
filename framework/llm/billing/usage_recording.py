@@ -157,10 +157,19 @@ def _canonical_usage_model(
     if (
         captured_snapshot is not None
         and captured_snapshot.provider == "openrouter"
-        and canonical_model == captured_snapshot.model_name.removeprefix("openrouter/")
+        and (
+            canonical_model == captured_snapshot.model_name.removeprefix("openrouter/")
+            or (
+                captured_snapshot.operation == "embedding"
+                and resolved_model_name == captured_snapshot.model_name
+                and billing_provider == "openrouter"
+                and served_model_name == "text-embedding-3-small"
+                and captured_snapshot.model_name == "openrouter/openai/text-embedding-3-small"
+            )
+        )
     ):
-        # OpenRouter reports the routed model without LiteLLM's provider prefix.
-        # This is the same identity, not permission to accept a different model.
+        # OpenRouter omits its prefix and returns the bare OpenAI ID for this embedding.
+        # Keep the served ID separately while billing the admitted model.
         canonical_model = captured_snapshot.model_name
     if captured_snapshot is not None and captured_snapshot.provider == BEDROCK_PROVIDER_ID:
         # The usage calculator returns the foundation-model pricing key, but
