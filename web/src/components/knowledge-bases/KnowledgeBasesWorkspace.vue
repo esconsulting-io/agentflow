@@ -17,7 +17,8 @@ import type { KnowledgeBaseRowOperations } from '../../lib/knowledge-base-row-op
 import type { KnowledgeBaseCreation,KnowledgeBaseCreationStore } from '../../lib/knowledge-base-creation';
 import type { KnowledgeBaseCreateDraft } from '../../lib/knowledge-base-create';
 
-const props = defineProps<{ repository: KnowledgeBasesRepository; creationStore:KnowledgeBaseCreationStore; rowOperations:KnowledgeBaseRowOperations; fileOperations:KnowledgeBaseFileOperations; contextKey:string; targetLabel:string; recoveryAvailable?:boolean;blockedKbIds?:ReadonlySet<string> }>();
+import type { ModelAccessRepository } from '../../lib/model-access-repository';
+const props = defineProps<{ modelAccess:ModelAccessRepository|null; repository: KnowledgeBasesRepository; creationStore:KnowledgeBaseCreationStore; rowOperations:KnowledgeBaseRowOperations; fileOperations:KnowledgeBaseFileOperations; contextKey:string; targetLabel:string; recoveryAvailable?:boolean;blockedKbIds?:ReadonlySet<string> }>();
 const records = shallowRef<KnowledgeBaseSummary[]>([]);
 const state = ref<'loading' | 'ready' | 'error'>('loading');
 const query = ref('');
@@ -234,7 +235,7 @@ holdStartupWhile(() => state.value === "loading" || (Boolean(detailId.value) && 
 <template>
   <KnowledgeBaseList :blocked-kb-ids="blockedKbIds" :can-recover="Boolean(recoveryAvailable)" @activity="openRecovery($event)" :records="visibleRecords" :operations="rowStates" :can-refresh="Boolean(repository.refresh)" :can-delete="Boolean(repository.delete)" :state="state" :query="query" :groups="groups" :sort="sort" @query="query = $event" @groups="groups = $event" @sort="sortBy" @retry="loadList()" @select="selectRecord" @create="openCreate" @refresh="refreshRecord" @delete="deleteRecord" />
   <Teleport to="body">
-    <KnowledgeBaseCreate v-if="createSession" :key="createSession" :open="createOpen" :return-focus="createSource"
+    <KnowledgeBaseCreate :model-access="modelAccess" v-if="createSession" :key="createSession" :open="createOpen" :return-focus="createSource"
       :draft="createDraft" :items="createItems" :errors="createErrors" :error="createBusy ? null : creationEntry?.error ?? createError"
       :busy="createBusy" :blocked="createBlocked" :can-check="creationEntry?.phase==='uncertain'" :checking="Boolean(creationEntry?.checking)"
       :validation-attempt="createValidationAttempt" @draft="updateCreateDraft" @choose="chooseCreateFiles"

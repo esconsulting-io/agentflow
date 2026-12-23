@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed,nextTick,ref,shallowRef,watch } from 'vue';
-import { AcornButton,AcornConfigurationForm,AcornContentSection,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornRadio,AcornRadioGroup,AcornSelect,AcornStack,AcornTextArea } from '@es-agentflow/acorn-ui-vue';
+import { AcornButton,AcornConfigurationForm,AcornContentSection,AcornForm,AcornFormField,AcornInlineAlert,AcornLoadingIndicator,AcornInput,AcornRadio,AcornRadioGroup,AcornSelect,AcornStack,AcornTextArea } from '@es-agentflow/acorn-ui-vue';
 import type { ConfigurationChangeDetail,ConfigurationFormConfiguration,FileUploadItem } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
@@ -12,8 +12,10 @@ import KnowledgeBaseFileSource from './KnowledgeBaseFileSource.vue';
 import KnowledgeBaseWebsiteSource from './KnowledgeBaseWebsiteSource.vue';
 import KnowledgeBaseAdvanced from './KnowledgeBaseAdvanced.vue';
 import type { KnowledgeBaseCreateDraft } from '../../lib/knowledge-base-create';
+import type { ModelAccessRepository } from '../../lib/model-access-repository';
+import { embeddingModels, savedEmbedding } from '../../lib/model-access-embedding';
 
-const props=defineProps<{open:boolean;returnFocus:HTMLElement|null;draft:KnowledgeBaseCreateDraft;items:readonly FileUploadItem[];errors:Record<string,string>;error:string|null;busy:boolean;blocked:boolean;canCheck:boolean;checking:boolean;validationAttempt:number}>();
+const props=defineProps<{modelAccess:ModelAccessRepository|null;open:boolean;returnFocus:HTMLElement|null;draft:KnowledgeBaseCreateDraft;items:readonly FileUploadItem[];errors:Record<string,string>;error:string|null;busy:boolean;blocked:boolean;canCheck:boolean;checking:boolean;validationAttempt:number}>();
 const emit=defineEmits<{draft:[draft:KnowledgeBaseCreateDraft];choose:[files:readonly File[]];remove:[id:string];submit:[];close:[];check:[]}>();
 const form=ref<HTMLFormElement|null>(null);
 const sources=[
@@ -25,15 +27,50 @@ const crawlKeys=['maxDepth','maxPages','crawlDelay','includePatterns','excludePa
 const appearanceOpen=ref(false),advancedOpen=ref(false),crawlOpen=ref(false);
 const detailsVisible=computed(()=>props.draft.source!=='files'||props.items.length>0);
 
+const embedding = shallowRef<{saved:string;choices:{id:string;name:string;provider:string}[]}|null>(null);
+const loadingModels = ref(false), modelLoadFailed = ref(false);
+const modelError = computed(()=>{
+ if(modelLoadFailed.value)return 'Could not load embedding models. Reopen the form to try again.';
+ if(!embedding.value)return '';
+ const {saved,choices}=embedding.value;
+ if(!choices.length)return 'No embedding models are available. Check provider access in Model Access.';
+ return choices.some(m=>m.id===(props.draft.embeddingModel||saved))?'':'The selected embedding model is unavailable. Choose another model.';
+});
+const submitDisabled = computed(()=>props.busy||props.blocked||loadingModels.value||Boolean(modelError.value));
+
+watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onCleanup)=>{
+ embedding.value=null;
+ modelLoadFailed.value=false;
+ loadingModels.value=false;
+ if(!open||!repository)return;
+ const controller=new AbortController();
+ const {signal}=controller;
+ onCleanup(()=>controller.abort());
+ loadingModels.value=true;
+ try{
+  const snapshot=repository.hostAndSnapshot?await repository.hostAndSnapshot(signal):{host:await repository.host(signal)};
+  if(signal.aborted||snapshot.host.canManageTenant===false)return;
+  if(snapshot.host.canManageTenant!==true||snapshot.readError)throw new Error('Model access unavailable');
+  const [config,catalog]=snapshot.config&&snapshot.catalog?[snapshot.config,snapshot.catalog]:
+   await Promise.all([repository.readConfigurations(signal),repository.readModelOptions(signal)]);
+  if(!signal.aborted)embedding.value={saved:savedEmbedding(config),choices:embeddingModels(config,catalog).filter(m=>m.available)};
+ }catch{
+  if(!signal.aborted)modelLoadFailed.value=true;
+ }finally{
+  if(!signal.aborted)loadingModels.value=false;
+ }
+},{immediate:true});
+
 const appearance=shallowRef<ConfigurationFormConfiguration>({
  fields:[{key:'icon',label:'Icon',kind:'text'},{key:'iconColor',label:'Icon color',kind:'text'}],
  values:Object.fromEntries(appearanceKeys.map(key=>[key,props.draft[key]])),
  defaults:Object.fromEntries(appearanceKeys.map(key=>[key,props.draft[key]])),
 });
 
-function common(key:'name'|'description'|'group'|'tags'|'visibility',event:Event){
+function common(key:'name'|'description'|'group'|'tags'|'visibility'|'embeddingModel',event:Event){
  const control=event.target as HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement;
- emit('draft',{...props.draft,[key]:control.value});
+ const value=key==='embeddingModel'&&control.value===embedding.value?.saved?'':control.value;
+ emit('draft',{...props.draft,[key]:value});
 }
 function appearanceChange(detail:ConfigurationChangeDetail){
  const draft={...props.draft};
@@ -45,10 +82,10 @@ function selectSource(source:KnowledgeBaseCreateDraft['source']){
 }
 let submitTimer:ReturnType<typeof setTimeout>|null=null;
 function submit(){
- if(submitTimer!==null||!props.open||!detailsVisible.value||props.busy||props.blocked)return;
+ if(submitTimer!==null||!props.open||!detailsVisible.value||submitDisabled.value)return;
  submitTimer=setTimeout(()=>{
   submitTimer=null;
-  if(props.open&&!props.busy&&!props.blocked)emit('submit');
+  if(props.open&&!submitDisabled.value)emit('submit');
  },0);
 }
 watch(()=>props.validationAttempt,async()=>{
@@ -62,7 +99,7 @@ watch(()=>props.validationAttempt,async()=>{
 </script>
 <template>
  <CreateDrawer :open="open" title="Create Knowledge Base" heading-id="kb-create-heading" form-id="kb-create-form"
-   submit-label="Create knowledge base" :submit-visible="detailsVisible" :submit-disabled="busy||blocked"
+   submit-label="Create knowledge base" :submit-visible="detailsVisible" :submit-disabled="submitDisabled"
    close-aria-label="Close knowledge base creation" :initial-focus="null" :return-focus="returnFocus" @close="emit('close')">
   <AcornStack><AcornForm layout="vertical"><form id="kb-create-form" ref="form" aria-labelledby="kb-create-heading" novalidate @submit.prevent="submit"><fieldset :inert="busy||blocked" :aria-disabled="busy||blocked?'true':undefined" class="kb-create-controls"><legend class="sr-only">Knowledge base creation</legend>
   <CreateFormSections>
@@ -103,6 +140,18 @@ watch(()=>props.validationAttempt,async()=>{
       <AcornTextArea><AcornFormField label="Description" :error-message="errors.description??''">
        <textarea name="description" rows="2" :value="draft.description" @input="common('description',$event)"></textarea>
       </AcornFormField></AcornTextArea>
+      <AcornLoadingIndicator v-if="loadingModels" aria-label="Loading embedding models" />
+      <AcornFormField v-else-if="embedding?.choices.length" label="Embedding model" :error-message="modelError" help-text="This choice applies only to this knowledge base.">
+       <AcornSelect :value="draft.embeddingModel||embedding.saved">
+        <select name="embeddingModel" data-acorn-select-control @change="common('embeddingModel',$event)">
+         <option v-if="modelError" disabled :value="draft.embeddingModel||embedding.saved">Choose an available model</option>
+         <option v-for="model in embedding.choices" :key="model.id" :value="model.id">{{ model.name }} ({{ model.provider }}){{ model.id===embedding.saved?' · Default':'' }}</option>
+        </select>
+       </AcornSelect>
+      </AcornFormField>
+      <AcornInlineAlert v-else-if="modelError" tone="critical" announcement="assertive">
+       <div data-acorn-inline-alert-message>{{ modelError }}</div>
+      </AcornInlineAlert>
       <div class="kb-create-metadata">
        <AcornInput><AcornFormField label="Group" :error-message="errors.group??''">
         <input name="group" :value="draft.group" @input="common('group',$event)">

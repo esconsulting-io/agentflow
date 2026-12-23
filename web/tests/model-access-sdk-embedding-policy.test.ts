@@ -15,6 +15,15 @@ test('tenant embedding policy uses selected embedding and its key instead of pro
  assert.ok(tenantSourceReadiness(api.config,api.catalog,'tenant-selection').some(message=>message.includes('embedding')));
 });
 
+test('platform-only embeddings cannot satisfy BYO coverage, but a replacement key can restore access',()=>{
+ const api=setup();
+ const model=api.catalog.byo_credential_models.find(m=>m.id==='openai/text-embedding-3-small')!;
+ model.available=false;
+ assert.equal(providerSaveCoverage(api.config,api.catalog,'openai',['openai/chat-a'],'tenant-selection'),null);
+ api.catalog.byo_credential_models=api.catalog.byo_credential_models.filter(m=>m!==model);
+ assert.ok(tenantSourceReadiness(api.config,api.catalog,'tenant-selection').some(message=>message.includes('embedding')));
+});
+
 test('provider edit retains separate embedding coverage without sending an embedding allowlist',()=>{
  const api=setup();assert.equal(providerSaveCoverage(api.config,api.catalog,'openai',['openai/chat-a'],'tenant-selection'),null);
  const draft=createModelProviderDraft({config:()=>api.config,catalog:()=>api.catalog,canEdit:()=>true,embeddingPolicy:()=> 'tenant-selection'});draft.open('openai');

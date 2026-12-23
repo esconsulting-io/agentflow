@@ -26,6 +26,8 @@ const catalogDomain: WireDomain = {
   name: "catalog",
   handle(request) {
     const { path, url, state } = request;
+    if (path === "/api/v1/settings" && request.method === "GET") return request.reply({settings:{}, user_id:"fixture-user", tenant_name:"fixture-tenant-a"});
+    if (path === "/api/v1/llm/config" && request.method === "GET") return request.reply({detail:"Tenant admin access required"}, 403);
     if (path === "/api/v1/agents") return request.reply(state.roots);
     if (path === "/api/v1/admin/scopes/extension-settings" && request.method === "GET") return request.reply({ version: 0, sections: [] });
     if (path === "/api/v1/admin/scopes/providers") return request.reply({ providers: state.scopeProviders });

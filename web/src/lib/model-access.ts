@@ -21,7 +21,7 @@ export function parseModelAccessCatalog(value:unknown):ModelAccessCatalog{
 }
 export type ModelEmbeddingPolicy='provider-allowlist'|'tenant-selection';
 export function tenantEmbeddingCovered(config:ModelAccessConfiguration,catalog:ModelAccessCatalog,keyedProviders:ReadonlySet<string>):boolean{
- return flattenModelCatalog(catalog).some(model=>model.category==='embedding'&&config.enabled_embedding_models.includes(model.id)&&keyedProviders.has(model.provider));
+ return catalog.byo_credential_models.some(model=>model.category==='embedding'&&config.enabled_embedding_models.includes(model.id)&&keyedProviders.has(model.provider));
 }
 export interface ModelProviderRow {id:string;name:string;status:string;models:string}
 export function modelProviderRows(config:ModelAccessConfiguration,catalog:ModelAccessCatalog):ModelProviderRow[]{

@@ -1,4 +1,5 @@
 import { viewportWidths } from './viewport-lanes';
+import { modelAccessApi, modelOption } from '../fixtures/model-access-api';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { connect } from './sdk-workspace-fixture';
@@ -52,8 +53,16 @@ test('local/knowledge-base.create.busy', async ({ context, page }) => {
  expect(posts(api)).toHaveLength(1);
 });
 test('local/knowledge-base.create.files', async ({ context, page }) => {
+ const models = modelAccessApi();
+ const id = 'openrouter/openai/text-embedding-3-small';
+ models.catalog.agentflow_catalog_models = [modelOption(id,'openrouter','embedding','Text Embedding 3 Small')];
+ await page.route('**/api/v1/llm/config',route=>route.fulfill({json:models.config}));
+ await page.route('**/api/v1/llm/config/model-options',route=>route.fulfill({json:models.catalog}));
  const api = await start(context, page);
  await draft(page);
+ await expect(panel(page).getByRole('button',{name:'Create knowledge base',exact:true})).toBeDisabled();
+ await panel(page).getByRole('combobox',{name:'Embedding model',exact:true}).click();
+ await page.getByRole('option',{name:'Text Embedding 3 Small (openrouter)',exact:true}).click();
  await panel(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Saved source description');
  await panel(page).getByRole('textbox', { name: 'Group', exact: true }).fill('Guides');
  await panel(page).getByRole('textbox', { name: 'Tags', exact: true }).fill(' first, second ,, ');
@@ -68,6 +77,7 @@ test('local/knowledge-base.create.files', async ({ context, page }) => {
  expect(files.map(file => file.name)).toEqual(['guide.txt', 'guide.txt']);
  expect(await Promise.all(files.map(file => file.text()))).toEqual(['Actual retained source bytes', 'Second occurrence']);
  expect(call.body).toMatchObject({
+  embedding_model: id,
   name: 'Created guide', description: 'Saved source description', group: 'Guides', tags: 'first,second',
   chunk_size: '1200', overlap_percentage: '0.15', vector_db_type: 'pgvector', enable_llm_enrichment: 'false',
  });
