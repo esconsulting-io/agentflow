@@ -8,6 +8,9 @@ import AppIcon from "../AppIcon.vue";
 import ChartDrilldown from "./ChartDrilldown.vue";
 import ReportEmptyState from "./ReportEmptyState.vue";
 
+type DisplayMode = Exclude<ReportCardDrilldownMode, 'tabs'> | 'representations';
+const formats = ['chart', 'table'] as const;
+
 const props = withDefaults(defineProps<{
   title: string;
   description?: string;
@@ -19,7 +22,7 @@ const props = withDefaults(defineProps<{
   config?: ChartConfig;
   numberFormat?: Intl.NumberFormatOptions;
   height?: ReportCardChartHeight;
-  mode?: ReportCardDrilldownMode;
+  mode?: DisplayMode;
   configurable?: boolean;
   rowHeading?: string;
   paginated?: boolean;
@@ -28,7 +31,7 @@ const props = withDefaults(defineProps<{
 
 const slots = useSlots();
 const heightChoice = ref<ReportCardChartHeight>();
-const modeChoice = ref<ReportCardDrilldownMode>();
+const modeChoice = ref<DisplayMode>();
 const paginationChoice = ref<boolean>();
 const pageSizeChoice = ref<number>();
 const height = computed(() => heightChoice.value ?? props.height);
@@ -47,8 +50,8 @@ const heights = ["250", "400"] as const;
 const modes = [
   { value: "disclosure", label: "Collapsed disclosure", icon: "action.dropdown" },
   { value: "expanded", label: "Always visible", icon: "field.display-mode" },
-  { value: "tabs", label: "Chart and table tabs", icon: "page.analytics" },
-] as const satisfies ReadonlyArray<{ value: ReportCardDrilldownMode; label: string; icon: AppIconName }>;
+  { value: "representations", label: "Switch between chart and table", icon: "page.analytics" },
+] as const satisfies ReadonlyArray<{ value: DisplayMode; label: string; icon: AppIconName }>;
 const pageSizes = computed(() => [...new Set([3, 5, 10, defaultPageSize.value])].sort((a, b) => a - b));
 
 function selectAction(event: CustomEvent<MenuSelectDetail>) {
@@ -69,7 +72,9 @@ function selectAction(event: CustomEvent<MenuSelectDetail>) {
 </script>
 
 <template>
-  <AcornReportCard variant="chart" view-switch-size="compact" :chart-height="height" :drilldown-mode="drilldown ? mode : 'none'">
+  <AcornReportCard variant="chart" view-switch-size="compact" :chart-height="height"
+    :representations="drilldown && mode === 'representations' ? formats : undefined"
+    :drilldown-mode="drilldown && mode !== 'representations' ? mode : 'none'">
     <template #heading><AcornHeading size="md"><h2>{{ title }}</h2></AcornHeading></template>
     <template v-if="description" #description><AcornText size="sm" tone="secondary"><p>{{ description }}</p></AcornText></template>
     <template v-if="(configurable && value) || $slots.actions" #actions>

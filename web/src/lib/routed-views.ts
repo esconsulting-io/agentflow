@@ -649,6 +649,7 @@ export const routedViews = {
               parent: 'topic-report',
               files: ['src/components/lab/TopicAnalyticsPage.vue'],
               facts: {
+                representations: 'chart-table',
                 chartType: 'line',
                 bucket: 'week',
                 series: 'top-five-topics',
@@ -703,7 +704,7 @@ export const routedViews = {
             },
             'analytics-feedback-by-topic': {
               name: 'Feedback by topic', kind: 'chart-report', parent: 'analytics-feedback-report', files: ['src/components/lab/TopicAnalyticsPage.vue'],
-              facts: { chartType: 'horizontal-bar', series: 'thumbs-up-down', resultStates: 'card-owned' },
+              facts: { representations: 'chart-table', chartType: 'horizontal-bar', series: 'thumbs-up-down', resultStates: 'card-owned' },
               modes: {
                 count: { name: 'Rating counts', facts: { measure: 'count' } },
                 share: { name: 'Share of rated responses', facts: { measure: 'share' } },
@@ -2579,7 +2580,7 @@ export const routedViews = {
               files: ['src/components/tools/ToolDetailsPanel.vue', 'src/components/tools/ToolParameterBreakdown.vue', 'src/lib/tool-execution.ts'],
               facts: {
                 task: 'inspect-input-schema',
-                switch: 'icon-only-button-group',
+                switch: 'content-section-representations',
                 edits: 'read-only',
               },
               modes: {
@@ -4309,7 +4310,7 @@ export const routedViews = {
             'cost-child-scope-detail': {
               name: 'Child scope cost details', kind: 'drawer', parent: 'cost-child-scopes',
               files: ['src/components/reports/ChildScopeReport.vue', 'src/components/CollectionDetailDrawer.vue'],
-              facts: { task: 'inspect-child-cost', access: 'read-only', opens: 'collection-row', period: 'range-and-calendar-month' },
+              facts: { representations: 'chart-table', task: 'inspect-child-cost', access: 'read-only', opens: 'collection-row', period: 'range-and-calendar-month' },
               modes: {
                 report: { name: 'Inspect scoped spending and funding', facts: { data: 'scoped' } },
                 unavailable: { name: 'Show unavailable child reporting', facts: { data: 'unavailable' } },
@@ -4340,7 +4341,7 @@ export const routedViews = {
               kind: 'chart-report',
               parent: 'cost-report-tabs',
               files: ['src/components/cost/CostTrend.vue', 'src/lib/model-chart-colors.ts'],
-              facts: { period: 'cost-range' },
+              facts: { representations: 'chart-table', period: 'cost-range' },
               modes: {
                 'daily-totals': { name: 'See total spend over time', facts: { colorEncoding: 'single-series', packagePointerInspection: 'nearest-date-by-x' } },
                 'stacked-by-model': {
@@ -4428,14 +4429,14 @@ export const routedViews = {
               kind: 'chart-report',
               parent: 'cost-breakdown-report',
               files: ['src/components/cost/CostBreakdown.vue', 'src/lib/cost-breakdown.ts', 'src/lib/model-chart-colors.ts'],
-              facts: { chartType: 'donut', colorEncoding: 'model-shades-by-provider', groupBy: 'provider', period: 'cost-range' },
+              facts: { representations: 'chart-table', chartType: 'donut', colorEncoding: 'model-shades-by-provider', groupBy: 'provider', period: 'cost-range' },
             },
             'cost-breakdown-agent-chart': {
               name: 'Cost by agent',
               kind: 'chart-report',
               parent: 'cost-breakdown-report',
               files: ['src/components/cost/CostBreakdown.vue', 'src/lib/cost-breakdown.ts'],
-              facts: { chartType: 'bar', colorEncoding: 'single-series', period: 'cost-range' },
+              facts: { representations: 'chart-table', chartType: 'bar', colorEncoding: 'single-series', period: 'cost-range' },
             },
             'cost-account-rollup-table': {
               name: 'Account cost rollup',
@@ -4537,6 +4538,7 @@ export const routedViews = {
               kind: 'tab',
               parent: 'cost-caching-tab',
               files: ['src/components/cost/CostCachingChart.vue'],
+              facts: { representations: 'chart-table' },
               modes: {
                 chart: {
                   name: 'Inspect daily token chart',
@@ -4626,7 +4628,7 @@ export const routedViews = {
             'usage-child-scope-detail': {
               name: 'Child scope usage details', kind: 'drawer', parent: 'usage-child-scopes',
               files: ['src/components/reports/ChildScopeReport.vue', 'src/components/CollectionDetailDrawer.vue'],
-              facts: { task: 'inspect-child-usage', access: 'read-only', opens: 'collection-row', period: 'usage-range' },
+              facts: { representations: 'chart-table', task: 'inspect-child-usage', access: 'read-only', opens: 'collection-row', period: 'usage-range' },
               modes: {
                 report: { name: 'Inspect scoped request and conversation activity', facts: { data: 'scoped' } },
                 unavailable: { name: 'Show unavailable child reporting', facts: { data: 'unavailable' } },
@@ -4660,6 +4662,7 @@ export const routedViews = {
               parent: 'usage-overview-report',
               files: ['src/components/usage/UsageOverview.vue'],
               facts: {
+                representations: 'chart-table',
                 period: 'usage-range',
                 series: 'single',
                 bucket: 'day',
@@ -4698,7 +4701,7 @@ export const routedViews = {
               },
               modes: {
                 tabs: {
-                  name: 'Chart and table tabs',
+                  name: 'Chart and table representations',
                   facts: {
                     placement: 'tabs',
                   },

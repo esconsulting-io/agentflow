@@ -46,7 +46,7 @@ const tiles = computed(() => {
       :value="requestTrend" :kind="presentation === 'scoped' ? 'bar' : 'line'"
       :config="{ axes: 'both', grid: 'horizontal', legend: 'none', points: true }" :number-format="{ maximumFractionDigits: 0 }"
       :empty-heading="metrics.totals.requests ? 'Daily request data is unavailable.' : 'No usage recorded yet.'"
-      mode="tabs" configurable
+      mode="representations" configurable
     />
   </AcornStack>
 </template>

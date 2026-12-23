@@ -59,6 +59,19 @@ test('tool details retrieve omitted parameters before opening a test',async({pag
  await page.setViewportSize({width:390,height:844});
  await expect(details.getByRole('table',{name:'Parameters',exact:true})).toContainText('expression');
  await page.screenshot({path:test.info().outputPath('tool-parameters-in-details-phone.png'),animations:'disabled'});
+ const formats = details.getByRole('tablist', { name: 'Parameters representation' });
+ const tableTab = formats.getByRole('tab', { name: 'Table' });
+ await details.getByRole('heading', { name: 'Search knowledge', exact: true }).focus();
+ for (let i = 0; i < 6 && !await tableTab.evaluate(el => el.matches(':focus')); i++) {
+   await page.keyboard.press('Tab');
+ }
+ await expect(tableTab).toBeFocused();
+ await page.keyboard.press('ArrowRight');
+ await expect(formats.getByRole('tab', { name: 'JSON', selected: true })).toBeFocused();
+ await expect(details.getByRole('table', { name: 'Parameters', exact: true })).toBeHidden();
+ await expect(details.locator('acorn-code-viewer').getByText(/expression/).first()).toBeVisible();
+ await formats.getByRole('tab', { name: 'JSON' }).press('Home');
+ await expect(details.getByRole('table', { name: 'Parameters', exact: true })).toContainText('expression');
  await page.setViewportSize({width:1440,height:900});
  expect(service.calls.filter(call=>call.operation==='retrieve')).toHaveLength(2);
  const launch=details.getByRole('button',{name:'Configure tool test',exact:true});

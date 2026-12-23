@@ -357,7 +357,7 @@ holdStartupWhile(() => state.value === "loading");
             <AnalyticsEmptyResult v-if="viewResult.state === 'empty' || viewResult.state === 'no-results'" :value="viewResult" />
             <AcornViewResult v-else-if="state !== 'ready'" :value="viewResult" @view-result-action-request="recoverResult" />
             <template v-if="accepted && data && classified">
-                <AcornReportCard variant="chart" drilldown-mode="tabs" view-switch-size="compact" role="region" aria-labelledby="analytics-totals">
+                <AcornReportCard variant="chart" :representations="['chart', 'table']" view-switch-size="compact" role="region" aria-labelledby="analytics-totals">
                   <AcornHeading slot="heading" size="md"><h2 id="analytics-totals">Conversations by topic</h2></AcornHeading>
                   <AcornChart :value="totalsChart" :config="totalsConfig" :number-format="countFormat" kind="bar" label="Conversation totals by topic" locale="en-US" />
                   <AcornTable slot="drilldown" variant="summary">
@@ -372,7 +372,7 @@ holdStartupWhile(() => state.value === "loading");
                     </table>
                   </AcornTable>
                 </AcornReportCard>
-                <AcornReportCard variant="chart" chart-height="400" drilldown-mode="tabs" view-switch-size="compact" role="region" aria-labelledby="analytics-trends">
+                <AcornReportCard variant="chart" chart-height="400" :representations="['chart', 'table']" view-switch-size="compact" role="region" aria-labelledby="analytics-trends">
                   <AcornHeading slot="heading" size="md"><h2 id="analytics-trends">{{ trendTitle }}</h2></AcornHeading>
                   <AcornMenu slot="actions" data-report-chart-control="measure" :label="trendOptionsLabel" placement="bottom-end"
                     @menu-select="trendMeasure = selectedMeasure($event) ?? trendMeasure">
@@ -425,7 +425,7 @@ holdStartupWhile(() => state.value === "loading");
           <AcornStack v-else-if="tab === activeTab && tab === 'feedback'" data-composition-type="report" role="region" aria-label="Feedback report">
             <AcornViewResult v-if="state === 'loading' && accepted" :value="viewResult" />
             <FeedbackQualityReport v-if="feedbackResult.state === 'ready'" :quality="data?.feedback_quality" />
-            <AcornReportCard v-if="feedbackResult.state === 'ready'" variant="chart" drilldown-mode="tabs" view-switch-size="compact" role="region" aria-labelledby="analytics-feedback">
+            <AcornReportCard v-if="feedbackResult.state === 'ready'" variant="chart" :representations="['chart', 'table']" view-switch-size="compact" role="region" aria-labelledby="analytics-feedback">
               <AcornHeading slot="heading" size="md"><h2 id="analytics-feedback">Feedback by topic</h2></AcornHeading>
               <AcornMenu v-if="feedbackRows.length" slot="actions" data-report-chart-control="measure"
                 label="Feedback by topic chart options" placement="bottom-end"

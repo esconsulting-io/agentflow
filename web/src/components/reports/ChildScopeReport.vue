@@ -220,7 +220,7 @@ function activateRow(event: Event) {
         <AcornInformationList><dl><div v-for="metric in detailMetrics" :key="metric.label"><dt>{{ metric.label }}</dt><dd>{{ metric.value }}</dd></div></dl></AcornInformationList>
         <ChartReportCard :title="cost ? 'Daily spend' : 'Requests over time'" :summary="`Daily ${trendLabel.toLowerCase()} (UTC)`"
           :value="trend" kind="bar" :number-format="cost ? { style: 'currency', currency: 'USD' } : { maximumFractionDigits: 0 }"
-          :config="{ axes: 'both', grid: 'horizontal', legend: 'none' }" mode="tabs"
+          :config="{ axes: 'both', grid: 'horizontal', legend: 'none' }" mode="representations"
           :empty-heading="cost ? 'No daily spend available for this range.' : 'No daily requests available for this range.'" />
       </template>
     </AcornStack></AcornBox>

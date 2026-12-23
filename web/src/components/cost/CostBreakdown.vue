@@ -49,14 +49,14 @@ function chart(rows:CostChartRow[]):ChartValue{return {series:[{id:'cost',label:
   <AcornText v-else-if="status==='unavailable'" size="sm"><p>Historical cost summaries are unavailable in this workspace.</p></AcornText>
   <AcornViewResult v-else-if="summary" :value="refreshResult"><AcornStack>
    <div class="cost-breakdown-charts">
-    <AcornReportCard variant="chart" drilldown-mode="tabs" view-switch-size="compact" role="region" aria-label="By model">
+    <AcornReportCard variant="chart" :representations="['chart', 'table']" view-switch-size="compact" role="region" aria-label="By model">
      <AcornHeading slot="heading" size="sm"><h2>By model</h2></AcornHeading>
      <AcornChart v-if="models.length" kind="donut" label="Model cost share" :value="modelChart" :config="{legend:models.length>1?'plain':'none',legendItems:modelLegend,dataTable:'accessible'}" :number-format="costReportCurrency" :locale="costReportLocale"/>
      <AcornText v-else-if="activity" size="sm"><p>No positive model cost is available for recorded activity.</p></AcornText>
      <ReportEmptyState v-else :value="{ heading: 'No model usage yet', headingLevel: 3 }" />
      <CostChartValues v-if="models.length" slot="drilldown" :value="chart(models)" label="Model cost values" row-heading="Model"/>
     </AcornReportCard>
-    <AcornReportCard variant="chart" drilldown-mode="tabs" view-switch-size="compact" role="region" aria-label="By agent">
+    <AcornReportCard variant="chart" :representations="['chart', 'table']" view-switch-size="compact" role="region" aria-label="By agent">
      <AcornHeading slot="heading" size="sm"><h2>By agent</h2></AcornHeading>
      <AcornChart v-if="agents.length" kind="bar" label="Agent costs" :value="agentChart" :config="{legend:'none',dataTable:'accessible',axes:'both',grid:'horizontal'}" :number-format="costReportCurrency" :locale="costReportLocale"/>
      <AcornText v-else-if="activity" size="sm"><p>No positive agent cost is available for recorded activity.</p></AcornText>

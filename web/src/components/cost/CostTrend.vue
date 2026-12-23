@@ -112,7 +112,7 @@ const chartConfig = computed<ChartConfig>(() => ({
 </script>
 
 <template>
-  <AcornReportCard variant="chart" drilldown-mode="tabs" view-switch-size="compact" role="region" aria-label="Daily spend" :aria-busy="loading">
+  <AcornReportCard variant="chart" :representations="['chart', 'table']" view-switch-size="compact" role="region" aria-label="Daily spend" :aria-busy="loading">
     <AcornHeading slot="heading" size="sm"><h3>Daily spend</h3></AcornHeading>
     <AcornMenu v-if="presentation === 'package' && hasDailyValues" slot="actions" data-report-chart-control="type" label="Daily spend chart actions" placement="bottom-end" @menu-select="selectMode($event.detail.value)">
       <AcornButton variant="secondary" size="icon-sm">

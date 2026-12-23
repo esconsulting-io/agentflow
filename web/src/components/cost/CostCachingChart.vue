@@ -37,7 +37,7 @@ const chart = computed<ChartValue | null>(() => {
 </script>
 
 <template>
-  <AcornReportCard variant="chart" drilldown-mode="tabs" view-switch-size="compact" role="region" :aria-label="heading" :aria-busy="loading">
+  <AcornReportCard variant="chart" :representations="['chart', 'table']" view-switch-size="compact" role="region" :aria-label="heading" :aria-busy="loading">
     <AcornHeading slot="heading" size="sm"><h3>{{ heading }}</h3></AcornHeading>
     <AcornText slot="description" size="sm" tone="secondary"><span>{{ description }}</span></AcornText>
     <AcornChart

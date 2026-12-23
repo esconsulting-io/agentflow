@@ -942,6 +942,7 @@
         "src/components/lab/TopicAnalyticsPage.vue"
       ],
       "facts": {
+        "representations": "chart-table",
         "chartType": "line",
         "bucket": "week",
         "series": "top-five-topics",
@@ -1137,6 +1138,7 @@
         "src/components/lab/TopicAnalyticsPage.vue"
       ],
       "facts": {
+        "representations": "chart-table",
         "chartType": "horizontal-bar",
         "series": "thumbs-up-down",
         "resultStates": "card-owned"
@@ -5286,7 +5288,7 @@
       ],
       "facts": {
         "task": "inspect-input-schema",
-        "switch": "icon-only-button-group",
+        "switch": "content-section-representations",
         "edits": "read-only"
       },
       "modes": [
@@ -8911,6 +8913,7 @@
         "src/components/CollectionDetailDrawer.vue"
       ],
       "facts": {
+        "representations": "chart-table",
         "task": "inspect-child-cost",
         "access": "read-only",
         "opens": "collection-row",
@@ -9016,6 +9019,7 @@
         "src/lib/model-chart-colors.ts"
       ],
       "facts": {
+        "representations": "chart-table",
         "period": "cost-range"
       },
       "modes": [
@@ -9236,6 +9240,7 @@
         "src/lib/model-chart-colors.ts"
       ],
       "facts": {
+        "representations": "chart-table",
         "chartType": "donut",
         "colorEncoding": "model-shades-by-provider",
         "groupBy": "provider",
@@ -9254,6 +9259,7 @@
         "src/lib/cost-breakdown.ts"
       ],
       "facts": {
+        "representations": "chart-table",
         "chartType": "bar",
         "colorEncoding": "single-series",
         "period": "cost-range"
@@ -9422,6 +9428,9 @@
       "files": [
         "src/components/cost/CostCachingChart.vue"
       ],
+      "facts": {
+        "representations": "chart-table"
+      },
       "modes": [
         {
           "id": "chart",
@@ -9623,6 +9632,7 @@
         "src/components/CollectionDetailDrawer.vue"
       ],
       "facts": {
+        "representations": "chart-table",
         "task": "inspect-child-usage",
         "access": "read-only",
         "opens": "collection-row",
@@ -9688,6 +9698,7 @@
         "src/components/usage/UsageOverview.vue"
       ],
       "facts": {
+        "representations": "chart-table",
         "period": "usage-range",
         "series": "single",
         "bucket": "day",
@@ -9734,7 +9745,7 @@
       "modes": [
         {
           "id": "tabs",
-          "name": "Chart and table tabs",
+          "name": "Chart and table representations",
           "facts": {
             "placement": "tabs"
           }
