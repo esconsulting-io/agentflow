@@ -290,10 +290,22 @@ jobs:
           docker logs rehearsal-s3 | tail -40 >&2
           exit 1
 
+      - name: Get a release App token that reads the legacy releases
+        id: baseline-token
+        # Baselines from before the repository move are in esconsulting-io/agentflow-legacy
+        # (release-history/legacy-releases.json); the workflow token reads only this repository.
+        if: needs.plan.outputs.channel != 'alpha'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+
       - name: Rehearse upgrades from every supported prior version
         if: needs.plan.outputs.channel != 'alpha'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.baseline-token.outputs.token }}
           BASELINES: ${{ needs.plan.outputs.baselines }}
           SYNCLY_PIN: ${{ steps.pins.outputs.syncly }}
         run: |

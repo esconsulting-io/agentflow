@@ -21,6 +21,10 @@ Usage (the release cut runs this after building the candidate, with Postgres and
         --admin-database-url postgresql://postgres:postgres@localhost:5432/postgres \\
         --redis-url redis://localhost:6379/0 [--s3-endpoint-url http://127.0.0.1:4566] --output dist/rehearsal.json
 
+Baselines released before Core moved repository are in `release-history/legacy-releases.json`: they are downloaded
+from the legacy repository it names (then from `--repository`, for runs before the move), and every downloaded asset
+must match the sha256 the ledger recorded. GH_TOKEN must be able to read both repositories.
+
 Only the standard library is used: the script runs with the runner's plain `python`. It needs `uv` and an
 authenticated `gh` (GH_TOKEN) on PATH, and this checkout (for `tests/stack_e2e/fake_llm_provider.py`, the scripted
 model the seeded chat turns and knowledge-base embeddings use; nothing leaves the host). Without `--s3-endpoint-url`
@@ -51,6 +55,7 @@ from scripts.release import populate
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 RELEASE_REPOSITORY = "esconsulting-io/agentflow"
+LEDGER = REPOSITORY / "release-history" / "legacy-releases.json"
 MANIFEST = "core-release.json"
 REQUIREMENTS = "core-requirements.txt"
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:(?:a|rc|\.dev)[1-9][0-9]*)?")
@@ -326,15 +331,80 @@ def _run(
     return result.stdout
 
 
-def download_release(version: str, destination: Path, *, repository: str, log: Path) -> None:
-    """Fetch all assets: RC manifests also bind the source archive and rehearsal evidence."""
-    destination.mkdir(parents=True)
-    _run(
-        ["gh", "release", "download", f"v{version}", "--repo", repository, "--dir", destination],
-        log=log,
-        env=dict(os.environ),
-        what=f"Downloading v{version}",
-    )
+@dataclass(frozen=True)
+class Ledger:
+    """The legacy release ledger: where pre-move releases live, and each one's asset digests by version."""
+
+    repository: str | None
+    digests: Mapping[str, Mapping[str, str]]
+
+    def sources(self, version: str, repository: str) -> list[str]:
+        """Repositories to download `version` from, in order."""
+        if self.repository and version in self.digests and self.repository != repository:
+            return [self.repository, repository]
+        return [repository]
+
+
+def load_ledger(path: Path) -> Ledger:
+    if not path.exists():
+        return Ledger(None, {})
+    document = json.loads(path.read_text())
+    repository = document.get("repository")
+    if not isinstance(repository, str) or repository.count("/") != 1:
+        raise RehearsalError(f"{path} must name the legacy repository as owner/name")
+    digests: dict[str, dict[str, str]] = {}
+    for entry in document.get("releases", []):
+        tag, assets = entry.get("tag"), entry.get("assets")
+        if not isinstance(tag, str) or not tag.startswith("v") or not VERSION.fullmatch(tag[1:]):
+            raise RehearsalError(f"{path} lists {tag!r}, which is not a release tag")
+        if not isinstance(assets, dict) or not all(
+            isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) for digest in assets.values()
+        ):
+            raise RehearsalError(f"{path} must give each asset of {tag} a sha256 digest")
+        digests[tag[1:]] = dict(assets)
+    return Ledger(repository, digests)
+
+
+def verify_ledger_digests(directory: Path, expected: Mapping[str, str], *, version: str) -> None:
+    """A legacy baseline's downloaded assets are exactly the ones the ledger recorded, byte for byte."""
+    present = sorted(path.name for path in directory.iterdir() if path.is_file())
+    if present != sorted(expected):
+        raise RehearsalError(f"v{version} assets {present} differ from the ledger's {sorted(expected)}")
+    for name, digest in expected.items():
+        actual = hashlib.sha256((directory / name).read_bytes()).hexdigest()
+        if actual != digest:
+            raise RehearsalError(f"v{version} {name} has sha256 {actual}, the ledger recorded {digest}")
+
+
+def download_release(
+    version: str,
+    destination: Path,
+    *,
+    repositories: Sequence[str],
+    log: Path,
+    digests: Mapping[str, str] | None = None,
+) -> None:
+    """Fetch all assets from the first repository that has the release: RC manifests also bind the source archive and
+    rehearsal evidence. A legacy baseline must then match the ledger's digests."""
+    if not repositories:
+        raise RehearsalError(f"no repository to download v{version} from")
+    for index, repository in enumerate(repositories):
+        shutil.rmtree(destination, ignore_errors=True)
+        destination.mkdir(parents=True)
+        try:
+            _run(
+                ["gh", "release", "download", f"v{version}", "--repo", repository, "--dir", destination],
+                log=log,
+                env=dict(os.environ),
+                what=f"Downloading v{version} from {repository}",
+            )
+        except RehearsalError:
+            if index == len(repositories) - 1:
+                raise
+            continue
+        break
+    if digests is not None:
+        verify_ledger_digests(destination, digests, version=version)
 
 
 def install(release_dir: Path, wheel: Path, venv: Path, *, python_version: str, log: Path) -> None:
@@ -782,8 +852,13 @@ def rehearse(args: argparse.Namespace, work: Path) -> dict[str, object]:
     download_errors: dict[str, Exception] = {}
     for version in baselines:
         try:
+            ledger = load_ledger(args.ledger)
             download_release(
-                version, work / f"baseline-{version}", repository=args.repository, log=logs / f"{version}.log"
+                version,
+                work / f"baseline-{version}",
+                repositories=ledger.sources(version, args.repository),
+                digests=ledger.digests.get(version),
+                log=logs / f"{version}.log",
             )
         except (RehearsalError, OSError, ValueError, KeyError) as exc:
             download_errors[version] = exc
@@ -824,7 +899,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--admin-database-url", required=True, help="PostgreSQL URL of the admin database")
     parser.add_argument("--redis-url", default="redis://localhost:6379/0", help="Redis for the baseline start check")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--repository", default=RELEASE_REPOSITORY)
+    parser.add_argument("--repository", default=RELEASE_REPOSITORY, help="where releases cut after the move live")
+    parser.add_argument("--ledger", type=Path, default=LEDGER, help="legacy release ledger (pre-move releases)")
     parser.add_argument("--python", default=None, help="Python for the venvs (default: .python-version)")
     parser.add_argument("--work-dir", type=Path, help="keep venvs and downloads here instead of a temporary dir")
     parser.add_argument("--log-dir", type=Path, help="keep per-baseline logs here")

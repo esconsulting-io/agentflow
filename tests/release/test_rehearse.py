@@ -201,6 +201,7 @@ class RehearsalStagingTest(unittest.TestCase):
             baseline=self.baselines,
             populate=False,
             repository="esconsulting-io/agentflow",
+            ledger=self.work / "no-ledger.json",
             run_id="staging",
             keep_databases=False,
         )
@@ -259,6 +260,59 @@ class RehearsalStagingTest(unittest.TestCase):
         assert isinstance(rows, list)
         self.assertEqual(rows[0]["upgrade"], "failed")
         self.assertEqual(rows[0]["detail"], "download: GitHub API quota exhausted")
+
+
+class LegacyDownloadTest(unittest.TestCase):
+    """Baselines released before the repository moved come from the legacy repository, byte-checked by the ledger."""
+
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.wheel = b"legacy wheel"
+        self.ledger_path = self.work / "legacy-releases.json"
+        assets = {"agentflow_backend-0.18.0rc2-py3-none-any.whl": hashlib.sha256(self.wheel).hexdigest()}
+        self.ledger_path.write_text(
+            json.dumps({"repository": "o/legacy", "releases": [{"tag": "v0.18.0rc2", "assets": assets}]})
+        )
+        self.attempts: list[str] = []
+
+    def fake_run(self, *, has: set[str], content: bytes):
+        def run(command, **_kwargs):
+            repository = command[command.index("--repo") + 1]
+            self.attempts.append(repository)
+            if repository not in has:
+                raise RehearsalError("release not found")
+            destination = Path(command[command.index("--dir") + 1])
+            (destination / "agentflow_backend-0.18.0rc2-py3-none-any.whl").write_bytes(content)
+            return ""
+
+        return run
+
+    def download(self, version: str, *, has: set[str], content: bytes) -> None:
+        ledger = rehearsal.load_ledger(self.ledger_path)
+        with patch.object(rehearsal, "_run", side_effect=self.fake_run(has=has, content=content)):
+            rehearsal.download_release(
+                version,
+                self.work / f"baseline-{version}",
+                repositories=ledger.sources(version, "o/core"),
+                digests=ledger.digests.get(version),
+                log=self.work / "log",
+            )
+
+    def test_a_ledger_baseline_comes_from_the_legacy_repository_and_new_releases_from_this_one(self):
+        self.download("0.18.0rc2", has={"o/legacy"}, content=self.wheel)
+        self.assertEqual(self.attempts, ["o/legacy"])
+        self.attempts.clear()
+        # Before the move the legacy repository does not exist under its new name; the release is still here.
+        self.download("0.18.0rc2", has={"o/core"}, content=self.wheel)
+        self.assertEqual(self.attempts, ["o/legacy", "o/core"])
+        self.attempts.clear()
+        with self.assertRaisesRegex(RehearsalError, "release not found"):
+            self.download("0.19.0rc1", has={"o/legacy"}, content=self.wheel)
+        self.assertEqual(self.attempts, ["o/core"])
+
+    def test_legacy_bytes_that_differ_from_the_ledger_are_refused(self):
+        with self.assertRaisesRegex(RehearsalError, "the ledger recorded"):
+            self.download("0.18.0rc2", has={"o/legacy"}, content=b"tampered")
 
 
 if __name__ == "__main__":

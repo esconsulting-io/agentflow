@@ -13,6 +13,11 @@ next release (for example 0.3.0); the cut adds the channel suffix:
 Numbers are one more than the highest existing tag of the same base and channel; failed numbers are never reused.
 A commit is never released twice in the same channel, and a stable release is never cut twice.
 
+Releases cut before Core moved repository count too: `release-history/legacy-releases.json` (written by
+`legacy_ledger.py`) lists them with their commits, so numbering continues above the last legacy release and a commit
+a legacy release shipped is not shipped again in the same channel. Their tags live only in the legacy repository, so
+a legacy rc cannot be promoted to stable here, and release notes start from the first tag in this repository.
+
 Usage (the release cut workflow runs this after `git fetch --tags`):
 
     python scripts/release/next_version.py --channel alpha|rc|stable --commit <sha> --ref refs/heads/main \
@@ -35,6 +40,8 @@ RELEASE_BRANCH = re.compile(rf"refs/heads/release/(?P<line>{_NUMBER}\.{_NUMBER})
 CHANNELS = ("alpha", "rc", "stable")
 # PEP 440 order within one base: .devN < aN < rcN < final.
 _STAGE = {".dev": 0, "a": 1, "rc": 2, None: 3}
+LEDGER = Path("release-history") / "legacy-releases.json"
+_COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
 class ReleaseRefused(ValueError):
@@ -72,6 +79,26 @@ def parse_release(tag: str) -> Release | None:
 
 def releases(tags: list[str]) -> list[Release]:
     return sorted(release for tag in tags if (release := parse_release(tag)) is not None)
+
+
+def legacy_releases(path: Path) -> dict[str, str]:
+    """Tag -> commit of every release in the legacy ledger at `path`; no ledger means no legacy releases."""
+    if not path.exists():
+        return {}
+    ledger = json.loads(path.read_text())
+    if not isinstance(ledger, dict) or not isinstance(ledger.get("releases"), list):
+        raise ReleaseRefused(f"{path} must be an object with a releases list")
+    commits: dict[str, str] = {}
+    for entry in ledger["releases"]:
+        tag, commit = entry.get("tag"), entry.get("commit")
+        if not isinstance(tag, str) or parse_release(tag) is None:
+            raise ReleaseRefused(f"{path} lists {tag!r}, which is not a release tag")
+        if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+            raise ReleaseRefused(f"{path} lists {tag} at {commit!r}, which is not a full commit SHA")
+        if tag in commits:
+            raise ReleaseRefused(f"{path} lists {tag} twice")
+        commits[tag] = commit
+    return commits
 
 
 def base_version(pyproject_text: str) -> str:
@@ -200,20 +227,31 @@ def plan(
 ) -> dict[str, str]:
     if channel not in CHANNELS:
         raise ReleaseRefused(f"channel must be one of {', '.join(CHANNELS)}, not {channel!r}")
-    known = releases(_git(repository, "tag", "--list", "v*").split())
+    tags = set(_git(repository, "tag", "--list", "v*").split())
+    legacy = legacy_releases(repository / LEDGER)
+    known = releases(sorted(tags | set(legacy)))
+    if published is not None:
+        published = published | set(legacy)
     if channel == "stable":
         promoted = parse_release(rc_tag or "")
         if promoted is None or promoted.channel != "rc":
             raise ReleaseRefused(f"a stable release promotes an rc tag (like v0.3.0rc1), not {rc_tag!r}")
         if promoted not in known:
             raise ReleaseRefused(f"{rc_tag} does not exist")
+        if rc_tag not in tags:
+            raise ReleaseRefused(
+                f"{rc_tag} is a legacy release (release-history/legacy-releases.json) whose tag is only in the "
+                "legacy repository; cut a new rc here and promote that"
+            )
         commit = f"refs/tags/{rc_tag}"
     elif rc_tag:
         raise ReleaseRefused("--rc-tag is only for a stable promotion")
     sha = _git(repository, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
     base = base_version(_git(repository, "show", f"{sha}:pyproject.toml"))
     check_source_ref(ref, channel, base)
-    tags_at_commit = _git(repository, "tag", "--points-at", sha).split()
+    tags_at_commit = sorted(
+        set(_git(repository, "tag", "--points-at", sha).split()) | {tag for tag, at in legacy.items() if at == sha}
+    )
     if (
         skip_unchanged
         and channel == "rc"

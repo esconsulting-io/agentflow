@@ -1,5 +1,6 @@
 """Release numbers come from existing tags, never from a person, and channels follow docs/releasing.md 2.1."""
 
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -166,6 +167,28 @@ class PlanTest(unittest.TestCase):
         self.git("checkout", "-q", "main")
         with self.assertRaisesRegex(ReleaseRefused, "not on refs/heads/main"):
             plan(self.repo, first, channel="stable", rc_tag="v0.3.0rc1")
+
+    def test_numbering_continues_above_the_legacy_ledger_after_the_repository_moved(self):
+        # The new repository has the legacy main's commits but none of its tags; the ledger lists those releases.
+        legacy_rc = self.commit("0.18.0")
+        ledger = self.repo / "release-history" / "legacy-releases.json"
+        ledger.parent.mkdir()
+        entries = [
+            {"tag": "v0.17.0", "commit": "1" * 40},
+            {"tag": "v0.18.0.dev5", "commit": "2" * 40},
+            {"tag": "v0.18.0rc2", "commit": legacy_rc},
+        ]
+        ledger.write_text(json.dumps({"repository": "o/legacy", "releases": entries}))
+        with self.assertRaisesRegex(ReleaseRefused, r"already released as v0\.18\.0rc2"):
+            plan(self.repo, legacy_rc, channel="rc")
+        with self.assertRaisesRegex(ReleaseRefused, "legacy release"):
+            plan(self.repo, legacy_rc, channel="stable", rc_tag="v0.18.0rc2")
+        head = self.commit("0.18.0")
+        rc = plan(self.repo, head, channel="rc", published=set())
+        self.assertEqual((rc["tag"], rc["baselines"]), ("v0.18.0rc3", "0.17.0 0.18.0.dev5 0.18.0rc2"))
+        ledger.write_text(json.dumps({"repository": "o/legacy", "releases": [{"tag": "v0.18.0rc2", "commit": "x"}]}))
+        with self.assertRaisesRegex(ReleaseRefused, "not a full commit SHA"):
+            plan(self.repo, head, channel="rc")
 
     def test_patch_rc_on_a_release_branch(self):
         first = self.commit("0.3.0")

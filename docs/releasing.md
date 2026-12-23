@@ -425,6 +425,17 @@ Pause or resume the daily rc with the repository variable `DAILY_RC_ENABLED`, an
 `SynclyUS/infrastructure`). Dispatch it with
 `dry_run: true` (the default) to see what it would promote.
 
+**Releases from before the repository move.** Core moved to a repository with a clean history; the releases cut
+before the move (`v0.3.0a1` to `v0.18.0rc2`) stay immutable and downloadable in the archived
+`esconsulting-io/agentflow-legacy`, and their tags are not in this repository. `release-history/legacy-releases.json`
+records each of them with its commit and asset sha256s, generated read-only by `scripts/release/legacy_ledger.py`
+(`check --source esconsulting-io/agentflow-legacy` confirms it still matches). `next_version.py` counts the ledger as
+released, so numbers continue above the last legacy release and a commit a legacy release shipped is not shipped again
+in that channel; a legacy rc cannot be promoted here, so the first stable after the move promotes a new rc. The
+rehearsal downloads ledger baselines from the legacy repository and refuses any asset whose bytes differ from the
+ledger, so its token (the release App's, for every repository the App is installed on) must read both repositories.
+Never edit the ledger by hand.
+
 **Patch releases.** After `X.Y.0` ships and a fix is needed before the next minor:
 
 1. A person with write access creates `release/X.Y` from the stable tag: `git push origin vX.Y.0^{commit}:refs/heads/release/X.Y`

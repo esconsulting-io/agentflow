@@ -1,0 +1,3591 @@
+{
+  "repository": "esconsulting-io/agentflow-legacy",
+  "releases": [
+    {
+      "tag": "v0.3.0a1",
+      "commit": "00aca4de2cd255f48378777df569e7f8c48c6906",
+      "published_at": "2026-10-31T22:58:03Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a1-py3-none-any.whl": "7882e42cc2c2855a65c8102ced0e74f50cb75ed5c3676c48ffadfa63dabedbf6",
+        "core-release.json": "dbc93b9844356b57002523d1bd6e29d277363f11c65ea7273d84f16eae552f8f",
+        "core-requirements.txt": "c13ba5a7d48edc155f9dcad3b1ff126e8dfa7789f03fbe47a43e008d05ae0b76"
+      }
+    },
+    {
+      "tag": "v0.3.0a2",
+      "commit": "d5d8872c2e05f619b40c17cfc2afd0e6b543fae6",
+      "published_at": "2026-11-01T02:16:49Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a2-py3-none-any.whl": "047d92cd3e797afd620a25d94817604503b811cb8dd43db9cdde18990d6f9ae1",
+        "core-release.json": "322e03d3d590eef9c9f1bfad868706310ab70fa85ab9a15debf6e8f038cbb181",
+        "core-requirements.txt": "c13ba5a7d48edc155f9dcad3b1ff126e8dfa7789f03fbe47a43e008d05ae0b76"
+      }
+    },
+    {
+      "tag": "v0.3.0a3",
+      "commit": "05dc14cb8d81c3154b1f4cb4dbd0f9673781c01a",
+      "published_at": "2026-11-01T18:27:24Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a3-py3-none-any.whl": "91b6c7d63b0ec778c7cf4c01981ac3e2b7fa70782f3186d2e9580f82640bb124",
+        "core-release.json": "c5f8e06524826d75272ac943d1e061668334df5c5dfd52c1705d727acf0ceb2b",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a4",
+      "commit": "ac197ed17c1ecfab7f8c745d03e7f17dd8da89a5",
+      "published_at": "2026-11-02T00:51:53Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a4-py3-none-any.whl": "7a3016bd4d223a5246f818932099d591b67d5ff3eff3058043583cd64b534e21",
+        "core-release.json": "06968254f7c368a3edeef4fb91fbc3650c7797283fd56307ebccde343e1c5da2",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a5",
+      "commit": "aa8012e48a9d0d5bb8c453688c8cf47d570882ed",
+      "published_at": "2026-11-02T05:24:39Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a5-py3-none-any.whl": "0cffc2817aaf813e3b04b0c75be12af9acc4c325dfe1f7bf84f3d4cbcd208f92",
+        "core-release.json": "d3f6102ee69e5ef62c4ddecaad641f5c17fa05a195bcf9a96d2dcd394659abe6",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a6",
+      "commit": "b12e40376f1ffcf76500f56940587059e0cf629e",
+      "published_at": "2026-11-02T13:47:45Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a6-py3-none-any.whl": "8b103f7cd9c3d4e96c97abcefd2043ef779e7ee95c996cd38c891b22688942eb",
+        "core-release.json": "5febb9f1ccf56d95b82de4c93b391ec3004e667f87f445876b0bdbd5e3306cec",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a7",
+      "commit": "f63c4e1c9532c5ecced4b5821bd25a30ac29b9cf",
+      "published_at": "2026-11-02T14:46:13Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a7-py3-none-any.whl": "96d360333e39fd39b1a05a4564242ab370324840e1e9a95cac14cb8792196beb",
+        "core-release.json": "da7b5098f837eb2a30d3d1e699f60d53aa3e85263c345ee9d776c364d73f8850",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a8",
+      "commit": "4e7a2d211af891e1cb6cc1343be2f6d763553790",
+      "published_at": "2026-11-02T15:07:16Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a8-py3-none-any.whl": "4e87bfea780f40414dc11829c18161353b9c33763cfb63ee9368c31ed8e2d4a1",
+        "core-release.json": "b3ee8db964315ca283f69b694d945541036b0a82627f2eae25abaebb54bbe588",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a9",
+      "commit": "21b8ac4c151d120f49126aff0adf847236439e73",
+      "published_at": "2026-11-03T03:19:06Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a9-py3-none-any.whl": "85305c0a877b0446c3f84942c64de1aa8778070e01d635d8953e8ce060fab9bf",
+        "core-release.json": "603ef831a997c31b7a423dfb5b36d3c2b74e68b13fe00b66f63f910b84a6a14f",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a10",
+      "commit": "34fd019358862e8c0dff54769163cb554ec855c6",
+      "published_at": "2026-11-03T04:20:15Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a10-py3-none-any.whl": "ca835a40a7d642ff74018523313cf5ae0423e0e08a36574ad386a864e714c5a3",
+        "core-release.json": "0092fa336565eba8755766fa97eff1f990003e4574d46c3497cdd0d9b55be6fa",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a11",
+      "commit": "45ff8e787b9103e907159a5c628eaa5a1b25699b",
+      "published_at": "2026-11-03T15:37:44Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a11-py3-none-any.whl": "a7dcaf63dfbef186e77235b12d3258882b05dadb7b4ad6c0ec114f2b91339332",
+        "core-release.json": "6b1b122ce20050218605162f2eb718b0699820d327931dde45b1cea0f4c7b9e2",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a12",
+      "commit": "2b1949353fd111c38cc875e0704ef5cdb668977f",
+      "published_at": "2026-11-04T00:05:42Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a12-py3-none-any.whl": "a9fcfae45dbf5c737be373fa5d17db2657589578f3368becbb0889af176eb39b",
+        "core-release.json": "27c8552ca2fd8097a3e5bcaec82f1a5cfb73170fc1111fe51b719ffec40af88a",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a13",
+      "commit": "40de9dbba9d2af20b67f95b06ec4acc6e972a6e9",
+      "published_at": "2026-11-05T20:08:40Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a13-py3-none-any.whl": "edb51535327f485af29cdb27edbfb82320dbc03655410efb36b272d3abb88eb9",
+        "core-release.json": "69b46a4664f9383c62537802dd26535eb1196881ed99ab159de59666f4278e5c",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a14",
+      "commit": "b149b7c3f91d651b630dc7ec914acfaf5abb5ab9",
+      "published_at": "2026-11-05T21:18:04Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a14-py3-none-any.whl": "0d4feda5749075058dc8f3f0c0f5bc1eb40d19c185b46ceba076c6d47e5de750",
+        "core-release.json": "a2d27f8571abede4ee355da139a2a603d71999bc1a0383a70afc92d802788fa0",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a15",
+      "commit": "cd6f9cf99d37f7ed1c79b28d021ae859dabb079d",
+      "published_at": "2026-11-06T04:08:41Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a15-py3-none-any.whl": "b1d286e30cc924160a2fbed7db824f391e4249501c3fe49c35f9868258d3505c",
+        "core-release.json": "abbff74607f2560866a53e689a8acdded6b7c417cad935387755c5880728295c",
+        "core-requirements.txt": "52ea1add49f466a96fcabbfb36ac6a69d2b8e85adebc5e7cb0104f747815be8c"
+      }
+    },
+    {
+      "tag": "v0.3.0a16",
+      "commit": "920a02f09300c37bcb076643d90d24da85191b65",
+      "published_at": "2026-11-06T07:37:26Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a16-py3-none-any.whl": "bf48abb1d5fa78013c30598266ca70fab283d61699df0115d3c80d373ba3c672",
+        "core-release.json": "a3128443a75eecb7a4ca29eeb89b27e790096076a2c16a6dab768ef37817a5a7",
+        "core-requirements.txt": "6a77b1f34ca7f16e5073d8011d43ddf51ccfe3658183623ae33b0b1b00e638a0"
+      }
+    },
+    {
+      "tag": "v0.3.0a17",
+      "commit": "0abc7d55c43e126517cc41bcdebc66964e7b0d27",
+      "published_at": "2026-11-06T19:07:39Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a17-py3-none-any.whl": "b9c655caeeb47c27034106bfb0e678014a9019db7f796c9115c07fdce5d10840",
+        "core-release.json": "ebb6f0fe110b83fd6be79a11c68544485e18fa1255dbf1a5f7d5ffe3066151a1",
+        "core-requirements.txt": "be9ccc705ef2621c04924a43d1ca1796828e2c70da8745bc84c51c029b9a2d64"
+      }
+    },
+    {
+      "tag": "v0.3.0a18",
+      "commit": "8147cda1aab7efbd1277c8cfbd70c648d5f7a48c",
+      "published_at": "2026-11-06T22:08:22Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a18-py3-none-any.whl": "8a8e0332d040c8e52fa2f5fcea1b8009daa60ce3f1c3be4a6a8b57e4c0c636cf",
+        "core-release.json": "9ee23bcbdd56bec82968d4c3100a06c02548effdd5c7a8464286364d5bf6350f",
+        "core-requirements.txt": "360014a0af5b4d02f65b83c558e86e6fa30829d379d2d7498278e0ec038aa95c"
+      }
+    },
+    {
+      "tag": "v0.3.0a19",
+      "commit": "1aa26bb9ce1fd75c5321ee981b864b8d6c785f1e",
+      "published_at": "2026-11-07T00:40:33Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a19-py3-none-any.whl": "8e5aaf3fae9dde7abb569b16460ba4b6edb350486de721a30a3e67e8cba0c85e",
+        "core-release.json": "58208aec192cc5e2b76344f5546d6d02c44c953d01cb6b405c289c3edeedc74a",
+        "core-requirements.txt": "23a6e9dab0354badfb59a53120f0564baa5b7a9aafe5f268292f5c5d55fa76a0"
+      }
+    },
+    {
+      "tag": "v0.3.0a20",
+      "commit": "9d723e3865b6a7b94f434c2dde2206ff6b4091a7",
+      "published_at": "2026-11-07T02:37:56Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a20-py3-none-any.whl": "a348f884a98a1f48c9c4478fc6550e97f06edb7314b63946a79cd85c294e164a",
+        "core-release.json": "3f4fe6244f60030cf97822587397d9c75d94d2373bf01e0aa48c6f7864a2d96d",
+        "core-requirements.txt": "e0edf55aec35a8dea0e82404a19e8430ada7c5d2064b3afd768c2dc9b5a3a72c"
+      }
+    },
+    {
+      "tag": "v0.3.0a22",
+      "commit": "7b0dcc23d55641113e175bdf799eca8fff86c803",
+      "published_at": "2026-11-07T15:20:34Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a22-py3-none-any.whl": "651460af9ff291112a9693744114094f4ff79be9d697eccbb69f75373356878b",
+        "core-release.json": "da2e083950d4e9e08ba25282cad9ea19dec9443f47099f63e40edc8219ad4195",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a23",
+      "commit": "f3560c60bc45bd6fa83083af95c590ae3439b70a",
+      "published_at": "2026-11-07T22:17:54Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a23-py3-none-any.whl": "5f298372e08c28e2c52fa3c53b89fc34ac9267bd2998b632e417a7a1142a331f",
+        "core-release.json": "fb181575a6c37c07eb7545d9c72942a4c220af164e7f2ce6653204378976e948",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a24",
+      "commit": "f4a238ab40902a34c7401a17686dd026d764a69e",
+      "published_at": "2026-11-08T01:03:53Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a24-py3-none-any.whl": "a551733c2b66c5e58863fa8957c1ddcf695957af0ebec561eaab1215e0072d4e",
+        "core-release.json": "6d15e866943c65f28480541b946faa8fde77a0c3393a348d0edff153bddb0d9a",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a25",
+      "commit": "00b09e589a138071795e194bb89b7cfdac991aff",
+      "published_at": "2026-11-08T05:32:25Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a25-py3-none-any.whl": "b9c22669c699c5650b8ad16ef9bdfc634ff4256cc1a07302f63caa373e88a954",
+        "core-release.json": "76d5b4ad405d5d3779a25a2c0e823f93f2a8d34e56f726a84862873f236a0e7a",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a26",
+      "commit": "e6d059a2d9b5f7e3daf4e1f27aa25070b19b6d82",
+      "published_at": "2026-11-08T08:00:40Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a26-py3-none-any.whl": "c67552c45c0e969ce04ad4f5235a9588d9ad0017d3abd54013a0756bf72007e6",
+        "core-release.json": "d4a53d9e75964bd46c40cc8fa3314234ed5f446b9ea360cf79dff4722dd34a80",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a27",
+      "commit": "2c42035ea8efa3261412d77637221b4a085ce38e",
+      "published_at": "2026-11-08T09:13:38Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a27-py3-none-any.whl": "e90da8e43d346863000af2fb7d4d4de7998684e422d7867052bbe4f463df3356",
+        "core-release.json": "5344aadf5ae7309fa0c291e3c006454cba5243430d362fb761dd81f2b125a7bf",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a28",
+      "commit": "aecdb51579a445edc5c86373107b78e89fbedf5c",
+      "published_at": "2026-11-08T11:01:50Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a28-py3-none-any.whl": "48b34a45482271d09b424c616e51323e5b03d4462214278f3f995b805d37b301",
+        "core-release.json": "a00ae19d707dc4b1427dab26835fea26c786d8d2cb4bc54898cec53b94d96dee",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a29",
+      "commit": "df3deb54f5aed0278c3e348e38b5893472dfdda5",
+      "published_at": "2026-11-08T13:44:25Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a29-py3-none-any.whl": "27bed30758f65c54501a80578c4cb8fbfd7991fb1cb8c142f3137126ae465d79",
+        "core-release.json": "9c73fe276a0ca9fa47f38facff0744522e11daa5e2b6817480ecee3f7018e8f1",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a30",
+      "commit": "bc6e7fd563e1c32de8fc0417e2dbbcd19000dcd4",
+      "published_at": "2026-11-08T15:34:11Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a30-py3-none-any.whl": "975b3dbe09c982629462f1148d894efaafdd024a5cb1e847bf586c7c01921905",
+        "core-release.json": "3284683e1c134a1bae45223867a3fa83fea7d4d1b56669178aa1e2dd7e1077bd",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a31",
+      "commit": "f274678d61263f0aa9eb3a04e2ea4af528d17c6b",
+      "published_at": "2026-11-08T17:31:44Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a31-py3-none-any.whl": "115162b8ca7bfb7f73834a6dff2c9392f8427000d8c3d94331dcab6455ef6d31",
+        "core-release.json": "9fef933cef9182f8e52d3bfe6da8284e60c0560b95e2eb9ba83c4ed052706f43",
+        "core-requirements.txt": "f19913f80c5cae5fe812491b969d5ddb41f1a149ae8658de20e74061fe8ddf8e"
+      }
+    },
+    {
+      "tag": "v0.3.0a32",
+      "commit": "7ff0185190c13421e2e7cf5c76d6cd1b9cef43da",
+      "published_at": "2026-11-08T18:18:08Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a32-py3-none-any.whl": "719567bc9209d2635f5507238dcad82358bb2ccbc4d55576a7b446044a479814",
+        "core-release.json": "d79389edacdc0f1b0737931ac9a344053f5575c071f2a51325e5dc6954f28f0f",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a33",
+      "commit": "0e455d1317d3daf799d209a33eae83ddcff075a0",
+      "published_at": "2026-11-08T19:44:58Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a33-py3-none-any.whl": "ea1df4e1bbfabd873c5eb43f4f291c6ae3e8d3ee6fea40eb111204b866a8b30d",
+        "core-release.json": "94631c569acc1b1e5d2c95b84fbdd47f924a3913307dd33f8aa12b9b47917a32",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a34",
+      "commit": "6eaecd0ea80c841b7c702a6cc1a6886917dfc723",
+      "published_at": "2026-11-08T21:13:37Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a34-py3-none-any.whl": "a4a06fab1eb5fc55da50bf744e7afda03251039d66608c1284e41b3d8904b156",
+        "core-release.json": "23ffc708e99c5f5a29ece0b35a91aedf321c1d9dd68f2f891cd0d41c07931357",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a35",
+      "commit": "86911e8992aa7794605b5630f408d41280b4ed85",
+      "published_at": "2026-11-08T22:33:14Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a35-py3-none-any.whl": "fb131dd9c8e8ba02c6b48322cdea3605685cfb8e54b57f0e94be8d55f45b42c0",
+        "core-release.json": "5cc8d4b656dc91c77833bc80a8efa342ab8977d5dc3fafc812148317eb96705c",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a36",
+      "commit": "96d0394c9bfc9dc2c753e901bf45d451a390c4d1",
+      "published_at": "2026-11-08T22:59:06Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a36-py3-none-any.whl": "45504b5728cf5387989f3519cbb50fe8d8ec870056c2b3ae5cdbc102300ff132",
+        "core-release.json": "013bfe9ae13542ddffc766ca11329edf2650e2ac0726003ba1f24925320a7d81",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a37",
+      "commit": "cf6f47df54c0ff107e2d54d8c360b16bebf912a6",
+      "published_at": "2026-11-08T23:58:31Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a37-py3-none-any.whl": "dfb2ca10a718663f6e47ab638236d2116a7fa7c3da366f6db060a6fb4ca805e4",
+        "core-release.json": "f77fca4798368653f1305febdc6b6a68650fa86cb165b53b0cd58580f2881296",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a38",
+      "commit": "70ab16bc470b1368fb3857c54a2ffed4b552c1e3",
+      "published_at": "2026-11-09T00:30:30Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a38-py3-none-any.whl": "131b75be33c9a5b067f9b5a94cb9947b07bf5ddc3257cfd352545a6bf090cc19",
+        "core-release.json": "1ef27cfd61a13edb91b561b3404681ef0f213d2201f98040ac0b80c4ef23ad99",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a39",
+      "commit": "aa1d8b6dc014f1ac2cdc8920cebfbace552de3c4",
+      "published_at": "2026-11-09T01:00:08Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a39-py3-none-any.whl": "86f3d95bfbe0c125b638d558410e878000485a2856c4be763b1e2106c8f36c09",
+        "core-release.json": "8aad412b2b44f0983173999307153632fe130921190642b30b5d036ade0c84f6",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a40",
+      "commit": "db9be186cf8133a369a713760b1b440808e40233",
+      "published_at": "2026-11-09T01:43:21Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a40-py3-none-any.whl": "7cf8ace1563f9149f1e9f876699f41cdb01818760c4d42b77b9f4b47c9d9a44e",
+        "core-release.json": "246a32dd95fe5a82c23e43930843242eb0ce18892807dd7e5a8957a2f754999f",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a41",
+      "commit": "b27cda27f70743529f1c77cabe6a8766ef6c3534",
+      "published_at": "2026-11-09T03:22:17Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a41-py3-none-any.whl": "1350221fb4c776b5dcac0543930134461ba0f00ef7e9f18fd79dc322723ddef5",
+        "core-release.json": "3b2808b3eb64412f0ce48a4db7f8ac2f671ab6e9bd431d03e373504d7562ee0c",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a42",
+      "commit": "7422beed8cd743d3f2e97856ea05a64cef3c0be3",
+      "published_at": "2026-11-09T13:05:05Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a42-py3-none-any.whl": "77dc197bfaac01153f27519e3c4e3588c990d303df470ba678c26cf2c9fe7a09",
+        "core-release.json": "f59e8baf45c320ad1f0aad74c1d53d0ab2b31bebc9d1f4f6822aa39b933b180f",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a43",
+      "commit": "ca89fcd6953dbe21d7204d306f9b3d93d943a872",
+      "published_at": "2026-11-09T14:06:52Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a43-py3-none-any.whl": "a62f072a14b5fcd4c815b8d6888f324252905d4ee96b9e97f8c19b709cedb225",
+        "core-release.json": "3184addab259c1f1cfadc959410bd5e0dd27c3145873c500684e59da9d1e18a0",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a44",
+      "commit": "cb1c3510d8c412ba9d7a79f31a3648e27782ad10",
+      "published_at": "2026-11-09T17:04:06Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a44-py3-none-any.whl": "07c2e9ceee63d89907f0c1b667b057d5a378e993b2a4ab9bfa2b699043245158",
+        "core-release.json": "a76a00e08088a242888bac1dc7d0dc0996e1fb31038f162d36425279fe586eeb",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a45",
+      "commit": "fed0a527eb7bf44c76c3792c482718e825c2efcd",
+      "published_at": "2026-11-09T19:24:36Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a45-py3-none-any.whl": "e8614e729a0d68ca187758b63c4a6935f3e9af986165d52c98954e54f43c2f52",
+        "core-release.json": "c1aabddae78204edeee59ad91cb946f02a570023965432514da8089f6a75d815",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a46",
+      "commit": "e6281e73eb4d7ba19b9b781fd9394406ced11022",
+      "published_at": "2026-11-09T22:19:08Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a46-py3-none-any.whl": "bb8ab9d71a24a73f001fad669715dff55c922ae1895c78b39d3ef69a197180a9",
+        "core-release.json": "a5f48afbe69afa8115f7a4fc72ba992cf442ee22ff81455ca3119a1cbe95cbb6",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a47",
+      "commit": "9882f226bde9e24864d52b6efc9fa9e66bad2e25",
+      "published_at": "2026-11-09T23:17:21Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a47-py3-none-any.whl": "322138d48fa0379e733e9704b508f565c772f56ba6caebe97e104a29afc6b2e3",
+        "core-release.json": "6cc45d68258b75c406585c0286a595fec693f5ced8424fcdc1da085062bb2331",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a48",
+      "commit": "b75b89e27a593627748563b6fc48389a41ab7c5a",
+      "published_at": "2026-11-10T01:49:00Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a48-py3-none-any.whl": "241b2dc51119d41a3431b96907a65cb24188afe087d4a805fb4c69efbec5df8c",
+        "core-release.json": "702882abedbffa91e653d3e01b17d3aef310b54aabeb35ec9f59863578e40270",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a49",
+      "commit": "b2abf1c3df1a39b3d83af584a51e11fa41ec2f33",
+      "published_at": "2026-11-10T03:23:02Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a49-py3-none-any.whl": "b3785bebc58e862e5578272445c0d6298048c5ce09517fc6983585ef8f6096ca",
+        "core-release.json": "c48e8c6c3a663944515c028eb4771f6e7e08dacb833721744639ce31f41dd97f",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a50",
+      "commit": "db3cebe15eda6d96fcd3766c497cd5c819010869",
+      "published_at": "2026-11-10T14:30:53Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a50-py3-none-any.whl": "e4a62dbb0df1247eb8f515d1bb5ee42e2eaff329724cba61888f83a5f7f9535c",
+        "core-release.json": "5b93721627c52fcd6c116c4da1621a9327a95617d74aa07b906eda78598d58cd",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a51",
+      "commit": "89c1ebf832e9d7c66489b1b25abae5d914863942",
+      "published_at": "2026-11-10T15:44:15Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a51-py3-none-any.whl": "d8a0e2fbf1597fdb72e40b0a7167bda02cd2be46736ab666d5374708d0eeca36",
+        "core-release.json": "565eb5364e4dcd422e6a48f2b8301e2493aebb926a386d3ef162ca76a0f5acc9",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a52",
+      "commit": "21d56a8d9f244fa100e74d732c21b0bcb6f2214a",
+      "published_at": "2026-11-10T16:12:30Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a52-py3-none-any.whl": "4d65c8f6ae9122eca2a6af0f36d7569183582c331eb03075fce58142fca5f1b1",
+        "core-release.json": "e15d4c5b10a21239576af159c68063248acd8f80da7cab6f1bdd3287ef7f5875",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a53",
+      "commit": "5dbf82c97e19ffda2430cd31a1cefd9758751ea2",
+      "published_at": "2026-11-10T17:19:32Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a53-py3-none-any.whl": "f0a448c4af211e5001c0a54b93bfdf85ee601a8d584a3886fea7b81504d8952f",
+        "core-release.json": "08a32fa102b720d321cc47721d949b2fc5832ae347bc0d5b07ac1312cee475b3",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a55",
+      "commit": "1ecde06e3fe52e01f2b8a01d3df5bec136ee8524",
+      "published_at": "2026-11-10T18:43:31Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a55-py3-none-any.whl": "d7b795cf53cfa7dc5093e1b01eba635228b70d95c6f17dd1f15f6bb7d6830383",
+        "core-release.json": "8bfb5f9ccaa03b8cdf0c0cde96ca2e613a13ac2abb5893ea4cf5f93af4e0dd1d",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a56",
+      "commit": "01824d2b4958be6df116b35350aedf768468c1e4",
+      "published_at": "2026-11-10T18:47:07Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a56-py3-none-any.whl": "b7d48675824536f27ba8de072e772c22a41f3c6285f2663596796c07ce680ea5",
+        "core-release.json": "c58dcd3ee586fdd1a482a1d2ea761cf427f12209c69b58ce8ff78e8420cb259b",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a57",
+      "commit": "9f8e0f3a89f083ba89436f24152e3bc58b4494b2",
+      "published_at": "2026-11-10T18:52:02Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a57-py3-none-any.whl": "58c3cb47c04ef9b8677e3b4e5e9064c13b6ed700518f7a2959aaa3b0cf2bcd3d",
+        "core-release.json": "f5ea0ba3e564343b08a4e7f38acc6e89ddc465cc81ce8ba6aac4d74ead6c3d2c",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a59",
+      "commit": "0a4bc9b46cd0ac5c134411ea7fda2581e25d210c",
+      "published_at": "2026-11-10T18:59:29Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a59-py3-none-any.whl": "807db77a54dfcbb5bdb6e8c5448681e0b1cbb54aa418cda65ba849c3dd4f8fc8",
+        "core-release.json": "8bb2c4e9c625f3c64be7daf3906c49ebb2c1d60b01e675df72de31abc0c2fb71",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a60",
+      "commit": "6e3874b0a4785722611a756672c8547182a6bc09",
+      "published_at": "2026-11-10T19:07:52Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a60-py3-none-any.whl": "64236092e771efe99dbe35c4a79eec33b88dccfca0b2f1e9ff15a9ddf6d9ecfb",
+        "core-release.json": "df5a6000a13aef9e2bdce59766f3cb427678143bd16b0362644f5b8eb0707c9a",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a61",
+      "commit": "0b1f311e2f6bb2ba02e03d3fcfa5216829623036",
+      "published_at": "2026-11-10T19:57:07Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a61-py3-none-any.whl": "b3d752dbc276176de6a5c6825bd49e69d0cd505cb6795703007dc3758e62f5ca",
+        "core-release.json": "c8a2d94ea25e663aca8d6c188e69b002ed8338c7e8e504ed7a7e5b7e6a255e87",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a62",
+      "commit": "7c122417b0998cd7a76eed7ff0869d4523ad00b9",
+      "published_at": "2026-11-10T20:26:10Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a62-py3-none-any.whl": "6cf0abe0f654520d75252ab7bfe7700f704ecc96196e2597d56bf1aea40bd0a2",
+        "core-release.json": "868e91f8a0fe8b773ac232213a026b1aafe1e240de3b8f9fde78c2ccb9d611ee",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a63",
+      "commit": "8d46699a85fab0a4d37e4a90e6ee13dcb1482846",
+      "published_at": "2026-11-10T20:37:04Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a63-py3-none-any.whl": "579a0f89c1c259dbaf4b35bd3c1181322e7bd752006f100c246af8bde5c0eb6a",
+        "core-release.json": "082f5db84f4b4dfffd2af889eecf8012dca64cbd191f8758dd48acb8839ec8e9",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a64",
+      "commit": "6702e843d2ba349a8c3c9e46cadf1d80404314d3",
+      "published_at": "2026-11-10T21:00:27Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a64-py3-none-any.whl": "017d0e7a66080f1f7e963d08c771fa31585e5f5304c62955c6a3a742fd200ef5",
+        "core-release.json": "fad9e362d8b5da00c44df176bb4caef66365f2a7c788d527172296b60d7c7a5e",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a65",
+      "commit": "b2613b4aabb7f87bf974308c79e4300604f8a93a",
+      "published_at": "2026-11-10T21:45:25Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a65-py3-none-any.whl": "8f17030f52ee1d78cd4308631506520ce3e2154d08b50e57f7ce793d51d4d48d",
+        "core-release.json": "7f42298e282098bea9e1c2b09f2ef856275f18f83e7f4da2abde2aaeb64534fd",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a66",
+      "commit": "e5cbe5c598b76e3c54d93e6901863552f68fbfb3",
+      "published_at": "2026-11-10T22:06:06Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a66-py3-none-any.whl": "ed77c87f4ce4bd03e7789916e39257a4ab3f3840cfad08fcd618ade4ffff89d1",
+        "core-release.json": "4383ff6fa32599557253243b5072e08e8e1f19c2f33b063a2c20921177abab2d",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a67",
+      "commit": "9edaad004073943fec0b6b2cc77c6ef7c827283c",
+      "published_at": "2026-11-10T22:31:32Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a67-py3-none-any.whl": "e2b3d6c73fe24fa97f0c90fe69306fdb161551d1b0cdb7f445e110d6077d420e",
+        "core-release.json": "87ee8f1100974faf43fb2947688e0b8fc9a5d98acbd25513b07c34eb17be4981",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a68",
+      "commit": "50612f43c7c2ee1a848514d845b763b6f7a591f7",
+      "published_at": "2026-11-10T23:33:52Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a68-py3-none-any.whl": "bbc86f8434e93c02065e64f0774f632dd0e6769bb6918af6b7fff91af895407e",
+        "core-release.json": "a169a5dd417900f265cc9afcfa54ba74b6b826de869ef72030d96e02e1c634b6",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a69",
+      "commit": "7e1723bf36cfad04e87bd4a6c38be89b2285a7e0",
+      "published_at": "2026-11-10T23:34:48Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a69-py3-none-any.whl": "25611a1c4bfbc37d01701bba9ea1df7baa24a403e31beac85771179160c4342d",
+        "core-release.json": "498de1a9183f0092c0a517b31e0c123bd77f00b5824fdfeb8c64e62477966302",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a70",
+      "commit": "9c6fb9bcea9085e4fa1957d5cd6d7f2b8dd96234",
+      "published_at": "2026-11-10T23:52:18Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a70-py3-none-any.whl": "714b98a73a571844ebcff72af7344d2557ac69170609c8d209d4081764acc2ce",
+        "core-release.json": "f8dc576a7f2ae05142343d0d0f2f429a177d15896ef505cf497cb8cc9f44e26c",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a71",
+      "commit": "5d29154055040df278013b20afc7915d884a774c",
+      "published_at": "2026-11-11T00:25:05Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a71-py3-none-any.whl": "7d73a99f464289e549e790883da2fdebd4b3676eb5e4447b2ef17ce6920b723f",
+        "core-release.json": "7c67f021567b2a5fff9a74ee53197d8b83a1511c2dc2f98086e58a9c2946a74a",
+        "core-requirements.txt": "2c6cced17c558f1f16f90da1980fbd16245a4cad54ad7d15fc318e48f4c0aca7"
+      }
+    },
+    {
+      "tag": "v0.3.0a72",
+      "commit": "af1ba3de788ef5ead1c60bc5e7afbb3dce4e3592",
+      "published_at": "2026-11-11T02:31:18Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a72-py3-none-any.whl": "5e85f35c697692e585e99e63268637193dd112fab41bf333650cded7ebe821a9",
+        "core-release.json": "2e802fbe57fc8532aa94cbf6e92c960f300cc3baadb341cf5d04ffb3c9415ae9",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a73",
+      "commit": "cac75c67a2b5919fe4b328a3a262120ccb51ea50",
+      "published_at": "2026-11-11T02:47:39Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a73-py3-none-any.whl": "5be59e97611f4c628ef8a70962f07cdf1ba78ccfc699bd51ec149e3b5d69b387",
+        "core-release.json": "b14c789f0cb6f4e82533b02737728cf7cfdafa0732f6cfc222c42d90b563e95f",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a74",
+      "commit": "05aff09ed9c2d41af6c326e65fd5ec5d105193ff",
+      "published_at": "2026-11-11T03:12:59Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a74-py3-none-any.whl": "c351bff971ed67fdb12afec22b7c917ecadbace22f27f11f6f793276f79acada",
+        "core-release.json": "6bceb4c276d5a2d26dc693b4b7d59ae7ec797b6354e632044c9ddd518990c6fb",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a75",
+      "commit": "ba441c3ef48039569ef0bfe98b82d1700804d859",
+      "published_at": "2026-11-11T04:15:03Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a75-py3-none-any.whl": "089ace85189d439b35b901f96cbdb9b538e9a3051e0d81f1a8d2596a0c261724",
+        "core-release.json": "afedad805f12e268472481936d35256eaf1f867959de0d86fb5fefb10a631fd7",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a76",
+      "commit": "08e0fd39b88a40b6bb5b1e950d75ecb0f3b3c544",
+      "published_at": "2026-11-11T04:30:05Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a76-py3-none-any.whl": "6516a8fd4accd3aed23db30b0f54dcfdc1c259977329821c7ac5a4cf7b174549",
+        "core-release.json": "0ce29859cabf23a6d767539b123acc51e129a171b2d31cf9e887457aaa6702bd",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a77",
+      "commit": "90c42376d9c0245efcb9d197c18fc71be21d8b6b",
+      "published_at": "2026-11-11T14:21:05Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a77-py3-none-any.whl": "2433f8d8319599e37c139bb72cc7f32d5bdac5b521788b331ead7c980c159fc1",
+        "core-release.json": "c5d0a2e4071651bbd166ae13b9eee82f4c715208d32f5f3223b035a299d16e44",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a78",
+      "commit": "2cfba9e09c061dab50e2a92587ebac7143a53a2e",
+      "published_at": "2026-11-11T14:21:11Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a78-py3-none-any.whl": "472e876f350e0667c59b24a3def940e14696e5d12ae64c51751cbd1f8f551b50",
+        "core-release.json": "05bbbbf22f33cc0a13cc35e720c500814768bdf94bcc0c8d4837f36c960d0ac7",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a79",
+      "commit": "ba6d8bd1785533a76dd67ceca8c19a6a2bb0aa8c",
+      "published_at": "2026-11-11T14:29:12Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a79-py3-none-any.whl": "10e090c2698c6d5c1154c338cf27262e176af1a8a20ef9ed7a98d090f972e2ae",
+        "core-release.json": "6ae75450ab238390c904097b7e1c503bb23cf00ca2986da48631bce14f3fa01c",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a80",
+      "commit": "d04a06c5756bf1809d71a35828000d6b9ae09064",
+      "published_at": "2026-11-11T14:31:02Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a80-py3-none-any.whl": "c7e33c701903aab9c2c29149c771bf2dcd217ad4030891e0ad7b252971cc3291",
+        "core-release.json": "d18eb5f50c8252ee74bc7f12e60d0b2636b69387d254302f0a310c01db2a9cbb",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a81",
+      "commit": "243512e8d599eb01cc42a4c6e8ada4185e95a703",
+      "published_at": "2026-11-11T15:32:20Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a81-py3-none-any.whl": "f9282267070372a4c0cc22857ad4fe1d4652bdfe8f56f99261ec18491fbb907a",
+        "core-release.json": "bbda3c6fdbf545a65174c9ecf05daf49a381848fddc551b095a01d9fc0cfdc36",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a82",
+      "commit": "0aab912fcdc89a1885b38be31cc5edeac036cdb2",
+      "published_at": "2026-11-11T16:19:42Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a82-py3-none-any.whl": "511644b393b5c4d2f581ba4e58d6bd36fbcdc1a77738b470a0176a76a5a817ff",
+        "core-release.json": "49f528a3bce46ce79d059bd0a53e271d3e0c2b1b0eeb19814b2f74a575488e81",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a83",
+      "commit": "2cf7d8eb6039398e49b564d39df04392f055f527",
+      "published_at": "2026-11-11T16:31:06Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a83-py3-none-any.whl": "64ddb984b3f3ab8e0df3ab0378d8a7d5f57f6300502c77c85c909e1b458b52b1",
+        "core-release.json": "eed86bd126b7724f1391fd1ad536cac9c3b5fd997b7cb8b3c747264b867ebc3e",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a84",
+      "commit": "416e49a24afda88efd7e2483c8c862e0547c221f",
+      "published_at": "2026-11-11T16:31:57Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a84-py3-none-any.whl": "62f4be879446889e0a85c3641781994dab7033c1c1c377924e79a1764f2d0365",
+        "core-release.json": "067c6f997d33a1209a8a72117ceff2ea8fbbf85adcd0bdcb5617936a23c7d428",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a85",
+      "commit": "bb1880634f19b621d3ead87be2e03cd933a90300",
+      "published_at": "2026-11-11T17:15:54Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a85-py3-none-any.whl": "bd1fb81019f21a17287d73d964ee694b232bd8e7082619710c7f71a130b97af3",
+        "core-release.json": "e139359490a5ee93b2e7d1c5cbf216529b5d7ac90d6460245f943690de3d8bbd",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a86",
+      "commit": "acbdbf92d79663a92022fc527743d61fa1656991",
+      "published_at": "2026-11-11T17:54:07Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a86-py3-none-any.whl": "209f58f5d229cf2521bf223398ef953dff35708f350031d199c17ada95a43569",
+        "core-release.json": "972035f58567f970f1813458d11c15b7cfc9d77a3a4e303a074020fbee32aafb",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a87",
+      "commit": "e76c06a24f4616fa0d09b15d4cce6ffd0badc7a7",
+      "published_at": "2026-11-11T18:22:51Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a87-py3-none-any.whl": "f48003ba67424d87e45095b877b3619d39117c7d32bacd0db3cc7ea44761bfa9",
+        "core-release.json": "297316fe63abf29f4c4795d70a8c69d792cc2769560bef65e5a22b42ee635c4d",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a88",
+      "commit": "9779e95848cc1512aa68d58cd80f8b021ef20cba",
+      "published_at": "2026-11-11T19:08:45Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a88-py3-none-any.whl": "6f9be312306db9789c5d251feac8432d902d97aeb18967fa97931c28f3f271d4",
+        "core-release.json": "dbf4419979ecdb84561bb6322232e6ce39481d9ca9c3df747d1e5260ae9df43b",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a89",
+      "commit": "794f16913a76593bf51559f03a810c963fe0fd5b",
+      "published_at": "2026-11-11T20:10:47Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a89-py3-none-any.whl": "4e83d510237d794c9ead672be8f0ffa16fc6e1463587bf89e4ded40e2fc9f00a",
+        "core-release.json": "9e9fe08cd21ae5686cf43f5467bb0072cfda5e848e0311d3cd7a9d12e56089d6",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a90",
+      "commit": "431ccd06589bd4f9f0a54e0b5d721156988b2f68",
+      "published_at": "2026-11-11T20:14:53Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a90-py3-none-any.whl": "ca2552bbe78e625c88ebcbc0b851b049bcba37085d7e3cd91a8dbe6747507cd5",
+        "core-release.json": "b0fd540de614318485fc18c7d4d490f457bdb8969cb811168d1a536638ebe83e",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a91",
+      "commit": "968464d3c159ff41b017ab1e6f55fe46d1a12fb2",
+      "published_at": "2026-11-11T20:15:39Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a91-py3-none-any.whl": "3d5cb879d0f89f70097725e79a57affc4d6f159ceef884478745f19901e844e0",
+        "core-release.json": "dd61b057972b14b9019600127137404205e05ff1da4e53c7fde2f9d87bd6f432",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a93",
+      "commit": "ff6c6a45e396ac78b5a5fa64556fdaeae8429158",
+      "published_at": "2026-11-11T21:58:34Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a93-py3-none-any.whl": "41a8eb15d6ec8aaac743e1be9251e1b69e3f3561427eaca600b74a3aa02416cb",
+        "core-release.json": "47dd66be9216ea292ca93d12d7a223d6d3354a37d40965ea5fc6aac5ba27e048",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a94",
+      "commit": "81255547271284c53de0cb5d14cb80d1f578b42e",
+      "published_at": "2026-11-11T22:04:31Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a94-py3-none-any.whl": "0cff7a7d0070df0fa7fecb7aed74fcabe67ce5a111be0bc8b4a24c0bdc06bc50",
+        "core-release.json": "60f757fdb9e0d0d8e0ba2b73f6e502e3a838fb22e769d9995a23db909e9bdc91",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a95",
+      "commit": "383e535c8a89aff2236efbbd91b273a56085e0da",
+      "published_at": "2026-11-11T22:09:38Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a95-py3-none-any.whl": "728fd6f7a8863b22db697ddad640ea950f582dbb0a31ff3fa9c42b9959769ecf",
+        "core-release.json": "1bafd77a68c59661492d213ff7f468ad7812aaa99d029d774e4a187183d05f61",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a96",
+      "commit": "9a44eeaeed18dabd3b22efdd9f9cb1151d39362a",
+      "published_at": "2026-11-11T23:26:38Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a96-py3-none-any.whl": "f55db468891efb0ca83ba8ae98225326b11986a820b9240ed99d3af42473899f",
+        "core-release.json": "9f6b027387475477a1297ed7e07313b516bc71ca362bd9a8bbd864ecf38479d1",
+        "core-requirements.txt": "a0728c42f372cdd778205a83834323908e795f971ffbb45bd2d1dd4ff3696e45"
+      }
+    },
+    {
+      "tag": "v0.3.0a97",
+      "commit": "0a35bfce2f4850e8f79b432b91e9cb2791a9cd9a",
+      "published_at": "2026-11-11T23:57:51Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a97-py3-none-any.whl": "a8eb15eb64d85d92804bb5d5388a855d68e138ee4d7342f35d38d218caf58a15",
+        "core-release.json": "5c01897ceff5775f904d84a6bb7ad7fa698f8b63b7f5ab6d5b4f7ec07df8bf31",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a98",
+      "commit": "170ce233948340f84cb49b494f3d05eb0d016729",
+      "published_at": "2026-11-12T00:29:03Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a98-py3-none-any.whl": "24634fb6b4651fe9903d266c64db084564982038ba0da1a5b7a12c892abb7da8",
+        "core-release.json": "9f19fc22c0da2b606cb51d861d3ce6cce69e88a2748380368ecbca48c400e916",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a99",
+      "commit": "8d53b7e8c3784c7ec1b7d37d8e96305ebfa644cc",
+      "published_at": "2026-11-12T00:54:08Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a99-py3-none-any.whl": "11e4dadeaa83c6af4163e9806460264cb5a85fad5fbcf48fdfb9ec34983c2576",
+        "core-release.json": "d4203312a9c67731b9490c2a387363fa18d159e6fb85f814cbc29fa4655e396d",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a100",
+      "commit": "0ba864632994574c7bd753e01f105f6af0bcf470",
+      "published_at": "2026-11-12T01:49:48Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a100-py3-none-any.whl": "ab9e7874053bc4001f98cd901ab8350d2f7b3bd3867eca20d33f1718df424fef",
+        "core-release.json": "fa883942d1d2c5dd4bd21c33e1b0aeb63965ce4ee55b92024b16eb094a800d5f",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a101",
+      "commit": "f04d3d53f6b3148c0bf79202e2f52e4f1bd4d861",
+      "published_at": "2026-11-12T01:57:26Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a101-py3-none-any.whl": "00c1389a9e8a909a0bf40234e744914a3a73657150672ab632a2698d1e830dfd",
+        "core-release.json": "600bdd26ab8cecd12171c54e63f0e572c0e327b11a643f64653e29e96663120f",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a102",
+      "commit": "6f9dc952639959faeb5f1ae7bd4b04a205354934",
+      "published_at": "2026-11-12T02:31:45Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a102-py3-none-any.whl": "2a7cace836c5bcffb64bc45f53cc1c58c59346a2ff84721e5edcc2fbed21b9f8",
+        "core-release.json": "14c66c00b2672ccc04db6be7ec854fbf5785305f205935e694d29b962c89e1ce",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a103",
+      "commit": "bade48742cf731f05567d4abbaee9c08842608c2",
+      "published_at": "2026-11-12T02:57:55Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a103-py3-none-any.whl": "3cf7f7db24bab0b2d4aecfa24d8a8ea46ece44f1b18a3dd8e9c9b1b1d52e9c21",
+        "core-release.json": "1fa5d3181e923fa981e075945a11a6a9146cce256503d1524edb3d3a8b66f68e",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a104",
+      "commit": "c8868e1f2692c1bdc12d69768d962b942a417abf",
+      "published_at": "2026-11-12T03:25:50Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a104-py3-none-any.whl": "7e63c2f6a401af9e73091b1b8af32dd10323a1ba14ceec3d8649c68d09621ee2",
+        "core-release.json": "0e6d6f85a01aceda6a1ae138e07c3fbf7813552b2eeba471384b31c272727427",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a105",
+      "commit": "14a2d114e6a5cb7db31d4502ea1fac714710247f",
+      "published_at": "2026-11-12T03:42:54Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a105-py3-none-any.whl": "e8dd39567c5f72f35900045819223906c2f2835d5f891e7c8a882612ae23e68e",
+        "core-release.json": "21569a997feea602cfa9b4451503a356e95ba7fae16c63c0b9eab3b506ddc0bb",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a106",
+      "commit": "6b5c31ae94cc20ff665720eaa83823e7c6408419",
+      "published_at": "2026-11-12T04:21:26Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a106-py3-none-any.whl": "8a89a93927d272e8be798147c591a69cdf0aa6c894999f14ddba229459b37444",
+        "core-release.json": "79b3bc4258971ca9f7857f7e37482b7b15c937ff96fa2ca71f0c72dc16518276",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a107",
+      "commit": "250692b6df1dd41ba80494ec54c42169a6231f4a",
+      "published_at": "2026-11-12T05:17:53Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a107-py3-none-any.whl": "0c1c4232d0e1ca32f04062a07ecb85c32197e8be1ba81fcb5d0ab989c6824914",
+        "core-release.json": "2c5b08009650bc5e05f27963dce2753f81f93f9038ac6d0405927a3dbd01b483",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a108",
+      "commit": "ff2fc2baa78746058ebb00eecddcd37151387c3b",
+      "published_at": "2026-11-12T06:01:36Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a108-py3-none-any.whl": "b8937741beb1240b340f26ba87d0f95089b315f0133690e4d47caefac529b4d2",
+        "core-release.json": "39c7dc6ec6218f191c8ad1e35ced0d071d1809f524f6effd83815e42c791fb45",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a109",
+      "commit": "82233418dcd5b060fb2737a17b976ae4238d1710",
+      "published_at": "2026-11-12T06:41:00Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a109-py3-none-any.whl": "3f886bfa8410dcc7dbe4e8ba4d67dc4a8c1d7e2de71529293a7395709ce0e76a",
+        "core-release.json": "824c0c9c8cd295163ea13ddce0f4117d800140a342042f32b1c94eabb3a95143",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a110",
+      "commit": "631043a1b0a124fff768f6f98ab5598ee0053553",
+      "published_at": "2026-11-12T07:22:52Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a110-py3-none-any.whl": "70d2a26ea767920833ffc6648b10a2d5181a00d5876427b0d5976502ef6302f9",
+        "core-release.json": "5239b4f43395ecf7fb1d004898116da5fc506a4b3411b37097388f470eb41a88",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a111",
+      "commit": "86b575c8e5a8ac94877a8db403043be30176d010",
+      "published_at": "2026-11-12T13:53:40Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a111-py3-none-any.whl": "1b67168c2f83c384b900d7b28680ee39ca45606d88968e19532b0073c2a9df30",
+        "core-release.json": "fa0f03a5700a1cb409c70aa9b36ed793276c97f189e96a545c3df4178d6142cb",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a112",
+      "commit": "439e309b9933cda9c43c9458d09f7659fb26dc99",
+      "published_at": "2026-11-12T14:35:39Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a112-py3-none-any.whl": "895602c7939917c4f1cacddd737a9e4411875dc159dbd78074e361f3cbff7d6b",
+        "core-release.json": "7e77de2d609e56b0615e0fc588e9ac52cc4101160dcf23adb02889fda3a63e8c",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a113",
+      "commit": "d647bb26899ec4165706cdf1e3a6af70bf62c799",
+      "published_at": "2026-11-12T17:39:12Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a113-py3-none-any.whl": "88ebc5fe1c1b797235b56cead57d2e2ff3046f9c5c1e7bbf6fc14599846ea50e",
+        "core-release.json": "a1ca473cae56f2964587bc05f8669e9f4002c5a107434b16b119bac666cba00a",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a114",
+      "commit": "a4151b4eb334f39a921bf56c9b37179139ff46a0",
+      "published_at": "2026-11-12T20:38:50Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a114-py3-none-any.whl": "a86516265f897bdb3cf470bf0caaa74da60e53232ad06ead75a1ede4950518b8",
+        "core-release.json": "4f16e688777c51c6abe29ccb8c30e0cc00a2845007ec0e896d46e54503958911",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a115",
+      "commit": "c8452a8b2d348351a54fc793573b423901973d3b",
+      "published_at": "2026-11-12T21:32:35Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a115-py3-none-any.whl": "6a4d7172f3f3438b5544a168a6b1da760eaeacd8819812cc85e55b3db5196d19",
+        "core-release.json": "823f8ac93ed299c2a29d9d28675685c25516633cf83dd5bd26d272481d081369",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a116",
+      "commit": "3d98565ba539d73c523a7d9d95f387d641f7ffb2",
+      "published_at": "2026-11-12T22:52:47Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a116-py3-none-any.whl": "8a6db1ffdff73f185396e9437baea461d581ba115b6c403bc8113f3c3c8fd84f",
+        "core-release.json": "611d7b0be57c10d4e4d681e4b045a2f78235e6a305b590736eb36a897a6844c1",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a117",
+      "commit": "323b99c383b3f7f48153cdda856369a4283242ab",
+      "published_at": "2026-11-13T00:07:49Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a117-py3-none-any.whl": "19d565f2e1813af2c1e6ab1d95fd66a502a76e8ba5d2a2338152e3f8fc61f01d",
+        "core-release.json": "357007737f902a9eeae7ad8a07229c875a89fa10a6a3f5ef87ef64c7ccf1fd5e",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a118",
+      "commit": "504f089e120c55419e6b8247b45ebfdd18570e75",
+      "published_at": "2026-11-13T01:27:16Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a118-py3-none-any.whl": "236f2f8f2c57e9c49bb66a53d901c9653ebb104a9d0bc7bc1e3a01c0603aa4a1",
+        "core-release.json": "58cbdccc89dd5ca0f20bec3c8af0e4106a673122d3182789c4e6ad49be958777",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a119",
+      "commit": "6d6ed5062508d30cc48444711827d329c47c8fa6",
+      "published_at": "2026-11-13T02:46:30Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a119-py3-none-any.whl": "acaa2eb46879fd886efd4b33cb47865c00493c43c695e81070e95778a8d0928f",
+        "core-release.json": "9e45fce2b1b529aaf220c4898196da2bf805dc8cc56125a6e5fa50e8ae47af1d",
+        "core-requirements.txt": "85fd6141e709fec5766570521673eda2190305c06f8e9c8097e568cfddf7d70d"
+      }
+    },
+    {
+      "tag": "v0.3.0a120",
+      "commit": "3b5ac51b962a10201d1348434c8917f166fd2504",
+      "published_at": "2026-11-13T03:03:33Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a120-py3-none-any.whl": "f835379fd8cd65053471e5f492157da762c2cb1f0d13d498a28a9914d021367f",
+        "core-release.json": "02adf010eff3cb007637a976639f61b4ae987377981307f5c446078e3e22310d",
+        "core-requirements.txt": "c13ba5a7d48edc155f9dcad3b1ff126e8dfa7789f03fbe47a43e008d05ae0b76"
+      }
+    },
+    {
+      "tag": "v0.3.0a121",
+      "commit": "d4ccdb181402278bea265b38ed4d2c06229e983a",
+      "published_at": "2026-11-13T03:05:25Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a121-py3-none-any.whl": "03a45983adcbb4b8f7ba64313879807b0b647bf37807659670366278a36b0f44",
+        "core-release.json": "822204e212ca13e59022bd9ddaa11c7b32f6d5930bf82a452934f676c41e14f3",
+        "core-requirements.txt": "48b26b5b040310971527b46aeae667cfc21967b20602677933cfbb2b666b3e49"
+      }
+    },
+    {
+      "tag": "v0.3.0a122",
+      "commit": "56a00de047da3bc62dece510b0a74ca80184b29f",
+      "published_at": "2026-11-13T04:20:27Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a122-py3-none-any.whl": "bff60f99c28fb8aae53a17593fd2c4e82b40bf0c64735c8d45126a765953b4d3",
+        "core-release.json": "2309822d7ee386bb000df6214aa733eaa5cd22dbfb5b44b0f5c74dde59cd987f",
+        "core-requirements.txt": "48b26b5b040310971527b46aeae667cfc21967b20602677933cfbb2b666b3e49"
+      }
+    },
+    {
+      "tag": "v0.3.0a123",
+      "commit": "22838567f8c48bcab721cf3da89ddc6cb087896c",
+      "published_at": "2026-11-13T14:19:57Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a123-py3-none-any.whl": "800f729b834da9295e947facf4a2536af65c5db278935e73c3bbfdf3d896b03c",
+        "core-release.json": "2f90c0d372f693c482ad39290f0f31d62766ac7e4177f73c89a0953353f8ede3",
+        "core-requirements.txt": "48b26b5b040310971527b46aeae667cfc21967b20602677933cfbb2b666b3e49"
+      }
+    },
+    {
+      "tag": "v0.3.0a124",
+      "commit": "ccb349347686367c3c87fb4cd8327042aaaca455",
+      "published_at": "2026-11-13T18:16:08Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a124-py3-none-any.whl": "f19d47a6a72126a8f1f6ec5b626ba34f84e058a4a5470de08c1b25b39b43a533",
+        "core-release.json": "7305637cf52820acd23649554329db0ef1d517f4323c086cdc5d7fad32bb1e0d",
+        "core-requirements.txt": "3c73e1012011d32dd1fdaa7edc28c1bf8d3f6e63f6cae5e7f3bca6961dd25cb0"
+      }
+    },
+    {
+      "tag": "v0.3.0a125",
+      "commit": "45a74b6300f5019e6d96bdd4059d7bd9bfb938d6",
+      "published_at": "2026-11-13T22:54:01Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a125-py3-none-any.whl": "4e74be9162273ec1317b12b344bdc0831c4186a2a48c0520f8a9b5e95092718d",
+        "core-release.json": "dfb06c354fea2888fa6b09340d1035e7977f5d81a773d4f298a97567909ab84f",
+        "core-requirements.txt": "3c73e1012011d32dd1fdaa7edc28c1bf8d3f6e63f6cae5e7f3bca6961dd25cb0"
+      }
+    },
+    {
+      "tag": "v0.3.0a126",
+      "commit": "7fccc7e68666f5aec3229547ca52950b5828e709",
+      "published_at": "2026-11-13T23:26:32Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a126-py3-none-any.whl": "53c3400052c99d51e2e8db3d2c8bf7a5d06e121dd95de29dc98dc14e2798a826",
+        "core-release.json": "e25084469c05573773eed20f190a9d1ba87b9d1df27ec50f33869b2a6bd5ba7f",
+        "core-requirements.txt": "3c73e1012011d32dd1fdaa7edc28c1bf8d3f6e63f6cae5e7f3bca6961dd25cb0"
+      }
+    },
+    {
+      "tag": "v0.3.0a127",
+      "commit": "6738204c8a9124cda47838c17d408881b3e56f00",
+      "published_at": "2026-11-14T01:11:46Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a127-py3-none-any.whl": "9abaec0091aa3fb6d7b4175cf72cc2bcb972a571f67c4eaab853d996bbad7270",
+        "core-release.json": "2cb2fef96e9a372cd04f8a52bf793119ae8b183d8a4604b4da515fa5950a4eff",
+        "core-requirements.txt": "3c73e1012011d32dd1fdaa7edc28c1bf8d3f6e63f6cae5e7f3bca6961dd25cb0"
+      }
+    },
+    {
+      "tag": "v0.3.0a128",
+      "commit": "21eb489a1ba6ea66894f0b56ebc42b7ed247bd45",
+      "published_at": "2026-11-14T02:50:35Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a128-py3-none-any.whl": "76ed2af9c64fe5b5a4c56334e52a995a814260526a93b589b8266b252ff66a6a",
+        "core-release.json": "41e863378175c0bbc0024fb9744c93a6bafe32012225ac6983a6491688d62ba1",
+        "core-requirements.txt": "b12982354c53916f521dd94bf24bfebe685e332dfb6db1f5e98e2855341079b7"
+      }
+    },
+    {
+      "tag": "v0.3.0a129",
+      "commit": "fdd89bd0b4ff098c31cb9681da935273f1ff0b14",
+      "published_at": "2026-11-14T06:54:34Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a129-py3-none-any.whl": "ee316c92119de8c59d2a31c8b06f470ec8ef36d546f84f7e473bb83e0c15b264",
+        "core-release.json": "4bcdb85b5375801a0c0583620c922bdeda2cfe7d4eba2332cecac6ab5c20f538",
+        "core-requirements.txt": "b12982354c53916f521dd94bf24bfebe685e332dfb6db1f5e98e2855341079b7"
+      }
+    },
+    {
+      "tag": "v0.3.0a130",
+      "commit": "ea8a5101555037224b18fbcb34bfae498f07d947",
+      "published_at": "2026-11-14T13:02:13Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a130-py3-none-any.whl": "e5337f474feeaa759f77c1b284565a246b09efd95fff5d60e9299e81a8c434d6",
+        "core-release.json": "02cf8fc23460ed1b5228a8b4a7b0df8d1fdee26a64a5fd6dd0775560ee6dca04",
+        "core-requirements.txt": "b12982354c53916f521dd94bf24bfebe685e332dfb6db1f5e98e2855341079b7"
+      }
+    },
+    {
+      "tag": "v0.3.0a131",
+      "commit": "41bb0ad684409e8d0b0b6701b2e058b4cb7b889e",
+      "published_at": "2026-11-14T16:58:23Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a131-py3-none-any.whl": "1d5ea0a1a52ed650cf1657d3e6165f384e46771759c38a26177d7defbd8d8a53",
+        "core-release.json": "879facc35ebb2b51c91be448bd04594a8322f5c8a6fbde904990853635cc6afa",
+        "core-requirements.txt": "b12982354c53916f521dd94bf24bfebe685e332dfb6db1f5e98e2855341079b7"
+      }
+    },
+    {
+      "tag": "v0.3.0a132",
+      "commit": "b24f62d703c3622614494fea836be3b4bcea85c7",
+      "published_at": "2026-11-14T20:59:42Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a132-py3-none-any.whl": "c49f05b97c68ff85344e0ac14afb367463113be77aabd7e260d26da802205b96",
+        "core-release.json": "e40df6377a43a2616a288c8ec68577b11ef2266aff613004b59bd7b517b24c2d",
+        "core-requirements.txt": "b12982354c53916f521dd94bf24bfebe685e332dfb6db1f5e98e2855341079b7"
+      }
+    },
+    {
+      "tag": "v0.3.0a133",
+      "commit": "c37ce0caa52fc3c9b7ab5873032c920388992ab1",
+      "published_at": "2026-11-14T23:24:11Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a133-py3-none-any.whl": "d64a282fdb30007429114ff12c5aa2e06a9bffb77800d60a2d382ef65592bf0b",
+        "core-release.json": "107f810b172508b7b4a5f5b86b9dec7ea2bb5ca0a89e0d3a0981d326e818089d",
+        "core-requirements.txt": "b12982354c53916f521dd94bf24bfebe685e332dfb6db1f5e98e2855341079b7"
+      }
+    },
+    {
+      "tag": "v0.3.0a134",
+      "commit": "b3efd39aa1b0e69dff2f2a821c9836a6b3619dee",
+      "published_at": "2026-11-15T13:25:28Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a134-py3-none-any.whl": "19f09add09cb8743d1531ea031d4787ad20ed5ce9cdab669bdf26e846577d163",
+        "core-release.json": "79713d192244e952bcb48286bdc7dbb83d185ce5124b52387f1c14a90e321395",
+        "core-requirements.txt": "b12982354c53916f521dd94bf24bfebe685e332dfb6db1f5e98e2855341079b7"
+      }
+    },
+    {
+      "tag": "v0.3.0a135",
+      "commit": "480d35d1e2b8814579d591e452e30a33cb147a5d",
+      "published_at": "2026-11-15T13:50:32Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a135-py3-none-any.whl": "760d79e9b7e68618dacd26490207cd06ee0aa966a208963f02c346a13ca63bb4",
+        "core-release.json": "90b502bd900037c935ad511118a44eea7a35204b6d6525a1ad7a5c7d495dc231",
+        "core-requirements.txt": "b12982354c53916f521dd94bf24bfebe685e332dfb6db1f5e98e2855341079b7"
+      }
+    },
+    {
+      "tag": "v0.3.0a136",
+      "commit": "229b460a0e19f19cdf5d02a11884c0013f46ff0d",
+      "published_at": "2026-11-16T02:34:06Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a136-py3-none-any.whl": "14490c5cc70b88995ff2aea2e0e6baed7a4866abbc8cf3899d9cbe89ac0ff0e9",
+        "core-release.json": "7db5cc2959c2cd4ff034b77a5aef5c0bd0e97fe45f58c144fdeba9415302be84",
+        "core-requirements.txt": "b12982354c53916f521dd94bf24bfebe685e332dfb6db1f5e98e2855341079b7"
+      }
+    },
+    {
+      "tag": "v0.3.0a138",
+      "commit": "6acc812692a18a988edf730d4712160c32761b8d",
+      "published_at": "2026-11-16T03:18:54Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a138-py3-none-any.whl": "3fd8b9342dd186db85539cb28ceb915263c05ea422e3d23e9f5995c1d65439a7",
+        "core-release.json": "335a00a982e724fdcd66bd9ded22586b01881bf6ce8690c3ba06205ded230dc1",
+        "core-requirements.txt": "5743fed7ebe7b5372f1b069084dc1ef18961abb1dbc993357bd3e3f78ad8cb64"
+      }
+    },
+    {
+      "tag": "v0.3.0a139",
+      "commit": "171142f3c7698c9586f16c9e2ba8179fa1d41403",
+      "published_at": "2026-11-16T04:16:19Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a139-py3-none-any.whl": "92c9bb883457047e9c3856e81bb693c665a25cdd1d98cd19fe5bad9809de56d4",
+        "core-release.json": "58c446e53e873b21690738419cc5bc8822f992d4975379af4b55767b90f2b1fc",
+        "core-requirements.txt": "5743fed7ebe7b5372f1b069084dc1ef18961abb1dbc993357bd3e3f78ad8cb64"
+      }
+    },
+    {
+      "tag": "v0.3.0a137",
+      "commit": "257f044feeff7fabc0c6b78a6ef92b212582d38a",
+      "published_at": "2026-11-16T04:38:41Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a137-py3-none-any.whl": "895d04e374ab249103122340dafa6b757bc0482ba328bf5a2322d1729b1e8db3",
+        "core-release.json": "dba6968ce1ea2e2807052deb73455f824374e3912054fb1501fb310a7308f60c",
+        "core-requirements.txt": "b12982354c53916f521dd94bf24bfebe685e332dfb6db1f5e98e2855341079b7"
+      }
+    },
+    {
+      "tag": "v0.3.0a140",
+      "commit": "8d18441339aa1a27eb4b07297ec669ae1867af5b",
+      "published_at": "2026-11-16T15:34:18Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a140-py3-none-any.whl": "9115e2a0c1afd68bdf36900c24cf79da8b69fca6deef97ab04395598ecd256c3",
+        "core-release.json": "e4554fc37168917fc4505bd26124b6d4f7013f6163a699338daf6c1ba93c6a4a",
+        "core-requirements.txt": "5743fed7ebe7b5372f1b069084dc1ef18961abb1dbc993357bd3e3f78ad8cb64"
+      }
+    },
+    {
+      "tag": "v0.3.0a141",
+      "commit": "78804f6089b33cff282d5e0d5c7bff670457f670",
+      "published_at": "2026-11-17T20:37:24Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a141-py3-none-any.whl": "7a0cd5d33b05e25459e83783844d680c4489548825d5c31670e299893b06dbe2",
+        "core-release.json": "d191e0a1882d32dfd5f22aebb31d76c674008801854dc59afefa5716e3a04957",
+        "core-requirements.txt": "a4b2effec4233ea46656a57c63afc45d03899bdbbe8141676d2a4467c38c8d00"
+      }
+    },
+    {
+      "tag": "v0.3.0a142",
+      "commit": "1c7422ca4bf04255ecba3720dfba3aa3d945f56a",
+      "published_at": "2026-11-18T01:38:00Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a142-py3-none-any.whl": "06687e7340ff748701b4f7b7249fec1b29acfe454255bb573b816bbd460cb45e",
+        "core-release.json": "bdeca933db585d9bee857c8c77f9580dbc8a61904700ca059cbdcf4024c60479",
+        "core-requirements.txt": "a4b2effec4233ea46656a57c63afc45d03899bdbbe8141676d2a4467c38c8d00"
+      }
+    },
+    {
+      "tag": "v0.3.0a143",
+      "commit": "034f32398a82670668b220ae1852397987ce4c5a",
+      "published_at": "2026-11-18T05:38:40Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a143-py3-none-any.whl": "c45f0b7351c3ba60e1e080d1e31f2ad44c5b5deb890eff1125831b1b7caff95d",
+        "core-release.json": "2fe3bf03ecdc0710e5d2d8b85e8b97ff1d00fa7e8015ead0e9d0cbaf2495fff3",
+        "core-requirements.txt": "a4b2effec4233ea46656a57c63afc45d03899bdbbe8141676d2a4467c38c8d00"
+      }
+    },
+    {
+      "tag": "v0.3.0a144",
+      "commit": "fae73357375a65690d8fb1738f650b9c66d82b02",
+      "published_at": "2026-11-18T17:59:52Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a144-py3-none-any.whl": "caf9870ea9ba502ad0eebe7fc3f32aa7d64d069b4e58275d743cabea8101a0e5",
+        "core-release.json": "6530918d6392939b9b6f13421fa98c8d9dd6564ba7c14f2a27b34d7d8d2c77b2",
+        "core-requirements.txt": "a4b2effec4233ea46656a57c63afc45d03899bdbbe8141676d2a4467c38c8d00"
+      }
+    },
+    {
+      "tag": "v0.3.0a145",
+      "commit": "47e8eafb2eff2e22e0df3df9d5ebee8b5b4c2e77",
+      "published_at": "2026-11-18T18:17:01Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a145-py3-none-any.whl": "258a1a63baabe6b8a5d6cf8ddf1535e50d65e810ad4c6229addb0124060f7231",
+        "core-release.json": "4e4c7dd3192ee25bae978dc1aaebb41dc354dcd8d46291758a289961c27fc901",
+        "core-requirements.txt": "a4b2effec4233ea46656a57c63afc45d03899bdbbe8141676d2a4467c38c8d00"
+      }
+    },
+    {
+      "tag": "v0.3.0a146",
+      "commit": "f98a7a8961d9ef114d4317344e40d257bba7ce37",
+      "published_at": "2026-11-18T21:47:46Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a146-py3-none-any.whl": "3a816e39e0d34811556069ef1999ac65d6f3914595d02929134730f2c1d6827b",
+        "core-release.json": "35c163c1bd3c1b201c070cb550e8a8876273ae0ccd8a7451f9cefbf23d67a2bd",
+        "core-requirements.txt": "a4b2effec4233ea46656a57c63afc45d03899bdbbe8141676d2a4467c38c8d00"
+      }
+    },
+    {
+      "tag": "v0.3.0a147",
+      "commit": "a1804ca5cd9c70694c7f44d2fb4b8ccb63445f97",
+      "published_at": "2026-11-18T23:11:05Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a147-py3-none-any.whl": "2a3f1712d8e5fcba567ee01d0fcd66801fca55e610efe7e09e6da34a56c4658e",
+        "core-release.json": "5239ebd515017bff89194c4ad2947b9efc05aa0b2693ff037a2911ceeda46cc2",
+        "core-requirements.txt": "a4b2effec4233ea46656a57c63afc45d03899bdbbe8141676d2a4467c38c8d00"
+      }
+    },
+    {
+      "tag": "v0.3.0a148",
+      "commit": "1df39ab07d549b6a0ec316be2ec602e78435ee24",
+      "published_at": "2026-11-18T23:42:31Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a148-py3-none-any.whl": "7bf4014c3d8e1649b912ead61c7a2358442a5a14a3436ae5f3654899c768fecd",
+        "core-release.json": "242999ca5013996d0c39116bdda194691d051b26181acc085f6a7263d4939110",
+        "core-requirements.txt": "a4b2effec4233ea46656a57c63afc45d03899bdbbe8141676d2a4467c38c8d00"
+      }
+    },
+    {
+      "tag": "v0.3.0a149",
+      "commit": "e660f31d79bfde4849be6c7eeffb189bbf764234",
+      "published_at": "2026-11-21T16:58:52Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a149-py3-none-any.whl": "f0f45fa4e292fbcaa38d8a4ec7332d17a520edfb9f36fe1ee217e54b0fa6bb7a",
+        "core-release.json": "3118e7b25e935c31a59eb9bfac5535137abe822e4a7fdaded1d6502c47e34a44",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a150",
+      "commit": "621989c00c7688357be7f02ab3b778bedff326f1",
+      "published_at": "2026-11-21T17:02:01Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a150-py3-none-any.whl": "591936ded57d5e578810c1fc7914eec88eb46b2195420edf04f60705c5d07c97",
+        "core-release.json": "74d06f6822f479c97e1ce50b93da0da20d12d9c42efd905edd03c15860ee0120",
+        "core-requirements.txt": "62f572bc64809b508da7b59ad302f6f02fc693e9b23975d62ff73270e7021835"
+      }
+    },
+    {
+      "tag": "v0.3.0a151",
+      "commit": "34e91f5bd5a88c07e2b23daecaca894318484c57",
+      "published_at": "2026-11-21T18:16:56Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a151-py3-none-any.whl": "b7f90af64dab295f51f659c781fa07e8d7cd6850871b5c7677ffe790bbd491c1",
+        "core-release.json": "2bf12b4c1f4fd94813b315bc8eb539c0564c8aedd8084790902a85e76e37993a",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a152",
+      "commit": "8b6528bd63a33d71bf8d31ccb9e1af0fc322f558",
+      "published_at": "2026-11-21T18:39:48Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a152-py3-none-any.whl": "dc9db7ab45dc4b9d4753ff780cad1d9a040d42886b03d3501563af0ae0ccad25",
+        "core-release.json": "2efb165e7779fe6f0d2b20fe10472513eadb217799e29b9d96d7f9a02bb83a72",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a153",
+      "commit": "a3085b92a186d5b4417616472aa343f8465cf348",
+      "published_at": "2026-11-21T20:24:47Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a153-py3-none-any.whl": "e61d10398a0e5b4eff116270992cc2df71085acadbf1483612d7fdc739e97cad",
+        "core-release.json": "4e719496195fe8e1ac0b9463ac903c63efa446723de20eb5107dc9650284643a",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a154",
+      "commit": "f78da549e4db627bb3a87b22271e4ec026bcace6",
+      "published_at": "2026-11-21T22:43:30Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a154-py3-none-any.whl": "50828b6f7353dd4fb06d31270d40fad1cd8e8ab38519ca9dd5d83074475297ac",
+        "core-release.json": "42606182bbab39f958383ea3c668254c238918c3ecd20e2324907cef151f640f",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a155",
+      "commit": "ad7c3e56154c96a47ad1e4ec0748ee02b3a36f36",
+      "published_at": "2026-11-21T23:38:08Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a155-py3-none-any.whl": "45432c3f986658f2912aa6e0330da816aaed9fdca49706888a510fca94cb828b",
+        "core-release.json": "c00503d1c3f0e8a5ff095dafc025a7ccfd79a983e4c823859d694266d5188db9",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a156",
+      "commit": "56333eb989088e043db86b1c1c636f699ce7cd05",
+      "published_at": "2026-11-21T23:45:44Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a156-py3-none-any.whl": "34a50fcbd8cc243e9791dd3e13182b64d50416bf8018ae848ba30b4f006ccd4c",
+        "core-release.json": "e985651a827273ce4c059b8a28df38f1376ee460e0a8151531d9547af866d682",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a157",
+      "commit": "c345ed4b8bc4d84c93e4e9b771b01b229c16fd1c",
+      "published_at": "2026-11-22T03:22:22Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a157-py3-none-any.whl": "74a5a6dd040e3f57993a26c34669b341e5689882d1645128b796c12d2d49aa77",
+        "core-release.json": "b306e5e990f2f4713d573dffdf2c67f91dbf85c42dbd6382f7469772554c3e8d",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a158",
+      "commit": "c6be21eeffc392224ac6b8e6b84087e03de5ac99",
+      "published_at": "2026-11-22T04:06:49Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a158-py3-none-any.whl": "d95406ab62d701b5a49d9245eab57109ba7a160fb71a5ad7eddd95e3238b76f4",
+        "core-release.json": "8c3901242f13f3561821ca2de545f447aecd26b1e8c73d39914dde9695aa5cab",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a159",
+      "commit": "4715034684307e9f0e0247fc2bb3cd06cb80a909",
+      "published_at": "2026-11-22T04:18:51Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a159-py3-none-any.whl": "be145d8fc71dc27b5bf6295df8ede147829822d3f73d79ca32be86cef145d6f0",
+        "core-release.json": "8a07d2142976ac2ce870736ced80ecfdecd3d6d77308cf3045668e4b5c15b1fa",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a160",
+      "commit": "f6d6697e154514bf27c828986a069d1611df7315",
+      "published_at": "2026-11-22T04:40:44Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a160-py3-none-any.whl": "058b33d65a68597c630dde4efd367a6832e025d269ecdc107bb2cd36aceba89d",
+        "core-release.json": "f9b1669624984622c9cf86841c6b93ed9964883fb39228cecc3c59072dd67bc7",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a161",
+      "commit": "aa93e4f2a9f290181bfd73568af94d67253b639b",
+      "published_at": "2026-11-22T16:07:48Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a161-py3-none-any.whl": "9d65252904691faf96c94a2bb1b02a975a3ab54b7bdf4111570ed016f3856b35",
+        "core-release.json": "1c2c378efe2876cdbfc6bed5c472c0d7987b7647688bba7e4dcb3bf076455e40",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a162",
+      "commit": "0ccc191aa410f7fc95df0c0c6bb3a03ad838ce5d",
+      "published_at": "2026-11-22T16:10:50Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a162-py3-none-any.whl": "715f021069d569809fef4b3cf4b441685f839de53fd817c00b68272fcc9be9c9",
+        "core-release.json": "4dfc86acf23faa924ea8f886143fb16fc44f793579bcf22647790984b635e282",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a163",
+      "commit": "d5ef35d884737594eff8089def877111d67e6127",
+      "published_at": "2026-11-22T16:28:47Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a163-py3-none-any.whl": "0cd78af2b3d6477d2c4228f2d00091c34941cde759d4e7b80c944e733b875bc7",
+        "core-release.json": "13d94037e536afcfad59dcda0ec4aaa2c141232a941803aed3b0bed061209885",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a164",
+      "commit": "8b9e5143ea94d9471d090569a8b525ec91110333",
+      "published_at": "2026-11-22T17:08:08Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a164-py3-none-any.whl": "9455b600bedbf3a7db99f90dfe961d6d330478e275cf8aff94b667af7a4781b4",
+        "core-release.json": "02f4756b8e7bb87a0eb468c18c5aa1deee92dcd3595702b551b1a0912a3cef78",
+        "core-requirements.txt": "62f572bc64809b508da7b59ad302f6f02fc693e9b23975d62ff73270e7021835"
+      }
+    },
+    {
+      "tag": "v0.3.0a165",
+      "commit": "f0393af43669cde1f174af56c085799b1618da9a",
+      "published_at": "2026-11-22T17:11:35Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a165-py3-none-any.whl": "62b1d41ea0011b68642d1a4571ea3e58dcb63b2c1c40209b8f11956e98cb4ba8",
+        "core-release.json": "48b81af55d266118b920647205ed0e140b0c30438cc52add27b0fea1a04cf757",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a166",
+      "commit": "f0e399327073bd61138dab42de303a975fe91528",
+      "published_at": "2026-11-22T19:05:56Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a166-py3-none-any.whl": "31ff96d1ba73aa7416a65d06bd3cfbc3da19fdda223a6af5541dbd37c0971e72",
+        "core-release.json": "d43027ae593f30c2190db4bddaeddad0b07485b866d9f7cc09478562313186c5",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a167",
+      "commit": "95b8cd18e8a0d26ef547fbedcfc147e0817b5d27",
+      "published_at": "2026-11-23T14:38:49Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a167-py3-none-any.whl": "e72cf8c0a9f94c3278b4d82524c90012c48d716ce1b6d42e25f30487a223cc47",
+        "core-release.json": "0503269a346c577d88c86ae212ebd96343fe80e783d8c1c5ccd168f8bbb5bdfb",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a168",
+      "commit": "ac986f12cee2781c46b64475d74971560569d120",
+      "published_at": "2026-11-23T16:40:10Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a168-py3-none-any.whl": "67a6f45f081ee78114ca32df6c6990332d371e58f471caa9b2ffd5aaaa8fa2b4",
+        "core-release.json": "a13467141cb7981b0a4b07fa3e2cb69100a7d63e1071552032e489862ea387dd",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a169",
+      "commit": "04b6254ae77bf51d5d32a534cdd6a9fce18fe46b",
+      "published_at": "2026-11-23T19:48:12Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a169-py3-none-any.whl": "afab07d4a4042b1b53bac6818c6ca1f2b6a8b27c7337e9a5c45fa2f5ef8c1a41",
+        "core-release.json": "7e1360d56a0fcb84162c145b5e0e9ac5c3c493ae2ac6dffba98481b1da6d61de",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a170",
+      "commit": "57808fe8ecb6944a248623bd1c718199a4852e60",
+      "published_at": "2026-11-23T21:17:20Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a170-py3-none-any.whl": "a46d2bb217513645ac011be307761e27e331ec4640269a33047faddaa933eacb",
+        "core-release.json": "5e0d7eee1349cfe5fbcb7da0ae389425b5ec805e7a94789a6b8fb2c1bc6acec0",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a171",
+      "commit": "4732eae19c899dc1d5b255c672aa96696d778909",
+      "published_at": "2026-11-24T00:11:16Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a171-py3-none-any.whl": "a1ba8b106eae9568a8f40e92ab252ceb1efd1889866b1c194ec73f388c9b9547",
+        "core-release.json": "b6a062d975e7edb0ce8fd8ab01693f89921630a3dd6b93a3bfb62b27158c98a1",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a172",
+      "commit": "f5afb7dc39f3d87303e00677d286aefe35283feb",
+      "published_at": "2026-11-24T02:42:43Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a172-py3-none-any.whl": "9b82e31b22e97cab8a1a64c53bdc3c95bb525618796abed6e3c1300095b43e83",
+        "core-release.json": "37ae63ee7829007df8861ecea7c9d46377bc745b64faa2fff5089239de2f3dc3",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a173",
+      "commit": "bafa453d5cbb665cd5d5e249862eb8b8c0511f55",
+      "published_at": "2026-11-24T21:52:31Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a173-py3-none-any.whl": "a81b41cf0393e7e0cba7be5cc2e3132a079f67f57fdbe52a713cdd68e4d87d8c",
+        "core-release.json": "9591adb1d5a4ece82513f4f3f7fc7a667939a399f7824fc09370dcf78a06deb3",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a174",
+      "commit": "2e8ab63ae1fd48b0f9bb11decebee8fd714e8107",
+      "published_at": "2026-11-25T16:41:56Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a174-py3-none-any.whl": "61cd7dd9ae3fe7508b5cc55a1fb55f0032dc1a3b5c041aea88b6c0ae793a2b68",
+        "core-release.json": "1951a8463a1ad82670245edf47c8293f67f2ac42638ed0d30ead3bd3c3c3548c",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a175",
+      "commit": "bd802835cfdb5dfa7b870efee5aff44fa163330a",
+      "published_at": "2026-11-25T18:03:33Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a175-py3-none-any.whl": "8f9f887259b92d43a204117fbeaf63037b10b821732b66e6040e3e66b16f6915",
+        "core-release.json": "eaa3d005158e228ae0ae89f4c0f985dfc41b83c3891a74460c5e7f5b9dea228e",
+        "core-requirements.txt": "62f572bc64809b508da7b59ad302f6f02fc693e9b23975d62ff73270e7021835"
+      }
+    },
+    {
+      "tag": "v0.3.0a176",
+      "commit": "760aa286f1ae85120aade8835f68d22d12602dd4",
+      "published_at": "2026-11-25T23:38:42Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a176-py3-none-any.whl": "ccd686fd80326898c386d99a67dd5f90002ac2d0e7bfe207f1b6581b364023b2",
+        "core-release.json": "6433076cc2a6a84352bf3c8b27d1b071572f4f46613e7f3e11845fa1cc315a32",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a177",
+      "commit": "08869491ac47258c3c65e063315d6b550d29816f",
+      "published_at": "2026-11-26T14:58:22Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a177-py3-none-any.whl": "f923e5abd3d9ebee2433ab87f59fb61ba5fb4b313aa33757aad6c8fecc985be5",
+        "core-release.json": "35cd660788b91a5fab943f158fed463a9112c686cc3abb4462d3c5210979ad56",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a178",
+      "commit": "45eeded741ea0dcb250b5cd33015a8edb5a9da16",
+      "published_at": "2026-11-26T15:51:56Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a178-py3-none-any.whl": "8000e7b7d897ec340ea0d0c81ee88468477ee81d2acc7251f2a619260251662d",
+        "core-release.json": "2fb205620d5f72ea0c0773773d0e745dbbb324603984c40ba93874ed2ab13250",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a179",
+      "commit": "68391797a4b829bfb5d16c6319d937e7069d8bfc",
+      "published_at": "2026-11-27T18:40:09Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a179-py3-none-any.whl": "0ee6f2ee2c82c81323f783b40fbc02dffa263ee3800f4a090ce2e4068b4a8811",
+        "core-release.json": "01f6397d2399b853652cfc0bfcc74ee3e472cce00cd17f22ff73a71f50b77ec3",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a180",
+      "commit": "0b3884d595c40fde7abf189aa1077de43612081a",
+      "published_at": "2026-11-27T19:15:27Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a180-py3-none-any.whl": "4ba31e84abde0d551e73e52dcbe136e0bcdc4d2762b02d30560ff8490d1c694a",
+        "core-release.json": "4aee1a32b09d2abc4db23821f2c690e7162ad2871b26bb63eefdb483e9fbefa4",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a181",
+      "commit": "ee1da11f0a6ff2f0c48d449df049f7243c25c4fe",
+      "published_at": "2026-11-27T20:22:49Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a181-py3-none-any.whl": "1d8721c742bbac07354fdbbe87e4955b2735c7a679ea34a23d0286912fd807c6",
+        "core-release.json": "bbc4ce17f44b5c44ed8b153cba973901c9d72bc26700b3d07e21b61e8154349e",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a182",
+      "commit": "2827779ac83c7106271376cda265abbc9e56f838",
+      "published_at": "2026-11-28T01:33:21Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a182-py3-none-any.whl": "33b800730821f45abbe4653ddeb01dfad9b17df1910a91f0bc06632172f2ae0e",
+        "core-release.json": "234842f88bd797074cc4f3a63df07b666072a18dbc8f72bcabf2b8e2767d9e98",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a183",
+      "commit": "a237a50d988664b75e2c3745677226cb89001132",
+      "published_at": "2026-11-28T03:32:53Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a183-py3-none-any.whl": "acd9a507628d620e38d7d34661308b60e3bf0a0172a84e3afe5964e07141854d",
+        "core-release.json": "3385a8ab401c850e0bdbfadcd2cf2dbb55eceb8ad4641dc8263241dd3caf4ff7",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a184",
+      "commit": "93837008495b29f8740d7732322590f06516b139",
+      "published_at": "2026-11-28T04:13:47Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a184-py3-none-any.whl": "90c10b1315f3b916ce79024df6d32e505156089acf967b142a47fed058191ec7",
+        "core-release.json": "0267133950beb4fcfe6d73a4613a0724fe25aabb37235b42610322e0710283f1",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a185",
+      "commit": "5e0ee902615c28937ecb3f9a4a5fc75cf039f422",
+      "published_at": "2026-11-28T05:03:07Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a185-py3-none-any.whl": "763fd79dfe1ff3b37d409577fb7af420f4c6c3c86c94748a430c078146604106",
+        "core-release.json": "e69600c12cccc585db0cac11a418f25ba45037743b709c933806fa75393b7394",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a186",
+      "commit": "99cda113e5b515a652d0f827fcc885b542f353ad",
+      "published_at": "2026-11-28T18:32:37Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a186-py3-none-any.whl": "6c4971588a32b9e7d6861c28a5ceb9ecce17eabe63c7ae4fdcc4ee06ef5ff089",
+        "core-release.json": "0096437164e5599d21baa9917ec87053dca7247b09e322f065bc432bf8a63d03",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a187",
+      "commit": "f05650504893ae322a5e6dc6d850b198d1085f42",
+      "published_at": "2026-11-28T20:18:39Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a187-py3-none-any.whl": "7f44aec1b3f9964dfcd8ddf03f438ac17ee33fa30336dcaeaa9ac8679e182d0b",
+        "core-release.json": "426a99fe914a366dbb7731551180e48d61683d652b80b28aea92066483d0b3f0",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a188",
+      "commit": "d0f735cc37c2c75eb422305e031c0fdbe5493a12",
+      "published_at": "2026-11-29T02:15:32Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a188-py3-none-any.whl": "47ea5e319001aaeba00b1c4e361e3bb28411e2a025fc98bc3dc2eb0dc694a5a6",
+        "core-release.json": "32c1fe69bab348575ec56c7544f8add81622272e5892da95a4f1ab69ac1f06f9",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a189",
+      "commit": "f022d55d74a457052b045d72158f19f4553ce27d",
+      "published_at": "2026-11-29T02:54:12Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a189-py3-none-any.whl": "cb709367eac611a46a2a40157830afdc035c10d2f959deccbf468d1676fd55f5",
+        "core-release.json": "b06ea08d7988f977e6e955c22a492ff3808b405cdaee8a99cd1b6029adf4ce08",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a190",
+      "commit": "0d5067493bfa1e95ccef4fb790c02cdd7400bd9e",
+      "published_at": "2026-11-29T16:08:35Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a190-py3-none-any.whl": "48a5af7719cdcee2866447ed28ccbc957bec9f554fe498723105f0be8e231a03",
+        "core-release.json": "a28d751c2410f8c30bcf51fa3cbf850b60a32c0f8b7d2899fb3beea3521f3756",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a191",
+      "commit": "2d895f7555d63b103d7682491b858818217d3149",
+      "published_at": "2026-11-29T16:29:56Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a191-py3-none-any.whl": "a8d09aebabf2ac7e55b9674e5ed758514a0c8605d985948a89400c9d652f5824",
+        "core-release.json": "560c509666616728540a31cd315a70353690250f9dde46014278d1cbae144bfb",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a192",
+      "commit": "e3838db8cad40de04a34c698f658154aeca07136",
+      "published_at": "2026-11-29T16:53:49Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a192-py3-none-any.whl": "bfbb5b93f14cc0454031221a6ca50b57b64bb7207b4e1d0a670cb73c24383a41",
+        "core-release.json": "505d66090e258164ca65bdcfac88dc9f6939e5f5fb79562989b8b3a87abb9cee",
+        "core-requirements.txt": "5df5a174ab04264864e218027267e3893a463a354789adffb283d4a5f55fe2ea"
+      }
+    },
+    {
+      "tag": "v0.3.0a193",
+      "commit": "7dbc71a75c7867dab7147e2a8400b1112b75bd04",
+      "published_at": "2026-11-29T17:01:55Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a193-py3-none-any.whl": "2ff243eb7934935ade29f8e97839a13db698cfb37f8d6671f2c15d78dc1921c4",
+        "core-release.json": "e5217d07039ecc7b517a1c388dd70cc7b3f34f95a67a036d305c815195343852",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a194",
+      "commit": "b0dfa1f92189c745019a426511f9d854f87dabb9",
+      "published_at": "2026-11-30T01:14:16Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a194-py3-none-any.whl": "fa61cfeb9ef4194ad55a9eaff89c8239f3fec778ba30169e79176ab849a0b334",
+        "core-release.json": "c28f40c43756781c99fdab9061111fd54c9bc910d893d102e4f6f9d1e27dbe20",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a195",
+      "commit": "42eeb4e2bb064fae7bde7cbd633a66bc9fa3d78d",
+      "published_at": "2026-11-30T02:28:55Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a195-py3-none-any.whl": "0cbd6a0c94b6183167a1f46b22ebf1d42e221c460246ac46a4123bc2c21d0c9c",
+        "core-release.json": "c9ed2f8771ea598869bd69bb8bf9468e1e0d851cac94c6824dc7fd1fb02e4443",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a196",
+      "commit": "1b2e683b0b274f2393146be3643dfbc9bfb0de48",
+      "published_at": "2026-11-30T03:08:41Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a196-py3-none-any.whl": "efed597134877e6baae249448d92765e3ebf4d31520c4bfebcaf32d47a712d37",
+        "core-release.json": "b6991481b5f2381cd4ef943febfbbec72633ab08b400a7db9c4672437755920e",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a197",
+      "commit": "6800bcbf87922665b789d5628b52d997f352c7d4",
+      "published_at": "2026-11-30T13:54:08Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a197-py3-none-any.whl": "b8b28e95e5cc987c6a6d0a8208db041918cf7621f4ce3ae38d14734155725ec4",
+        "core-release.json": "2a422ae29968e365dbdcd598314a146ce8f446ebcc6fbaa37ebcaaf109dd87e9",
+        "core-requirements.txt": "c3c3b60c669a048930d456836b9de05d0c7af273b118fbb5c25e498886d910b3"
+      }
+    },
+    {
+      "tag": "v0.3.0a198",
+      "commit": "1afeb287c4b44873ad98e4815dbf151181ec40ab",
+      "published_at": "2026-11-30T17:49:42Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a198-py3-none-any.whl": "bb0e513b28effea30c4278b4f3681abc5567d577ded190a091940bd49ef728f0",
+        "core-release.json": "2f48dda9a7046d5ea62260aaf984050a670eb3f64ccbeb17e43f09f21e3e73e5",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a199",
+      "commit": "9d19f277c7e21638aca3a128ae1c58842655b6ff",
+      "published_at": "2026-11-30T19:35:00Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a199-py3-none-any.whl": "f719cf7cf4ca26ef5ea36d2cc083126bce0432cd54d03e4d111c6396eba1d0c1",
+        "core-release.json": "da81daf0708b35cac37035faa192783115e43672ea708813458b4bf68a3387ac",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a200",
+      "commit": "d35d594bafeccc78c2560e95dd8cc554dfa44e35",
+      "published_at": "2026-11-30T21:11:48Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a200-py3-none-any.whl": "6e2606ba73008aa7b36a08cc7069d6ae59a986ebb335314ebc9b803b84e4f470",
+        "core-release.json": "803057317fba244ee1f4879e14341fd8d173dcc67d2c600a679774769a212a9b",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a201",
+      "commit": "bc224e122071c378431f397a1ea993854a429d4a",
+      "published_at": "2026-11-30T21:38:31Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a201-py3-none-any.whl": "f5226c87b9bdab59832f14b22e213db054401b6171f6897f60a4fdba53df1c32",
+        "core-release.json": "d0c30f066d26c4cb963c3a1058d0e790850daf5648c37689f4cb1627d481e6f1",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a203",
+      "commit": "f548ccb4fc363c516fba586ae4f5e470978cb209",
+      "published_at": "2026-11-30T22:27:33Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a203-py3-none-any.whl": "ff63f586da75b8ff44d532ccbcf37c26342fbbd70295ff9b80ac4bd40b78eb9b",
+        "core-release.json": "64033f06a133a815455a18cca9c41b196c8f74ff004b862124ac55e9ff92b52b",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a204",
+      "commit": "d15342b255e2edc0b3a331258a68f2e8ff373fd1",
+      "published_at": "2026-12-01T00:21:00Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a204-py3-none-any.whl": "bfc4275c27859363b5f2d9655d1e0c0fe37dbd07be5e2914f9e609cf507bdaa1",
+        "core-release.json": "2fac6df348304b0e4961074c4465a56b28b0039b380bbc8e37a7088386d7bb6a",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a205",
+      "commit": "d5b8a45bdceed572537d4154d2a59fddd710271b",
+      "published_at": "2026-12-01T00:41:48Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a205-py3-none-any.whl": "62f32602f5a69e8b3c9208c50a9ce86c1631da6ff0c910af7363e406b391de97",
+        "core-release.json": "715ea448d6ee15e877490d5247403f713d89d699cc8e19459440f28ac500ecbd",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a206",
+      "commit": "34bec3d60ce0288f8238755a8d18c4655c419299",
+      "published_at": "2026-12-01T04:44:46Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a206-py3-none-any.whl": "466e0bdb215fd6a2b6f30f0fa48163a50f89bfd512be47335618b74fb8cd957b",
+        "core-release.json": "f7b1d6972958b6bf3c2b72b333cc52a18f8629e7adf64b6546bcc599b41809f6",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a207",
+      "commit": "840406aae5df757a638c680a1c3c072924ca9fbd",
+      "published_at": "2026-12-01T13:43:09Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a207-py3-none-any.whl": "a62ac2f7230fc99bd0e05474a9249274a1351ed2f10bae992f0a858944433538",
+        "core-release.json": "06a96c2d2a702a63e04befd4d622bd6221acd483611042e9719daf34a0bf7b03",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a209",
+      "commit": "a36b14d2227d1f7a5bdf71d2487451b1783c6129",
+      "published_at": "2026-12-01T15:30:44Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a209-py3-none-any.whl": "0604432a1082a240dcf65a0cb7a238ef30b9da05f962f212840e4344e397fe05",
+        "core-release.json": "afd33372faae3815272ecf544a8ee51662d73b46e5ce7c4eb53b591981385171",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a210",
+      "commit": "7fc5588ed56b7017d2438d8e7b75770b455936c6",
+      "published_at": "2026-12-01T18:12:53Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a210-py3-none-any.whl": "4405a0c8319cbfa316e493c10b2e79e5aa6ebfa7652be7093a4add8be06068c9",
+        "core-release.json": "c54b215fe88c9889dc5075624f20697acb12880626cbbc1c2be44bc90a82f408",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a211",
+      "commit": "ce2b43ce85d32f7534b9bfef316992303209f56e",
+      "published_at": "2026-12-01T21:45:13Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a211-py3-none-any.whl": "a5dac05dd384af592c859227bc99d80d2f607c43bc041b85950aa820a90b5304",
+        "core-release.json": "95c0febfc4093daa54c14fb485abeee9bc18c6f001dba691e4530bd32c1385c1",
+        "core-requirements.txt": "d171b7902d36aadc068a1bd2829a02381ded8286797663790b6f149ea31b92ee"
+      }
+    },
+    {
+      "tag": "v0.3.0a212",
+      "commit": "2c2a6034cbcfbb6152e1de876196fbe29df6ff52",
+      "published_at": "2026-12-02T03:37:17Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a212-py3-none-any.whl": "96431fa9be459c57f993273d7318babcc291fc0b2035468598773c61c6e4d128",
+        "core-release.json": "cecac608956d6a1df532a3147e0517325721e8b8dc108d6b74ff13f2647e2847",
+        "core-requirements.txt": "b059da7fe8a240cebb06c03506b03ee5130320d3a9d816a925384bee623d7ff4"
+      }
+    },
+    {
+      "tag": "v0.3.0a214",
+      "commit": "2a12267b076752d534f94ff81934e3962d401346",
+      "published_at": "2026-12-02T17:50:47Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a214-py3-none-any.whl": "b537611d926d51e9c09fe4e2795a1ea4fa7191fa3e07a4f7e90126cf8e854bbd",
+        "core-release.json": "5b888c6072afd0bc068435f8023375422283a0896274b2617d4524bdb31c6223",
+        "core-requirements.txt": "b059da7fe8a240cebb06c03506b03ee5130320d3a9d816a925384bee623d7ff4"
+      }
+    },
+    {
+      "tag": "v0.3.0a215",
+      "commit": "d1f5031a3bc00d854511b425e0b940e595f3b2cd",
+      "published_at": "2026-12-02T20:43:48Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a215-py3-none-any.whl": "5b826f2968f9956b3cb15b4cd81a0ffa411073dd0a985bfbe2c4e6fd22e673dd",
+        "core-release.json": "6b47590ee5a4a610bfed68f7319863edaff16664b3a947c1978a729f2271ed97",
+        "core-requirements.txt": "b059da7fe8a240cebb06c03506b03ee5130320d3a9d816a925384bee623d7ff4"
+      }
+    },
+    {
+      "tag": "v0.3.0a216",
+      "commit": "60545e9d24fc080a45e6d34d7fa9aabd0577f794",
+      "published_at": "2026-12-02T21:11:30Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0a216-py3-none-any.whl": "7647ffffb231ddfdc95d76a929445082347aec048bc47044a39dcb3d5c301b22",
+        "core-release.json": "0451f76ea6b6160cb704ed3996ecf7011cc1bd27b55774e83b82e7738b06e09d",
+        "core-requirements.txt": "b059da7fe8a240cebb06c03506b03ee5130320d3a9d816a925384bee623d7ff4"
+      }
+    },
+    {
+      "tag": "v0.3.0rc1",
+      "commit": "00de678e58b1cc3fef752eba1a48707c6ae9ed7e",
+      "published_at": "2026-12-03T13:02:47Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.3.0rc1-py3-none-any.whl": "3096c65c596b8896f382dcca891c4f17ddbb985f587619143d6b6df6e2ff4e95",
+        "agentflow_backend-0.3.0rc1.tar.gz": "8ed5264c706d0ac40ab59509be44c7ef21db285f16a2ddda758438cec6b9116a",
+        "core-release.json": "8e5c1d3943a2f8b3f70cdf3184f4bf8f0d74ed3177afbb49f1e4b3fc54bc17ad",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "cfae62c0c91679e0de2b64d3d8f961e747736209e2d09f0175fa0a6a5757d16a"
+      }
+    },
+    {
+      "tag": "v0.4.0rc1",
+      "commit": "3b40bffa7e5e0c917fabcb5e798c5b360dccd5a6",
+      "published_at": "2026-12-03T20:49:11Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.4.0rc1-py3-none-any.whl": "c1e229352444c763f1c23cdf3a7e2b676b4114f0dc20ccc2a6239e17423dc67f",
+        "agentflow_backend-0.4.0rc1.tar.gz": "7b65f42d78d03ab1a56627543f3be531012c8f23bb3af29168c4ec285e92dbd8",
+        "core-release.json": "2452cec92c82438c9a0a50f8058b5d47330ce7aa0e364ff068dcb7fc806ed6ef",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "befa2df7e748f2a46f89c285ccc915d6557acadf29ff7b4c5bcc0116df970d5b"
+      }
+    },
+    {
+      "tag": "v0.5.0.dev1",
+      "commit": "f88dae421a87c07b1f994803d1dae1e6c1002eb8",
+      "published_at": "2026-12-03T22:50:46Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.5.0.dev1-py3-none-any.whl": "44626827279816215ec08f2eb277ccffb1ef54580e0aa72fed69fe6acf9273bc",
+        "agentflow_backend-0.5.0.dev1.tar.gz": "8e913ff46edb51cbb7dd2041025515c6a27dfffd6a2c755cb86fb920b785bcdd",
+        "core-release.json": "4ef5c20df4412e677ddd55589029cce79b423471232f70b0d1e63253e8cd40d6",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "a71f6adceda5edf059f8f66652a0cd2caf801eff6209ee92f7cf539670f688ad"
+      }
+    },
+    {
+      "tag": "v0.5.0.dev2",
+      "commit": "85e0e3411cce8d428cc4b5620fae7850fd008afa",
+      "published_at": "2026-12-04T01:28:21Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.5.0.dev2-py3-none-any.whl": "d5236db363f2e47e3c69b889cf44a3cfb922f01a4d985136d9f3196559aa04c4",
+        "agentflow_backend-0.5.0.dev2.tar.gz": "986cbb51a4f3f4176dd280e0e2ae0c2fe3febd552e571bbd2bfb92cfd4af8938",
+        "core-release.json": "48af7f31d3194410534336be9d96ec9bf7deffaf515a3f1f00d21c577ef0df1f",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "5ef3c96fcc1366c1dc18e9231f7e519d6b8966d4d2156a4d9f86a5ea602ec8be"
+      }
+    },
+    {
+      "tag": "v0.5.0.dev3",
+      "commit": "305e2248a5d955028dcdadc4d04fd60767bff301",
+      "published_at": "2026-12-04T01:43:26Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.5.0.dev3-py3-none-any.whl": "e4b12cccfcbc5cec9c1ce6f734ec2d5ec785de56161bb4730cef5e690bacf3b7",
+        "agentflow_backend-0.5.0.dev3.tar.gz": "8389c929db2dc318f8084a1a6f822e835623804fa7441f75b4c10b115bef8165",
+        "core-release.json": "6f3e7156018f324a7d7345dde1400cf4d35cb4fb11706ea703616d5caaebe649",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "7cc0a7a71673923d03f531400d5ddf2e99d5baf96f5f6090070165d42cee6a94"
+      }
+    },
+    {
+      "tag": "v0.5.0.dev4",
+      "commit": "bcea1b917fa84712a334c350d90d5535bb8d2e58",
+      "published_at": "2026-12-04T02:25:18Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.5.0.dev4-py3-none-any.whl": "68a74a2ae18b5ccd8f9da562bb3e804120408452bc235c625e811e25e96867ce",
+        "agentflow_backend-0.5.0.dev4.tar.gz": "52edb812708c33862bb36447851cd290ea09bac67a2ed083abb311c20341cc45",
+        "core-release.json": "b43d1e083e2e4afba1395da81e31047d0ad43270a310f66bc2897d3732c494f0",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "4adebf4019a50ad40171312d62e792af9c288aa255a6ecc4f2217e47b080e00f"
+      }
+    },
+    {
+      "tag": "v0.5.0.dev5",
+      "commit": "d2e304dbffe85d84bb350344680bb80cb7fe83b2",
+      "published_at": "2026-12-04T15:50:43Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.5.0.dev5-py3-none-any.whl": "9ae9fe363b44087332af1155dc6c6678528640c8578ef554793638089d00ce48",
+        "agentflow_backend-0.5.0.dev5.tar.gz": "7dcbbedc7b5082e54c2cc277201f3d42a6683a7f1d1e2d52b997e41e0728268f",
+        "core-release.json": "97bda42d2a01674229643a4af879a0f47a2884a534a1e00e6394191cc1f4732e",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "7fd8956e6316b7c03505cf702be544dd66f9b72342bcef47069b33afe7b27d0b"
+      }
+    },
+    {
+      "tag": "v0.5.0rc1",
+      "commit": "eb07251e2f23fdae85663bea57a73b2b5bd679fe",
+      "published_at": "2026-12-04T17:55:15Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.5.0rc1-py3-none-any.whl": "73d0ef1e32a796fe340d6f1c8ed3eab4d58710f27b0d572cc9607775fadf01c8",
+        "agentflow_backend-0.5.0rc1.tar.gz": "128e5883fcfa946ee4c7eeeedc4254225358f5c63aa6088171766a647005d029",
+        "core-release.json": "9d06f3fa8dee06b1cefc763046c233f9143d1b3122b1ff638c56bdc401291fb7",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "22ee9f70bbf1ffd2622bb08d0a1c421f10953eddd0510696a72d8052766cb2bb"
+      }
+    },
+    {
+      "tag": "v0.6.0rc1",
+      "commit": "05b0494c2fa825cac87eb1006f7c36d2670be240",
+      "published_at": "2026-12-04T20:37:39Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.6.0rc1-py3-none-any.whl": "42b7d27d4cbc734308caf8f5853011f19e454a5c34822e0603bcebf457c6ee01",
+        "agentflow_backend-0.6.0rc1.tar.gz": "81259dbd6887c192f5c7a3e4af3d4fff3d1d9b9dad7373ae0318d93a84242e75",
+        "core-release.json": "11ff085f71fb7ac71e2c4729a3facab1cef1e079c7aa5f60e10e72b4aeb7e022",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "22d681d20cc88bdea141985815142f1a813878433b3177ce72c4b55aaad1e24b"
+      }
+    },
+    {
+      "tag": "v0.4.0",
+      "commit": "3b40bffa7e5e0c917fabcb5e798c5b360dccd5a6",
+      "published_at": "2026-12-04T21:14:26Z",
+      "prerelease": false,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.4.0-py3-none-any.whl": "1696089896d0134f94a70e4c8b0f326d0e7c1003b771ad48df127f46c07aa903",
+        "agentflow_backend-0.4.0.tar.gz": "9b3161e4524dc8100178684537fe50d22720b1a7e90e0bdec812dd9514c82057",
+        "core-release.json": "b9ca2bfbbb737b30cd205ea3c5f87f837b4a91df450228e01fc19cf48a8e3a53",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "607139f99b1f98a513a1394950295b67a2cad4884b2a94532dfc44307708f439"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev1",
+      "commit": "cd655a7ab13d47482c9992bb7d454d772a98b738",
+      "published_at": "2026-12-04T21:27:02Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev1-py3-none-any.whl": "677191951ab1ee316becacced882c9dac0fbef14143c8f3b41e0f08d111a53f0",
+        "agentflow_backend-0.7.0.dev1.tar.gz": "71062dc10f08137fa576c765f1180b5a4cf6764b00decd649c042ffbc32a0f5b",
+        "core-release.json": "28c94ea7f71f7cb3f5b7975fd3506c94543c1f3c1941027ec4ee72815092ba9d",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "3b493b3fa13dc26277902ce0144deb0a0ba3d9abb8c2c3eb7113c987a5cce9d9"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev2",
+      "commit": "e5ac2129f5a54d46a07fc5795e1e5d9ab629d348",
+      "published_at": "2026-12-04T22:03:57Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev2-py3-none-any.whl": "5ef05d61023b9d224801bab8f8f2f8cb09f5116497cef8587c325d84f4276700",
+        "agentflow_backend-0.7.0.dev2.tar.gz": "6d5de4fe85f048964f09a334e872b415f8e48b305a476bae7558fc449007d695",
+        "core-release.json": "6be51db9d3d4c42440fd92a2d00fbb697417244b1a62555a2b2ef4c04f859ef5",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "9a808a3da9291860debb6fa396682f3b2536ed15ff974aa1a53100912ade528a"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev3",
+      "commit": "4f9b8aba296b1bb7d3d7fe803d87973467f76369",
+      "published_at": "2026-12-05T00:05:51Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev3-py3-none-any.whl": "a67b46bdb9f2a4ab2b5a0261d82678b371c27df914d268229f862802e4e594c5",
+        "agentflow_backend-0.7.0.dev3.tar.gz": "c919dec63a863434bcb5cfe4fe9ee657a1aff5d271e150dfb0f1870111487a35",
+        "core-release.json": "2c52e002cd8480113bd043c360bced42686f11db9b9cbda03ab650f5d621c78f",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "78d22c720d04b28252afd3800152c80e058f411d838c8fdd8b84528b50bfbb2d"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev4",
+      "commit": "e31662757c24f5bcfd737efad039440330796dde",
+      "published_at": "2026-12-05T01:41:36Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev4-py3-none-any.whl": "d15ab73ec1c89c17ec5e23db2dfec659b2846fb27f9b793dfc8ac03d800d8545",
+        "agentflow_backend-0.7.0.dev4.tar.gz": "d8a5fb88bf5fa65320d164ae9c0db9cf666b5193c7db09f815eecdb0423c68bd",
+        "core-release.json": "1568cb719ea78eee73e935fbcd214da1217502a7de6138804f3eb692d154690a",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "00579b425cac6605224a337ce9c92dbaa2892ea1014d6bd50d943bbc37289bb3"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev5",
+      "commit": "b2d23e760b3d277cc245d61ad80055066875a616",
+      "published_at": "2026-12-05T04:05:22Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev5-py3-none-any.whl": "52eb8d2eeeb09b2689002a2c38476852feed36b4abc0a397b59ba20fabe8d0fc",
+        "agentflow_backend-0.7.0.dev5.tar.gz": "900416be19abede1dd4aa9a8c1dbff7771aca4154a43cda82b085a9fe57c65c1",
+        "core-release.json": "95b37b61b8a8559f116338d698693bcef9839cd2eabe024589def71722eb253e",
+        "core-requirements.txt": "ec2452d766bdf06640a0d91021173cad240df8a6377719658f108bfb0f67f2ab",
+        "release-evidence.json": "39b8b44e9af1b553234d9e95f3fa2fe7d33f660bc3b4b1c07acd181d6b1b08b9"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev6",
+      "commit": "35d6312fc7ac8a2f80d49d71d953e3022515d8d4",
+      "published_at": "2026-12-05T20:11:16Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev6-py3-none-any.whl": "85f31c6d3d197ab8938a829fbcbef0c949f660958b71bef87cdf9fcd7623114e",
+        "agentflow_backend-0.7.0.dev6.tar.gz": "4d1d893a8ee2bb2d6207a5825cd251423171c2f058f13e9a3fa7fc6d896bf4bc",
+        "core-release.json": "0fcb481fcd4103221a40a3c88996fb4678e227529cd8f4a8e6a2f48954ffa7e5",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "024ef88dcccfe192a02d189c070beaba80c7a2791d4190debb0de2fac175f3a7"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev7",
+      "commit": "08740e8ec7b83d9fa649b104af487a7de458e64b",
+      "published_at": "2026-12-05T21:10:27Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev7-py3-none-any.whl": "69604e0948b390929a6307ab5119850628899d879baf95a026af6ecd1408183f",
+        "agentflow_backend-0.7.0.dev7.tar.gz": "6eb2dc662f68ce9f8c809ed8b69338e0d9cca28965859fd16970e805b99beb5e",
+        "core-release.json": "53c19218a30ede8fadf91e95bd591ed2af77d1d7a5c549842c6398c453cae380",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "8f381769c56a435c1aed3846207ca0cabb1f177293bd1a2e689b1157111d8775"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev8",
+      "commit": "ac70ee8a10dcad39458efc261b5b650f9ebcb0a3",
+      "published_at": "2026-12-05T23:43:16Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev8-py3-none-any.whl": "6736a18f0665d0cf05c3beb70d31a8d761f2c5966c3c2b7ef1eeff266acd967c",
+        "agentflow_backend-0.7.0.dev8.tar.gz": "80c658b1f984d2565d19e347cc7143ef48644d9e165799efe7934ec33cd15f6e",
+        "core-release.json": "eb769a9e20aca0e5be35e675171c5fed05ff1a641437be27bace19013977b406",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "e7dea22e97910adb9d70121a0981d987c1ebb93dbd6a820b520d710a25bf5fbf"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev9",
+      "commit": "b7432ec3ab7f58ae0dfcabfb5c3eaca53423ed3a",
+      "published_at": "2026-12-06T01:47:09Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev9-py3-none-any.whl": "27b54b733d22f74ad85ed85defd0de22b2b544fcdabe385c69abca2f1077f164",
+        "agentflow_backend-0.7.0.dev9.tar.gz": "eb0fc6a56386afcc016f9a4687c1e6ac13e7fd2c700d03f1a2faf18537441d94",
+        "core-release.json": "0dac4c676d7929e00c068c499798181939ecb4657d381c55bece41a6417b99b9",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "06b716a60ef1149142d6912116778f15a4811ec20d71a074bc6e70ca97d5be1d"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev10",
+      "commit": "0100666a24af840ffee2da89d4ed4c9cd705f329",
+      "published_at": "2026-12-06T03:59:47Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev10-py3-none-any.whl": "ba0a9d8e1bdbc9c83733fb87861d3133f98b4b732e3b72071286ac97e62edf49",
+        "agentflow_backend-0.7.0.dev10.tar.gz": "f897803ec47c7ad7f9df917aeacd6eaccfba6fb754eae6c49233f4af7d852903",
+        "core-release.json": "e877c64b889055a509a7446b399e51c27452a1a34dd61fedf0374aa00a39a151",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "35bd0ebbc465393dd1388412757c98514ad174fbf4660cd770f384a164e895b9"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev11",
+      "commit": "6420a9a85a1c525946bc2b5e760885cc73f40a8b",
+      "published_at": "2026-12-06T16:38:19Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev11-py3-none-any.whl": "1098433d091a85213d2a469224338a81b2ccb04f9872108eafa7a4bca5e065ce",
+        "agentflow_backend-0.7.0.dev11.tar.gz": "ea1da63ffee6b3c5900ec89e4190a221c7f7f92deb146077a2e3385c3d875b70",
+        "core-release.json": "631044f88f1d78bd8714901142740f245ca4034a5528f617b39c5963338b1e52",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "6e0a651e18c8a6b5932e623153aced800b7a3a32fb6a3864174ebfb5ec2798fc"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev12",
+      "commit": "051bd123e3eb10079cdd07587c6236310b4d9a4d",
+      "published_at": "2026-12-06T21:59:52Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev12-py3-none-any.whl": "57255c91317b7b7a0f57819ccb4e138358a4be06cd569cfa8700570a01158925",
+        "agentflow_backend-0.7.0.dev12.tar.gz": "db49d5613ddf2e53b5ab4a7b38910da40f13edae9a11ad33ec8799fd1a253bdb",
+        "core-release.json": "38b71075a465e24a63c8de6bd4ed114698aa20c90dc03da1598654438fb0322f",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "d7bc579e7aa3d11d0804e49b8b91556d88b70ff0f62f94bf99e9a5038e2ca18f"
+      }
+    },
+    {
+      "tag": "v0.7.0.dev13",
+      "commit": "dc3ed2fcad78b2e89a29b99931e0e2cd260ec002",
+      "published_at": "2026-12-07T03:21:53Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0.dev13-py3-none-any.whl": "5dd570cc5773ccfd47981408f6f4f3791146abadb9d9fbbb5f6ea6c7591ba438",
+        "agentflow_backend-0.7.0.dev13.tar.gz": "e41f3ae6a24394d687b9a84308773aae8fee8c9d4886792e210b01ed7aa3421c",
+        "core-release.json": "0c89e3eae467111a6d47d9f547e794e9c0f397b72e96894e4ed1088ea62910e9",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "7afc49981cee7590b6cc61629b44a5f4fa7b28635300aa7433a13ba27558ab0c"
+      }
+    },
+    {
+      "tag": "v0.7.0rc1",
+      "commit": "75c8e55ab45ac3fc90fa018989d9b7940b8fc7eb",
+      "published_at": "2026-12-07T13:37:25Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.7.0rc1-py3-none-any.whl": "b173da4d21f27b0c31716b1d7223e5a0cfb2e3b946a5be8388709537aa677aa4",
+        "agentflow_backend-0.7.0rc1.tar.gz": "356bec2a2915a257c66ecaf7bbd6856f074489da1595bbbf77eb186d7b42198e",
+        "core-release.json": "4f5aa62f550aa08dc6d2d00ebb8d9f612b2ec46602f0314983efc8432e344325",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "1e02ac2caf46de08a691c1a95d0a16711ab3fbbd3d62ea513abedf4801e903bc"
+      }
+    },
+    {
+      "tag": "v0.8.0rc1",
+      "commit": "1cfd7f3c03387b200f5c61204168cb67af958bde",
+      "published_at": "2026-12-07T15:04:00Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.8.0rc1-py3-none-any.whl": "b86b0402b58438d359384029800d5cc0b3ecde34255d85d50da1dd21d0e2567f",
+        "agentflow_backend-0.8.0rc1.tar.gz": "d7fbb12cc6e8e9fb668fc005e121851f11433e6b05d195adfc8ee7a744b10521",
+        "core-release.json": "23b5d499429f4b9f5b11a78f6dddb78df76858ec64ea89dea67af99280f9739d",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "ab1bb60f6c3a1520dfc067672e491c92eff37c8f999477b94f5056a2031d9e39"
+      }
+    },
+    {
+      "tag": "v0.9.0.dev1",
+      "commit": "64f82705b09367a2702686bd2b85d44ca2d04439",
+      "published_at": "2026-12-07T17:02:13Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.9.0.dev1-py3-none-any.whl": "96e26d2c34b86069fa66363ab611c8854fb8212e8b470d6d6d4264f09bb67657",
+        "agentflow_backend-0.9.0.dev1.tar.gz": "d3dc9b6e9ad23d4e59dcc0ea4bc87e5fb2f2ad72f55cb5ae70c8ea1afbc2ad08",
+        "core-release.json": "62d687590db73c5c9ad58908d500a6682bdce0cfbeffbf53d6181f15dea5b702",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "73030d6b5316f0dd3cf2699ed6d194818286a3d1be49f611e41e787337c5f731"
+      }
+    },
+    {
+      "tag": "v0.9.0.dev3",
+      "commit": "1b0e9dbfdb6ee614f30675797a21d67a498d632e",
+      "published_at": "2026-12-07T19:54:26Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.9.0.dev3-py3-none-any.whl": "de8d0cfe25fa5eb92d0b869dacbc85ee4b4225b4e07099e1bd0ebadeae3db0c3",
+        "agentflow_backend-0.9.0.dev3.tar.gz": "ba8a66e711d2285b655ba2af24d7c96824dde82b8c424035cc0959ac94663a73",
+        "core-release.json": "ddff8112a510e8cdf8f5622d5bd808332b5f5058df4d36bd69f266ce7a8cdb2e",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "b2c12cb877212cdad9a8792b80b2830e962c8fcd76923fdd1c8342902bd01cf7"
+      }
+    },
+    {
+      "tag": "v0.9.0rc1",
+      "commit": "ee875c7755fc35d8e618b34ef4d3e9c1461be862",
+      "published_at": "2026-12-08T02:04:55Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.9.0rc1-py3-none-any.whl": "a66ffd172365d21740a2594ab51b64315a67021ad6649f306b63251e3c9d1159",
+        "agentflow_backend-0.9.0rc1.tar.gz": "15dcda9ee9032cded0f8ad685377dcb6d19c9e00e9cb4616a4fe33800baab9de",
+        "core-release.json": "9896e14144e4c9f5b7674e91c120ed507fd7986fa113a0a542f642069599ab72",
+        "core-requirements.txt": "4a98e97551a412d48d785b2884707e7aa590be6165ca17e551c044d2b7bf1e79",
+        "release-evidence.json": "8701eb6f2320be3a549afc10a6596a0d4be9f853b458b9805899a33f9d9aea5d"
+      }
+    },
+    {
+      "tag": "v0.10.0.dev1",
+      "commit": "64d21310744e5e5daadba4091fc559ae8114b55a",
+      "published_at": "2026-12-08T04:09:18Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0.dev1-py3-none-any.whl": "ad66b5b21f77385f854d41682cacc46c2920a73cef8f837521cc7233c34c937b",
+        "agentflow_backend-0.10.0.dev1.tar.gz": "5f9b834aa28fd59faa871ea670cb6bf845946f17a26ba7d6c068ede4b14ba6c2",
+        "core-release.json": "d63beec8921721ea9add393ccc7379d5a61e63da729a9d4efa5130fa16c5bd91",
+        "core-requirements.txt": "4a98e97551a412d48d785b2884707e7aa590be6165ca17e551c044d2b7bf1e79",
+        "release-evidence.json": "4bcf063454b0c9cd72c7117f4ee47a29e04f37c727e59c24e8ba6b88a2ecbdb8"
+      }
+    },
+    {
+      "tag": "v0.10.0rc1",
+      "commit": "64593382777126449e03fd971652d0a87aac296d",
+      "published_at": "2026-12-08T14:21:37Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc1-py3-none-any.whl": "a2399ab98b8a3fcedfeedf53b1805f35317197a1e7d8285c6f33a9fa7deeb1a4",
+        "agentflow_backend-0.10.0rc1.tar.gz": "a2d5ecac906adae521d812080c0f48fce8a7bddb8c53141fa6e39060b5b061a2",
+        "core-release.json": "542e11630a54c26dd67edb40040bf6ab38788cfcbc15ee34094f2b638970ff66",
+        "core-requirements.txt": "4a98e97551a412d48d785b2884707e7aa590be6165ca17e551c044d2b7bf1e79",
+        "release-evidence.json": "c85cdee90208aa7393131141b9b8942413aef01d6a8ade804ccc2d88fe272b83"
+      }
+    },
+    {
+      "tag": "v0.10.0rc2",
+      "commit": "4be7ca27000f53dcf35570616f58a591cd1605dd",
+      "published_at": "2026-12-08T19:09:28Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc2-py3-none-any.whl": "59e16ea78d2b755f932ce8b444819b90325063b2a7a761c6005f3869b078e8e8",
+        "agentflow_backend-0.10.0rc2.tar.gz": "8bef050dc9aa5a3ba4ed40bfdbdb54e3aa504325f4369637c6dbbbfa824e7a53",
+        "core-release.json": "8d3c76b302e5ae9e96257276500c923dd5c19dc9c7305e20c38c8b1e0059c020",
+        "core-requirements.txt": "4a98e97551a412d48d785b2884707e7aa590be6165ca17e551c044d2b7bf1e79",
+        "release-evidence.json": "f32f36606eabfc766c6a0e0e61ce6971b7d30b2ff31f8f6bd55c7a85747fc74b"
+      }
+    },
+    {
+      "tag": "v0.10.0rc3",
+      "commit": "0b3a215e7d0eefed272957dae5e72974e3991c3d",
+      "published_at": "2026-12-09T00:38:46Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc3-py3-none-any.whl": "4a1ec9f324bf90b4cdcc80235a400d64cd13bd154ad30205830b6c73e267f702",
+        "agentflow_backend-0.10.0rc3.tar.gz": "8b42621925fe19ba640f05133e4cbd9a55d1b90e88ba1f13fd77102144886043",
+        "core-release.json": "33af790362bfb5089cc45dbf1731083b3f9ecb0132829352093c4c975e3b3a85",
+        "core-requirements.txt": "3f4ffae508d9c9d79b6fcf03aff0de2e93b9a8114dcf9211066ffe285ef7c221",
+        "release-evidence.json": "3092dc085338321bf2c2e362de75df0946e15a6413454276bd39b62572ebb7d3"
+      }
+    },
+    {
+      "tag": "v0.8.0",
+      "commit": "1cfd7f3c03387b200f5c61204168cb67af958bde",
+      "published_at": "2026-12-09T01:13:46Z",
+      "prerelease": false,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.8.0-py3-none-any.whl": "5bb6f4991e108ac0c1b380ec59d79f31d63dd2abfed8660083b225dd5ce44a7a",
+        "agentflow_backend-0.8.0.tar.gz": "ee5ad7113492dd3cb05691139214c64ceaf3410b2f9793cd9a2a60e6e05bcb17",
+        "core-release.json": "403bedc2a0390e2a8d4a5da5956c16d6b258575e395aeebb7e58f70ff515edab",
+        "core-requirements.txt": "8eb1a868490d7e479cb5948cd4db86925c9d19c18bc474dbc1b1b2a65dd4f5de",
+        "release-evidence.json": "5471a9c4b65ad3ea3da727f1b0bd4e0a98909eba2d2f36ec19012e83d84ab2f2"
+      }
+    },
+    {
+      "tag": "v0.10.0rc4",
+      "commit": "586682905f70f45b79878560dc16fec9f8d33140",
+      "published_at": "2026-12-09T02:50:30Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc4-py3-none-any.whl": "727a44b8165fbe24b832661ec4254a65bb12220001de714c4ed4ff39f36ae6dd",
+        "agentflow_backend-0.10.0rc4.tar.gz": "6fec3d485c87f1de48cb2aa8cbc51c3272290f3dd9ef976ff53e29f6567d5ea4",
+        "core-release.json": "48161fe052a5912f6fa069668d8f1274c7df36c87b604e410fdf5eba69698a7f",
+        "core-requirements.txt": "3f4ffae508d9c9d79b6fcf03aff0de2e93b9a8114dcf9211066ffe285ef7c221",
+        "release-evidence.json": "09fbb7fea776f8b631b8fccd6408a145477b0e949f6aa23139765770e9b6ff3f"
+      }
+    },
+    {
+      "tag": "v0.10.0rc5",
+      "commit": "918d0bd867a5f56eefe21f573dc8220a12a5e716",
+      "published_at": "2026-12-09T13:37:43Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc5-py3-none-any.whl": "749eed7d048141bfd63c6abe6b72ecf7baaf999d85455c3b5a1f988864fd9f64",
+        "agentflow_backend-0.10.0rc5.tar.gz": "1851265f05c8bd21493f04697bcda88df2390886b43b36c608b5b0895c5379f0",
+        "core-release.json": "4e7938a9186111080d36a090d4a87d50478fd196e35c1c576a521c9bad02fa62",
+        "core-requirements.txt": "3f4ffae508d9c9d79b6fcf03aff0de2e93b9a8114dcf9211066ffe285ef7c221",
+        "release-evidence.json": "7554c454cea970692cef7db32032cdbaa638caec03e145d0a56622cca511d54d"
+      }
+    },
+    {
+      "tag": "v0.10.0rc6",
+      "commit": "da8019b0e6895a02e861e69468cc0d81370ffa89",
+      "published_at": "2026-12-10T10:43:51Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc6-py3-none-any.whl": "39c97fce70f98fdd62508f343f665e0157661872b51e3efdb908ce102a33ed0b",
+        "agentflow_backend-0.10.0rc6.tar.gz": "114c3e393aea8ad0420c903cda91bc33df601397cee227f74870388af1a56ebd",
+        "core-release.json": "1584719c8940c654b6725b311fa5ff39b46654ebc8e2d77270d29ca097094012",
+        "core-requirements.txt": "3f4ffae508d9c9d79b6fcf03aff0de2e93b9a8114dcf9211066ffe285ef7c221",
+        "release-evidence.json": "71e54515cf92fc84d8e71e2e1c1e6f6341f9947486bcf91ecb81dc61e315aa87"
+      }
+    },
+    {
+      "tag": "v0.10.0rc7",
+      "commit": "b941152decbd1412e0b53938cf1da058cf912376",
+      "published_at": "2026-12-10T13:39:00Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc7-py3-none-any.whl": "5d1f8943fc00d3fbf188aa935ee7b96479cffacf7116e5c4bae61d0a4369b803",
+        "agentflow_backend-0.10.0rc7.tar.gz": "49a5c19cf12b293fbe8e0762638eca662d9c3248bf02fde99f4caba91432d76c",
+        "core-release.json": "1b9e42da7a1ce282d6042c8586d5ee7d19e5e4e1a6251093abd5f9301ab1cfc8",
+        "core-requirements.txt": "3f4ffae508d9c9d79b6fcf03aff0de2e93b9a8114dcf9211066ffe285ef7c221",
+        "release-evidence.json": "061a8683b4a3584e5548c580d966d8f20d6037f6c38521e8bef6a5a3359764b5"
+      }
+    },
+    {
+      "tag": "v0.10.0rc8",
+      "commit": "a25f437554c1ce453619f00f5ef0a77414e03146",
+      "published_at": "2026-12-10T16:42:58Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc8-py3-none-any.whl": "7f2ba7e033b2f59d66e4a6799b7a58358bf639c639fdac8228681495653c9550",
+        "agentflow_backend-0.10.0rc8.tar.gz": "a3545e7b3945b997e75a024f1502c49fb00890bf351a3913b3292315744c7ea1",
+        "core-release.json": "9eb0b2309776d3ff96edd25320ed1c8b5255b776bab6df96c463f8ee911bfc18",
+        "core-requirements.txt": "3f4ffae508d9c9d79b6fcf03aff0de2e93b9a8114dcf9211066ffe285ef7c221",
+        "release-evidence.json": "96d148445ea81e963ee0c2412bcab14b7f43a3147d996271850182ecb636907b"
+      }
+    },
+    {
+      "tag": "v0.10.0rc9",
+      "commit": "52777d041a3bf1e7709e221d559f6be2d8464417",
+      "published_at": "2026-12-11T13:38:21Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc9-py3-none-any.whl": "354ab580a5d522141d43663a5ea47e7d1cb84044d5f5259fa31b1c5fab6163b2",
+        "agentflow_backend-0.10.0rc9.tar.gz": "5f65f93dca8cdf0d1456be3d3c833927002c9dcc331ed92a22ebcd2ab0c29c60",
+        "core-release.json": "b352a1aba19fb1d60ccd4d311ce69f02b9ef786b7cba7a512cc187a4f2c9c41c",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "09f60662fb9d449beaa46d50c936c5cb19123a9ee7339de28d4ed9df3cc19324"
+      }
+    },
+    {
+      "tag": "v0.10.0rc10",
+      "commit": "d2b7e4a888baa1b326de5671d7e07708d6bdbb86",
+      "published_at": "2026-12-12T04:05:02Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc10-py3-none-any.whl": "ddc9365948f6077fced31f8f02f288b0dd345f4268f8286cd28d32bde1b7d49a",
+        "agentflow_backend-0.10.0rc10.tar.gz": "cfb1964db79b406fb1a82aba6658814fc7d6ecb7939012d7fbaca721c3019bac",
+        "core-release.json": "b3015bfde11fe6cd8893f1f6a7f6c456f3cd492118278e1699d01e98c7094f7d",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "a1a21d5e2c0b358240626833c0de376fcfad9e7bd914ed584f35e56b20f87fcb"
+      }
+    },
+    {
+      "tag": "v0.10.0rc11",
+      "commit": "fc26728a8cf30a814421a6c063f36f943e387eac",
+      "published_at": "2026-12-12T17:53:16Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc11-py3-none-any.whl": "7bd305eded5e905a672723ac0eca960be91febb2a2cba3a46137a61299249f86",
+        "agentflow_backend-0.10.0rc11.tar.gz": "b33c1e8ff2a34779ea38348ceb04df5d130ad3f583584ec3fd7a1986ce12ad75",
+        "core-release.json": "35cce7f1bd6a8f2ada0a70ea930bce081144dfdb8512fd495a3591408f0a36de",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "80a443469fd49b4f4c866bb73a88150085dab16d4419742e0c257c3d3f51da99"
+      }
+    },
+    {
+      "tag": "v0.10.0rc12",
+      "commit": "592bed88bb8d796dd6d6cfcb5953017486c9d35e",
+      "published_at": "2026-12-12T21:20:40Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc12-py3-none-any.whl": "ff9496ce2995541084e5db34ec6f9e5ba83d026a11271bf424ede9f570cbce3a",
+        "agentflow_backend-0.10.0rc12.tar.gz": "660bbcf172b851b1c031c7a80bcd52b123a95b7c9d3887ce48ff5aae5bb40308",
+        "core-release.json": "00ac29f038cf99048199c1f5c038f60c73284efa319461dcb6b8be7df472b241",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "9374c201bff38ecf5354fb40e08e8986e97d5ba4343ea605362828f78914351b"
+      }
+    },
+    {
+      "tag": "v0.10.0rc13",
+      "commit": "2ae2efd8c4ad5c66fcf718f2364b8a4b25145ded",
+      "published_at": "2026-12-12T21:46:14Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc13-py3-none-any.whl": "e629ba6cd0802fd16b4bacfc89de2090d6c4f439fdf2596e1f1a63b2799caa7c",
+        "agentflow_backend-0.10.0rc13.tar.gz": "ae91a623412d1fd50c99c43d87bc057f9a6ee207624597f8a0589140cc0c59f8",
+        "core-release.json": "edcf7163d8859283e92b8adc96b90697fcb3274685ca48af1d327037b6c88527",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "ff9280c345f538729fd1640bfd88f3eb754b856845190c25e5eac6df88129fc0"
+      }
+    },
+    {
+      "tag": "v0.10.0rc14",
+      "commit": "43b4bcbced318c725dfb4ebc9990279a37d9645f",
+      "published_at": "2026-12-13T03:26:40Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc14-py3-none-any.whl": "e33bcb0bac7788505b8b278390d94b2eb1845531ae514d9e25670605df96a235",
+        "agentflow_backend-0.10.0rc14.tar.gz": "f9c4f08962d25126fb85298598f78dbdb33695fd7da8c7538a317a69f2fe439f",
+        "core-release.json": "5d7d89d378418e741db4e1f2cd2bfceb0b55dca82e4171f3bc56d7752fd5e56c",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "e130986e064ca6d2899c694b002a4e78bcfaf1d311cb6b5d26e12f42c0ec5e70"
+      }
+    },
+    {
+      "tag": "v0.10.0rc15",
+      "commit": "0b897b49ebde2006fc85834b78554dc313e09de2",
+      "published_at": "2026-12-13T03:51:20Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc15-py3-none-any.whl": "1c7fc461d39bb7d77374389f0761594e813b9943a61eecd4398ba094ce318c30",
+        "agentflow_backend-0.10.0rc15.tar.gz": "d06ba583152dc8c3b44b908f4dd48248c4e5d0dfbc7f729535a2f983d71ee835",
+        "core-release.json": "caa81ceeb8321c1c9d270b8086ceb6a0b5e7ce4a3069fc0f35c2fcef5e6a692e",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "a3542ec06d3855a3c496e4764b0984bfaef0f15aa2eb8379b159a52ad827b142"
+      }
+    },
+    {
+      "tag": "v0.10.0rc16",
+      "commit": "97a29450edd91288dabe21d6243501b1cbe672d8",
+      "published_at": "2026-12-13T18:25:13Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc16-py3-none-any.whl": "cb108be381561f2ae27ba2a41ed24402ecdee05d8ee537b4e9ce78d65d9f1221",
+        "agentflow_backend-0.10.0rc16.tar.gz": "8c07635e258d2577900e30f707a0fd800c149f33887af48da76d567e8384687a",
+        "core-release.json": "d70a9adfe4ff18bf50c7683f3462da96b1aaecc16d3cce795b53440a81ddd010",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "d4f632b2e16d94b3e7e86ff53aeb196645d2bad2627f225a1d78c2271d8239ae"
+      }
+    },
+    {
+      "tag": "v0.10.0rc17",
+      "commit": "85c40801135d942eab8463a7b1c95a3a5470c968",
+      "published_at": "2026-12-13T19:49:08Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc17-py3-none-any.whl": "fb04e0f296e23e4f46542052dffd0e4ebd8ed6649598413f5de4dc6c978beb8a",
+        "agentflow_backend-0.10.0rc17.tar.gz": "21489959fbdbbda74e97b9df7ce76cf60813fff64294450ec5fb4b435cdb6c05",
+        "core-release.json": "a0bc05078be85870b8b1cb02c19a839baaefb15c932bedeb3466113907593e02",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "97e830b42665291fd951dfaeddb05528249f5208627d1156f0f523ab26a11f57"
+      }
+    },
+    {
+      "tag": "v0.10.0rc18",
+      "commit": "f7a60578ccbfbeaa1cc61e73bd51e2e20b2d6fb7",
+      "published_at": "2026-12-13T23:53:53Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.10.0rc18-py3-none-any.whl": "6000b4398b8275c7b2d1a473047fb7818ca9be303a5e48ab0a7fe6de904b03bc",
+        "agentflow_backend-0.10.0rc18.tar.gz": "2afa5949401ea90c9dcd8733673c8eb90ee7dc66727f439e02c5837c0c742710",
+        "core-release.json": "0d7a1b985a419322d9ade94d685f6bbd2c4e272ce08650f60cce160e3fb3ade4",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "818d11d5a7a87ae0f86cbf141892580619ad78fba6c2a1eb080200abd06ae5c0"
+      }
+    },
+    {
+      "tag": "v0.11.0.dev1",
+      "commit": "7056f66cf3586c4edca329c0d3ca851fc3d72674",
+      "published_at": "2026-12-14T00:40:57Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.11.0.dev1-py3-none-any.whl": "96ebcb969aaec70cfa547dd99050c00e0f7a3edee9f72c0badf4cdeb12bb7653",
+        "agentflow_backend-0.11.0.dev1.tar.gz": "1ad2fbf1d6ae45cdfbac4fc3fac76b8c70787ecb8cbca9575baab2c84a395fb6",
+        "core-release.json": "473cf815653fb7674ccac9d1a0469c69a827513420baeab60ad83a927328db7d",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "2b2ce68e324216e98171808bbd9104e1597dee7a3412dc05647a144bab3b6ebf"
+      }
+    },
+    {
+      "tag": "v0.11.0.dev2",
+      "commit": "4200535fd4afdebaddaa9647c624eebc13c14959",
+      "published_at": "2026-12-14T02:43:57Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.11.0.dev2-py3-none-any.whl": "93810dcb1d22b5aae792e11c4c06fd5aa17fe08509aa0cc494db0472f91647c0",
+        "agentflow_backend-0.11.0.dev2.tar.gz": "463b891efe4473521aa7b4230c667c041544c816d169f533ad83e2f853cb559d",
+        "core-release.json": "763486a3685887cfeb02a054ee061a3ab2e0f07d8871e02f3b2d38bbc1a11a35",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "5649c0d18d432f617eb6b778bd9c96d39a81ec0de5e3c53e18833460c1bab325"
+      }
+    },
+    {
+      "tag": "v0.11.0rc1",
+      "commit": "6929b043460fee40a1dabe9563ea4c9e5529bf51",
+      "published_at": "2026-12-14T13:37:17Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.11.0rc1-py3-none-any.whl": "e418e6d1a6948e497b63432f0722286456786b314b8cb1704e5ad9ff51ca7fb6",
+        "agentflow_backend-0.11.0rc1.tar.gz": "8ff6ae4a9805133bb1a67c0cf7bd8d3cc526fa2710d607e8641bd645a0f20570",
+        "core-release.json": "ebe31bada3384a6d7ce850145b09dc28db1b3939a4942795693f9bcc95190442",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "088d5b86ebe4e48f11055eab3d45515b38485f5fb70ebb84e1925d78b30b3ab0"
+      }
+    },
+    {
+      "tag": "v0.11.0rc2",
+      "commit": "7aa7a3e70355025269827230c43d0f2afd5790b6",
+      "published_at": "2026-12-14T20:36:47Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.11.0rc2-py3-none-any.whl": "cf06ee317d13cb563682eaa5a1b626e2d4732f7c4b359f5968494a2ca08ac729",
+        "agentflow_backend-0.11.0rc2.tar.gz": "8bdc0e588eeb6a1c03205dbcd5b02d24ad9ab61944a6593e8e3af4ca5da0ed0b",
+        "core-release.json": "d94da0de4ed441481c59f98996d436bf3938bc7603c53127d9ac0014e07d9672",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "4344b50d97cc5ac4d201165e599c5b9d7abaad53550fecbf671ede5546453389"
+      }
+    },
+    {
+      "tag": "v0.12.0rc1",
+      "commit": "a6e840f15106870f03a33887ffd64f9732744ac8",
+      "published_at": "2026-12-15T13:36:44Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.12.0rc1-py3-none-any.whl": "bcc56a7bd80faa3ba9b6b5c4c7206d4e37d63ba4317bcb635cb2d29626e28399",
+        "agentflow_backend-0.12.0rc1.tar.gz": "a4aaef879add010b4adcd0d99a4db506aa6ea1acd8308efaee0368acd1ef89f0",
+        "core-release.json": "10087c6b4d36a33335d44303e9ded97bae52566a5be29c920da183a56f6a005f",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "4b25854bbc35a75703a053c85896d9f7ee8b7d5911610aa16b85a9f394025e55"
+      }
+    },
+    {
+      "tag": "v0.13.0rc1",
+      "commit": "b9c63b773ace72debdd809ab0c944e620a0282ff",
+      "published_at": "2026-12-15T17:39:28Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.13.0rc1-py3-none-any.whl": "107b966b67f544e79c45812e81f65ec8c92c4fc34130db60ceaa9dafc28b0786",
+        "agentflow_backend-0.13.0rc1.tar.gz": "9800391a6195289d841e66d06f8ef90eb22ef1afe70e2391ab9d01ccfa3b7ebd",
+        "core-release.json": "90d5e366a8c1eb953ec0e41cafb4287e15ca70d7eb7c4a5757ca7a5d16e9e1ca",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "705f1d2f8398fae6865724ed2c691964517e25dd9d1481d33cc5be00b83457ed"
+      }
+    },
+    {
+      "tag": "v0.14.0.dev1",
+      "commit": "eb74957441adcae7c8f77c6f7f5ddab1b5ea21bd",
+      "published_at": "2026-12-16T00:43:39Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.14.0.dev1-py3-none-any.whl": "99039ac84a6690ec976a7a17c5b497b9522340ebdc0024db56b06b6421a5be0e",
+        "agentflow_backend-0.14.0.dev1.tar.gz": "9d2ee7db3438e9bc783014b43875c3597dcd99aa618e5c250929618a96ee47d2",
+        "core-release.json": "6e8cc8a55a29c26a2f8ee70706e70bb9ce0e6ab26d22c838325fa24331efeee1",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "3527f76ccbf981d7becb9501b26096ad9fbd80c18ef4b91aa2782e2b465b1f95"
+      }
+    },
+    {
+      "tag": "v0.14.0rc1",
+      "commit": "b58c9f56494e4dbf0bf8f497f0151a6ee457dec2",
+      "published_at": "2026-12-16T14:03:41Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.14.0rc1-py3-none-any.whl": "8937db0614eae5bffe44742d17bd22bd7cc4a22da5c27e67437c2a474ffbaaa6",
+        "agentflow_backend-0.14.0rc1.tar.gz": "35de502b215c32b4d8064d6c947bc62b177269c58f8b5dfb730bc849410147c6",
+        "core-release.json": "472e1a299d1c8fa283ea19acae545f64f3afadd79c16e34791dbcc2069c0fad1",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "03542671c0ea859ed13095d7410d6a6f03e78b8d5ac3a4bed5cf78d757e8c5ed"
+      }
+    },
+    {
+      "tag": "v0.13.0",
+      "commit": "b9c63b773ace72debdd809ab0c944e620a0282ff",
+      "published_at": "2026-12-16T19:02:37Z",
+      "prerelease": false,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.13.0-py3-none-any.whl": "191d080d30421d6ee87335fe88f6026f2e109eaa0658184a70b93a6a19066786",
+        "agentflow_backend-0.13.0.tar.gz": "6d8308404498d1dbba14bb18c1709fb7514bb61a154c9f1052a119c02e7f1737",
+        "core-release.json": "1afd7ba876f89b208d9cbd221ab0913411afd4092455fd169c2cf7711dc80fe5",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "e34831d7ac13235b19d29bbf4324f1aa2f071fd6d39146eaa82dbcea7a420333"
+      }
+    },
+    {
+      "tag": "v0.15.0rc1",
+      "commit": "eb8fc66f55629ae3e01356b87eafb2c7af011d9a",
+      "published_at": "2026-12-17T13:30:16Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.15.0rc1-py3-none-any.whl": "98eaafc698db473a7e85f9f59484bb417b569094dd61fa31edf3a455fcce614f",
+        "agentflow_backend-0.15.0rc1.tar.gz": "f6a67d2571d8b3b9b23045aba368e9dd9bd59b9516eec9962086e8c6a50fe3aa",
+        "core-release.json": "5ac20414ff18d2828be1be2d58dd302c7640cd1e4f194cd9febd6b7ec9a1dbf2",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "b6d8350a48700af6a4694238beb4518cb16687ea8622f0601398a1263efb43af"
+      }
+    },
+    {
+      "tag": "v0.14.0",
+      "commit": "b58c9f56494e4dbf0bf8f497f0151a6ee457dec2",
+      "published_at": "2026-12-18T07:10:22Z",
+      "prerelease": false,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.14.0-py3-none-any.whl": "f8da0f49b2fddc018ef698fca574f3a071e9ed1af96d7d7c1f3b1b9b410a9b29",
+        "agentflow_backend-0.14.0.tar.gz": "2440fadc2f6f8719d1f1cdc0bef8d8aedd024d7ae2d67bcc74d2a26af127c68e",
+        "core-release.json": "ddd3cc32aafaf47da587ebe20f7ff7e969b3232c18629d1346240d5171711f81",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "60f65c16e7648dc5154ea2cde99e16dca746e3149338560c4df56358817231b9"
+      }
+    },
+    {
+      "tag": "v0.16.0rc1",
+      "commit": "0db60b8381ccb26a0268fead9ccbbb5a138e0eec",
+      "published_at": "2026-12-18T13:35:24Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.16.0rc1-py3-none-any.whl": "7a8f61b33b76fe6067f751f229d283bb237dd913b4ff5b2f19f83b0ebff7fcaf",
+        "agentflow_backend-0.16.0rc1.tar.gz": "4d80c74b9e4a32f3030b8c8203e926645d84ca4693431c60e2831854bb61f87a",
+        "core-release.json": "4899441d4cbe6daa13e969c3f64ad47e2bef0fe93de20effda5d20a5643b2cfd",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "2c577b4acbca58111fc24ae9fbc4d6824e418fc93fb81706c61f89dcc40ee831"
+      }
+    },
+    {
+      "tag": "v0.15.0",
+      "commit": "eb8fc66f55629ae3e01356b87eafb2c7af011d9a",
+      "published_at": "2026-12-18T15:59:06Z",
+      "prerelease": false,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.15.0-py3-none-any.whl": "01d8ee0dac450717d19640090b1fc4d861a9cdfbeaa285642cb96c1d8ffce7c5",
+        "agentflow_backend-0.15.0.tar.gz": "f7797bc5f7954fd86c7caee847a1996de5fc1c00100d742a95e8e3048fa7c837",
+        "core-release.json": "e66db00743f20160467a9998d77c7c7cb380c082e2c08c9f4d897b7e938e17ee",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "090915a42b54a9727318d5950b8cd9abba4db8da318397429ef1cefb5f7624fa"
+      }
+    },
+    {
+      "tag": "v0.17.0.dev1",
+      "commit": "5e539ccab8100466ca4a61ea9e2feef33ae713a3",
+      "published_at": "2026-12-18T19:50:51Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.17.0.dev1-py3-none-any.whl": "cbd5d2408201fec3d8f38804c84b6d80f755a9b27abba1a9306615d242af99ac",
+        "agentflow_backend-0.17.0.dev1.tar.gz": "a3af2eab6795e157ff3e7f46aa03eaf3f27e174c97e3b10444c8fa77e190afc9",
+        "core-release.json": "54c10f5c78e30767b260128997e80c45bf2cc6acdd98c921b4daeba78105f5f2",
+        "core-requirements.txt": "bce45231639bf1e8227fa78fbbed6c37ea0fab95e484bacbd63423065f67a2d8",
+        "release-evidence.json": "9f8939157869e6457b16adbb09bf27e8e90ae4185392e381cf69db092ea8b8d1"
+      }
+    },
+    {
+      "tag": "v0.17.0.dev3",
+      "commit": "01a4652122bc7dea9a090062442a7189bb883951",
+      "published_at": "2026-12-19T19:57:08Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.17.0.dev3-py3-none-any.whl": "8830a8dedf21f57889418802c6d9253ca88dd96d184651f178a55beef04dc9ed",
+        "agentflow_backend-0.17.0.dev3.tar.gz": "f2c57feca27598b8a3935d8ddf92b227d473719622756721c4789609c5746e64",
+        "core-release.json": "d2934b94f39feccb6ec46c6d6e9b2f8f3f54f4e9d5af660d4f233ec098c26c0a",
+        "core-requirements.txt": "0c5d6caba1a87e2585f7c86c69f58123ae156eea1276ae82c8e7429f6f7d679b",
+        "release-evidence.json": "679534ef4c85c56f11ee8a000be7f8ad3350022ddcc2f78b56237a49c58f1522"
+      }
+    },
+    {
+      "tag": "v0.17.0.dev4",
+      "commit": "9ca4ddc3109c6965cad7aaa583d3a07a5e6cfe99",
+      "published_at": "2026-12-19T21:56:35Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.17.0.dev4-py3-none-any.whl": "958bf1b3610874ed0fe9baba0aa7a48babd4c94a9a1ef9679c5d1904d14233dc",
+        "agentflow_backend-0.17.0.dev4.tar.gz": "d2fb5686077f7145b5b0f4b56157b007c941f2eddb587c4b73bb7ecffeb6ccb2",
+        "core-release.json": "e27a1ef54580a5418d5a40bacbdd864ea61e21c41ecb208f02c2810cb8940412",
+        "core-requirements.txt": "0c5d6caba1a87e2585f7c86c69f58123ae156eea1276ae82c8e7429f6f7d679b",
+        "release-evidence.json": "88aeeb4d088684779be3aafe84956b0b2ec1b1d0991b07021a643a5656fe6fe6"
+      }
+    },
+    {
+      "tag": "v0.17.0.dev5",
+      "commit": "fda901acc569d6da307515673ca4fdf9a0af4959",
+      "published_at": "2026-12-20T02:36:21Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.17.0.dev5-py3-none-any.whl": "947300466468b92f98274212cfbd95b0787dcc27ccd06daef927277984140591",
+        "agentflow_backend-0.17.0.dev5.tar.gz": "2276d480582fb760a129bdd2450bb1ef310f2d122b0d48455881e2b269a0a065",
+        "core-release.json": "9ea1801d33de81855064c85bd152fbf19e1450e80ae8b63aafef20ebe985f01d",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "3585d115abf2d875a4f2742d45b5d5f124e5a5a7564ba81c7f3bb837542e2746"
+      }
+    },
+    {
+      "tag": "v0.17.0.dev6",
+      "commit": "58da98019d19871b2cec46c68c6e1fe192db6aae",
+      "published_at": "2026-12-20T04:53:36Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.17.0.dev6-py3-none-any.whl": "9ce307c45704805411daa2bbd9e43e5b4dddcfbfd78c75d85c68266ac770de5b",
+        "agentflow_backend-0.17.0.dev6.tar.gz": "9086fa45c94a39844f18bd59f88918d908dd15ac6161fc974fd3f53f1b8a079c",
+        "core-release.json": "5b5ea3d7899f89c7a8b0d9c4f76b1f0ed54dd58ffe69fe349bfe6fb862a5405c",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "83fb544f3634e4ff183824a7467d37ed3a473b6bfda827afea06b5c5d70e0f36"
+      }
+    },
+    {
+      "tag": "v0.17.0.dev7",
+      "commit": "6a1288377c27e9a1d798824c479dac4d4cf79828",
+      "published_at": "2026-12-21T01:05:16Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.17.0.dev7-py3-none-any.whl": "ca1df8d640fdf01ad9e881b5b9c871d01157f639f45142006d62739002749b3e",
+        "agentflow_backend-0.17.0.dev7.tar.gz": "2ed0cc13174be19490405c32360c3d1f6317c9be0bde75f852431de67aea6e0d",
+        "core-release.json": "6b33d74b0dc3c6683129bc87e048bb9753cf95238b3058a850772cd9203a6f15",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "dd01d48bd865fd1802cdc06323868b5fd535acb3fa23216b7c5c86ba3a42b602"
+      }
+    },
+    {
+      "tag": "v0.17.0.dev8",
+      "commit": "38d76459b456ff82b5050b71b9a477bf00b0e84d",
+      "published_at": "2026-12-21T03:10:55Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.17.0.dev8-py3-none-any.whl": "db2b12c747ab134cbdddc33e2bf08f96e381cbf3bc6a238ee1aa644ee6c8bbe0",
+        "agentflow_backend-0.17.0.dev8.tar.gz": "5e60305a6b30dc93881e210109df3b4f3624977395f79bd9f852061a483e8c3a",
+        "core-release.json": "e022a17405bcb0457fb0b58c1921941b4778c2ad7bb0cb762d30670db16660dc",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "a891a1a3ab38f3307a6041717fb88fd2bd74121a22abbd064be1604d519566b6"
+      }
+    },
+    {
+      "tag": "v0.17.0.dev9",
+      "commit": "bb4f242bd6c72966f32bcd8a8d7dce86faa5c2af",
+      "published_at": "2026-12-21T03:23:07Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.17.0.dev9-py3-none-any.whl": "f753bc32deab0c9a8c5e599f888b2fb963687f2301a2931b55bf988dc542522b",
+        "agentflow_backend-0.17.0.dev9.tar.gz": "cffa87727b1d7d2df2b2112e5aaba2cb36a394831d947fc97bc1685a2af479f4",
+        "core-release.json": "91a36f3bb6f4105ec890553363b3a5ca619b58dc5f95c4cba7a0981ecafd402f",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "eb611a446eebb640b8032b03f5789e487e58a57d822846b0ca9809107817ec22"
+      }
+    },
+    {
+      "tag": "v0.17.0rc1",
+      "commit": "c7a5d431d9e08d034bb7b6bfe0659cd49960eed4",
+      "published_at": "2026-12-21T13:33:04Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.17.0rc1-py3-none-any.whl": "25da6ce251a136096bfb496c1169086553192d973b48cbf3a599e875191bec97",
+        "agentflow_backend-0.17.0rc1.tar.gz": "c4e3eeeff5b320bf3d7b7ba5b19ed3e6c32a4db52653c447e3a2235907d2cfb6",
+        "core-release.json": "2a9e0b9bfb3cbacae60291da11a1e4abbd420d4d10f25eac0f5511536c66c0c9",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "94119c2ddb0aa147eabff3574b0bfb1f247bdc8f6a63fe6c481ad389cd2f0778"
+      }
+    },
+    {
+      "tag": "v0.18.0.dev1",
+      "commit": "da20367a603858e46d868d02f7691e02fd7ce570",
+      "published_at": "2026-12-21T13:57:16Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.18.0.dev1-py3-none-any.whl": "22a6cd146d2962f8932e609849763d4eb2b4b788872c13ed805f57d095e7c10c",
+        "agentflow_backend-0.18.0.dev1.tar.gz": "cfb52a7d15cbbcf08207fd81e76247542a41555276c079ce408a1166f64363c7",
+        "core-release.json": "8fa1f00974bd40b11244418d5ea934e8a761680c39fd37cead4b44eb03fb6e55",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "d941461df0b5fc87080922e21fadf3d773355c25b6a21f618d85cd8e7cd08f05"
+      }
+    },
+    {
+      "tag": "v0.18.0.dev2",
+      "commit": "2d8ac6f470460af864de4ba085b1acb6d4ac319e",
+      "published_at": "2026-12-21T14:17:03Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.18.0.dev2-py3-none-any.whl": "cbb82f47e1ab849199c77a94bccb0a39582c535815b589150067ed7b440320e5",
+        "agentflow_backend-0.18.0.dev2.tar.gz": "621ab7ceac40912fe977e8b3028608892eb2c892377f486b14817e29f5af3c7b",
+        "core-release.json": "c434c6e4b076e081b6747ff6e9873b68e71b78a24f719c757ea888b219ea5cf0",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "bf3b5b889cf028a1eabed8fcc053a6a6a10abd37486b473bb7f7793295a8f1c5"
+      }
+    },
+    {
+      "tag": "v0.18.0.dev3",
+      "commit": "77115f7a5df133afbb71fee13e7a7d3698baece0",
+      "published_at": "2026-12-21T21:32:36Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.18.0.dev3-py3-none-any.whl": "ecf796c46db6511e720900d2ed28b2e591b83e3c70c82baef08874cc6279e327",
+        "agentflow_backend-0.18.0.dev3.tar.gz": "0148c29e1c14769c40b8b8ff9c986d8f91e2af656a37d4cce46169f1b0bf2a36",
+        "core-release.json": "f2e889a1a2b610d3ec19dcdb032c0d1e114a1f29f6ee07dc39a063661e0a2cbf",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "15fbf7d962358be99f885bd44b5cedfb3ca8b61ddd76ab9a12cff14dfcb8cc23"
+      }
+    },
+    {
+      "tag": "v0.18.0.dev4",
+      "commit": "b1553f8019bff2ce62845f0fa9b46e8d2f05df20",
+      "published_at": "2026-12-22T02:37:41Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.18.0.dev4-py3-none-any.whl": "5bbc4341525fca0ba25835b597ac24a53f7818429d2ceb546e4f6bab717192bb",
+        "agentflow_backend-0.18.0.dev4.tar.gz": "2704c6285891cb6fff5cafe7b8cd4b8a21c719254c8635e3adf7594c52b46014",
+        "core-release.json": "121f6756f5438bc6721942b4a540850069fdb84e6bee8f777a3f3b11859a903b",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "2b1a235972bf596d382dcaecceaee9aa95673a74b4637dac2b4b752f405a2967"
+      }
+    },
+    {
+      "tag": "v0.18.0.dev5",
+      "commit": "2cb2ff19e7e5fe45df4d79d557cb2a8b4d45ccfa",
+      "published_at": "2026-12-22T04:46:01Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.18.0.dev5-py3-none-any.whl": "027e98479e52c865191e88391225e1a117bf19c885163d546b43199543945890",
+        "agentflow_backend-0.18.0.dev5.tar.gz": "3b1b8a1a710f95b6ca5e080647f8e4b7948f1eb2457868fd387c139005cafb83",
+        "core-release.json": "a1dd59b814f6af5aab026c942d17e0b2a5ba0e93e02afee7b17d5dc361ba7fa8",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "335a68d14271216981563a377d4441bf386ee0efe36f49792b6b01bf38625fd3"
+      }
+    },
+    {
+      "tag": "v0.18.0rc1",
+      "commit": "54e1ed2553c4db71bdbfdb40bdaeeb6d7e566185",
+      "published_at": "2026-12-22T13:31:18Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.18.0rc1-py3-none-any.whl": "70117036e36a6956ba64acf8b6e76c5dc439ddf572a20c0264f3660ba3f5ec3c",
+        "agentflow_backend-0.18.0rc1.tar.gz": "eaaff67b1ae9820bef61e71cc0129214da048c29f3e8048525a774a48ae40cea",
+        "core-release.json": "51bc138d39d1f6be89e775489c2f6468b2e9d47f09ef113139485580e99ef870",
+        "core-requirements.txt": "21457219c14305a46de099f5f4f75a8cfa35d308baef83ff7ca7fc51187184d2",
+        "release-evidence.json": "4578b5a587535689183f9dc6739d899f714bcc90b97e26c1a8387a8eb728f527"
+      }
+    },
+    {
+      "tag": "v0.18.0rc2",
+      "commit": "899ee905e827128147fe667c2fb6515a2e3a817f",
+      "published_at": "2026-12-23T03:34:20Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.18.0rc2-py3-none-any.whl": "bfd247feccf9574885c3017770f48663fa273c934dc553fbe6f21a61131058ee",
+        "agentflow_backend-0.18.0rc2.tar.gz": "65f5e55e3ca266eb67cb383ee93826409fa4763b031375c3086359e4f59f4160",
+        "core-release.json": "cad9b5010cb8668755d07da044fee797554376884303b85990acd5cce367f8a8",
+        "core-requirements.txt": "6ee51c16628f533cf5e2a6ffa64b9eb69453a4fd38626a6a65717b82b2b7f8b6",
+        "release-evidence.json": "a2467bc356b2cb5523f6ff8758ea6eef322eeeae3585c329f9c178b5d612394a"
+      }
+    }
+  ]
+}
