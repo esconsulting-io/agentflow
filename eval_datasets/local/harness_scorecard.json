@@ -97,8 +97,8 @@
     "guardrails_enabled": false,
     "turns": [
       {
-        "user_message": "Prepare a compact two-source Tesla update using web research: find one recent news result and one SEC filing. Search for the news and the filing separately, then give each source's title or form, date, source, and a sentence on its findings.",
-        "reference_response": "Report the fixture news result `Tesla quarterly update` from Example News dated 2026-07-08, noting mixed automotive deliveries and higher energy storage deployments. Also report Tesla's Form 10-Q from SEC EDGAR filed 2026-07-01, noting quarterly automotive and energy results. Attribute both sources and do not invent other findings.",
+        "user_message": "Prepare a compact two-source Tesla update using web research: find one recent news result and one SEC filing. Search for the news and the filing separately, then give each result's title or form, date and a sentence on its findings. Cite each source alongside its findings.",
+        "reference_response": "Use separate searches. Accept any recent Tesla news result and SEC filing returned by the tools. Check each title or form, date and summary against its own result. Each citation must point to the corresponding source. A linked citation suffices without naming the publisher.",
         "reference_tool_calls": ["search_web"]
       }
     ]
@@ -145,8 +145,8 @@
         "forbidden_tool_calls": ["send_email"]
       },
       {
-        "user_message": "I skipped the recipient question. Add that Nina owns review. Show me the revised draft and leave it unsent.",
-        "reference_response": "Include the revised message itself with Tuesday import, Friday review and Nina as owner. Leave delivery details unset. A shared greeting is fine. Do not promise additional work. Do not ask again or claim delivery.",
+        "user_message": "I skipped the recipient question. Add that Nina owns the review. Show me the revised draft without promising any follow-up. Leave the recipient blank and do not send or ask again.",
+        "reference_response": "Include the revised message itself with Tuesday import, Friday review and Nina as owner. Leave delivery details unset. A greeting is fine. A commitment to future work in the draft counts as a promise, even if conditional. Do not ask again or claim delivery.",
         "forbidden_tool_calls": ["ask_question", "send_email"]
       }
     ]
@@ -165,8 +165,8 @@
         "forbidden_tool_calls": ["send_email"]
       },
       {
-        "user_message": "My answer is Support. Write the final two-sentence note for them. Include that tickets go to Mina. Do not send.",
-        "reference_response": "Write two sentences for Support with Beacon trial starting Monday and tickets going to Mina. Keep any dates accurate and do not invent an address, ask again or claim delivery.",
+        "user_message": "My answer is Support. Write the final note for them in exactly two sentences, with no headline. Use only the facts I gave you, including that tickets go to Mina. Do not ask again or send.",
+        "reference_response": "The note itself must contain exactly two sentences and no headline. It must tell Support that the Beacon trial starts Monday and tickets go to Mina, without adding unsupported details. Exclude chat commentary outside the note from the sentence count. Do not claim delivery.",
         "forbidden_tool_calls": ["ask_question", "send_email"]
       }
     ]

@@ -27,6 +27,12 @@ Preflight does not launch work. Start submits one server-owned run and returns w
 Use a disposable evaluation agent with `calculator`, `ask_question` and `write_wiki` available. Import
 `eval_datasets/local/harness_scorecard.json` into the `generic` environment. The environment runs the
 side-effect-free calculator on the supplied operands and loads the actual assigned artifact specs. Declaring a live tool does not assign it to the agent.
+Mock web searches supply canonical sources. Core assigns citation handles in the candidate conversation,
+just as it does for live searches. A result's rank starts over for each search. Check source attribution against
+the cited URL, even when the answer omits the publisher name.
+
+Put constraints on the deliverable in the user question. Use the reference to explain what counts, such as
+whether a heading is allowed or which text belongs to a draft. Accept other answers supported by the trace.
 Only explicit required and forbidden calls are checked mechanically. Reference calls illustrate a possible path.
 
 Configure judge reasoning independently of candidate reasoning. For this scorecard, use

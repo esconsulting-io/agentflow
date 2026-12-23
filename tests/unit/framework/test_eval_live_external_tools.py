@@ -36,7 +36,7 @@ async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, 
     return [event async for event in tool.run(input=input, runtime=runtime)]
 
 
-async def test_generic_eval_environment_stubs_live_external_research_tools():
+async def test_empty_fixture_search_does_not_fall_through_to_live_search():
     called = False
 
     async def live_search_web(query: str) -> dict[str, list]:
@@ -53,11 +53,12 @@ async def test_generic_eval_environment_stubs_live_external_research_tools():
         tool,
         context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
         conversation_id="generic-stubbed-search",
-        input={"query": "anthropic news"},
+        input={"query": "zzzobscure"},
     )
 
     assert called is False
-    assert events[1].content["sources"][0]["citation"]["title"] == "Anthropic announces Claude 4 research preview"
+    assert events[1].content["sources"] == []
+    assert events[1].content["no_results_reason"] == "no_results_found"
 
 
 async def test_environment_without_live_tools_still_uses_live_external_research_tools():

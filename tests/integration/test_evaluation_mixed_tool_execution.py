@@ -27,7 +27,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import EvaluationEnvironmentSession
+from framework.database.migration_models import ConversationCitationHandle, EvaluationEnvironmentSession
 from framework.evals import dispatcher
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.integrations import web_search_client
@@ -46,14 +46,16 @@ _MIXED_QUESTION = "Check what we said earlier in this conversation and get the l
 _ANSWER_ONLY_QUESTION = "Reply with the word ready."
 _LIVE_ARGUMENTS = {"query": "Anthropic"}
 _SEARCH_ARGUMENTS = {"query": "anthropic news", "limit": 3}
+_SECOND_ARGUMENTS = {"query": "nvidia news", "limit": 3}
 # Conversation part ids derive from provider tool-call ids, so each test run needs its own.
 _LIVE_CALL_ID = f"call_live_recall_{uuid4().hex}"
 _SKILL_ARGUMENTS = {"skill_name": "planning"}
 _SKILL_CALL_ID = f"call_skill_{uuid4().hex}"
 _MOCK_CALL_ID = f"call_mocked_search_{uuid4().hex}"
+_SECOND_CALL_ID = f"call_second_search_{uuid4().hex}"
 
 
-def _generic_environment_result(tool: str, match_query_contains: str) -> object:
+def _generic_environment_result(tool: str, match_query_contains: str) -> dict:
     environment = json.loads(_ENVIRONMENT_FILE.read_text(encoding="utf-8"))
     (interaction,) = [
         item
@@ -77,6 +79,11 @@ class _ScriptedEvaluationLLM(MockLLMService):
                 }
             ), None
         if any(message.get("role") == "tool" for message in messages):
+            self.search_views = {
+                message["tool_call_id"]: json.loads(message["content"])["sources"][0]
+                for message in messages
+                if message.get("tool_call_id") in {_MOCK_CALL_ID, _SECOND_CALL_ID}
+            }
             return "Here is what we said and the Anthropic news.", None
         if _MIXED_QUESTION in user_text:
             tool_names = {tool["function"]["name"] for tool in tools}
@@ -96,6 +103,10 @@ class _ScriptedEvaluationLLM(MockLLMService):
                     id=_MOCK_CALL_ID,
                     function=SimpleNamespace(name="search_web", arguments=json.dumps(_SEARCH_ARGUMENTS)),
                 ),
+                SimpleNamespace(
+                    id=_SECOND_CALL_ID,
+                    function=SimpleNamespace(name="search_web", arguments=json.dumps(_SECOND_ARGUMENTS)),
+                ),
             ]
         return "ready", None
 
@@ -107,7 +118,8 @@ async def test_candidate_turn_persists_live_and_mocked_tool_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an eval environment mocks a tool it does not name exactly, lets a mocked tool reach its
-    external endpoint, persists a tool call more than once, or leaks mock state to a sibling question."""
+    external endpoint, persists a tool call more than once, mixes up web citations,
+    or leaks mock state to a sibling question."""
     # A live search_web resolves this platform key (bootstrap offers it to the tenant) and sends its request through
     # this client; the mock must do neither.
     monkeypatch.setenv("PERPLEXITY_API_KEY", "eval-test-perplexity-key")
@@ -236,6 +248,25 @@ async def test_candidate_turn_persists_live_and_mocked_tool_calls(
     assert "<name>planning</name>" in llm.candidate_prompt
 
     mock_result = _generic_environment_result("search_web", "anthropic")
+    second_result = _generic_environment_result("search_web", "anthropic" if saved_mock else "nvidia")
+    # Each search starts at rank one. The saved mock repeats a URL, the packaged queries return different URLs.
+    async with db.async_session_factory() as session:
+        rows = (
+            await session.scalars(
+                select(ConversationCitationHandle).where(
+                    ConversationCitationHandle.conversation_id == mixed_conversation_id
+                )
+            )
+        ).all()
+    handles = {row.source_identity: f"c{row.ordinal}" for row in rows}
+    assert len(handles) == (1 if saved_mock else 2)
+    for call_id, result in [(_MOCK_CALL_ID, mock_result), (_SECOND_CALL_ID, second_result)]:
+        source = result["sources"][0]
+        source["cite"] = handles[source["citation"]["url"]]
+        view = llm.search_views[call_id]
+        assert view["cite"] == source["cite"]
+        assert view["title"] == source["citation"]["title"]
+        assert "citation" not in view
     parts = await ConversationService.get_conversation_parts(mixed_conversation_id, limit=None)
     tool_parts = sorted(
         (
@@ -256,6 +287,8 @@ async def test_candidate_turn_persists_live_and_mocked_tool_calls(
         (_LIVE_CALL_ID, "search_current_conversation", "tool_response", None, live_result),
         (_MOCK_CALL_ID, "search_web", "tool_request", _SEARCH_ARGUMENTS, None),
         (_MOCK_CALL_ID, "search_web", "tool_response", None, mock_result),
+        (_SECOND_CALL_ID, "search_web", "tool_request", _SECOND_ARGUMENTS, None),
+        (_SECOND_CALL_ID, "search_web", "tool_response", None, second_result),
         (_SKILL_CALL_ID, "load_skill", "tool_request", _SKILL_ARGUMENTS, None),
         (_SKILL_CALL_ID, "load_skill", "tool_response", None, skill_result),
     ]
@@ -272,6 +305,8 @@ async def test_candidate_turn_persists_live_and_mocked_tool_calls(
         (_LIVE_CALL_ID, "search_current_conversation", "end", {"result": live_result["result"]}),
         (_MOCK_CALL_ID, "search_web", "start", {"input": _SEARCH_ARGUMENTS}),
         (_MOCK_CALL_ID, "search_web", "end", {"result": mock_result}),
+        (_SECOND_CALL_ID, "search_web", "start", {"input": _SECOND_ARGUMENTS}),
+        (_SECOND_CALL_ID, "search_web", "end", {"result": second_result}),
         (_SKILL_CALL_ID, "load_skill", "start", {"input": _SKILL_ARGUMENTS}),
         (_SKILL_CALL_ID, "load_skill", "end", {"result": skill_result["result"]}),
     ]

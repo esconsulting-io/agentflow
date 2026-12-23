@@ -17,6 +17,8 @@ from typing import (
 
 from framework.base_client import get_client
 from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.citations.assignment import assign_web_search_citations
+from framework.citations.source_slots import search_source_kind
 from framework.context.tool_context import (
     get_tenant_id,
 )
@@ -113,34 +115,36 @@ async def _execute_with_retry(
     if context.recorded_tool_call is not None:
         return context.recorded_tool_call.replay(self.name)
     saved_mock = find_tool_mock(runtime.client.eval_tool_mocks, self)
-    if saved_mock is not None:
-        if self.argument_validator is not None:
-            self.argument_validator(self._eval_environment_arguments(validated_args))
-        return copy.deepcopy(saved_mock.response)
     eval_environment = runtime.client.eval_environment
-    if eval_environment is not None:
-        if not self._is_eval_environment_mock(eval_environment):
-            return await self._execute_live(
-                validated_args,
-                context,
-                runtime,
-                call_timeout=call_timeout,
-            )
-        arguments = self._eval_environment_arguments(validated_args)
-        if self.argument_validator is not None:
-            self.argument_validator(arguments)
-        return await eval_dispatcher.dispatch_eval_environment_tool(
+    if saved_mock is None and (eval_environment is None or not self._is_eval_environment_mock(eval_environment)):
+        return await self._execute_live(validated_args, context, runtime, call_timeout=call_timeout)
+
+    arguments = self._eval_environment_arguments(validated_args)
+    if self.argument_validator is not None:
+        self.argument_validator(arguments)
+    conversation_id = runtime.conversation.conversation_id
+    if saved_mock is not None:
+        result = copy.deepcopy(saved_mock.response)
+    else:
+        assert eval_environment is not None
+        result = await eval_dispatcher.dispatch_eval_environment_tool(
             eval_environment=eval_environment,
-            conversation_id=runtime.conversation.conversation_id,
+            conversation_id=conversation_id,
             tool_name=self.name,
             arguments=arguments,
         )
-    return await self._execute_live(
-        validated_args,
-        context,
-        runtime,
-        call_timeout=call_timeout,
-    )
+
+    # Fixtures own the sources. Only the current conversation can supply their citation handles.
+    if isinstance(result, dict) and search_source_kind(self.name, result) == "search_web":
+        if conversation_id is None:
+            raise ToolError(
+                "Web citation handles require a conversation.",
+                tool_name=self.name,
+                error_type="MISSING_CONTEXT",
+                is_retryable=False,
+            )
+        await assign_web_search_citations(result, conversation_id=conversation_id)
+    return result
 
 
 async def _execute_live(
