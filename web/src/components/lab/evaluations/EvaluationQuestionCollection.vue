@@ -2,7 +2,7 @@
 import { computed, ref, useId } from "vue";
 import { AcornButton, AcornCollection, AcornContentSection, AcornDataTable, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
 import type { AcornDataTableInstance, CollectionActionRequestDetail, CollectionValue, DataTableValue, MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
-import { AcornHeading } from "../../AcornTypography";
+import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import TableRecordIdentity from "../../tables/TableRecordIdentity.vue";
 import type { CaseInput, Turn } from "../../../lib/evaluations/contracts";
@@ -134,7 +134,7 @@ defineExpose({ clearSearch, focusHeading, headingElement: () => heading.value })
           <template #cell="{ row, column, columnId, value }">
             <TableRecordIdentity v-if="columnId === 'question'" :name="String(value)" :action-label="String(value)" fill-available-width
               aria-haspopup="dialog" @activate="emit('open', row.questionIndex, row.turnIndex, $event.currentTarget as HTMLElement)" />
-            <span v-else-if="columnId === 'answer'" class="question-answer" :class="{ 'question-answer-preview': draft }">{{ value }}</span>
+            <AcornText v-else-if="columnId === 'answer'" :max-lines="draft ? 2 : 0" expandable expansion="tooltip"><span class="question-answer" :class="{ 'question-answer-preview': draft }">{{ value }}</span></AcornText>
             <AcornTooltip v-else-if="columnId === 'edit'">
               <AcornButton variant="ghost" size="icon-sm">
                 <button type="button" :disabled="disabled" :aria-label="'Edit question ' + (row.questionIndex + 1) + (row.turnIndex ? ', follow-up ' + row.turnIndex : '')"
@@ -158,12 +158,5 @@ defineExpose({ clearSearch, focusHeading, headingElement: () => heading.value })
 :global(acorn-data-table.question-draft-table th[data-acorn-table-actions]) {
   box-sizing: border-box;
   inline-size: calc(var(--acorn-form-control-sm-min-block-size) + var(--acorn-space-md) * 2);
-}
-.question-answer-preview {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
 }
 </style>

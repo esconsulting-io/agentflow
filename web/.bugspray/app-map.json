@@ -3915,6 +3915,14 @@
       },
       "modes": [
         {
+          "id": "truncated-text",
+          "name": "Read a clipped name or description",
+          "facts": {
+            "tooltip": "hover-or-focus",
+            "content": "only-the-truncated-field"
+          }
+        },
+        {
           "id": "one-link",
           "name": "Open an agent",
           "facts": {

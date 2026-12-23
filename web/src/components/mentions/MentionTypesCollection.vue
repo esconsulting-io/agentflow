@@ -62,7 +62,7 @@ function recoverAvailability(row: MentionTypeSummary, event: Event, action: 'che
           <tbody>
             <tr v-if="state === 'loading'"><td colspan="5"><CollectionLoadingState decorative message="Loading mention types…" /></td></tr>
             <tr v-for="row in state === 'ready' ? rows : []" :key="row.id" :data-acorn-collection-row="row.id">
-              <th scope="row"><TableRecordIdentity :name="row.label" icon="page.mentions" :record-icon="row" :action-label="`View ${row.label} details`" :description="row.description" @activate="emit('select', row, $event.currentTarget as HTMLElement)" /></th>
+              <th scope="row"><TableRecordIdentity :name="row.label" icon="page.mentions" :record-icon="row" :action-label="`View ${row.label} details`" @activate="emit('select', row, $event.currentTarget as HTMLElement)" /></th>
               <td><span data-acorn-table-description>{{ row.description || '—' }}</span></td>
               <td><code>{{ row.trigger }}</code></td>
               <td>{{ mentionProviderLabel(row, providers) }}</td>

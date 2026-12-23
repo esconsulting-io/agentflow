@@ -208,8 +208,8 @@ holdStartupWhile(() => state.value === "loading");
           <span v-else>{{ column.label }}</span>
         </template>
         <template #cell="{ row, column, columnId, value }">
-          <TableRecordIdentity v-if="column.identity" :name="row.name" :description="row.description" :icon="definition.icon" :action-label="activatable ? `Open ${row.name}` : undefined" :data-resource-catalog-open="activatable ? '' : undefined" @activate="selectRecord(row, $event.currentTarget as HTMLElement)" />
-          <span v-else-if="columnId === 'description'" class="resource-catalog-description" :class="{ 'resource-catalog-description-clamped': detailsAvailable }" data-acorn-table-description>{{ row.description || '—' }}</span>
+          <TableRecordIdentity v-if="column.identity" :name="row.name" :icon="definition.icon" :action-label="activatable ? `Open ${row.name}` : undefined" :data-resource-catalog-open="activatable ? '' : undefined" @activate="selectRecord(row, $event.currentTarget as HTMLElement)" />
+          <AcornText v-else-if="columnId === 'description'" class="resource-catalog-description" :max-lines="detailsAvailable ? 2 : 0" expandable expansion="tooltip"><span data-acorn-table-description>{{ row.description || '—' }}</span></AcornText>
           <div v-else-if="columnId === 'tags' && row.tags?.length" class="resource-catalog-tags"><AcornBadge v-for="tag in row.tags" :key="tag" size="sm">{{ tag }}</AcornBadge></div>
           <slot v-else-if="columnId === 'available'" name="availability" :record="row"><AcornBadge :tone="row.available ? 'success' : 'neutral'" size="sm">{{ row.available ? 'Available' : 'Unavailable' }}</AcornBadge></slot>
           <slot v-else-if="columnId === 'scopeLabel'" name="scope" :record="row">{{ row.scopeLabel || '—' }}</slot>
@@ -234,7 +234,7 @@ holdStartupWhile(() => state.value === "loading");
 
 <style scoped>
 .resource-catalog-description { display: block; max-inline-size: 28rem; white-space: normal; }
-.resource-catalog-description-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
 .resource-catalog-tags { display: flex; flex-wrap: wrap; gap: var(--acorn-space-xs); }
 .resource-catalog-feedback { display: flex; flex-direction: column; gap: var(--acorn-space-md); }
 </style>

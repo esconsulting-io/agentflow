@@ -21,7 +21,7 @@ defineSlots<{ [name: `value-${string}`]: (props: { row: ItemDetailRow }) => unkn
         <dd>
           <slot :name="`value-${row.key}`" :row="row">
             <div class="item-value">
-              <AcornText size="md" :max-lines="row.maxLines"><span>{{ row.value || '—' }}</span></AcornText>
+              <AcornText size="md" expandable expansion="tooltip" :max-lines="row.maxLines"><span>{{ row.value || '—' }}</span></AcornText>
             </div>
           </slot>
         </dd>

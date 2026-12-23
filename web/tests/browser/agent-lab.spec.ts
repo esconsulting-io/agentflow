@@ -491,6 +491,12 @@ for (const { url, file, id, dismiss } of [
     const fullTitle = page.getByRole("paragraph").filter({ hasText: title });
     await fullTitle.scrollIntoViewIfNeeded();
     await expect(fullTitle).toBeInViewport();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const heading = page.getByRole("heading", { name: title, exact: true });
+    await expect(heading).toHaveAttribute("tabindex", "0");
+    await heading.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(title);
+    await page.keyboard.press("Escape");
   });
 }
 

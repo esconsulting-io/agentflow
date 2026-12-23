@@ -166,9 +166,9 @@ const dateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'nume
         <span v-else class="sr-only">{{ column.label }}</span>
       </template>
       <template #cell="{ row, columnId, value }">
-        <template v-if="columnId === 'name'"><span class="kb-name-cell"><TableRecordIdentity class="kb-identity" :name="row.name" :description="row.group || 'Uncategorized'" :action-label="`Open ${row.name}`" icon="page.knowledge-bases" :record-icon="row" @activate="emit('select',row,$event.currentTarget as HTMLButtonElement)" /><AcornBadge v-if="knowledgeBaseStatus(row).label !== 'Ready'" size="sm" :tone="knowledgeBaseStatus(row).tone">{{ knowledgeBaseStatus(row).label }}</AcornBadge></span></template>
-        <template v-else-if="columnId === 'description'"><span class="kb-summary" data-acorn-table-description :title="String(value)">{{ value }}</span></template>
-        <template v-else-if="columnId === 'group'"><span class="kb-group" :title="String(value)">{{ value }}</span></template>
+        <template v-if="columnId === 'name'"><span class="kb-name-cell"><TableRecordIdentity class="kb-identity" :name="row.name" :action-label="`Open ${row.name}`" icon="page.knowledge-bases" :record-icon="row" @activate="emit('select',row,$event.currentTarget as HTMLButtonElement)" /><AcornBadge v-if="knowledgeBaseStatus(row).label !== 'Ready'" size="sm" :tone="knowledgeBaseStatus(row).tone">{{ knowledgeBaseStatus(row).label }}</AcornBadge></span></template>
+        <template v-else-if="columnId === 'description'"><AcornText class="kb-summary" :max-lines="2" expandable expansion="tooltip"><span data-acorn-table-description>{{ value }}</span></AcornText></template>
+        <template v-else-if="columnId === 'group'"><AcornText class="kb-group" :max-lines="1" expandable expansion="tooltip"><span>{{ value }}</span></AcornText></template>
         <template v-else-if="columnId === 'files' || columnId === 'chunks'"><span data-acorn-table-numeric>{{ value }}</span></template>
         <template v-else-if="columnId === 'updatedAt'"><time v-if="row.updatedAt" :datetime="row.updatedAt" :title="row.updatedAt">{{ dateFormat.format(new Date(row.updatedAt)) }}</time><span v-else>—</span></template>
         <TableRowActions v-else-if="columnId === 'actions'" :name="row.name" :actions="rowActions(row)"
@@ -187,8 +187,7 @@ const dateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'nume
 .kb-table { inline-size: 100%; }
 .kb-name-cell { display: flex; align-items: center; gap: var(--acorn-space-sm); min-inline-size: 0; max-inline-size: min(100%, var(--collection-primary-cell-max-width)); }
 .kb-identity { display: flex; flex: 1 1 auto; inline-size: auto; max-inline-size: 100%; min-inline-size: 0; }
-.kb-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; max-inline-size: 18rem; }
-.kb-group { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-summary { max-inline-size: 18rem; }
 .kb-group { max-inline-size: 12rem; }
 .kb-delete-actions { display:flex;justify-content:flex-end;flex-wrap:wrap;gap:var(--acorn-space-sm); }
 </style>

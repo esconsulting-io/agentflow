@@ -58,17 +58,17 @@
 .agents-detail-header > [slot="breadcrumbs"] { min-inline-size: 0; }
 .agents-table { inline-size: 100%; }
 .agent-table-identity { inline-size: 0; min-inline-size: min(100%, var(--collection-primary-cell-max-width)); }
+.agent-table-description-text { max-inline-size: 28rem; }
 .agent-table-availability { display: flex; flex-direction: column; align-items: flex-start; gap: var(--acorn-space-xs); }
 .agent-resource-table { min-inline-size: 640px; table-layout: fixed; }
 .agent-resource-name-column { inline-size: 27%; }.agent-resource-description-column { inline-size: 49%; }.agent-resource-status-column { inline-size: 24%; }
 .agent-resource-description { overflow-wrap: anywhere; }
-.agent-assigned-tool-description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; max-inline-size: 28rem; }
+.agent-assigned-tool-description { max-inline-size: 28rem; }
 .agent-assigned-tool-identity { display: grid; min-inline-size: 0; }
 .agent-assigned-tool-type { padding-inline-start: calc(var(--acorn-space-md) + var(--acorn-space-sm)); }
 .agent-assigned-tool-instructions { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-resource-error-state { display: flex; flex-direction: column; align-items: flex-start; gap: var(--acorn-space-md); }
 .agent-resource-detail-stack { --acorn-stack-gap: var(--acorn-space-lg); }
-.agent-table-description-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; max-inline-size: 28rem; }
 .agent-availability { display: flex; align-items: center; gap: var(--acorn-space-sm); min-inline-size: 0; }
 .agent-feedback-state > acorn-skeleton { inline-size: 100%; }
 .agent-feedback-state { display: flex; flex-direction: column; align-items: center; justify-content: center; min-block-size: 260px; gap: var(--acorn-space-md); }

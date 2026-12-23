@@ -182,6 +182,36 @@ test("catalog no-results feedback stays inside the visible phone-width region", 
   await page.getByRole('button', { name: 'Clear search', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Appointment Scheduler', exact: true })).toBeVisible();
 });
+test("catalog reveals only the truncated field on hover or focus", async ({ page }) => {
+  const catalog = structuredClone(fixture);
+  const name = "International customer appointment scheduling and follow-up coordination";
+  const description = "Finds available times and books customer appointments across multiple time zones. Checks the calendars of all participants and sends reminders before the scheduled appointment.";
+  Object.assign(catalog.agents.find((agent: { id: string }) => agent.id === appointment), { name, description });
+  await page.route("**/demo/agents.json?*", route => part(route) === "list" ? route.fulfill({ json: catalog }) : route.continue());
+  await page.goto(list);
+  const link = page.getByRole("link", { name, exact: true });
+  const field = page.locator("acorn-text").filter({ hasText: description });
+  const tooltip = page.getByRole("tooltip");
+  await link.hover();
+  await expect(tooltip).toHaveText(name);
+  await field.hover();
+  await expect(tooltip).toHaveText(description);
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toBeHidden();
+  await field.focus();
+  await expect(tooltip).toHaveText(description);
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toBeHidden();
+  await page.setViewportSize({ width: 2400, height: 1000 });
+  const wide = await page.addStyleTag({ content: ".agent-table-description-text { max-inline-size: none !important; }" });
+  await expect(field).not.toHaveAttribute("tabindex", "0");
+  await field.hover();
+  await expect(tooltip).toBeHidden();
+  await wide.evaluate(node => { node.parentNode?.removeChild(node); });
+  await expect(field).toHaveAttribute("tabindex", "0");
+  await expect(page.locator("acorn-tooltip[data-acorn-tooltip-invalid]")).toHaveCount(0);
+});
+
 test("catalog keeps long names on one line and availability ahead of secondary columns", { tag: '@viewport-matrix' }, async ({ page }) => {
   const catalog = structuredClone(fixture);
   const name = 'International customer appointment scheduling and follow-up coordination';

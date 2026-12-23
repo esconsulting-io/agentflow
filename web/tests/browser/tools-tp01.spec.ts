@@ -411,9 +411,9 @@ test('TP01 every retained sortable column drives visible ascending and descendin
       const button = heading.getByRole('button');
       if (await heading.getAttribute('aria-sort') !== 'ascending') await button.click();
       await expect(heading).toHaveAttribute('aria-sort', 'ascending');
-      await expect(table.locator('[data-acorn-table-identity] > span:last-child')).toHaveText(column.ascending);
+      await expect(table.locator('[data-acorn-table-identity] .table-record-name')).toHaveText(column.ascending);
       await button.click();await expect(heading).toHaveAttribute('aria-sort', 'descending');
-      await expect(table.locator('[data-acorn-table-identity] > span:last-child')).toHaveText(column.descending);
+      await expect(table.locator('[data-acorn-table-identity] .table-record-name')).toHaveText(column.descending);
     }
   }
 });

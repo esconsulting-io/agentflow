@@ -33,6 +33,14 @@ async function expectConventions(table: Locator, identityKind: 'record' | 'model
   await expect(labels.first()).toBeVisible();
   async function expectLabelsToStayOnOneLine() {
     for (const label of await labels.all()) {
+      if (await label.evaluate(node => node.matches('acorn-text'))) {
+        await expect(label).toHaveAttribute('max-lines', '1');
+        await expect.poll(() => label.evaluate(node => {
+          const text = node.querySelector('.table-record-name')!;
+          return text.getBoundingClientRect().height / parseFloat(getComputedStyle(text).lineHeight);
+        })).toBeCloseTo(1, 1);
+        continue;
+      }
       expect(await label.evaluate(node => {
         const range = document.createRange();range.selectNodeContents(node);
         return new Set([...range.getClientRects()].map(rect => rect.top)).size;
@@ -131,11 +139,11 @@ test('record-name tooltips appear only for rendered truncation and preserve focu
   await expect(tooltipContent).toContainText('Google Calendar');
   await expect(name).toBeFocused();
   await page.getByRole('searchbox', { name: 'Search integrations', exact: true }).focus();
-  await name.hover();await expect(page.getByRole('tooltip')).toContainText('Google Calendar');
+  await name.hover();await expect(page.getByRole('tooltip')).toHaveText('Google Calendar');
   await page.getByRole('searchbox', { name: 'Search integrations', exact: true }).hover();
   await page.getByRole('searchbox', { name: 'Search integrations', exact: true }).focus();
   await expect(page.getByRole('tooltip')).toBeHidden();
-  await name.focus();await expect(page.getByRole('tooltip')).toContainText('Google Calendar');
+  await name.focus();await expect(page.getByRole('tooltip')).toHaveText('Google Calendar');
 
   await identity.evaluate(node => { (node as HTMLElement).style.removeProperty('inline-size'); });
   await expect(tooltipContent).toBeEmpty();await expect(page.getByRole('tooltip')).toBeHidden();

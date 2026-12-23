@@ -2075,6 +2075,7 @@ export const routedViews = {
           name: 'Agents table', kind: 'table', files: ['src/components/agents/AgentsTable.vue'],
           facts: { task: 'browse', rowActivation: 'open-agent', primaryCellMaxWidth: '300px', primaryCellOverflow: 'single-line-ellipsis', identityIcon: 'saved-record-with-category-fallback' },
           modes: {
+            'truncated-text': { name: 'Read a clipped name or description', facts: { tooltip: 'hover-or-focus', content: 'only-the-truncated-field' } },
             'one-link': { name: 'Open an agent', facts: { rowFocus: 'full-row-highlight' } },
             'availability-control': { name: 'Open an agent or change its availability', facts: { rowFocus: 'individual-control', toggle: 'optimistic', rejection: 'restore-confirmed-value', unconfirmed: 'check-availability' } },
             'fixed-tenant-availability': { name: 'Change tenant-wide availability', facts: { writes: 'native-agent-available', scopeBindings: 'none', authority: 'verified-tenant-admin' } },

@@ -43,6 +43,12 @@ test('Tool names and complete instructions fit phone and enlarged layouts', { ta
   await connect(context, page, undefined, api => Object.assign(api.state.catalogs.tools.find(item => item.id === toolId)!, { name, description: instructions }), detailPath('tools'));
   const table = page.getByRole('table', { name: tableName, exact: true });
   const open = table.getByRole('button', { name: `View ${name} details`, exact: true });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await open.hover();
+  await expect(page.getByRole('tooltip')).toHaveText(name);
+  await table.locator('[data-acorn-table-description]').filter({ hasText: instructions }).hover();
+  await expect(page.getByRole('tooltip')).toHaveText(instructions);
+  await page.keyboard.press('Escape');
   for (const width of viewportWidths([1440, 1024, 728, 390, 320])) {
     await page.setViewportSize({ width, height: 1000 });await expect(open).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

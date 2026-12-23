@@ -401,10 +401,10 @@ function readToolSort(event: CustomEvent<DataTableSort | null>) { if (!props.loa
       </template>
       <template #cell="{ row: item, columnId, value: cell }">
         <div v-if="columnId === 'name'" class="agent-assigned-tool-identity">
-          <TableRecordIdentity class="agent-table-identity" :name="item.name" :description="item.description" icon="page.tools" :record-icon="item" :action-label="`View ${item.name} details`" :aria-expanded="expanded(item.id)" :aria-controls="expanded(item.id) ? resourceDetailsDrawerId : undefined" @activate="details(item.id, $event)" />
+          <TableRecordIdentity class="agent-table-identity" :name="item.name" icon="page.tools" :record-icon="item" :action-label="`View ${item.name} details`" :aria-expanded="expanded(item.id)" :aria-controls="expanded(item.id) ? resourceDetailsDrawerId : undefined" @activate="details(item.id, $event)" />
           <AcornText v-if="item.toolType" class="agent-assigned-tool-type" tone="secondary"><span>{{ item.toolType }}</span></AcornText>
         </div>
-        <AcornText v-else-if="columnId === 'description'" tone="secondary"><span class="agent-assigned-tool-description" data-acorn-table-description>{{ cell || '—' }}</span></AcornText>
+        <AcornText v-else-if="columnId === 'description'" tone="secondary" class="agent-assigned-tool-description" :max-lines="2" expandable expansion="tooltip"><span data-acorn-table-description>{{ cell || '—' }}</span></AcornText>
         <AcornBadge v-else-if="columnId === 'availability'" :tone="item.available ? 'success' : 'warning'" size="sm">{{ cell }}</AcornBadge>
         <span v-else>{{ cell }}</span>
       </template>

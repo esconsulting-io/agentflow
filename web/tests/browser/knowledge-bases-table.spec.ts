@@ -40,11 +40,11 @@ test('knowledge base names and statuses stay readable as their container narrows
     if (process.env.KB_TABLE_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.KB_TABLE_SCREENSHOT_DIR}/table-${width}.png` });
   }
   await longName.focus();
-  await expect(page.getByRole('tooltip')).toContainText(api.records[3]!.name);
+  await expect(page.getByRole('tooltip')).toHaveText(api.records[3]!.name);
   expect(await page.getByRole('tooltip').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   await page.keyboard.press('Escape');
   await table.getByRole('button', { name: `Open ${name}`, exact: true }).focus();
-  await expect(page.getByRole('tooltip')).toContainText(name);
+  await expect(page.getByRole('tooltip')).toHaveText(name);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();

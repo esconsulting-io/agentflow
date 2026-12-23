@@ -81,14 +81,14 @@ function availability(type:ArtifactTypeRecord,event:Event){const input=event.tar
 <template>
  <AcornCollection ref="collectionElement" :value="collection" aria-label="Registered artifact types" :role="state==='error'?'alert':'region'" @collection-action-request="action" @collection-query-request="query=$event.detail.query" @collection-filter-change-request="changeFilters" @collection-clear-request="clearFilters">
   <TypesTable :value="table"><template #cell="{row,columnId,value}">
-   <TableRecordIdentity v-if="columnId==='name'" :name="artifactLabel(row)" :description="row.description??''" icon="page.artifacts" :record-icon="row" :action-label="`View ${artifactLabel(row)} details`" @activate="emit('select',row,$event.currentTarget as HTMLButtonElement)" />
+   <TableRecordIdentity v-if="columnId==='name'" :name="artifactLabel(row)" icon="page.artifacts" :record-icon="row" :action-label="`View ${artifactLabel(row)} details`" @activate="emit('select',row,$event.currentTarget as HTMLButtonElement)" />
    <AcornBadge v-else-if="columnId==='source'" :tone="value==='User'?'info':'neutral'" size="sm">{{value}}</AcornBadge>
    <template v-else-if="columnId==='availability'"><AcornSwitch v-if="canSetAvailability" size="sm" @click.stop><input :id="'artifact-availability-'+row.id" type="checkbox" role="switch" :aria-label="`Make ${artifactLabel(row)} available`" :checked="row.available" :disabled="availabilityBusy" @change="availability(row,$event)"/></AcornSwitch><AcornBadge v-else :tone="row.available?'success':'neutral'" size="sm">{{value}}</AcornBadge></template>
-   <span v-else-if="columnId==='description'" class="artifact-type-description-text" data-acorn-table-description>{{ value }}</span>
+   <AcornText v-else-if="columnId==='description'" class="artifact-type-description-text" :max-lines="2" expandable expansion="tooltip"><span data-acorn-table-description>{{ value }}</span></AcornText>
    <AcornText v-else>{{ value }}</AcornText>
   </template><template #state="{kind,message}"><CollectionLoadingState v-if="kind==='loading'" :message="message" /></template></TypesTable>
  </AcornCollection>
 </template>
 <style scoped>
-.artifact-type-description-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; max-inline-size: 28rem; }
+.artifact-type-description-text { max-inline-size: 28rem; }
 </style>

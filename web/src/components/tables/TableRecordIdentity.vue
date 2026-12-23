@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { ref, useAttrs, useSlots, watch } from 'vue';
-import { AcornTooltip } from '@es-agentflow/acorn-ui-vue';
+import { AcornText, AcornTooltip } from '@es-agentflow/acorn-ui-vue';
 import AppIcon from '../AppIcon.vue';
 import RecordIcon from '../RecordIcon.vue';
 import type { RecordIconFields } from '../../lib/record-icons';
 import type { AppIconName } from '../../lib/icons';
 
 defineOptions({ inheritAttrs: false });
-const props = defineProps<{ name: string; icon?: AppIconName; recordIcon?: RecordIconFields | null; href?: string; actionLabel?: string; disabled?: boolean; description?: string; fillAvailableWidth?: boolean }>();
+const props = defineProps<{ name: string; icon?: AppIconName; recordIcon?: RecordIconFields | null; href?: string; actionLabel?: string; disabled?: boolean; fillAvailableWidth?: boolean }>();
 defineEmits<{ activate: [event: MouseEvent] }>();
 const attrs = useAttrs();
 const slots = useSlots();
@@ -38,10 +38,11 @@ watch([nameElement, () => props.name], ([element], _previous, onCleanup) => {
       <slot name="icon"><span v-if="icon || recordIcon" data-acorn-table-icon aria-hidden="true"><RecordIcon v-if="recordIcon" :record="recordIcon" :fallback="icon" /><AppIcon v-else-if="icon" :name="icon" /></span></slot>
       <span ref="nameElement" class="table-record-name"><slot name="label">{{ name }}</slot></span>
     </component>
-    <template #content><div class="table-record-tooltip"><template v-if="truncated"><div :aria-hidden="description ? 'true' : undefined">{{ name }}</div><div v-if="description">{{ description }}</div></template></div></template>
+    <template #content><div class="table-record-tooltip">{{ truncated ? name : '' }}</div></template>
   </AcornTooltip>
-  <span v-else v-bind="attrs" class="table-record-passive" data-acorn-table-identity :title="truncated ? name : undefined">
-    <slot name="icon"><span v-if="icon || recordIcon" data-acorn-table-icon aria-hidden="true"><RecordIcon v-if="recordIcon" :record="recordIcon" :fallback="icon" /><AppIcon v-else-if="icon" :name="icon" /></span></slot><span ref="nameElement" class="table-record-name"><slot name="label">{{ name }}</slot></span>
+  <span v-else v-bind="attrs" class="table-record-passive" data-acorn-table-identity>
+    <slot name="icon"><span v-if="icon || recordIcon" data-acorn-table-icon aria-hidden="true"><RecordIcon v-if="recordIcon" :record="recordIcon" :fallback="icon" /><AppIcon v-else-if="icon" :name="icon" /></span></slot>
+    <AcornText :max-lines="1" expandable expansion="tooltip"><span class="table-record-name"><slot name="label">{{ name }}</slot></span></AcornText>
   </span>
 </template>
 
@@ -53,7 +54,7 @@ watch([nameElement, () => props.name], ([element], _previous, onCleanup) => {
   max-inline-size: var(--collection-primary-cell-max-width);
 }
 .table-record-identity-fill { inline-size: 0; min-inline-size: min(100%, var(--collection-primary-cell-max-width)); }
-acorn-collection .table-record-name {
+acorn-collection .table-record-identity .table-record-name {
   min-inline-size: 0;
   max-inline-size: none;
   overflow: hidden;

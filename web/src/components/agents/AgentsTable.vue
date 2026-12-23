@@ -117,10 +117,10 @@ function describedBy(agent: AgentSummary) {
         </template>
         <template #cell="{ row: agent, columnId, value }">
           <TableRecordIdentity v-if="columnId === 'name'" class="agent-table-identity" :name="agent.name" icon="page.agents" :record-icon="agent"
-            :description="agent.description" :href="agentPath(agent.id, 'config', route.search)"
+            :href="agentPath(agent.id, 'config', route.search)"
             :data-acorn-table-row-highlight="agent.kind === 'main' || viewer || fixedAvailability(agent) ? '' : undefined"
             @activate="$emit('navigate', $event, agentPath(agent.id, 'config', route.search))" />
-          <span v-else-if="columnId === 'description'" class="agent-table-description-text" data-acorn-table-description>{{ value }}</span>
+          <AcornText v-else-if="columnId === 'description'" class="agent-table-description-text" :max-lines="2" expandable expansion="tooltip"><span data-acorn-table-description>{{ value }}</span></AcornText>
           <template v-else-if="columnId === 'available'">
             <AcornBadge v-if="agent.kind === 'main'" size="sm">Always on</AcornBadge>
             <span v-else-if="viewer">{{ agent.available ? 'On' : 'Off' }}</span>
