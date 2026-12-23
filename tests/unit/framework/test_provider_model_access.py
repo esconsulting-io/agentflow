@@ -524,8 +524,8 @@ async def test_provider_model_access_single_flights_concurrent_probes() -> None:
 
 @pytest.mark.asyncio
 async def test_provider_model_access_isolates_tenants_and_credential_rotations() -> None:
-    versions = {"tenant-a": "credential-a-v1", "tenant-b": "credential-b-v1"}
-    listing = ProviderModelListing({"openai": {"gpt-5.5"}})
+    versions = {"tenant-a": "credential-a-v1", "tenant-b": "credential-a-v2"}
+    listing = ProviderModelListing({"openai": [{"gpt-5.5"}, {"gpt-5.4"}, {"gpt-5.5"}]})
 
     async def resolve_credentials(
         tenant_id: str,
@@ -545,18 +545,18 @@ async def test_provider_model_access_isolates_tenants_and_credential_rotations()
         ),
         patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
-        await resolve_provider_model_access(tenant_id="tenant-a", model_ids=["openai/gpt-5.5"])
-        await resolve_provider_model_access(tenant_id="tenant-a", model_ids=["openai/gpt-5.5"])
+
+        async def accessible(tenant: str) -> bool | None:
+            result = await resolve_provider_model_access(tenant_id=tenant, model_ids=["openai/gpt-5.5"])
+            return result["openai/gpt-5.5"].accessible
+
+        assert await accessible("tenant-a") is True
+        assert await accessible("tenant-a") is True
         versions["tenant-a"] = "credential-a-v2"
-        await resolve_provider_model_access(tenant_id="tenant-a", model_ids=["openai/gpt-5.5"])
-        await resolve_provider_model_access(tenant_id="tenant-b", model_ids=["openai/gpt-5.5"])
+        assert await accessible("tenant-a") is False
+        assert await accessible("tenant-b") is True
 
     assert listing.calls["openai"] == 3
-    assert set(_access_caches.probes) == {
-        ("tenant-a", "openai", "credential-a-v1", "active", False),
-        ("tenant-a", "openai", "credential-a-v2", "active", False),
-        ("tenant-b", "openai", "credential-b-v1", "active", False),
-    }
     assert "test-provider-key" not in repr(_access_caches.probes.keys())
 
 
@@ -817,7 +817,7 @@ async def test_hung_provider_does_not_exhaust_another_providers_inventory_transp
 
 
 @pytest.mark.asyncio
-async def test_openrouter_decision_inventory_is_cached_separately_from_chat(monkeypatch):
+async def test_openrouter_embedding_decision_and_chat_inventories_are_cached_separately(monkeypatch):
     """The settings picker must not exclude native models because they are absent from /models' chat default."""
     from framework.llm import provider_model_access as access
 
@@ -827,6 +827,8 @@ async def test_openrouter_decision_inventory_is_cached_separately_from_chat(monk
         calls.append(request.url)
         if request.url.path.endswith("/key"):
             return httpx.Response(200, json={"data": {}})
+        if request.url.path == "/api/v1/embeddings/models":
+            return httpx.Response(200, json={"data": [{"id": "openai/text-embedding-3-small"}]})
         native = request.url.params.get("endpoints") == "/api/alpha/decisions"
         return httpx.Response(200, json={"data": [{"id": "typesafe/jev-1.14" if native else "openai/gpt-5.4-mini"}]})
 
@@ -837,13 +839,18 @@ async def test_openrouter_decision_inventory_is_cached_separately_from_chat(monk
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         monkeypatch.setattr(access, "get_provider_metadata_client", lambda _: client)
-        models = ["openrouter/typesafe/jev-1.14", "openrouter/openai/gpt-5.4-mini"]
+        models = [
+            "openrouter/typesafe/jev-1.14",
+            "openrouter/openai/gpt-5.4-mini",
+            "openrouter/openai/text-embedding-3-small",
+        ]
         result = await tenant_resolution.resolve_provider_model_access(tenant_id="tenant", model_ids=models)
         assert {model: value.accessible for model, value in result.items()} == dict.fromkeys(models, True)
-        assert len(calls) == 4  # One key check + one inventory per category; no call per model.
+        assert len(calls) == 6  # One key check + one inventory per category; no call per model.
         assert (
             await tenant_resolution.resolve_provider_model_access(
                 tenant_id="tenant", model_ids=models, cached_only=True
             )
         ) == result
-        assert len(calls) == 4
+        assert len(calls) == 6
+        await validate_candidate_provider_credentials(provider="openrouter", api_key="candidate", model_ids=models)

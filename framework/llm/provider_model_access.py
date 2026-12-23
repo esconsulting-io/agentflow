@@ -7,7 +7,7 @@ from collections import OrderedDict
 import contextvars
 from dataclasses import dataclass
 import time
-from typing import Any, Literal, Protocol, TypedDict
+from typing import Any, Literal, Protocol
 
 import httpx
 
@@ -59,7 +59,8 @@ PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS = 3.0
 
 ProviderCredentialMode = Literal["active", "platform", "byo"]
 _CredentialScopeKey = tuple[str, str, str, ProviderCredentialMode]
-_ProviderProbeKey = tuple[str, str, str, ProviderCredentialMode, bool]
+_Inventory = Literal["default", "decision", "embedding"]
+_ProviderProbeKey = tuple[str, str, str, ProviderCredentialMode, _Inventory]
 
 
 class CredentialResolver(Protocol):
@@ -73,14 +74,12 @@ class CredentialResolver(Protocol):
     ) -> ResolvedLiteLLMCredentials: ...
 
 
-class _DecisionModelsKwargs(TypedDict, total=False):
-    """Optional ``decision_models`` kwarg, forwarded only when set so fetchers keep their default."""
-
-    decision_models: bool
-
-
-def _decision_models_kwargs(enabled: bool) -> _DecisionModelsKwargs:
-    return {"decision_models": True} if enabled else {}
+def _inventory(model_id: str) -> _Inventory:
+    if _provider_name_for_model(model_id) == OPENROUTER_PROVIDER_ID:
+        category = get_model_category(model_id)
+        if category in ("decision", "embedding"):
+            return category
+    return "default"
 
 
 @dataclass(frozen=True)
@@ -231,7 +230,7 @@ async def _request_provider_model_ids(
     credentials: ResolvedLiteLLMCredentials | None = None,
     resolve_credentials: CredentialResolver | None = None,
     timeout_s: float = 10.0,
-    decision_models: bool = False,
+    inventory: _Inventory = "default",
 ) -> set[str]:
     list_url = PROVIDER_LIST_URLS.get(provider)
     if list_url is None:
@@ -252,10 +251,11 @@ async def _request_provider_model_ids(
     params = credentials.params
     headers: dict[str, str] = {"Accept": "application/json"}
     request_url = list_url
-    if decision_models:
-        if provider != OPENROUTER_PROVIDER_ID:
-            raise ProviderCredentialValidationError("Native decision discovery requires OpenRouter")
-        request_url += "?endpoints=/api/alpha/decisions"
+    if provider == OPENROUTER_PROVIDER_ID:
+        if inventory == "decision":
+            request_url += "?endpoints=/api/alpha/decisions"
+        elif inventory == "embedding":
+            request_url = "https://openrouter.ai/api/v1/embeddings/models"
 
     api_key = params.get("api_key")
     if not isinstance(api_key, str) or not api_key.strip():
@@ -319,7 +319,7 @@ async def _fetch_provider_model_ids(
     credentials: ResolvedLiteLLMCredentials | None = None,
     resolve_credentials: CredentialResolver | None = None,
     timeout_s: float = 10.0,
-    decision_models: bool = False,
+    inventory: _Inventory = "default",
 ) -> set[str] | None:
     try:
         return await _request_provider_model_ids(
@@ -329,7 +329,7 @@ async def _fetch_provider_model_ids(
             credentials=credentials,
             resolve_credentials=resolve_credentials,
             timeout_s=timeout_s,
-            **_decision_models_kwargs(decision_models),
+            inventory=inventory,
         )
     except ProviderCredentialValidationError as exc:
         # Only the provider-wide credential validator establishes rejection;
@@ -344,21 +344,21 @@ async def validate_candidate_provider_credentials(
     model_ids: list[str],
 ) -> None:
     """Validate candidate credentials through provider-owned, non-billable APIs."""
-    inventories = {get_model_category(model) == "decision" for model in model_ids} if model_ids else {False}
-    lists = await asyncio.gather(
-        *(
-            _request_provider_model_ids(
-                tenant_id="candidate",
-                provider=provider,
-                credentials=ResolvedLiteLLMCredentials(params={"api_key": api_key}),
-                **_decision_models_kwargs(native),
-            )
-            for native in (False, True)
-            if native in inventories
+    inventories: set[_Inventory] = {_inventory(model) for model in model_ids} or {"default"}
+
+    async def fetch(inventory: _Inventory) -> tuple[_Inventory, set[str]]:
+        models = await _request_provider_model_ids(
+            tenant_id="candidate",
+            provider=provider,
+            credentials=ResolvedLiteLLMCredentials(params={"api_key": api_key}),
+            inventory=inventory,
         )
+        return inventory, models
+
+    listed = dict(
+        await asyncio.gather(*(fetch(kind) for kind in ("default", "decision", "embedding") if kind in inventories))
     )
-    listed_models = set().union(*lists)
-    unavailable = next((model_id for model_id in model_ids if not _model_is_listed(model_id, listed_models)), None)
+    unavailable = next((model for model in model_ids if not _model_is_listed(model, listed[_inventory(model)])), None)
     if unavailable is not None:
         raise ProviderCredentialValidationError(
             f"Provider credentials for {provider!r} do not include {unavailable.split('/', 1)[-1]!r}",
@@ -522,7 +522,7 @@ async def _fetch_and_cache_provider_model_ids(
             tenant_id=tenant_id,
             provider=provider,
             credentials=credentials,
-            **_decision_models_kwargs(key[4]),
+            inventory=key[4],
         )
     except Exception as exc:  # noqa: BLE001 - provider probing must remain advisory
         get_logger().warning(
@@ -603,7 +603,7 @@ async def _cached_provider_model_ids(
     provider: str,
     credential_mode: ProviderCredentialMode,
     provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
-    decision_models: bool = False,
+    inventory: _Inventory = "default",
 ) -> set[str] | None:
     if provider not in PROVIDER_LIST_URLS:
         return None
@@ -622,7 +622,7 @@ async def _cached_provider_model_ids(
     if not isinstance(credential_version_id, str) or not credential_version_id.strip():
         return None
 
-    key = (tenant_id, provider, credential_version_id.strip(), credential_mode, decision_models)
+    key = (tenant_id, provider, credential_version_id.strip(), credential_mode, inventory)
     now = time.monotonic()
     entry = _read_provider_model_access_cache(key, now)
     if entry is not None:
@@ -662,7 +662,7 @@ async def _cached_only_provider_model_ids(
     provider: str,
     credential_mode: ProviderCredentialMode,
     provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
-    decision_models: bool = False,
+    inventory: _Inventory = "default",
 ) -> set[str] | None:
     """Read one provider's model list from cache without ever probing.
 
@@ -679,7 +679,7 @@ async def _cached_only_provider_model_ids(
     # the common case to zero I/O.
     scan_now = time.monotonic()
     if not any(
-        key[0] == tenant_id and key[1] == provider and key[4] == decision_models and scan_now < entry.fresh_until
+        key[0] == tenant_id and key[1] == provider and key[4] == inventory and scan_now < entry.fresh_until
         for key, entry in _access_caches.probes.items()
     ):
         return None
@@ -697,7 +697,7 @@ async def _cached_only_provider_model_ids(
         return None
     now = time.monotonic()
     entry = _read_provider_model_access_cache(
-        (tenant_id, provider, credential_version_id.strip(), credential_mode, decision_models), now
+        (tenant_id, provider, credential_version_id.strip(), credential_mode, inventory), now
     )
     if entry is None or now >= entry.fresh_until:
         return None
@@ -734,13 +734,13 @@ async def probe_provider_model_access(
     if not model_ids:
         return {}
 
-    providers = {
-        (_provider_name_for_model(model_id), get_model_category(model_id) == "decision") for model_id in model_ids
+    providers: set[tuple[str, _Inventory]] = {
+        (_provider_name_for_model(model_id), _inventory(model_id)) for model_id in model_ids
     }
     sorted_providers = sorted(providers)
     probe = _cached_only_provider_model_ids if cached_only else _cached_provider_model_ids
     probe_tasks = {
-        (provider, native): asyncio.create_task(
+        (provider, inventory): asyncio.create_task(
             _cached_target_model_access(
                 resolve_credentials,
                 tenant_id,
@@ -756,10 +756,10 @@ async def probe_provider_model_access(
                 provider=provider,
                 credential_mode=credential_mode,
                 provider_snapshot=provider_snapshot,
-                **_decision_models_kwargs(native),
+                inventory=inventory,
             )
         )
-        for provider, native in sorted_providers
+        for provider, inventory in sorted_providers
     }
     try:
         completed, pending = await asyncio.wait(probe_tasks.values(), timeout=deadline_s)
@@ -774,7 +774,7 @@ async def probe_provider_model_access(
         await asyncio.gather(*pending, return_exceptions=True)
 
     targeted_access: dict[str, ProviderModelAccess] = {}
-    listed_by_provider: dict[tuple[str, bool], set[str] | None] = {}
+    listed_by_provider: dict[tuple[str, str], set[str] | None] = {}
     for provider, task in probe_tasks.items():
         if task not in completed or task.cancelled():
             listed_by_provider[provider] = None
@@ -791,7 +791,7 @@ async def probe_provider_model_access(
         if model_id in targeted_access:
             continue
         provider = _provider_name_for_model(model_id)
-        provider_list = listed_by_provider.get((provider, get_model_category(model_id) == "decision"))
+        provider_list = listed_by_provider.get((provider, _inventory(model_id)))
         if provider_list is None:
             access[model_id] = ProviderModelAccess(accessible=None)
             continue

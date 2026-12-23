@@ -1104,8 +1104,10 @@ async def test_resolve_embedding_model_ignores_chat_provider_gates() -> None:
     assert resolved.model == SUPPORTED_EMBEDDING_MODEL_IDS[0]
 
 
-async def test_resolve_embedding_model_uses_the_selected_embedding_model() -> None:
-    selected_model = "openai/text-embedding-3-large"
+@pytest.mark.parametrize(
+    "selected_model", ["openai/text-embedding-3-large", "openrouter/openai/text-embedding-3-small"]
+)
+async def test_resolve_embedding_model_uses_the_selected_embedding_model(selected_model: str) -> None:
     policy = TenantModelPolicy(
         mode="platform",
         configured_providers=SUPPORTED_PROVIDER_IDS,

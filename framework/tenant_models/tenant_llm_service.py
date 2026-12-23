@@ -565,7 +565,9 @@ class TenantLLMService(TenantModelSettings):
             for candidate in sort_model_ids_for_display(candidate_model_ids)
             if get_model_category(candidate) == requested_category
             and not (
-                get_model_provider(requested, default=None) != "openrouter"
+                # The tenant explicitly selects its single embedding provider in Model Access.
+                requested_category != "embedding"
+                and get_model_provider(requested, default=None) != "openrouter"
                 and get_model_provider(candidate, default=None) == "openrouter"
             )
         ]

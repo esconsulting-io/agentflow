@@ -31,6 +31,7 @@ from framework.knowledge_bases.creation_runtime import create_kb_instance, submi
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_kb_source_creation import pipeline as pipeline, run_creation_job
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -42,6 +43,7 @@ _DELETE_BINDINGS = sa.text("DELETE FROM scoped_resource_bindings WHERE resource_
 @pytest.fixture
 def kb_admin_api(app_dependency_overrides, processing_tenant, pipeline, monkeypatch, tmp_path):
     """An admin client on the processing tenant; every KB and job it creates is removed afterwards."""
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "OPENROUTER_API_KEY")
     monkeypatch.chdir(tmp_path)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|kb-creator"),
@@ -89,7 +91,8 @@ async def _kb_row(kb_id: str):
                 await session.execute(
                     sa.text(
                         "SELECT (published_at IS NOT NULL AND archived_at IS NULL) AS is_active, "
-                        "source_index_empty, config->'source_config' AS source_config, (SELECT count(*) FROM "
+                        "source_index_empty, config->'source_config' AS source_config, "
+                        "config->>'embedding_model' AS embedding_model, (SELECT count(*) FROM "
                         "agent_knowledge_bases a WHERE a.knowledge_base_id = k.id) AS agents FROM "
                         "knowledge_bases k WHERE id = :id"
                     ),
@@ -166,6 +169,14 @@ async def _create_website(kb_admin_api, name: str):
 
 async def test_file_creation_returns_job_and_publishes_without_any_agent_assignment(cleanup, main_agent):
     """202 + job; the worker activates the KB; MainAgent's existing assignments are untouched."""
+    # The KB form omits the model when the user accepts the tenant's saved selection.
+    selected = "openrouter/openai/text-embedding-3-small"
+    async with get_async_session() as session:
+        await session.execute(
+            sa.text("UPDATE tenant_config SET llm_enabled_embedding_models = jsonb_build_array(CAST(:model AS text))"),
+            {"model": selected},
+        )
+        await session.commit()
     response = await _post(
         "/api/v1/knowledge-bases",
         files=[("files", ("Supplier.txt", b"Supplier incident plans must cover recovery.", "text/plain"))],
@@ -191,6 +202,7 @@ async def test_file_creation_returns_job_and_publishes_without_any_agent_assignm
     assert (await get_status(payload["job_id"]))["status"] == "completed"
     published = await _kb_row(kb_id)
     assert (published["is_active"], published["source_index_empty"], published["agents"]) == (True, False, 0)
+    assert published["embedding_model"] == selected
     assert published["source_config"]["processing_status"] == "ready"
     assert [row.state for row in (await read_source_file_page(kb_id=UUID(kb_id))).sources] == ["indexed"]
     assert await _assignments(main_agent.id) == {main_agent.existing_kb_id}
