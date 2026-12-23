@@ -17,22 +17,32 @@ from typing import Any
 import yaml
 
 
-def parse_frontmatter_text(content: str, *, source_name: str) -> tuple[dict[str, Any], str]:
-    """Return ``(metadata, raw_body)`` from frontmatter-bearing text."""
+def parse_frontmatter_text(content: str, *, source_name: str, required: bool = True) -> tuple[dict[str, Any], str]:
+    """Return metadata and body; optional frontmatter also accepts plain Markdown."""
     content = content.removeprefix("\ufeff")
     lines = content.splitlines(keepends=True)
     if not lines or lines[0].rstrip("\r\n") != "---":
+        if not required:
+            return {}, content
         raise ValueError(f"{source_name} must start with YAML frontmatter (---)")
     closing_index = next(
         (index for index, line in enumerate(lines[1:], start=1) if line.rstrip("\r\n") == "---"),
         None,
     )
     if closing_index is None:
+        if not required:
+            return {}, content
         raise ValueError(f"{source_name} frontmatter not closed with ---")
+    header = "".join(lines[1:closing_index])
+    # Two Markdown rules may surround a heading or prose, with no YAML fields.
+    if not required and header.strip() and ":" not in header and not header.lstrip().startswith(("{", "[")):
+        return {}, content
     try:
-        metadata = yaml.safe_load("".join(lines[1:closing_index]))
+        metadata = yaml.safe_load(header)
     except yaml.YAMLError as e:
         raise ValueError(f"Invalid YAML in {source_name} frontmatter: {e}") from e
+    if not required and not header.strip():
+        metadata = {}
     if not isinstance(metadata, dict):
         raise ValueError(f"{source_name} frontmatter must be a YAML mapping")
     return metadata, "".join(lines[closing_index + 1 :])

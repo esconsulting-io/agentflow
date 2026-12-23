@@ -115,3 +115,38 @@ Instructions only.
             await ContentCatalogStore(db).delete_db_skill(skill_id)
         await close_database()
         set_current_tenant(None)
+
+
+async def test_plain_markdown_upload_can_be_previewed_saved_and_reloaded(app_dependency_overrides) -> None:
+    """A successful plain-file preview must also satisfy the real catalog write contract."""
+    tenant = os.environ["TENANT"]
+    name = f"meeting-notes-{uuid4().hex[:12]}"
+    body = "# Meeting notes\n\nKeep **all** decisions and [sources](https://example.com)."
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
+        email="admin@example.com",
+        tenant_name=tenant,
+        token_scopes=["agentflow:admin"],
+    )
+    app_dependency_overrides[get_current_user] = lambda: principal
+    skill_id = None
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            preview = await client.post("/api/v1/skills/preview", json={"files": {f"{name}.md": body}})
+            assert preview.status_code == 200, preview.text
+            draft = preview.json()
+            assert (draft["name"], draft["description"], draft["body"], draft["frontmatter"]) == (
+                name,
+                "Meeting notes",
+                body,
+                {},
+            )
+            created = await client.post("/api/v1/skills", json=draft)
+            assert created.status_code == 201, created.text
+            skill_id = created.json()["id"]
+            reloaded = await client.get(f"/api/v1/skills/{skill_id}/export")
+            assert reloaded.status_code == 200, reloaded.text
+            assert reloaded.json() == draft
+    finally:
+        if skill_id is not None:
+            await ContentCatalogStore(await get_database()).delete_db_skill(skill_id)

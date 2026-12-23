@@ -25,6 +25,7 @@ from pydantic import (
 from framework.content_frontmatter import parse_frontmatter_text
 from framework.content_layout import validate_agent_names
 from framework.skills.validation import (
+    MAX_SKILL_DESCRIPTION_LENGTH,
     SKILL_CONTENT_FIELDS,
     SkillDescription,
     SkillFrontmatter,
@@ -56,7 +57,6 @@ class _SkillDocumentSource:
     filename), or ``None`` when the location implies none.
     """
 
-    source_name: str
     inferred_name: str | None
     declares_name: bool
 
@@ -90,11 +90,7 @@ class SkillDocument(BaseModel):
         if not isinstance(source, _SkillDocumentSource):
             raise RuntimeError("SkillDocument is validated only with a _SkillDocumentSource context")
         if not source.declares_name:
-            if source.inferred_name is None:
-                raise ValueError(
-                    f"{source.source_name} must declare a frontmatter name when no directory or file name sets one"
-                )
-            return source.inferred_name
+            return source.inferred_name if source.inferred_name is not None else "skill"
         if not isinstance(declared, str):
             raise ValueError("Field 'name' must be a string")
         if source.inferred_name is not None and declared != source.inferred_name:
@@ -120,23 +116,33 @@ def _validation_error_messages(error: ValidationError) -> list[str]:
     return messages
 
 
-def parse_skill_document(text: str, *, source_name: str, inferred_name: str | None) -> SkillDocument:
+def parse_skill_document(
+    text: str, *, source_name: str, inferred_name: str | None, upload: bool = False
+) -> SkillDocument:
     """Parse ``SKILL.md`` text into a validated ``SkillDocument``.
 
     ``inferred_name`` is the name the location implies (skill folder or upload
-    filename); a frontmatter ``name`` must match it, and is required when there
-    is none. Every field is validated once and every problem is reported in a
-    single ``ValueError``. Absent list fields default to empty; keys outside
+    filename); a frontmatter ``name`` must match it. A standalone SKILL.md
+    defaults to ``skill``. Uploads with missing descriptions use the first nonblank body
+    line, or the source filename for empty documents. Every problem is reported
+    in a single ``ValueError``. Absent list fields default to empty; keys outside
     ``SKILL_DOCUMENT_FIELDS`` are kept as descriptive frontmatter.
     """
-    metadata, raw_body = parse_frontmatter_text(text, source_name=source_name)
+    metadata, raw_body = parse_frontmatter_text(text, source_name=source_name, required=not upload)
     fields: dict[str, object] = {key: metadata[key] for key in SKILL_DOCUMENT_FIELDS - {"name"} if key in metadata}
     fields["name"] = metadata.get("name")
-    fields["body"] = raw_body.strip()
+    body = raw_body.strip("\r\n") if upload else raw_body.strip()
+    fields["body"] = body
+    if upload and "description" not in metadata:
+        first_line = (
+            next(
+                (line.strip().lstrip("#").strip() for line in body.splitlines() if line.strip() not in {"", "---"}), ""
+            )
+            or source_name.strip()
+        )
+        fields["description"] = first_line[:MAX_SKILL_DESCRIPTION_LENGTH].rstrip()
     fields["frontmatter"] = {key: value for key, value in metadata.items() if key not in SKILL_DOCUMENT_FIELDS}
-    source = _SkillDocumentSource(
-        source_name=source_name, inferred_name=inferred_name, declares_name="name" in metadata
-    )
+    source = _SkillDocumentSource(inferred_name=inferred_name, declares_name="name" in metadata)
     try:
         return SkillDocument.model_validate(fields, context=source)
     except ValidationError as exc:

@@ -88,10 +88,6 @@ def test_parse_standalone_skill_md_accepts_explicit_frontmatter_name() -> None:
     [
         ({"notes.txt": "not markdown"}, "directory containing SKILL.md"),
         (
-            {"lowercase/skill.md": "---\ndescription: Lowercase file.\n---\nBody"},
-            "directory containing SKILL.md",
-        ),
-        (
             {
                 "one/SKILL.md": "---\ndescription: One.\n---\nBody",
                 "two/SKILL.md": "---\ndescription: Two.\n---\nBody",
@@ -112,10 +108,6 @@ def test_parse_standalone_skill_md_accepts_explicit_frontmatter_name() -> None:
         ),
         (
             {"broken.md": "---\n[]\n---\nBody"},
-            "frontmatter must be a YAML mapping",
-        ),
-        (
-            {"broken.md": "---\n---\nBody"},
             "frontmatter must be a YAML mapping",
         ),
         (
@@ -201,3 +193,56 @@ def test_skill_frontmatter_cannot_override_owned_fields_or_coerce_values() -> No
     for frontmatter in ({"required_tools": ["Read"]}, {"metadata": {"version": 1}}, {"license": None}):
         with pytest.raises(ValidationError):
             SkillDraftContent(name="portable", description="Portable workflow.", frontmatter=frontmatter)
+
+
+@pytest.mark.parametrize(
+    ("path", "name"),
+    [
+        ("meeting-recap.md", "meeting-recap"),
+        ("Meeting Notes (Final).md", "meeting-notes-final"),
+        ("SKILL.md", "skill"),
+        ("Runbook.MD", "runbook"),
+        ("客户指南.md", "skill"),
+        ("x" * 100 + ".md", "x" * 64),
+        ("my-notes/notes.md", "my-notes"),
+    ],
+)
+def test_plain_markdown_upload_produces_a_saveable_draft(path: str, name: str) -> None:
+    """Uploading ordinary Markdown must reach the editable preview without metadata authoring."""
+    draft = parse_skill_import({path: "\ufeff\n# Meeting recap\n\nKeep **all** decisions.\n"})
+    assert draft == SkillDraftContent(
+        name=name,
+        description="Meeting recap",
+        body="# Meeting recap\n\nKeep **all** decisions.",
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "description", "body"),
+    [
+        ("", "notes.md", ""),
+        ("  \n", "notes.md", "  "),
+        ("---\n---\nInstructions.", "Instructions.", "Instructions."),
+        ("---\n# Workflow\nUse facts.", "Workflow", "---\n# Workflow\nUse facts."),
+        ("---\ntags: [writing]\n---\nUse facts.", "Use facts.", "Use facts."),
+        ("---\n# Steps\n---\nBody", "Steps", "---\n# Steps\n---\nBody"),
+        ("    code()", "code()", "    code()"),
+        ("a" * 1100, "a" * 1024, "a" * 1100),
+    ],
+)
+def test_missing_metadata_uses_bounded_defaults_without_losing_body(text: str, description: str, body: str) -> None:
+    draft = parse_skill_import({"notes.md": text})
+    assert (draft.name, draft.description, draft.body) == ("notes", description, body)
+    assert draft.tags == (["writing"] if "tags:" in text else [])
+
+
+def test_plain_skill_directory_keeps_support_files() -> None:
+    draft = parse_skill_import(
+        {"10-Research Notes/SKILL.md": "Research with citations.", "10-Research Notes/ref.md": "Source facts."}
+    )
+    assert draft == SkillDraftContent(
+        name="research-notes",
+        description="Research with citations.",
+        body="Research with citations.",
+        files={"ref.md": "Source facts."},
+    )

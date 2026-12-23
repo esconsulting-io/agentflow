@@ -23,3 +23,9 @@ test('explicit demo parser retains raw body and support content without claiming
   const preview=demoSkillsImportPreview({'SKILL.md':'---\nname: example\ndescription: Example\ntags: [first, second]\nrequired_tools: [schedule_appointment]\n---\n# Steps\n','ref.md':'\r\n# Guide'});
   assert.equal(preview.body,'# Steps\n');assert.deepEqual(preview.required_tools,['schedule_appointment']);assert.equal(preview.files['ref.md'],'\r\n# Guide');
 });
+
+test('demo previews ordinary Markdown with editable metadata defaults', () => {
+  const preview = demoSkillsImportPreview({'Meeting Notes.md': '# Recap\n\nKeep decisions.\n'});
+  assert.deepEqual(preview, {name:'meeting-notes',description:'Recap',body:'# Recap\n\nKeep decisions.\n',tags:[],required_tools:[],files:{}});
+  assert.equal(demoSkillsImportPreview({'SKILL.md':''}).name, 'skill');
+});

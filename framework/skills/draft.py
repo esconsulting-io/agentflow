@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import PurePosixPath
+import re
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -10,6 +11,7 @@ from framework.content_layout import split_order_prefix
 from framework.skills.document import parse_skill_document
 from framework.skills.validation import (
     MAX_SKILL_BODY_LENGTH,
+    MAX_SKILL_NAME_LENGTH,
     SkillDescription,
     SkillFiles,
     SkillFrontmatter,
@@ -52,7 +54,7 @@ def _select_skill_markdown(files: dict[str, str]) -> str:
     if len(files) == 1:
         only_path = next(iter(files))
         only_file = PurePosixPath(only_path)
-        if only_file.parent == PurePosixPath(".") and only_file.suffix == ".md":
+        if only_file.suffix.lower() == ".md":
             return only_path
     raise ValueError("Upload a skill directory containing SKILL.md or one Markdown skill file")
 
@@ -77,7 +79,12 @@ def parse_skill_import(files: dict[str, str]) -> SkillDraftContent:
         inferred_name = skill_path.stem
     else:
         inferred_name = None
-    document = parse_skill_document(files[skill_md_path], source_name=skill_path.name, inferred_name=inferred_name)
+    if inferred_name is not None:
+        inferred_name = re.sub(r"[^a-z0-9]+", "-", inferred_name.lower()).strip("-")
+        inferred_name = inferred_name[:MAX_SKILL_NAME_LENGTH].rstrip("-") or "skill"
+    document = parse_skill_document(
+        files[skill_md_path], source_name=skill_path.name, inferred_name=inferred_name, upload=True
+    )
     if document.default_agents is not None:
         raise ValueError("Frontmatter field 'agents' is only valid for bundled skills; remove it before uploading")
 

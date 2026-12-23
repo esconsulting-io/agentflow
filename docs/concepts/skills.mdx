@@ -59,7 +59,7 @@ skills/
       escalation-paths.md
 ```
 
-`SKILL.md` starts with YAML frontmatter followed by Markdown instructions:
+`SKILL.md` contains Markdown instructions. YAML frontmatter is optional and can supply metadata and dependencies:
 
 ```markdown
 ---
@@ -85,7 +85,8 @@ required_skills:
 
 ### Frontmatter fields and dependency convergence
 
-- `name` and `description` are required (for directory-based skills, `name` defaults to the directory slug and must match if declared).
+- Upload any single `.md` file without adding frontmatter. Its name defaults to a slug derived from the filename (or directory for folder uploads); a standalone `SKILL.md` defaults to `skill`. Review and edit these values before saving.
+- Missing `description` uses the first nonblank Markdown line, limited to 1,024 characters, or the filename for an empty document. Directory-based skills use the directory name and require a matching `name` if declared. Supplied metadata must still be valid.
 - `tags` accepts kebab-case labels for filtering and grouping.
 - `required_tools`, `required_artifacts`, and `required_skills` participate in AgentFlow's **resource dependency graph**. Assigning a skill to an agent automatically converges `load_skill` plus any declared required tools, artifacts, and dependent skills.
 - Optional `agents` (bundled disk skills only) lists code-defined agent names that receive the skill by default at bootstrap.
