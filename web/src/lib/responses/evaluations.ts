@@ -639,9 +639,9 @@ export function isTerminalExecutionStatus(
 }
 
 export interface BatchJob extends ExtensibleRecord {
-  indexed_items?: number;
-  empty_items?: number;
-  failed_items?: number;
+  indexed_items?: number | null;
+  empty_items?: number | null;
+  failed_items?: number | null;
   id: string;
   status: string;
   total_items: number | null;
@@ -1592,13 +1592,13 @@ export function parseBatchJob(value: unknown): BatchJob {
     ...raw,
     id: requireString(raw, "id"),
     status,
-    ...(raw["indexed_items"] === undefined
+    ...(raw["indexed_items"] === undefined || raw["indexed_items"] === null
       ? {}
       : { indexed_items: requireIntegerField(raw, "indexed_items", 0) }),
-    ...(raw["empty_items"] === undefined
+    ...(raw["empty_items"] === undefined || raw["empty_items"] === null
       ? {}
       : { empty_items: requireIntegerField(raw, "empty_items", 0) }),
-    ...(raw["failed_items"] === undefined
+    ...(raw["failed_items"] === undefined || raw["failed_items"] === null
       ? {}
       : { failed_items: requireIntegerField(raw, "failed_items", 0) }),
     total_items: optionalNumber(raw["total_items"]),
