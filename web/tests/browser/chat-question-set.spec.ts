@@ -47,22 +47,17 @@ test('opening a question set artifact keeps the Chats divider in place', async (
         frame = requestAnimationFrame(sample);
       };
       sample();
-      const finished = new Promise<void>(resolve => {
-        const end = (event: Event) => {
-          if (event.target !== layout || (event as TransitionEvent).propertyName !== 'grid-template-columns') return;
-          layout.removeEventListener('transitionend', end);
-          cancelAnimationFrame(frame);
-          positions.push(divider.getBoundingClientRect().x);
-          resolve();
-        };
-        layout.addEventListener('transitionend', end);
-      });
-      return { start, positions, finished };
+      return { start, positions, async finish() {
+        const companion = layout.querySelector('[data-pane="companion"]')!;
+        await Promise.allSettled(companion.getAnimations().map(animation => animation.finished));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        cancelAnimationFrame(frame);
+      } };
     }, await divider.elementHandle());
     await card.click();
     await expect(page.getByRole('button', { name: 'Close artifact', exact: true })).toBeVisible();
-    const drift = await samples.evaluate(async ({ start, positions, finished }) => {
-      await finished;
+    const drift = await samples.evaluate(async ({ start, positions, finish }) => {
+      await finish();
       return Math.max(...positions.map(position => Math.abs(position - start)));
     });
     expect(drift, 'maximum movement of the Chats divider in CSS pixels').toBeLessThanOrEqual(1);

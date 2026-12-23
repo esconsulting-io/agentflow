@@ -2779,7 +2779,8 @@
             "task": "inspect",
             "opens": "companion-panel",
             "selectionPersists": "while-answer-panel-has-focus",
-            "clearsSelection": "close-answer"
+            "clearsSelection": "close-answer",
+            "returnFocus": "question-button"
           }
         }
       ],
@@ -10521,7 +10522,9 @@
       "kind": "drawer",
       "view": "/configuration/model-access",
       "files": [
-        "src/components/model-access/ModelAccessProviderDetail.vue"
+        "src/components/model-access/ModelAccessProviderDetail.vue",
+        "src/components/CollectionDetailDrawer.vue",
+        "src/components/DrawerPaneLayout.vue"
       ],
       "facts": {
         "task": "edit",
@@ -10553,6 +10556,14 @@
             "task": "inspect",
             "saves": "none",
             "recovery": "after-dismissal"
+          }
+        },
+        {
+          "id": "split",
+          "name": "Review key test results beside provider settings",
+          "facts": {
+            "layout": "responsive-split",
+            "entry": "animate-companion-only"
           }
         }
       ],

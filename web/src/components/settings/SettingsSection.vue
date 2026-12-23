@@ -44,6 +44,5 @@ const headingTag = computed(() => `h${props.headingLevel}`);
 .settings-trailing-actions { margin-block-start: var(--acorn-space-md); }
 .settings-card > [slot="heading"] {
   padding-inline: var(--acorn-space-md);
-  padding-block-end: var(--acorn-space-sm);
 }
 </style>

@@ -150,7 +150,10 @@ function focusHeading() {
 }
 defineExpose({ review, answerSelection, returnToCollection, closeAnswer, select, focusHeading });
 function select(id: string, opener?: HTMLElement) {
-  if (opener) answerOpener.value = opener;
+  if (opener) {
+    answerOpener.value = opener;
+    if (props.position !== undefined) opener.focus({ preventScroll: true });
+  }
   answerSelection.value++;
   changeParams({ answer: id });
 }
@@ -161,7 +164,6 @@ function activateRow(event: CustomEvent<CollectionRowActivateRequestDetail>) {
     return;
   }
   const opener = row.querySelector<HTMLButtonElement>("button[data-acorn-table-identity]");
-  if (props.position !== undefined) opener?.focus({ preventScroll: true });
   select(id, opener ?? undefined);
 }
 function closeAnswer() {

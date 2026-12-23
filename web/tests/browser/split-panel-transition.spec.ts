@@ -193,7 +193,7 @@ test("narrow provider drawer restores focus to its table", { tag: '@responsive-o
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("the provider drawer slides in and expands with the same 300 ms easing", async ({ page }) => {
+test("the provider drawer slides in and commits its split width without reflowing during entry", async ({ page }) => {
   const api = await installModelAccess(page);
   api.config.mode = "byo";
   await openModels(page);
@@ -218,9 +218,10 @@ test("the provider drawer slides in and expands with the same 300 ms easing", as
   const initialWidth = (await drawer.boundingBox())!.width;
   await drawer.getByLabel("API key", { exact: true }).fill("fixture-only-probe-key");
   await drawer.getByRole("button", { name: "Test Key", exact: true }).click();
-  await expect(drawer).toHaveAttribute("data-expansion", /"duration":300,"easing":"cubic-bezier\(0, 0, 0\.2, 1\)"/);
   await expect(drawer.locator("acorn-split-layout")).toHaveAttribute("view", "split");
   await expect.poll(async () => (await drawer.boundingBox())!.width).toBeGreaterThan(initialWidth);
+  await expect(drawer).toHaveCSS("transition-property", "transform");
+  await expect(drawer).not.toHaveAttribute("data-expansion", /.+/);
 });
 
 test("resizing settles motion and switching details keeps the existing panel in place", async ({ page }) => {

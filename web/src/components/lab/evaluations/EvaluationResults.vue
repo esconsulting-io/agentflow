@@ -77,34 +77,25 @@ function changeTab(tab: string | null) {
 const candidatePaneMin = 400;
 const anchorSpace = ref(0);
 let candidateRequest = 0;
-function openCandidate(position: number, opener: HTMLElement) {
+async function openCandidate(position: number, opener: HTMLElement) {
   const request = ++candidateRequest;
   const split = opener.closest<SplitLayoutElement>(".evaluation-run-workspace");
-  if (!split || split.view !== "primary" || split.clientWidth <= (split.bounds.primaryMin ?? 0) + candidatePaneMin) {
-    selectCandidate(position, opener);
-    return;
-  }
-  const row = opener.closest("tr");
-  const results = opener.closest<HTMLElement>(".evaluation-results-page");
-  void split.transition(async () => {
-    if (request !== candidateRequest || !opener.isConnected) return;
-    const top = row?.getBoundingClientRect().top;
-    selectCandidate(position, opener);
-    await nextTick();
-    if (request === candidateRequest && row?.isConnected && results && top !== undefined && split.view === "split") {
-      const target = results.scrollTop + row.getBoundingClientRect().top - top;
-      anchorSpace.value = Math.max(0, target - (results.scrollHeight - results.clientHeight));
-      if (anchorSpace.value) await nextTick();
-      if (request === candidateRequest) results.scrollTop = target;
-    }
-  });
-}
-function selectCandidate(position: number, opener: HTMLElement) {
+  const row = split?.view === "primary" ? opener.closest("tr") : null;
+  const results = row?.closest<HTMLElement>(".evaluation-results-page");
+  const top = row?.getBoundingClientRect().top;
   matrixAttemptId.value = null;
   companionOpener.value = opener;
   candidateTab.value = "overview";
   candidateQuestions.value?.closeAnswer();
   candidatePosition.value = position;
+
+  if (!row || !results || top === undefined) return;
+  await nextTick();
+  if (request !== candidateRequest || !row.isConnected || split?.view !== "split") return;
+  const target = results.scrollTop + row.getBoundingClientRect().top - top;
+  anchorSpace.value = Math.max(0, target - (results.scrollHeight - results.clientHeight));
+  if (anchorSpace.value) await nextTick();
+  if (request === candidateRequest) results.scrollTop = target;
 }
 function closeCandidate() {
   candidateRequest++;
@@ -496,7 +487,6 @@ async function improve(attemptId: string) {
     :return-label="detailsCandidate && !reviewAnswerTitle ? 'Back to run' : matrixAttempt ? 'Back to attempts' : 'Back to results'"
     :companion-label="detailsCandidate && !reviewAnswerTitle ? 'Candidate details' : 'Answer review'"
     :companion-min="detailsCandidate ? candidatePaneMin : undefined"
-    :stable-primary="Boolean(detailsCandidate)"
     :companion-scroll="detailsCandidate || answerReview ? 'content' : 'panel'"
     :primary-fraction="answerReview && answerLayout === 'question-browser' ? 0.6 : answerReview && answerLayout === 'compare-answers' ? 0.5 : undefined"
     :expanded="Boolean(answerReview) && answerLayout === 'review-conversations'"

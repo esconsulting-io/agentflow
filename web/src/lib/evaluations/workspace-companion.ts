@@ -8,7 +8,6 @@ export interface EvaluationCompanionOptions {
   companionLabel?: string;
   companionMin?: number;
   primaryFraction?: number;
-  stablePrimary?: boolean;
   expanded?: boolean;
   companionScroll?: "panel" | "content";
   headerContent?: boolean;

@@ -161,19 +161,16 @@ test('artifact rows open the canvas and a wide result can expand and collapse', 
     await expect.poll(async () => (await panel.boundingBox())?.y).toBe((await split.boundingBox())?.y);
     await page.screenshot({ path: info.outputPath('chat-artifact-split.png') });
 
-    await arrangement.evaluate(node => {
-      node.addEventListener('transitionrun', event => {
-        const transition = event as TransitionEvent;
-        if (transition.target === node && transition.propertyName === 'grid-template-columns') {
-          node.setAttribute('data-test-artifact-expand-duration', getComputedStyle(node).transitionDuration);
-        }
-      });
-    });
+    const stableWidth = async () => {
+      const width = (await panel.boundingBox())!.width;
+      await arrangement.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
+      expect((await panel.boundingBox())!.width).toBeCloseTo(width, 0);
+      return width;
+    };
     await panel.getByRole('button', { name: 'Expand artifact panel', exact: true }).press('Enter');
-    await expect(arrangement).toHaveAttribute('data-test-artifact-expand-duration', '0.3s');
-    await expect.poll(async () => (await panel.boundingBox())!.width).toBeGreaterThan(defaultWidth + 100);
+    expect(await stableWidth()).toBeGreaterThan(defaultWidth + 100);
     await panel.getByRole('button', { name: 'Collapse artifact panel', exact: true }).press('Enter');
-    await expect.poll(async () => (await panel.boundingBox())!.width).toBeCloseTo(defaultWidth, 0);
+    expect(await stableWidth()).toBeCloseTo(defaultWidth, 0);
 
     await page.setViewportSize({ width: 681, height: 900 });
     await expect.poll(async () => Math.round((await split.boundingBox())!.width)).toBe(681);

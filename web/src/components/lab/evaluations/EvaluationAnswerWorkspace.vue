@@ -29,7 +29,7 @@ const bodyScroll = computed(() => props.expanded && short.value ? "panel" : prop
 
 provide(sectionWidthKey, computed(() => {
   if (view.value === "primary") return width.value || undefined;
-  if (view.value !== "split" || !props.stablePrimary) return undefined;
+  if (view.value !== "split") return undefined;
   return Math.max(bounds.value.primaryMin, Math.min(primarySize.value, width.value - 1 - bounds.value.companionMin));
 }));
 

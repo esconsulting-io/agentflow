@@ -39,16 +39,9 @@ watch([() => layout.value?.element, () => props.compact], ([element, compact], _
   if (!element || compact !== undefined) return;
   const measure = (width: number) => { if (width) measuredWidth.value = width; };
   measure(element.getBoundingClientRect().width);
-  let frame = 0;
-  const observer = new ResizeObserver(([entry]) => {
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => measure(entry.contentRect.width));
-  });
+  const observer = new ResizeObserver(([entry]) => measure(entry.contentRect.width));
   observer.observe(element);
-  onCleanup(() => {
-    observer.disconnect();
-    cancelAnimationFrame(frame);
-  });
+  onCleanup(() => observer.disconnect());
 }, { flush: "post" });
 
 defineExpose({ headingElement: () => heading.value });

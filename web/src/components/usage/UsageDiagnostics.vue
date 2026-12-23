@@ -45,25 +45,21 @@ const tileCharts = computed(() => ({ tools: trend('tools'), subagents: trend('su
         <UsageHeatmap :buckets="metrics.heatmap" />
       </AcornReportCard>
     </section>
-    <section role="region" aria-label="Volume mix">
-      <AcornContentSection>
-        <AcornHeading slot="heading" size="md"><h2>Volume mix</h2></AcornHeading>
-        <ReportEmptyState v-if="noVolume && presentation === 'scoped'" :value="{ heading: 'No volume mix yet.', headingLevel: 3 }" />
-        <div v-else class="usage-diagnostic-metrics">
-          <MetricCard v-for="item in volume" :key="item.label" :label="item.label" :value="item.value" :tile="true" delta-description="vs prior" :delta-badge="usageDelta(comparison, item.deltaKey)" :chart="item.hasTrend && item.series && metrics.by_day.length ? tileCharts[item.series] : undefined" :chart-summary="`${item.label} by day`" />
-        </div>
-      </AcornContentSection>
-    </section>
-    <section role="region" aria-label="Token mix">
-      <AcornContentSection>
-        <AcornHeading slot="heading" size="md"><h2>Token mix</h2></AcornHeading>
-        <ReportEmptyState v-if="totals.input_tokens === 0 && totals.output_tokens === 0 && presentation === 'scoped'"
-          :value="{ heading: 'No token usage yet.', headingLevel: 3 }" />
-        <div v-else class="usage-diagnostic-metrics">
-          <MetricCard v-for="item in tokens" :key="item.label" :label="item.label" :value="item.value" :tile="true" delta-description="vs prior" :delta-badge="usageDelta(comparison, item.deltaKey)" />
-        </div>
-      </AcornContentSection>
-    </section>
+    <AcornContentSection role="region" aria-label="Volume mix">
+      <AcornHeading slot="heading" size="md"><h2>Volume mix</h2></AcornHeading>
+      <ReportEmptyState v-if="noVolume && presentation === 'scoped'" :value="{ heading: 'No volume mix yet.', headingLevel: 3 }" />
+      <div v-else class="usage-diagnostic-metrics">
+        <MetricCard v-for="item in volume" :key="item.label" :label="item.label" :value="item.value" :tile="true" delta-description="vs prior" :delta-badge="usageDelta(comparison, item.deltaKey)" :chart="item.hasTrend && item.series && metrics.by_day.length ? tileCharts[item.series] : undefined" :chart-summary="`${item.label} by day`" />
+      </div>
+    </AcornContentSection>
+    <AcornContentSection role="region" aria-label="Token mix">
+      <AcornHeading slot="heading" size="md"><h2>Token mix</h2></AcornHeading>
+      <ReportEmptyState v-if="totals.input_tokens === 0 && totals.output_tokens === 0 && presentation === 'scoped'"
+        :value="{ heading: 'No token usage yet.', headingLevel: 3 }" />
+      <div v-else class="usage-diagnostic-metrics">
+        <MetricCard v-for="item in tokens" :key="item.label" :label="item.label" :value="item.value" :tile="true" delta-description="vs prior" :delta-badge="usageDelta(comparison, item.deltaKey)" />
+      </div>
+    </AcornContentSection>
   </AcornStack>
 </template>
 

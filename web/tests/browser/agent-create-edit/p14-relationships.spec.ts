@@ -850,7 +850,11 @@ test("sdk/config.agents.availability.event-isolation", async ({ page, context })
   await toggle(page, "SDK Specialist").click();
   await expectShown(page, "SDK Specialist", { on: true, setAt: "Connected product", source: "Set here" });await onList();
   // Keyboard: Space toggles; Enter on a switch does nothing, and neither opens the row.
-  await toggle(page, "SDK Specialist").focus();await page.keyboard.press("Space");
+  const control = toggle(page, "SDK Specialist");
+  await expect(control).toBeEnabled();
+  await control.focus();
+  await expect(control).toBeFocused();
+  await page.keyboard.press("Space");
   await expectShown(page, "SDK Specialist", { on: false, setAt: "Connected product", source: "Set here" });await onList();
   await page.keyboard.press("Enter");await onList();
   await expectCalls(api, bindingPut, 3, since);

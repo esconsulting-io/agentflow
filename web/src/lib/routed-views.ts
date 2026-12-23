@@ -1517,6 +1517,7 @@ export const routedViews = {
                     opens: 'companion-panel',
                     selectionPersists: 'while-answer-panel-has-focus',
                     clearsSelection: 'close-answer',
+                    returnFocus: 'question-button',
                   },
                 },
               },
@@ -5267,7 +5268,7 @@ export const routedViews = {
         'model-provider-drawer': {
           name: 'Model provider details',
           kind: 'drawer',
-          files: ['src/components/model-access/ModelAccessProviderDetail.vue'],
+          files: ['src/components/model-access/ModelAccessProviderDetail.vue', 'src/components/CollectionDetailDrawer.vue', 'src/components/DrawerPaneLayout.vue'],
           facts: {
             task: 'edit',
             scope: 'tenant',
@@ -5290,6 +5291,7 @@ export const routedViews = {
               },
             },
             'page-recovery': { name: 'Inspect while a page operation needs recovery', facts: { task: 'inspect', saves: 'none', recovery: 'after-dismissal' } },
+            split: { name: 'Review key test results beside provider settings', facts: { layout: 'responsive-split', entry: 'animate-companion-only' } },
           },
         },
         'model-access-leave-dialog': {
