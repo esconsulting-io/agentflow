@@ -184,7 +184,7 @@ async function download(){
  catch(error){if(!alive||operation!==downloadRequest||operation.signal.aborted)return;if(error instanceof FilesSessionChangedError)retire();else{downloadFailed.value=true;downloadMessage.value='Couldn’t download this file. Try again.';}}
  finally{if(operation===downloadRequest)downloading.value=false;}
 }
-const fileDateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const fileDateFormatter = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 function date(value:string|null){return value?fileDateFormatter.format(new Date(value)):'—';}
 async function focusHeading(){await nextTick();if(uploading.value)uploadPanel.value?.focusHeading();else if(selected.value)detailHeading.value?.focus({preventScroll:true});else focusCatalogHeading();}
 watch([()=>query.value.query,()=>query.value.type,()=>query.value.size,page],([term,type,size],[previousTerm,previousType,previousSize])=>{
