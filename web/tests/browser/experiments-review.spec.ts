@@ -4,7 +4,7 @@ import type { ComboboxElement } from "@es-agentflow/acorn-ui-elements";
 import { addExperimentAgent, experimentConfiguration, experimentsBreadcrumb, openRunManagement } from "./experiment-actions";
 import {
   createUiReviewCapture, createUiReviewProbes,
-} from "../../.agents/skills/review-ui-before-push/probes/bugspray-probes.mjs";
+} from "../../vendor/bugspray-ui-review/probes/bugspray-probes.mjs";
 import { clickSettledClose } from "./drawer-actions";
 
 const path = "/lab/experiments";

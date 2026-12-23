@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
 import {
   createUiReviewCapture, createUiReviewProbes,
-} from "../../.agents/skills/review-ui-before-push/probes/bugspray-probes.mjs";
+} from "../../vendor/bugspray-ui-review/probes/bugspray-probes.mjs";
 import { grantAccessToken } from "./auth0-fixture";
 import { connect } from "./sdk-workspace-fixture";
 

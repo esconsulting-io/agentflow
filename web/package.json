@@ -19,6 +19,8 @@
     "acorn:unlink": "node scripts/acorn-link.mjs unlink",
     "acorn:check-release": "node scripts/ci/acorn-release.mjs --lockfile",
     "acorn:check-installed": "node scripts/ci/acorn-installed.mjs",
+    "bugspray-ui-review:sync": "node scripts/bugspray-ui-review.mjs sync",
+    "bugspray-ui-review:check": "node scripts/bugspray-ui-review.mjs check",
     "sdk:check-contract": "node --experimental-strip-types scripts/ci/sdk-contract.mjs",
     "dev": "vite --host 127.0.0.1",
     "build": "vue-tsc -p tsconfig.json --noEmit && vite build",

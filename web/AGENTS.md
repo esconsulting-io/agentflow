@@ -21,7 +21,7 @@ For evaluation runs, continue from the [accepted evaluation run UI baseline](adr
 
 When the user says “make a prototype,” build it directly into the relevant existing screen and wire it into the app, with a clear way to toggle it on and off. Do not put it on a separate route or in a separate prototype folder unless the user explicitly asks for that.
 
-Before pushing or handing off a user-facing UI change, run the review-ui-before-push skill in .agents/skills/ on the affected screen and report the result.
+Before pushing or handing off a user-facing UI change, run the Bugspray plugin's review-ui-before-push skill on the affected screen and report the result. Tests and scripts import its probes and change description from `vendor/bugspray-ui-review`, an unedited Bugspray release: update it only with `pnpm bugspray-ui-review:sync <version>` and never edit it or copy the skill into this repository.
 
 When you add or change a drawer, dialog, tab, table, form or collection, declare it as a region on its route in `routedViews` (src/lib/routed-views.ts), with facts for what it does and one mode per behaviour, then run `pnpm app-map` and commit `.bugspray/app-map.json`. The decision is in adrs/declare-review-regions-in-the-route-registry.md.
 

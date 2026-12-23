@@ -1,0 +1,10 @@
+{
+  "package": "@esconsulting-io/bugspray-ui-review",
+  "version": "0.5.6",
+  "integrity": "sha512-kkrkoStfFnUoHqkgB/U7PgoKp3YTtKtQkSUk5d2AtI47QUDgsU1UkqP015+hh3Vuocynvf0vfhkPU2tgABMlpg==",
+  "files": {
+    "probes/bugspray-probes.d.mts": "sha256-6MAOyO6YJowDjA9aLeEXyhcEunkeUElkeKHFbBY8gd4=",
+    "probes/bugspray-probes.mjs": "sha256-2BfmDuh793FlKQ4K+RiubmApiFpxmp4rou2r8hINYHg=",
+    "scripts/describe-ui-change.mjs": "sha256-R+xIypJCh+g4R3WR+SF4xGpzvLs+qg1yWcUEqOh5v+U="
+  }
+}

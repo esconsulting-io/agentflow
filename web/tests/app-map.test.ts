@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { appMap, appMapFile, appMapText } from '../scripts/ui-app-map.mjs';
-import { appMapProblem, describeContext } from '../.agents/skills/review-ui-before-push/scripts/describe-ui-change.mjs';
+import { appMapProblem, describeContext } from '../vendor/bugspray-ui-review/scripts/describe-ui-change.mjs';
 
 type Facts = Record<string, unknown>;
 type Mode = { id: string; facts: Facts };

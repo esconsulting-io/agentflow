@@ -123,7 +123,7 @@ function listComments() {
     encoding: 'utf8',
     maxBuffer: 8 * 1024 * 1024,
   }).split('\0');
-  const files = [...new Set(paths)].filter(path => extensions.has(extname(path))
+  const files = [...new Set(paths)].filter(path => extensions.has(extname(path)) && !path.startsWith('vendor/')
     && lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile()).sort();
   const python = pythonComments(files.filter(path => extname(path) === '.py'));
   return files.flatMap(path => {

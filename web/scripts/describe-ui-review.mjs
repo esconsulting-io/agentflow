@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { describeUiChange, originRepository, readProjectLink } from '../.agents/skills/review-ui-before-push/scripts/describe-ui-change.mjs';
+import { describeUiChange, originRepository, readProjectLink } from '../vendor/bugspray-ui-review/scripts/describe-ui-change.mjs';
 import { agentLabLayoutViews, compositionContract, routedCompositionContract, compositionSurface, routedCompositionTable, routedViewFile, resolveRoutedView, sectionNavigationLayoutFile, sectionNavigationLinksFile, settingsCompositions, shellComposition, tabCompositions, workspaceNavigationFile } from './ui-compositions.mjs';
 
 const { values } = parseArgs({

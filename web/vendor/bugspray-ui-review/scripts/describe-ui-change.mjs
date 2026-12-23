@@ -7,10 +7,14 @@
 // project, repository and change unchanged to select_ui_rules and review_ui; do not add or remove
 // components or surfaces by hand.
 //
-// - project: the key in the repository's project link, `.bugspray/ui-review.json` at the git toplevel,
-//   which is exactly { "version": 1, "project": "<project key>" }. It names the UI review project; the
-//   rules themselves live in Bugspray Settings, never in the repository. A missing or invalid project link
-//   exits non-zero with the problem and the file to write on stderr, and nothing on stdout.
+// - project: the key in the project link, `.bugspray/ui-review.json` at the project root, which is exactly
+//   { "version": 1, "project": "<project key>" }. It names the UI review project; the rules themselves live in
+//   Bugspray Settings, never in the repository. A missing or invalid project link exits non-zero with the problem
+//   and the file to write on stderr, and nothing on stdout.
+//   The project root is the nearest directory from --cwd up to the git toplevel that holds a project link, so an
+//   app in a subdirectory of its repository (`web/` in a monorepo) keeps its own `.bugspray/`; with none on the
+//   way, it is the git toplevel. Changed files, --screen-file, the app map and package versions are all read
+//   relative to the project root.
 // - repository: owner/name parsed from the GitHub `origin` remote. Omitted (with a note on stderr) when
 //   there is no origin or it is not a GitHub owner/name URL. Credentials in the URL are never printed.
 //
@@ -21,7 +25,7 @@
 //
 // `change` (RuleSelectionChange):
 // - changedFiles: files that differ between the merge base with --base and the working tree, plus
-//   untracked files (git's exclude rules apply). Repository-relative, sorted, at most 300.
+//   untracked files (git's exclude rules apply), under the project root and relative to it. Sorted, at most 300.
 // - components: design-system components that changed .vue/.ts/.tsx/.js files render or import, per the
 //   detection's component sources. A source matches named imports from a package matching one of its
 //   `packages` (`*` matches any characters, subpath imports included), named without `namePrefix`
@@ -32,7 +36,7 @@
 // - surfaces: derived from components with the detection's surface map (Acorn: SURFACES below).
 // - styleChanged: true when a changed .vue/.svelte file's diff touches its <style> block.
 // - screen: the screen you are working on, from --screen (a route path such as /knowledge-base, or a page
-//   name; never a URL) and optionally --screen-file (its main file, repository-relative). Rule traces are
+//   name; never a URL) and optionally --screen-file (its main file, relative to the project root). Rule traces are
 //   grouped by it.
 // - detections: where each of the above was found, so a rule trace can cite file and line. Per component,
 //   the first 3 locations in sorted file order (`<AcornButton>`, `<acorn-confirmation-dialog>`, or
@@ -41,13 +45,23 @@
 //   the <style> block (the <style> line for an untracked file). Components, then surfaces, then style; at most
 //   48 * 3 + 24 + 1 entries.
 // - lintPackages: installed version of each lint package the project's rules name (Acorn preset without
-//   settings: @esconsulting-io/acorn-ui-lint), from the repository root's lockfile (pnpm, npm, yarn v1 and
-//   berry, bun.lock; the lowest when several are locked), then node_modules, then the lowest version the
-//   root or workspace package.json ranges allow (a range without one, such as workspace:*, is reported as
-//   written; the workspace package itself reports its version). `version: null, source: "missing"` when undeclared.
-// - packageManager: from package.json `packageManager`, else the lockfile.
+//   settings: @esconsulting-io/acorn-ui-lint; an Acorn package installed under its other scope, @es-agentflow, counts
+//   as the same package), from the project root's lockfile, or the git toplevel's when the
+//   project root has none, as in a workspace member (pnpm, npm, yarn v1 and berry, bun.lock; the lowest when several
+//   are locked), then node_modules, then the lowest version the project root's or its workspaces' package.json ranges
+//   allow (a range without one, such as workspace:*, is reported as written; the workspace package itself reports its
+//   version). `version: null, source: "missing"` when undeclared.
+// - packageManager: from package.json `packageManager`, else the lockfile; the project root's, else the git toplevel's.
 // - detectionSource: how components and surfaces were detected (detections says where). `source: "project"`
 //   with settings, `"default"` (plus `warning`) on the Acorn fallback.
+// - appMap, targets, contextGaps: when the project commits an app map at `.bugspray/app-map.json` (version 1:
+//   regions with id, name, kind, view, files, optional parent, facts and modes; optional shared definitions with
+//   files and consumer region ids; optional significant component names). appMap is { path, regions }. targets lists
+//   every region a changed file belongs to, one entry per mode when the region has modes (facts merged), plus every
+//   consumer of a shared definition whose file changed (with `via`). contextGaps lists significant components
+//   (default: tables, tabs, drawers, dialogs, filter bars, forms, collections) on changed lines in files no region or
+//   shared definition lists. Without a map these keys are absent and Bugspray sets region conditions aside. An invalid map is reported
+//   on stderr and treated as absent, so a broken map never blocks a review.
 //
 // Dependency-free so it runs from the installed plugin directory in any repository.
 import { execFileSync } from "node:child_process";
@@ -58,7 +72,7 @@ import { fileURLToPath } from "node:url";
 /** Today's Acorn behaviour; equal to ACORN_DETECTION in apps/shared/ui-change-detection.ts. */
 export const ACORN_DETECTION = {
   preset: "acorn",
-  componentSources: [{ packages: ["@es-agentflow/acorn-ui-*"], tagPrefix: "Acorn", namePrefix: "Acorn" }],
+  componentSources: [{ packages: ["@esconsulting-io/acorn-ui-*", "@es-agentflow/acorn-ui-*"], tagPrefix: "Acorn", namePrefix: "Acorn" }],
   surfaces: {
     table: ["Table", "DataTable"],
     collection: ["Collection", "List", "ListItem", "ReorderableList", "FilterBar", "FilterSet"],
@@ -70,7 +84,14 @@ export const ACORN_DETECTION = {
 };
 /** Surface implied by each Acorn component. A component may imply none. */
 export const SURFACES = ACORN_DETECTION.surfaces;
-export const ACORN_LINT_PACKAGE = "@es-agentflow/acorn-ui-lint";
+export const ACORN_LINT_PACKAGE = "@esconsulting-io/acorn-ui-lint";
+/** Scopes Acorn publishes the same packages under: GitHub Packages, and npmjs. */
+export const ACORN_SCOPES = ["@esconsulting-io", "@es-agentflow"];
+/** The same Acorn package under its other scopes (`@es-agentflow/acorn-ui-lint` for `@esconsulting-io/acorn-ui-lint`), or []. */
+export function acornAliases(name) {
+  const match = /^(@[^/]+)\/(acorn-ui-[^/]+)$/.exec(name);
+  return match && ACORN_SCOPES.includes(match[1]) ? ACORN_SCOPES.filter(scope => scope !== match[1]).map(scope => `${scope}/${match[2]}`) : [];
+}
 /**
  * The Acorn fallback warning. `passed` is true when get_ui_change_detection's response was passed and the project has
  * no settings; otherwise none were passed, and the warning names the call to make for the linked project.
@@ -99,9 +120,11 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
   const settings = resolveDetection(input, project);
   if (settings.meta.warning) process.stderr.write(`describe-ui-change: ${settings.meta.warning}\n`);
+  const repositoryRoot = realpathSync(toplevel(cwd));
   const root = projectRoot(cwd);
   const mergeBase = git("merge-base", base, "HEAD").trim();
   const lines = output => output.split("\n").map(line => line.trim()).filter(Boolean);
+  // Run from the project root, --relative and ls-files keep to its subtree and print paths relative to it.
   const tracked = lines(git("-C", root, "diff", "--relative", "--name-only", "--no-renames", mergeBase, "--"));
   const untracked = lines(git("-C", root, "ls-files", "--others", "--exclude-standard"));
   const untrackedSet = new Set(untracked);
@@ -158,8 +181,11 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
     }),
     ...(styleLocation ? [{ kind: "style", name: "style", ...styleLocation }] : [])
   ];
-  const lintPackages = settings.lintPackages.map(name => ({ name, ...installedVersion(root, name) }));
-  const packageManager = detectPackageManager(root);
+  const lockRoot = lockfileRoot(root, repositoryRoot);
+  // A rule names one scope of an Acorn package; the project may install it under the other, which is the same build.
+  const lintPackages = settings.lintPackages.map(name => ({ name, ...[name, ...acornAliases(name)].map(candidate => installedVersion(root, candidate, lockRoot))
+    .find(found => found.source !== "missing") ?? installedVersion(root, name, lockRoot) }));
+  const packageManager = detectPackageManager(root) ?? (lockRoot === root ? undefined : detectPackageManager(lockRoot));
   const context = describeContext(readAppMap(root), changedFiles, locations);
   return {
     changedFiles,
@@ -175,6 +201,7 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
   };
 }
 
+/** A JSON file's value, or the parse error's message as `problem`. */
 function readJson(file) {
   try {
     return { value: JSON.parse(readFileSync(file, "utf8")) };
@@ -184,6 +211,9 @@ function readJson(file) {
 }
 
 export const APP_MAP_PATH = ".bugspray/app-map.json";
+/** Equal to MAX_APP_MAP_REGIONS in apps/shared/app-map.ts. */
+export const MAX_APP_MAP_REGIONS = 1000;
+/** Equal to DEFAULT_SIGNIFICANT_COMPONENTS in apps/shared/app-map.ts. */
 export const DEFAULT_SIGNIFICANT_COMPONENTS = ["Table", "DataTable", "Tabs", "Drawer", "Dialog", "FilterBar", "FilterSet", "Form", "ConfigurationForm", "Collection"];
 const MAP_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAP_KIND = /^[a-z][a-z0-9-]{0,39}$/;
@@ -192,6 +222,7 @@ const FACT_VALUE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_TARGETS = 48;
 const MAX_GAPS = 24;
 
+/** The parsed app map at the project root `root`, null when there is none, or null with a stderr note when it is invalid. */
 export function readAppMap(root) {
   const file = path.join(root, APP_MAP_PATH);
   if (!existsSync(file)) return null;
@@ -208,10 +239,11 @@ export function readAppMap(root) {
   return value;
 }
 
+/** Why a parsed app map is invalid, or undefined. The same limits as appMapSchema in apps/shared/app-map.ts. */
 export function appMapProblem(map) {
   if (typeof map !== "object" || map === null || Array.isArray(map)) return "The app map must be a JSON object.";
   if (map.version !== 1) return `Set "version": 1 (found ${JSON.stringify(map.version)}).`;
-  if (!Array.isArray(map.regions) || !map.regions.length || map.regions.length > 400) return "\"regions\" must list 1 to 400 regions.";
+  if (!Array.isArray(map.regions) || !map.regions.length || map.regions.length > MAX_APP_MAP_REGIONS) return `"regions" must list 1 to ${MAX_APP_MAP_REGIONS} regions.`;
   const files = (list, max) => Array.isArray(list) && list.length >= 1 && list.length <= max
     && list.every(file => typeof file === "string" && file.length && file.length <= 300 && !file.startsWith("/") && !file.split("/").includes(".."));
   const facts = value => value === undefined || (typeof value === "object" && value !== null && !Array.isArray(value)
@@ -226,7 +258,7 @@ export function appMapProblem(map) {
     if (typeof region.name !== "string" || !region.name.trim() || region.name.length > 120) return `${at}.name must be 1-120 characters.`;
     if (typeof region.kind !== "string" || !MAP_KIND.test(region.kind)) return `${at}.kind must be lowercase letters, digits and hyphens, such as drawer.`;
     if (typeof region.view !== "string" || !region.view.trim() || region.view.length > 200) return `${at}.view must name the route or screen.`;
-    if (!files(region.files, 24)) return `${at}.files must list 1 to 24 repository-relative files.`;
+    if (!files(region.files, 24)) return `${at}.files must list 1 to 24 files relative to the project root.`;
     if (!facts(region.facts)) return `${at}.facts must map camelCase names to lowercase values, at most 12.`;
     if (region.modes !== undefined && !(Array.isArray(region.modes) && region.modes.length >= 2 && region.modes.length <= 6
       && region.modes.every(mode => typeof mode?.id === "string" && MAP_ID.test(mode.id) && typeof mode.name === "string" && mode.name.trim() && facts(mode.facts) && mode.facts))) {
@@ -243,7 +275,7 @@ export function appMapProblem(map) {
       if (typeof shared?.id !== "string" || !MAP_ID.test(shared.id) || typeof shared.name !== "string" || !shared.name.trim() || typeof shared.kind !== "string" || !MAP_KIND.test(shared.kind)) {
         return `${at} needs an id, name and kind.`;
       }
-      if (!files(shared.files, 12)) return `${at}.files must list 1 to 12 repository-relative files.`;
+      if (!files(shared.files, 12)) return `${at}.files must list 1 to 12 files relative to the project root.`;
       if (!Array.isArray(shared.consumers) || !shared.consumers.length || shared.consumers.some(consumer => !ids.has(consumer))) {
         return `${at}.consumers must list known region ids.`;
       }
@@ -255,6 +287,10 @@ export function appMapProblem(map) {
   return undefined;
 }
 
+/**
+ * The app map's view of a change: which regions (and modes) its files touch, which consumers a changed shared
+ * definition reaches, and which significant components on changed lines no region accounts for.
+ */
 export function describeContext(map, changedFiles, locations) {
   if (!map) return {};
   const changed = new Set(changedFiles);
@@ -265,6 +301,7 @@ export function describeContext(map, changedFiles, locations) {
     const modes = region.modes ?? [undefined];
     for (const mode of modes) {
       const key = `${region.id}#${mode?.id ?? ""}`;
+      // A region's own file wins over reaching it through a shared definition.
       if (targets.has(key) && (via || !targets.get(key).via)) continue;
       targets.set(key, {
         ...base,
@@ -285,6 +322,7 @@ export function describeContext(map, changedFiles, locations) {
     if (!file) continue;
     for (const consumer of shared.consumers) add(byId.get(consumer), file, { shared: shared.id, name: shared.name });
   }
+  // A shared definition's files reach every consumer, so a component in one is accounted for, not a gap.
   const mapped = new Set([...map.regions, ...(map.shared ?? [])].flatMap(entry => entry.files));
   const significant = new Set(map.significant ?? DEFAULT_SIGNIFICANT_COMPONENTS);
   const gaps = [];
@@ -292,9 +330,10 @@ export function describeContext(map, changedFiles, locations) {
     if (!significant.has(component)) continue;
     for (const location of found) {
       if (mapped.has(location.file) || gaps.some(gap => gap.component === component && gap.file === location.file)) continue;
+      // A region rendered from the same directory is the likeliest owner; with none, say nothing rather than guess.
       const directory = path.posix.dirname(location.file);
       const neighbour = map.regions.find(region => region.files.some(file => path.posix.dirname(file) === directory));
-      gaps.push({ component, file: location.file, line: location.line, missing: "No region in the app map lists this file.",
+      gaps.push({ component, file: location.file, line: location.line, missing: "No region or shared definition in the app map lists this file.",
         ...(neighbour ? { likelyOwner: neighbour.id } : {}) });
     }
   }
@@ -326,15 +365,15 @@ function validScreenName(screen, screenFile) {
   return name;
 }
 
-/** The screen's main file: repository-relative, inside the repository, and changed or present on disk. */
+/** The screen's main file: relative to the project root, inside it, and changed or present on disk. */
 function validScreenFile(screenFile, root, changedFiles) {
   const raw = String(screenFile).trim().replaceAll("\\", "/");
-  if (!raw || raw.startsWith("/") || /^[A-Za-z]:/.test(raw) || path.isAbsolute(raw)) throw new Error(`--screen-file takes a repository-relative path, not ${screenFile}.`);
-  if (raw.split("/").includes("..")) throw new Error(`--screen-file must stay inside the repository; got ${screenFile}.`);
+  if (!raw || raw.startsWith("/") || /^[A-Za-z]:/.test(raw) || path.isAbsolute(raw)) throw new Error(`--screen-file takes a path relative to the project root, not ${screenFile}.`);
+  if (raw.split("/").includes("..")) throw new Error(`--screen-file must stay inside the project root; got ${screenFile}.`);
   const file = path.posix.normalize(raw).replace(/^\.\//, "");
   if (file.length > 300) throw new Error("--screen-file is longer than 300 characters.");
   if (!changedFiles.includes(file) && !(existsSync(path.join(root, file)) && statSync(path.join(root, file)).isFile())) {
-    throw new Error(`--screen-file ${file} is neither a changed file nor a file in the repository at ${root}.`);
+    throw new Error(`--screen-file ${file} is neither a changed file nor a file in the project at ${root}.`);
   }
   return file;
 }
@@ -497,7 +536,7 @@ export function changedLineRanges(diff) {
   return ranges;
 }
 
-/** Where the project link lives, relative to the git toplevel. Mirrors UI_REVIEW_PROJECT_LINK_PATH. */
+/** Where the project link lives, relative to the project root. Mirrors UI_REVIEW_PROJECT_LINK_PATH. */
 export const PROJECT_LINK_PATH = ".bugspray/ui-review.json";
 // Mirrors uiReviewProjectKeySchema and repositoryNameSchema in apps/shared/design-rule-sets.ts.
 const PROJECT_KEY = /^[a-z0-9][a-z0-9._-]{0,79}$/;
@@ -505,13 +544,18 @@ const REPOSITORY_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 const toplevel = cwd => execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-function projectRoot(cwd) {
-  const top = toplevel(cwd);
-  for (let directory = realpathSync(cwd); directory !== top; directory = path.dirname(directory)) {
+/**
+ * The project root for `cwd`: the nearest directory from `cwd` up to the git toplevel that holds the project link,
+ * so an app in a subdirectory of its repository keeps its own `.bugspray/`; the git toplevel when none on the way does.
+ */
+export function projectRoot(cwd = process.cwd()) {
+  const top = realpathSync(toplevel(cwd));
+  for (let directory = realpathSync(cwd); ; directory = path.dirname(directory)) {
+    const relative = path.relative(top, directory);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return top;
     if (existsSync(path.join(directory, PROJECT_LINK_PATH))) return directory;
-    if (directory === path.dirname(directory)) break;
+    if (!relative) return top;
   }
-  return top;
 }
 
 /**
@@ -545,12 +589,13 @@ const projectLinkHelp = (problem, file) => [
   "",
   `${JSON.stringify({ version: 1, project: "<project key>" }, null, 2)}`,
   "",
-  "Call list_ui_review_projects on the Bugspray MCP server to find the project key (or create the project in Bugspray Settings → UI review), commit the file, and rerun this script."
+  "Call list_ui_review_projects on the Bugspray MCP server to find the project key (or create the project in Bugspray Settings → UI review), commit the file, and rerun this script.",
+  "For a new Acorn app, the setup-acorn-project skill can connect shared rules, project extensions and Acorn detection in one step."
 ].join("\n");
 
 /**
- * The repository's project link, read from `.bugspray/ui-review.json` at the git toplevel of `cwd`. Throws an Error
- * naming the problem and the file to write when the link is missing or invalid.
+ * The project link, read from `.bugspray/ui-review.json` at the project root of `cwd` (see projectRoot). Throws an
+ * Error naming the problem and the file to write when the link is missing or invalid.
  */
 export function readProjectLink(cwd = process.cwd()) {
   const file = path.join(projectRoot(cwd), PROJECT_LINK_PATH);
@@ -648,10 +693,14 @@ function stringList(value, label) {
   return value;
 }
 
-/** Installed version of a package: lockfile, then node_modules, then the lowest version package.json allows. */
-export function installedVersion(root, name) {
-  const read = file => { try { return readFileSync(path.join(root, file), "utf8"); } catch { return null; } };
-  const locked = lockedVersions(read, name);
+/**
+ * Installed version of a package in the project at `root`: the lockfile in `lockRoot` (see lockfileRoot), then
+ * node_modules, then the lowest version package.json allows.
+ */
+export function installedVersion(root, name, lockRoot = root) {
+  const reader = directory => file => { try { return readFileSync(path.join(directory, file), "utf8"); } catch { return null; } };
+  const read = reader(root);
+  const locked = lockedVersions(reader(lockRoot), name);
   if (locked.length) return { version: lowest(locked), source: "lockfile" };
   const installed = read(`node_modules/${name}/package.json`);
   if (installed) {
@@ -738,12 +787,21 @@ function compareVersions(a, b) {
   return left[4] < right[4] ? -1 : 1;
 }
 
+const LOCKFILES = [["pnpm-lock.yaml", "pnpm"], ["bun.lock", "bun"], ["bun.lockb", "bun"], ["yarn.lock", "yarn"], ["package-lock.json", "npm"]];
+
+/**
+ * Where the project's lockfile lives: the project root when it has one, else the repository root, as for a
+ * workspace member whose workspace is locked at the git toplevel.
+ */
+export function lockfileRoot(root, repositoryRoot = root) {
+  return LOCKFILES.some(([file]) => existsSync(path.join(root, file))) ? root : repositoryRoot;
+}
+
 export function detectPackageManager(root) {
   const declared = parseJson((() => { try { return readFileSync(path.join(root, "package.json"), "utf8"); } catch { return null; } })())?.packageManager;
   const named = typeof declared === "string" ? declared.match(/^(pnpm|npm|yarn|bun)@/)?.[1] : undefined;
   if (named) return named;
-  const lockfiles = [["pnpm-lock.yaml", "pnpm"], ["bun.lock", "bun"], ["bun.lockb", "bun"], ["yarn.lock", "yarn"], ["package-lock.json", "npm"]];
-  return lockfiles.find(([file]) => existsSync(path.join(root, file)))?.[1];
+  return LOCKFILES.find(([file]) => existsSync(path.join(root, file)))?.[1];
 }
 
 function parseJson(text) {
