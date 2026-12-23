@@ -26,6 +26,7 @@ from framework.context.usage import get_usage_principal_id, get_usage_principal_
 from framework.database import connection
 from framework.database.connection import get_async_session
 from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
+from framework.llm.billing.code_pricing import code_catalog_rate_card
 from framework.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
 from framework.llm.billing.model_spec_pricing import published_catalog_rate_card
 from framework.llm.billing.provider_charge_plan import ProviderChargePlan
@@ -214,7 +215,7 @@ def _capture_attempt_price_snapshot(
     priced_operation = charge_plan.operation
     if (
         price_snapshot is None
-        and priced_operation == "chat_completion"
+        and priced_operation in {"chat_completion", "embedding"}
         and requires_exact_provider_cost_receipt(model)
         and charge_plan.rate_card is None
     ):
@@ -222,11 +223,14 @@ def _capture_attempt_price_snapshot(
         # receipt-authoritative: actual settlement still requires the provider's
         # receipt, including when it exceeds this request-sized estimate.
         try:
-            estimate_card = published_catalog_rate_card(
-                model=model,
-                provider=provider,
-                effective_at=charge_plan.effective_at,
-            )
+            if priced_operation == "embedding":
+                estimate_card = code_catalog_rate_card(model=model, provider=provider, operation=priced_operation)
+            else:
+                estimate_card = published_catalog_rate_card(
+                    model=model,
+                    provider=provider,
+                    effective_at=charge_plan.effective_at,
+                )
         except ProviderRateCardPricingError as exc:
             raise ModelPricingMissingError(model) from exc
         price_snapshot = snapshot_provider_rate_card(

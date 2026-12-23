@@ -9,9 +9,32 @@ import pytest
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.llm.billing import dispatch_admission
 from framework.llm.billing.errors import LLMUsageAccountingError
+from framework.llm.billing.provider_charge_plan import capture_provider_charge_plan
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
 MODEL = "openai/gpt-5.4-mini"
+
+
+async def test_openrouter_embedding_reserves_each_input_without_replacing_receipt_settlement():
+    model = "openrouter/openai/text-embedding-3-small"
+    plan = await capture_provider_charge_plan(
+        model=model,
+        operation="embedding",
+        credentials=SimpleNamespace(billing_scope_id="scope", credential_version_id="version"),
+        effective_at=datetime.now(timezone.utc),
+    )
+    snapshot = dispatch_admission._capture_attempt_price_snapshot(
+        charge_plan=plan, price_snapshot=None, model=model, canonical_model=model
+    )
+    _, _, ceiling = await dispatch_admission._price_dispatch_reservation(
+        operation="embedding",
+        price_snapshot=snapshot,
+        request_params={"input": ["first chunk", "second chunk"]},
+        canonical_model=model,
+    )
+    # Two 8191-token windows at $0.02 per million input tokens.
+    assert ceiling == "0.00032764"
+    assert plan.rate_card is None
 
 
 def _plan(**overrides):

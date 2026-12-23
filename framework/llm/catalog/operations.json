@@ -26,6 +26,14 @@
       "unit_price": "0.00002",
       "source": "https://developers.openai.com/api/docs/pricing.md"
     },
+    "openrouter/openai/text-embedding-3-small": {
+      "operation": "embedding",
+      "meter": "input_tokens",
+      "unit": "token",
+      "unit_size": "1000000",
+      "unit_price": "0.02",
+      "source": "https://openrouter.ai/api/v1/embeddings/models"
+    },
     "openai/text-embedding-3-large": {
       "operation": "embedding",
       "meter": "input_tokens",
