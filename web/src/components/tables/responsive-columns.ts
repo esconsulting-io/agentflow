@@ -18,7 +18,7 @@ const inline = (drop: readonly Column[], identity: string | number = 0): ColumnP
 const report = (drop: readonly string[]): ColumnPolicy => columns(drop, { reveal: true });
 
 export const tableColumns = {
-  scopedResources: columns(['Set by']),
+  scopedResources: columns(['Created in']),
   assignedResources: columns(['Description', 'Availability'], { matches: table => Boolean(table.closest('[data-acorn-assignment-selected]')) }),
   mcpServers: columns(['Description', 'Tools', 'Credentials', 'Connection test'], { reveal: true }),
   toolParameters: inline([1]),

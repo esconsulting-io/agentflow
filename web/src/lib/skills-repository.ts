@@ -15,6 +15,7 @@ export interface SkillsRepository {
   update(id: string, payload: SkillsSavePayload, signal: AbortSignal): Promise<SkillsDetail>;
   findByName(name: string, signal: AbortSignal): Promise<SkillsDetail>;
   setEnabled(id:string,enabled:boolean,signal:AbortSignal):Promise<void>;
+  resetAvailability?(id:string,signal:AbortSignal):Promise<void>;
   upsertBinding(binding:SkillsAvailabilityBinding,signal:AbortSignal):Promise<void>;
   delete(id:string,signal:AbortSignal):Promise<void>;
   exists(id:string,signal:AbortSignal):Promise<boolean>;

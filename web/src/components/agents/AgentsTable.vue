@@ -3,7 +3,8 @@ import { legacyHierarchy, legacyCopy } from "../../lib/standalone-access";
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import { computed, ref, useId, watch } from "vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
-import { AcornBadge, AcornButton, AcornCollection, AcornDataTable, AcornInlineAlert, AcornLoadingIndicator, AcornStack, AcornEmptyState, AcornSwitch } from "@es-agentflow/acorn-ui-vue";
+import ResourceAvailability from "../tables/ResourceAvailability.vue";
+import { AcornButton, AcornCollection, AcornDataTable, AcornInlineAlert, AcornLoadingIndicator, AcornStack, AcornEmptyState } from "@es-agentflow/acorn-ui-vue";
 import type { AcornDataTableInstance, CollectionQueryRequestDetail, CollectionValue, DataTableColumn, DataTableSort, DataTableValue } from "@es-agentflow/acorn-ui-vue";
 import AppIcon from "../AppIcon.vue";
 import TableRecordIdentity from "../tables/TableRecordIdentity.vue";
@@ -37,13 +38,12 @@ const collectionValue = computed<CollectionValue>(() => ({
 const columns: DataTableColumn<AgentSummary>[] = [
   { id: "name", label: "Name", value: agent => agent.name, identity: true, sortable: true, minWidth: "10rem", responsivePriority: "primary" },
   { id: "description", label: "Description", value: agent => agent.description || "—", sortable: true, minWidth: "16rem", responsivePriority: "tertiary" },
-  { id: "available", label: "Available", value: agent => agent.available, width: "1%", minWidth: "8.5rem", responsivePriority: "primary" },
-  { id: "availabilitySetAt", label: "Availability scope", value: agent => agent.kind === "main" ? "—" : agent.availabilitySetAt, width: "1%", minWidth: "9rem", responsivePriority: "secondary" },
+  { id: "available", label: "Availability", value: agent => agent.available, width: "1%", minWidth: "8.5rem", responsivePriority: "primary" },
   { id: "createdAt", label: "Created in", value: agent => agent.createdAt, width: "1%", minWidth: "7rem", responsivePriority: "secondary" },
 ];
 const tableValue = computed<DataTableValue<AgentSummary>>(() => ({
   label: "Agents", rows: props.agents, rowKey: agent => agent.id,
-  columns: props.singleTenant ? columns.filter(column => column.id !== "availabilitySetAt" && column.id !== "createdAt") : columns,
+  columns: props.singleTenant ? columns.filter(column => column.id !== "createdAt") : columns,
   sort: { columnId: props.route.sort, direction: props.route.direction },
   result: props.loading ? { status: "loading", message: "Loading agents…" } : props.error ? { status: "error", message: "Couldn’t load agents" } : { status: "ready" },
   emptyMessage: props.route.query.trim() ? "No matching agents found" : "No agents available",
@@ -61,10 +61,9 @@ function retry() {
   emit("retry");
 }
 const availabilityState = useP14Availability(), alertId = useId();
-function availability(event: Event, agent: AgentSummary) {
-  const control = event.target as HTMLInputElement;
-  if (props.canSetAvailability && !fixedAvailability(agent)) void availabilityState.change(agent, control.checked, control);
-  control.checked = availabilityState.displayed(agent);
+function availability(agent: AgentSummary, value: boolean | null, trigger: HTMLElement) {
+  if (!props.canSetAvailability || fixedAvailability(agent) || viewer.value) return;
+  void availabilityState.change(agent, value ?? agent.availabilitySource?.parent?.enabled ?? agent.available, trigger, value === null);
 }
 // A fresh read of the list replaces what an earlier message was about.
 watch(() => props.loading, loading => { if (loading) availabilityState.reset(); });
@@ -122,16 +121,14 @@ function describedBy(agent: AgentSummary) {
             @activate="$emit('navigate', $event, agentPath(agent.id, 'config', route.search))" />
           <span v-else-if="columnId === 'description'" class="agent-table-description-text" data-acorn-table-description>{{ value }}</span>
           <template v-else-if="columnId === 'available'">
-            <AcornBadge v-if="agent.kind === 'main'" size="sm">Always on</AcornBadge>
-            <span v-else-if="viewer">{{ agent.available ? 'On' : 'Off' }}</span>
-            <div v-else-if="fixedAvailability(agent)" class="agent-table-availability"><span>{{ agent.available ? 'On' : 'Off' }}</span><AcornText v-if="agent.kind !== 'system'" tone="secondary"><span data-availability-reason>{{ fixedAvailability(agent) }}</span></AcornText></div>
-            <div v-else class="agent-table-availability">
-              <span class="agent-availability" @click.stop><AcornSwitch size="sm"><input type="checkbox" role="switch" :aria-label="`Available: ${agent.name}`" :checked="availabilityState.displayed(agent)" :disabled="!canSetAvailability || availabilityState.locked(agent.id)" :aria-describedby="describedBy(agent)" @change="availability($event, agent)"></AcornSwitch><span v-if="availabilityState.pending(agent.id)"><AcornLoadingIndicator variant="spinner" /><span class="sr-only">Saving…</span></span></span>
-              <AcornText v-if="switchReason(agent)" tone="secondary"><span :id="`${alertId}-reason-${agent.id}`">{{ switchReason(agent) }}</span></AcornText>
-            </div>
+            <ResourceAvailability :name="agent.name" :enabled="availabilityState.displayed(agent)" :source="agent.availabilitySource"
+              :fixed="agent.kind === 'main' ? 'The primary AI agent coordinates sub-agents and can’t be turned off.' : fixedAvailability(agent) || (viewer ? 'View-only access.' : undefined)"
+              :disabled="viewer || !canSetAvailability || availabilityState.locked(agent.id)" :reason="switchReason(agent)"
+              :aria-describedby="describedBy(agent)" @save="(value, trigger) => availability(agent, value, trigger)" />
+            <span v-if="availabilityState.pending(agent.id)"><AcornLoadingIndicator variant="spinner" /><span class="sr-only">Saving…</span></span>
+            <AcornText v-if="agent.kind === 'specialist' && switchReason(agent)" tone="secondary"><span :id="alertId+'-reason-'+agent.id">{{ switchReason(agent) }}</span></AcornText>
           </template>
-          <template v-else-if="columnId === 'availabilitySetAt'"><span>{{ value }}</span><AcornText v-if="agent.kind !== 'main'" tone="secondary"><span>{{ agent.availabilitySetAt === scope ? 'Set here' : 'Inherited' }}</span></AcornText></template>
-          <template v-else-if="columnId === 'createdAt'"><span>{{ value }}</span><AcornText tone="secondary"><span>{{ agent.createdAt === scope ? 'Created here' : 'Inherited' }}</span></AcornText></template>
+          <span v-else-if="columnId === 'createdAt'">{{ agent.availabilitySource?.createdIn || (agent.createdAt === scope ? 'This tenant' : agent.createdAt) }}</span>
           <span v-else>{{ value }}</span>
         </template>
         <template #state="{ kind, message, requestRetry }">

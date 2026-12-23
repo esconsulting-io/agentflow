@@ -3887,6 +3887,50 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "resource-availability-popover",
+      "name": "Edit resource availability",
+      "kind": "form",
+      "view": "/configuration/agents",
+      "files": [
+        "src/components/tables/ResourceAvailability.vue"
+      ],
+      "facts": {
+        "saves": "itself",
+        "placement": "popover"
+      },
+      "modes": [
+        {
+          "id": "fixed",
+          "name": "Explain fixed availability",
+          "facts": {
+            "edits": "none"
+          }
+        },
+        {
+          "id": "local",
+          "name": "Change availability at creation scope",
+          "facts": {
+            "edits": "availability"
+          }
+        },
+        {
+          "id": "inherited",
+          "name": "Override inherited availability",
+          "facts": {
+            "edits": "scope-binding"
+          }
+        },
+        {
+          "id": "reset",
+          "name": "Restore inherited availability",
+          "facts": {
+            "removes": "local-override"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "agents-table",
       "name": "Agents table",
       "kind": "table",
@@ -3914,7 +3958,7 @@
           "name": "Open an agent or change its availability",
           "facts": {
             "rowFocus": "individual-control",
-            "toggle": "optimistic",
+            "toggle": "availability-popover",
             "rejection": "restore-confirmed-value",
             "unconfirmed": "check-availability"
           }
@@ -5870,78 +5914,6 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
-      "id": "tools-scope-availability-dialog",
-      "name": "Change tools scope availability",
-      "kind": "dialog",
-      "view": "/configuration/tools?section=tools",
-      "files": [
-        "src/components/tools/ToolsScopeAvailability.vue"
-      ],
-      "facts": {
-        "task": "confirm-availability",
-        "dismissal": "header-icon"
-      },
-      "modes": [
-        {
-          "id": "enable",
-          "name": "Enable a tool or integration",
-          "facts": {
-            "operation": "enable",
-            "saves": "immediately"
-          }
-        },
-        {
-          "id": "disable",
-          "name": "Disable a tool or integration",
-          "facts": {
-            "operation": "disable",
-            "saves": "immediately"
-          }
-        },
-        {
-          "id": "inherit",
-          "name": "Reset to inherited availability",
-          "facts": {
-            "operation": "reset-to-inherited",
-            "saves": "immediately"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
-      "id": "tool-availability-dialog",
-      "name": "Change tool availability",
-      "kind": "dialog",
-      "view": "/configuration/tools?section=tools",
-      "files": [
-        "src/components/tools/ToolsCatalogTable.vue"
-      ],
-      "facts": {
-        "task": "confirm-availability",
-        "dismissal": "header-icon"
-      },
-      "modes": [
-        {
-          "id": "enable",
-          "name": "Enable a tool",
-          "facts": {
-            "operation": "enable",
-            "saves": "immediately"
-          }
-        },
-        {
-          "id": "disable",
-          "name": "Disable a tool",
-          "facts": {
-            "operation": "disable",
-            "saves": "immediately"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
       "id": "tool-delete-dialog",
       "name": "Delete tool",
       "kind": "dialog",
@@ -7033,38 +7005,6 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
-      "id": "skill-availability-dialog",
-      "name": "Change skill availability",
-      "kind": "dialog",
-      "view": "/configuration/skills",
-      "files": [
-        "src/components/skills/SkillAvailabilityFlow.vue"
-      ],
-      "facts": {
-        "task": "confirm-availability",
-        "dismissal": "header-icon"
-      },
-      "modes": [
-        {
-          "id": "enable",
-          "name": "Make skill available",
-          "facts": {
-            "operation": "enable",
-            "saves": "immediately"
-          }
-        },
-        {
-          "id": "disable",
-          "name": "Make skill unavailable",
-          "facts": {
-            "operation": "disable",
-            "saves": "immediately"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
       "id": "skill-delete-dialog",
       "name": "Delete skill",
       "kind": "dialog",
@@ -7522,38 +7462,6 @@
           "name": "Create a panel artifact",
           "facts": {
             "display": "panel"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
-      "id": "artifact-availability-dialog",
-      "name": "Change artifact availability",
-      "kind": "dialog",
-      "view": "/configuration/artifacts",
-      "files": [
-        "src/components/artifacts/ArtifactAvailabilityDialog.vue"
-      ],
-      "facts": {
-        "task": "confirm-availability",
-        "dismissal": "header-icon"
-      },
-      "modes": [
-        {
-          "id": "enable",
-          "name": "Make artifact available",
-          "facts": {
-            "operation": "enable",
-            "saves": "immediately"
-          }
-        },
-        {
-          "id": "disable",
-          "name": "Make artifact unavailable",
-          "facts": {
-            "operation": "disable",
-            "saves": "immediately"
           }
         }
       ],
@@ -8082,7 +7990,7 @@
       "facts": {
         "opens": "drawer",
         "primaryAction": "create-guardrail",
-        "toggle": "optimistic",
+        "toggle": "availability-popover",
         "rejection": "restore-confirmed-value",
         "unconfirmed": "check-saved-state"
       },
@@ -13806,6 +13714,24 @@
       "consumers": [
         "evaluation-candidate-comparison",
         "evaluation-attempt-matrix"
+      ]
+    },
+    {
+      "id": "resource-availability",
+      "name": "Resource availability",
+      "kind": "table-cell",
+      "files": [
+        "src/components/tables/ResourceAvailability.vue"
+      ],
+      "consumers": [
+        "agents-table",
+        "mention-type-table",
+        "saved-tools-table",
+        "tools-scoped-resources-table",
+        "skill-catalog-table",
+        "artifacts-collection",
+        "guardrails-collection",
+        "knowledge-base-catalog"
       ]
     },
     {

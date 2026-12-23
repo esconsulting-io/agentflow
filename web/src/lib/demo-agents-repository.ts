@@ -106,6 +106,12 @@ export function createDemoAgentsRepository(fetcher: typeof fetch = fetch, select
       if (selectedContext) for (const agent of agents) agent.editable = agent.editable && agent.createdAt === scope;
       if (new Set(agents.map(a => a.id)).size !== agents.length) throw new Error("Duplicate agent identity.");
       for (const agent of agents) {
+        const level = selectedContext?.path?.scope.scope_type || 'scope';
+        agent.availabilitySource = {
+          target: scope, createdIn: agent.createdAt === scope ? 'This ' + level.toLowerCase() : agent.createdAt,
+          local: agent.createdAt !== scope && agent.availabilitySetAt === scope,
+          parent: agent.createdAt === scope ? undefined : { name: agent.availabilitySetAt, enabled: agent.available },
+        };
         const existing = catalog?.agents.find(a => a.id === agent.id);
         if (existing) Object.assign(agent, existing);
       }
@@ -185,10 +191,14 @@ export function createDemoAgentsRepository(fetcher: typeof fetch = fetch, select
       value[section].forEach(r => r.assigned = selected.has(r.id));
       return structuredClone(value);
     },
-    async setAvailability(id, available) {
+    async setAvailability(id, available, reset = false) {
       const agent = catalog?.agents.find(a => a.id === id);
       if (!agent || agent.kind === "main" || !catalog?.permissions.availability) throw new Error("Availability cannot be changed.");
-      agent.available = available;agent.availabilitySetAt = catalog.context.scope;
+      const source = agent.availabilitySource;
+      if (reset && !source?.local) throw new Error('No local override.');
+      agent.available = reset ? source?.parent?.enabled ?? available : available;
+      agent.availabilitySetAt = reset && source?.parent ? source.parent.name : catalog.context.scope;
+      if (source?.parent) source.local = !reset;
       return structuredClone(agent);
     },
   }, "it is not part of preview mode.");

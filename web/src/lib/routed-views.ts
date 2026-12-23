@@ -2033,6 +2033,10 @@ export const routedViews = {
       placement: 'workspace',
       aliases: ['/configuration/agents/new', '/configuration/agents/new/:section'],
       shared: [{
+        id: 'resource-availability', name: 'Resource availability', kind: 'table-cell',
+        files: ['src/components/tables/ResourceAvailability.vue'],
+        consumers: ['agents-table', 'mention-type-table', 'saved-tools-table', 'tools-scoped-resources-table', 'skill-catalog-table', 'artifacts-collection', 'guardrails-collection', 'knowledge-base-catalog'],
+      }, {
         id: 'collection-record-identity', name: 'Primary cells in collection tables', kind: 'table-cell',
         files: ['src/components/tables/TableRecordIdentity.vue'],
         consumers: ['agents-table', 'assigned-resource-table', 'experiment-table', 'explorer-conversations-table',
@@ -2067,12 +2071,22 @@ export const routedViews = {
             admin: { name: 'Select assignment scope', facts: { authorization: 'resolved-path' } },
           },
         },
+        'resource-availability-popover': {
+          name: 'Edit resource availability', kind: 'form', files: ['src/components/tables/ResourceAvailability.vue'],
+          facts: { saves: 'itself', placement: 'popover' },
+          modes: {
+            fixed: { name: 'Explain fixed availability', facts: { edits: 'none' } },
+            local: { name: 'Change availability at creation scope', facts: { edits: 'availability' } },
+            inherited: { name: 'Override inherited availability', facts: { edits: 'scope-binding' } },
+            reset: { name: 'Restore inherited availability', facts: { removes: 'local-override' } },
+          },
+        },
         'agents-table': {
           name: 'Agents table', kind: 'table', files: ['src/components/agents/AgentsTable.vue'],
           facts: { task: 'browse', rowActivation: 'open-agent', primaryCellMaxWidth: '300px', primaryCellOverflow: 'single-line-ellipsis', identityIcon: 'saved-record-with-category-fallback' },
           modes: {
             'one-link': { name: 'Open an agent', facts: { rowFocus: 'full-row-highlight' } },
-            'availability-control': { name: 'Open an agent or change its availability', facts: { rowFocus: 'individual-control', toggle: 'optimistic', rejection: 'restore-confirmed-value', unconfirmed: 'check-availability' } },
+            'availability-control': { name: 'Open an agent or change its availability', facts: { rowFocus: 'individual-control', toggle: 'availability-popover', rejection: 'restore-confirmed-value', unconfirmed: 'check-availability' } },
             'fixed-tenant-availability': { name: 'Change tenant-wide availability', facts: { writes: 'native-agent-available', scopeBindings: 'none', authority: 'verified-tenant-admin' } },
             'single-tenant': { name: 'Browse local agents without hierarchy columns', facts: { hierarchyColumns: 'absent', rowFocus: 'full-row-highlight' } },
           },
@@ -2782,23 +2796,6 @@ export const routedViews = {
         unavailable: { name: 'Inspect a tool with an unavailable schema', facts: { displays: 'unavailable-state' } },
     },
 },
-            'tools-scope-availability-dialog': {
-    name: 'Change tools scope availability', kind: 'dialog', files: ['src/components/tools/ToolsScopeAvailability.vue'],
-    facts: { task: 'confirm-availability', dismissal: 'header-icon' },
-    modes: {
-        enable: { name: 'Enable a tool or integration', facts: { operation: 'enable', saves: 'immediately' } },
-        disable: { name: 'Disable a tool or integration', facts: { operation: 'disable', saves: 'immediately' } },
-        inherit: { name: 'Reset to inherited availability', facts: { operation: 'reset-to-inherited', saves: 'immediately' } },
-    },
-},
-            'tool-availability-dialog': {
-    name: 'Change tool availability', kind: 'dialog', files: ['src/components/tools/ToolsCatalogTable.vue'],
-    facts: { task: 'confirm-availability', dismissal: 'header-icon' },
-    modes: {
-        enable: { name: 'Enable a tool', facts: { operation: 'enable', saves: 'immediately' } },
-        disable: { name: 'Disable a tool', facts: { operation: 'disable', saves: 'immediately' } },
-    },
-},
             'tool-delete-dialog': {
     name: 'Delete tool', kind: 'dialog', files: ['src/components/tools/ToolDetailsPanel.vue'],
     facts: { task: 'confirm-delete', dismissal: 'header-icon' },
@@ -3274,14 +3271,6 @@ export const routedViews = {
             dirty: { name: 'Dismiss after editing imported skill fields', facts: { discard: 'confirm-edits', returnsFocus: 'create-trigger' } },
           },
         },
-        'skill-availability-dialog': {
-    name: 'Change skill availability', kind: 'dialog', files: ['src/components/skills/SkillAvailabilityFlow.vue'],
-    facts: { task: 'confirm-availability', dismissal: 'header-icon' },
-    modes: {
-        enable: { name: 'Make skill available', facts: { operation: 'enable', saves: 'immediately' } },
-        disable: { name: 'Make skill unavailable', facts: { operation: 'disable', saves: 'immediately' } },
-    },
-},
         'skill-delete-dialog': {
     name: 'Delete skill', kind: 'dialog', files: ['src/components/skills/SkillDeleteFlow.vue'],
     facts: { task: 'confirm-delete', dismissal: 'header-icon' },
@@ -3571,14 +3560,6 @@ export const routedViews = {
     panel: { name: 'Create a panel artifact', facts: { display: 'panel' } },
 },
         },
-        'artifact-availability-dialog': {
-    name: 'Change artifact availability', kind: 'dialog', files: ['src/components/artifacts/ArtifactAvailabilityDialog.vue'],
-    facts: { task: 'confirm-availability', dismissal: 'header-icon' },
-    modes: {
-        enable: { name: 'Make artifact available', facts: { operation: 'enable', saves: 'immediately' } },
-        disable: { name: 'Make artifact unavailable', facts: { operation: 'disable', saves: 'immediately' } },
-    },
-},
         'object-detail-prototype-list': {
           name: 'Object details prototype list',
           kind: 'collection',
@@ -3808,7 +3789,7 @@ export const routedViews = {
           facts: {
             opens: 'drawer',
             primaryAction: 'create-guardrail',
-            toggle: 'optimistic',
+            toggle: 'availability-popover',
             rejection: 'restore-confirmed-value',
             unconfirmed: 'check-saved-state',
           },

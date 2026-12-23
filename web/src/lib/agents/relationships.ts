@@ -1,6 +1,7 @@
 import {
   assignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPut as assignChild,
   unassignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdDelete as removeChild,
+  deleteScopedResourceBindingApiV1AdminScopesResourceBindingsDelete as deleteBinding,
   putScopedResourceBindingApiV1AdminScopesResourceBindingsPut as saveBinding,
   updateAgentApiV1AgentsAgentIdPatch as updateAgent,
 } from "@es-agentflow/sdk";
@@ -27,7 +28,7 @@ export interface RelationshipsRepository {
    * WriteUnconfirmedError whose `observed` is that row: nothing is left unknown. The specialist's
    * delegation flag (`subagents.set_enabled`) is never written.
    */
-  setAvailability(id: string, available: boolean): Promise<AgentSummary>;
+  setAvailability(id: string, available: boolean, reset?: boolean): Promise<AgentSummary>;
   /** Reads the effective configuration again and resolves the agent's row as it shows it. Writes nothing. */
   readAvailability(id: string, signal: AbortSignal): Promise<AgentSummary>;
   saveParents(id: string, parentIds: string[], expectedParents?: readonly string[]): Promise<string[]>;
@@ -131,7 +132,8 @@ export function sdkRelationships(context: SdkAgentsContext): RelationshipsReposi
         return observed;
       });
     },
-    async setAvailability(id, available) {
+    async setAvailability(id, available, reset = false) {
+      if (reset && !scope) throw new Error("Tenant availability cannot be reset.");
       // An agent whose delete is unsettled may not exist: nothing is written for it, with the reason every writer gives.
       refuseWhileDeleteUnsettled(context, id);
       const value = context.handle(id);if (value.row.kind !== "specialist" || !context.effective) throw new Error("Availability cannot be changed for this agent.");
@@ -147,10 +149,16 @@ export function sdkRelationships(context: SdkAgentsContext): RelationshipsReposi
       const writer = context.writer();
       // Scoped runtime availability is independent of the sub-agent's parent delegation flag.
       const existing = context.effective.resource_bindings.find(binding => binding.resource_type === "sub_agent" && binding.resource_id === id && sameScope(binding, scope.scope));
-      await writer.send(() => saveBinding({ ...writer.request(), body: { ...context.target(), scope_type: scope.scope.scope_type, scope_id: scope.scope.scope_id, path: scope.path, resource_type: "sub_agent", resource_id: id, binding_action: available ? "add" : "remove", binding_document: { ...existing?.binding_document, enabled: available } } }));
+      if (reset) {
+        if (!existing || !value.row.availabilitySource?.local || existing.binding_document.scoped_creation === true) throw new Error("No local availability override.");
+        await writer.send(() => deleteBinding({ ...writer.request(), query: {
+          provider_id: context.options.providerId, scope_type: scope.scope.scope_type, scope_id: scope.scope.scope_id,
+          path: scope.path.map(ref => ref.scope_type + ':' + ref.scope_id), resource_type: 'sub_agent', resource_id: id,
+        } }));
+      } else await writer.send(() => saveBinding({ ...writer.request(), body: { ...context.target(), scope_type: scope.scope.scope_type, scope_id: scope.scope.scope_id, path: scope.path, resource_type: "sub_agent", resource_id: id, binding_action: available ? "add" : "remove", binding_document: { ...existing?.binding_document, enabled: available } } }));
       context.effective = await confirmRead(() => context.effectiveConfig(), "Availability was not confirmed. Reload before retrying.");
       Object.assign(value.row, availability(id, context.effective, scope));
-      if (value.row.available !== available) throw new WriteUnconfirmedError("The availability change was answered but is not shown as saved.", { observed: { ...value.row } });
+      if (reset ? value.row.availabilitySource?.local !== false : value.row.available !== available || (!value.row.availabilitySource?.local && !!value.row.availabilitySource?.parent)) throw new WriteUnconfirmedError("The availability change was answered but is not shown as saved.", { observed: { ...value.row } });
       return { ...value.row };
     },
     async readAvailability(id, signal) {

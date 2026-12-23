@@ -24,6 +24,7 @@ export interface AgentSummary extends RecordIconFields {
   kind: AgentKind;
   available: boolean;
   availabilitySetAt: string;
+  availabilitySource?: import('./resource-availability.ts').AvailabilitySource;
   createdAt: string;
   editable: boolean;
 }

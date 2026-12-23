@@ -13,7 +13,7 @@ import { useAgentScene } from "../scene-context";
  *   unconfirmed  sent with no confirming read: it may have been applied. A read settles it before
  *                the switch can send anything else.
  */
-export interface AvailabilityProblem { agentId: string; name: string; intended: boolean; kind: "rejected" | "not-applied" | "unconfirmed"; checking: boolean; checkFailed: boolean; /** Core refused for access (403): the page's view of the user's permission was out of date (P16). */ denied?: boolean }
+export interface AvailabilityProblem { agentId: string; name: string; intended: boolean; reset: boolean; kind: "rejected" | "not-applied" | "unconfirmed"; checking: boolean; checkFailed: boolean; /** Core refused for access (403): the page's view of the user's permission was out of date (P16). */ denied?: boolean }
 interface AvailabilityState { pending: Record<string, boolean>; problems: Record<string, AvailabilityProblem> }
 
 export function useP14Availability() {
@@ -40,18 +40,18 @@ export function useP14Availability() {
     const problem = state.value.problems[agent.id];
     return state.value.pending[agent.id] ?? (problem?.kind === "unconfirmed" ? problem.intended : agent.available);
   }
-  async function change(agent: AgentSummary, available: boolean, control: HTMLElement | null = null) {
+  async function change(agent: AgentSummary, available: boolean, control: HTMLElement | null = null, reset = false) {
     const store = state.value, repository = scene.repository.value;
-    if (locked(agent.id) || agent.available === available) return;
+    if (locked(agent.id) || !reset && agent.available === available && !agent.availabilitySource?.parent) return;
     store.pending[agent.id] = available;delete store.problems[agent.id];
     workspace.announcement.value = `Saving availability for ${agent.name}.`;
-    const outcome = await outcomeOf(() => repository.setAvailability(agent.id, available));
+    const outcome = await outcomeOf(() => repository.setAvailability(agent.id, available, reset));
     delete store.pending[agent.id];
     // The scope changed while this was in flight: its answer belongs to a workspace no longer shown.
     // What it saved can still be inherited by the scope now shown, so that scope's list is read again
     // rather than left showing availability from before the write.
     if (scene.repository.value !== repository) { if (outcome.status !== "rejected") void workspace.loadCatalog();return; }
-    const problem = (kind: AvailabilityProblem["kind"]): AvailabilityProblem => ({ agentId: agent.id, name: agent.name, intended: available, kind, checking: false, checkFailed: false });
+    const problem = (kind: AvailabilityProblem["kind"]): AvailabilityProblem => ({ agentId: agent.id, name: agent.name, intended: available, reset, kind, checking: false, checkFailed: false });
     if (outcome.status === "confirmed") {
       apply(outcome.value);
       workspace.announcement.value = `Availability updated for ${outcome.value.name}.`;
@@ -64,7 +64,7 @@ export function useP14Availability() {
   function retry(agentId: string) {
     const problem = state.value.problems[agentId], agent = current(agentId);
     if (!problem || problem.kind === "unconfirmed" || !agent) return;
-    return change(agent, problem.intended);
+    return change(agent, problem.intended, null, problem.reset);
   }
   /** Read the availability an unconfirmed change left, without writing again. */
   async function check(agentId: string) {
@@ -76,7 +76,7 @@ export function useP14Availability() {
     if (scene.repository.value !== repository || store.problems[agentId] !== problem) return;
     if (read.status !== "confirmed") { problem.checkFailed = true;return; }
     apply(read.value);
-    if (read.value.available === problem.intended) {
+    if (problem.reset ? read.value.availabilitySource?.local === false : read.value.available === problem.intended && (!read.value.availabilitySource?.parent || read.value.availabilitySource.local)) {
       delete store.problems[agentId];
       workspace.announcement.value = `Availability for ${read.value.name} is ${word(read.value.available)} for ${scene.scope.value}.`;
     } else store.problems[agentId] = { ...problem, kind: "not-applied", checkFailed: false };

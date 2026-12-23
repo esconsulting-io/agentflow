@@ -1,8 +1,9 @@
+import { availabilitySource } from './resource-availability.ts';
 import {
   listAgentsApiV1AgentsGet, listToolkitsApiV1ToolkitsGet, getSettingsApiV1SettingsGet, listCatalogSkillsApiV1SkillsGet,
   createSkillApiV1SkillsPost, previewSkillApiV1SkillsPreviewPost, deleteSkillApiV1SkillsSkillIdDelete,
   getSkillDetailApiV1SkillsSkillIdGet, updateSkillApiV1SkillsSkillIdPatch,
-  getEffectiveConfigApiV1AdminScopesEffectiveConfigGet, putScopedResourceBindingApiV1AdminScopesResourceBindingsPut,
+  deleteScopedResourceBindingApiV1AdminScopesResourceBindingsDelete, getEffectiveConfigApiV1AdminScopesEffectiveConfigGet, putScopedResourceBindingApiV1AdminScopesResourceBindingsPut,
 } from '@es-agentflow/sdk';
 import type { coreSession, WorkspaceSession } from './core-session.ts';
 import { scopedCoreSession } from './scoped-core-session.ts';
@@ -55,7 +56,7 @@ function validateSkill(raw:unknown,detail=false){
  return raw;
 }
 function record(value:Skill,raw:unknown):SkillsRecord{
- validateSkill(raw);const source=value.source==='custom'?'User':'System';return{id:value.id,name:value.name,description:value.description,source,tags:[...value.tags],agents:value.agents.map(agent=>agent.id),available:value.available,updatedAt:value.updated_at?.toISOString()};
+ validateSkill(raw);const source=value.source==='custom'?'User':'System';return{ownerScope:value.owner_scope,id:value.id,name:value.name,description:value.description,source,tags:[...value.tags],agents:value.agents.map(agent=>agent.id),available:value.available,updatedAt:value.updated_at?.toISOString()};
 }
 function saved(value:ReturnType<typeof parseSkillDetail>,raw:unknown):SkillsDetail{
  validateSkill(raw,true);return parseSkillsDetail({...record(value,raw),body:value.body,files:value.files,revision:value.revision,editable:value.managed===true?false:value.editable,required_tools:value.required_tools});
@@ -154,12 +155,15 @@ export function createSdkSkillsRepository(options:SdkSkillsOptions):SdkSkillsRep
   const version=epoch;op.allow(()=>alive&&principal===expected&&epoch===version&&access.permissions[permission]&&!retired.has(session));
   const result=await work(op);active(signal);if(principal!==expected||epoch!==version)throw Error('The Skills authority changed before readback.');return result;
  }
- function applyPolicy<T extends Pick<SkillsRecord,'id'|'name'|'available'>>(rawEffective:unknown,rows:T[]):T[]{
+ function applyPolicy<T extends Pick<SkillsRecord,'id'|'name'|'available'|'ownerScope'>>(rawEffective:unknown,rows:T[]):T[]{
   if(!context.path)return rows;const target=skillsAvailabilityTarget(context);
   const effective=skillsAvailabilityPolicy(rawEffective,target);
-  return applySkillsAvailability(rows,effective,target,context.provider.levels).map(row=>{const decisions=effective.resource_decisions.filter(value=>value.resource_type==='skill'&&(value.resource_id===row.id||value.resource_id===row.name)&&value.enabled!==null);if(decisions.length>1)throw Error('Conflicting Skills availability decisions.');return decisions[0]?{...row,available:decisions[0].enabled!}:row;});
+  return applySkillsAvailability(rows,effective,target,context.provider.levels).map((item,index)=>{
+   const original=rows[index]!;
+   const row={...item,availabilitySource:availabilitySource(context.path,effective,'skill',[item.id,item.name],original.available,original.ownerScope)};
+   const decisions=effective.resource_decisions.filter(value=>value.resource_type==='skill'&&(value.resource_id===row.id||value.resource_id===row.name)&&value.enabled!==null);if(decisions.length>1)throw Error('Conflicting Skills availability decisions.');return decisions[0]?{...row,available:decisions[0].enabled!}:row;});
  }
- async function policy<T extends Pick<SkillsRecord,'id'|'name'|'available'>>(op:Operation,rows:T[]):Promise<T[]>{
+ async function policy<T extends Pick<SkillsRecord,'id'|'name'|'available'|'ownerScope'>>(op:Operation,rows:T[]):Promise<T[]>{
   if(!context.path)return rows;const target=skillsAvailabilityTarget(context);
   parseEffectiveConfig((await getEffectiveConfigApiV1AdminScopesEffectiveConfigGet({...op.request(),query:{provider_id:target.provider_id,scope_type:target.scope_type,scope_id:target.scope_id}})).data);
   return applyPolicy(op.raw.get('GET /api/v1/admin/scopes/effective-config'),rows);
@@ -261,6 +265,13 @@ export function createSdkSkillsRepository(options:SdkSkillsOptions):SdkSkillsRep
   delete:(id,signal)=>write(signal,'delete','delete',async op=>{await editable(op,id);await deleteSkillApiV1SkillsSkillIdDelete({...op.request(),path:{skill_id:id}});}),
   exists:(id,signal)=>run(signal,'read',async op=>{try{await retrieve(op,id);return true;}catch(error){if(error instanceof AgentFlowError&&error.status_code===404)return false;throw error;}}),
   setEnabled:(id,enabled,signal)=>write(signal,'availability','availability',async op=>{if(context.path||typeof enabled!=='boolean')throw Error('Tenant availability requires the original tenant target.');parseSkillDetail((await updateSkillApiV1SkillsSkillIdPatch({...op.request(),path:{skill_id:id},body:{available:enabled}})).data);}),
+  resetAvailability:(id,signal)=>write(signal,'availability','availability',async op=>{
+   const target=skillsAvailabilityTarget(context);
+   if(!target.path.length||!id)throw Error('A scoped skill is required.');
+   await deleteScopedResourceBindingApiV1AdminScopesResourceBindingsDelete({...op.request(),query:{
+    ...target,path:target.path.map(ref=>ref.scope_type+':'+ref.scope_id),resource_type:'skill',resource_id:id,
+   }});
+  }),
   upsertBinding:(binding,signal)=>write(signal,'availability','availability',async op=>{const target=skillsAvailabilityTarget(context);if(!target.path.length||binding.provider_id!==target.provider_id||binding.provider!==target.provider_id||binding.scope_type!==target.scope_type||binding.scope_id!==target.scope_id||JSON.stringify(binding.path)!==JSON.stringify(target.path)||binding.resource_type!=='skill'||!text(binding.resource_id)||typeof binding.binding_document.enabled!=='boolean'||binding.binding_action!==(binding.binding_document.enabled?'add':'remove'))throw Error('The Skills availability target changed.');parseScopedResourceBinding((await putScopedResourceBindingApiV1AdminScopesResourceBindingsPut({...op.request(),body:{provider_id:target.provider_id,scope_type:target.scope_type,scope_id:target.scope_id,path:target.path,resource_type:'skill',resource_id:binding.resource_id,binding_action:binding.binding_action,binding_document:binding.binding_document}})).data);}),
  };
  return repository;

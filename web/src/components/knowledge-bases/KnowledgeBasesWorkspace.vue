@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { AcornText } from '../AcornTypography';
 import { createVisibilityAwarePoller } from "../../lib/query-cache";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
@@ -18,8 +19,31 @@ import type { KnowledgeBaseCreation,KnowledgeBaseCreationStore } from '../../lib
 import type { KnowledgeBaseCreateDraft } from '../../lib/knowledge-base-create';
 
 import type { ModelAccessRepository } from '../../lib/model-access-repository';
-const props = defineProps<{ modelAccess:ModelAccessRepository|null; repository: KnowledgeBasesRepository; creationStore:KnowledgeBaseCreationStore; rowOperations:KnowledgeBaseRowOperations; fileOperations:KnowledgeBaseFileOperations; contextKey:string; targetLabel:string; recoveryAvailable?:boolean;blockedKbIds?:ReadonlySet<string> }>();
+import { KbAvailabilitySessionError, type KbAvailabilityRepository } from '../../lib/kb-availability';
+import type { KbAvailabilityActivity } from '../../lib/kb-availability-activity';
+const props = defineProps<{ availabilityRepository?:KbAvailabilityRepository;availabilityActivity?:KbAvailabilityActivity;modelAccess:ModelAccessRepository|null; repository: KnowledgeBasesRepository; creationStore:KnowledgeBaseCreationStore; rowOperations:KnowledgeBaseRowOperations; fileOperations:KnowledgeBaseFileOperations; contextKey:string; targetLabel:string; recoveryAvailable?:boolean;blockedKbIds?:ReadonlySet<string> }>();
 const records = shallowRef<KnowledgeBaseSummary[]>([]);
+const verifying=ref(false), availabilityError=ref('');
+let verification:AbortController|undefined;
+async function changeAvailability(row:KnowledgeBaseSummary,value:boolean|null){
+ const repo=props.availabilityRepository,activity=props.availabilityActivity,key=props.contextKey;
+ if(!repo||!activity||verifying.value||!row.availability?.editable||value===null||activity.blocked(key,row.id))return;
+ const check=verification=new AbortController();
+ verifying.value=true;
+ availabilityError.value='';
+ try{
+  const before=await repo.read(row.id,check.signal);
+  if(check.signal.aborted||repo!==props.availabilityRepository||key!==props.contextKey||!activity.observe(before.owner))return;
+  if(!before.canChange||row.availability.enabled!==before.available){
+   availabilityError.value='Availability or access changed. Review the current setting before trying again.';
+  }else await activity.run(key,props.targetLabel,repo,before,value);
+  if(!check.signal.aborted&&key===props.contextKey)await loadList();
+ }catch(error){
+  if(error instanceof KbAvailabilitySessionError)activity.retire();
+  else if(!check.signal.aborted)availabilityError.value='Couldn’t verify availability. No change was sent.';
+ }finally{if(verification===check)verifying.value=false;}
+}
+onBeforeUnmount(()=>verification?.abort());
 const state = ref<'loading' | 'ready' | 'error'>('loading');
 const query = ref('');
 const groups = ref<readonly string[]>([]);
@@ -233,7 +257,8 @@ onBeforeUnmount(() => { documentCache.clear();resetSearchPreview();clearDocument
 holdStartupWhile(() => state.value === "loading" || (Boolean(detailId.value) && detailState.value === "loading"));
 </script>
 <template>
-  <KnowledgeBaseList :blocked-kb-ids="blockedKbIds" :can-recover="Boolean(recoveryAvailable)" @activity="openRecovery($event)" :records="visibleRecords" :operations="rowStates" :can-refresh="Boolean(repository.refresh)" :can-delete="Boolean(repository.delete)" :state="state" :query="query" :groups="groups" :sort="sort" @query="query = $event" @groups="groups = $event" @sort="sortBy" @retry="loadList()" @select="selectRecord" @create="openCreate" @refresh="refreshRecord" @delete="deleteRecord" />
+  <AcornText v-if="availabilityError" role="alert"><p>{{availabilityError}}</p></AcornText>
+  <KnowledgeBaseList :availability-busy="verifying || !availabilityRepository" :availability-blocked="id=>!!availabilityActivity?.blocked(contextKey,id)" @availability="changeAvailability" :blocked-kb-ids="blockedKbIds" :can-recover="Boolean(recoveryAvailable)" @activity="openRecovery($event)" :records="visibleRecords" :operations="rowStates" :can-refresh="Boolean(repository.refresh)" :can-delete="Boolean(repository.delete)" :state="state" :query="query" :groups="groups" :sort="sort" @query="query = $event" @groups="groups = $event" @sort="sortBy" @retry="loadList()" @select="selectRecord" @create="openCreate" @refresh="refreshRecord" @delete="deleteRecord" />
   <Teleport to="body">
     <KnowledgeBaseCreate :model-access="modelAccess" v-if="createSession" :key="createSession" :open="createOpen" :return-focus="createSource"
       :draft="createDraft" :items="createItems" :errors="createErrors" :error="createBusy ? null : creationEntry?.error ?? createError"

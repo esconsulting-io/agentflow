@@ -2,6 +2,7 @@
 // does not supply through TablerIcon. Same form as Acorn's own table: the path data of one 24×24 outline, joined.
 // Remove an entry when Acorn supplies that name (src/components/AppIcon.vue prefers Acorn's).
 export const appIconPaths = {
+  "link-cancel": "M9 15l6 -6 M11 6l.463 -.536c1.953 -1.953 5.119 -1.952 7.072 .001c1.783 1.783 1.938 4.577 .465 6.535 M12 19.045c-1.974 1.424 -4.74 1.254 -6.524 -.511c-.945 -.934 -1.476 -2.207 -1.476 -3.535c0 -1.328 .532 -2.602 1.476 -3.536l.524 -.463 M16 19a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M17 21l4 -4",
   cloud: "M6.657 18h10.686a4.35 4.35 0 1 0 -.5 -8.67a5.5 5.5 0 0 0 -10.71 1.6a3.56 3.56 0 0 0 .524 7.07Z",
   bell: "M10 5a2 2 0 0 1 4 0a7 7 0 0 1 4 6v3l2 3H4l2 -3v-3a7 7 0 0 1 4 -6 M9 17v1a3 3 0 0 0 6 0v-1",
   trophy: "M8 21l8 0 M12 17l0 4 M7 4l10 0 M17 4l0 8a5 5 0 0 1 -10 0l0 -8 M7 6h-4v1a4 4 0 0 0 4 4 M17 6h4v1a4 4 0 0 1 -4 4",

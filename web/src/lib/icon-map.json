@@ -1,5 +1,6 @@
 {
   "concepts": {
+    "availability.override": "link-cancel",
     "action.add": "plus",
     "action.back": "arrow-left",
     "action.catalog": "apps",

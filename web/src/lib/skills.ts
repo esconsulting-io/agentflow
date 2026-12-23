@@ -5,6 +5,8 @@ import type { SkillsEditorView } from './skills-draft.ts';
 
 export interface SkillsRecord extends ResourceCatalogRow {
   agents?: string[];
+  ownerScope?: import('./responses/resources/admin_scopes.ts').ScopeRef | null;
+  availabilitySource?: import('./resource-availability.ts').AvailabilitySource;
   scopeLabel?: string;
   scopeTone?: 'neutral' | 'info' | 'warning';
   scopeDetail?: string;
@@ -40,8 +42,8 @@ export const skillsCatalogColumns = (scoped: boolean) => [
   { field: 'description' as const, label: 'Description', sortable: true },
   { field: 'source' as const, label: 'Source', sortable: true },
   { field: 'tags' as const, label: 'Tags', kind: 'tags' as const },
-  { field: 'available' as const, label: 'Available', kind: 'availability' as const, sortable: true },
-  ...(scoped ? [{ field: 'scopeLabel' as const, label: 'Scope' }] : []),
+  { field: 'available' as const, label: 'Availability', kind: 'availability' as const, sortable: true },
+  ...(scoped ? [{ field: 'scopeLabel' as const, label: 'Created in' }] : []),
 ];
 
 export function skillsSearchValues(row: ResourceCatalogRow): readonly string[] {

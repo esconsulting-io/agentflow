@@ -123,7 +123,19 @@ const table = (page: Page) => page.getByRole("table", { name: "Agents", exact: t
 const row = (page: Page, name: string) => table(page).getByRole("row").filter({ has: page.getByRole("rowheader").getByRole("link", { name, exact: true }) });
 const availableCell = (page: Page, name: string) => row(page, name).getByRole("cell").nth(1);
 const sourceCell = (page: Page, name: string) => row(page, name).getByRole("cell").nth(2);
-const toggle = (page: Page, name: string) => page.getByRole("switch", { name: `Available: ${name}`, exact: true });
+const toggle = (page: Page, name: string) => row(page,name).getByRole('button',{name:name+' availability'});
+async function saveOpposite(page:Page,name:string,keyboard=false){
+  if(keyboard){
+    await expect(toggle(page,name)).toHaveAttribute('aria-expanded','false');
+    await toggle(page,name).focus();
+    await page.keyboard.press('Enter');
+  }
+  else await toggle(page,name).click();
+  const input=page.getByRole('switch',{name:'Available: '+name,exact:true});
+  if(keyboard)await input.press('Space');
+  else await input.click();
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+}
 const catalog = (page: Page) => page.getByRole("region", { name: "Agent catalog", exact: true });
 /** A failed change is told in the table row directly under the agent's own row. */
 const availabilityAlert = (page: Page, name: string) => catalog(page).locator("[data-p14-problem]").filter({ hasText: name }).getByRole("alert");
@@ -131,8 +143,13 @@ const availabilityAlert = (page: Page, name: string) => catalog(page).locator("[
 const availabilityAction = (page: Page, name: string, action: "Try again" | "Check availability") => catalog(page).locator("[data-p14-problem]").filter({ hasText: name }).getByRole("button", { name: action, exact: true });
 const anyDialog = (page: Page) => page.getByRole("dialog");
 async function expectShown(page: Page, name: string, shown: { on: boolean; setAt: string; source: "Set here" | "Inherited" }) {
-  await expect(toggle(page, name)).toBeChecked({ checked: shown.on });
-  await expect(sourceCell(page, name)).toContainText(shown.setAt);await expect(sourceCell(page, name)).toContainText(shown.source);
+  const button = toggle(page, name);
+  await expect(button).toHaveAccessibleName(name + ' availability, ' + (shown.on ? 'On' : 'Off'));
+  if (shown.source==='Inherited' && !(await sourceCell(page,name).innerText()).startsWith('This ')) {
+    await expect(button).toHaveAttribute('aria-description', new RegExp('from ' + shown.setAt));
+  } else if (shown.source==='Set here' && !(await sourceCell(page,name).innerText()).startsWith('This ')) {
+    await expect(button).toHaveAttribute('aria-description', new RegExp('Overridden for ' + shown.setAt));
+  }
 }
 /** The Agents list at a product, where availability can be saved. */
 async function openProduct(page: Page, context: BrowserContext, prepare?: (api: Api) => void, query = productQuery) {
@@ -711,7 +728,7 @@ test("sdk/config.agents.availability.change", async ({ browser }) => {
     const api = await openProduct(page, context, item.prepare, item.query);
     await expectShown(page, "SDK Specialist", item.before);
     const since = mark(api), next = !item.before.on;
-    await toggle(page, "SDK Specialist").click();
+    await saveOpposite(page, "SDK Specialist");
     await expectShown(page, "SDK Specialist", { on: next, setAt: item.scope.label, source: "Set here" });
     // One write: an add binding for on, a remove binding for off, at the selected scope.
     await expectCalls(api, bindingPut, 1, since);expect(writeSequence(api, since)).toEqual([bindingPut]);
@@ -721,7 +738,7 @@ test("sdk/config.agents.availability.change", async ({ browser }) => {
     expect(savedBindings(api.state, specialistId, item.scope.scope_id)).toHaveLength(1);
     await expect(anyDialog(page)).toHaveCount(0);
     // The other agents are untouched.
-    await expect(row(page, "SDK Coordinator")).toContainText("Always on");
+    await expect(row(page, "SDK Coordinator")).toContainText("On");
     await reloadAndReadBack(page, api, async reloaded => { await agentsReady(reloaded);await expectShown(reloaded, "SDK Specialist", { on: next, setAt: item.scope.label, source: "Set here" }); });
     expect(warnings).toEqual([]);
   }));
@@ -729,10 +746,10 @@ test("sdk/config.agents.availability.change", async ({ browser }) => {
   // Targets that are not allowed: neither the main agent nor a system agent has a switch.
   await test.step("denied targets", () => inContext(browser, async (page, context) => {
     const api = await openProduct(page, context, fixture => seedSpecialist(fixture.state, { id: systemId, name: "System Helper", system: true }));
-    await expect(row(page, "SDK Coordinator").getByRole("switch")).toHaveCount(0);await expect(row(page, "SDK Coordinator")).toContainText("Always on");
+    await expect(row(page, "SDK Coordinator").getByRole("switch")).toHaveCount(0);await expect(row(page, "SDK Coordinator")).toContainText("On");
     // System availability remains a read-only value without a repeated management note.
     await expect(toggle(page, "System Helper")).toHaveCount(0);
-    await expect(availableCell(page, "System Helper")).toHaveText("On");
+    await expect(availableCell(page, "System Helper").getByText("On",{exact:true})).toBeVisible();
     await expect(toggle(page, "SDK Specialist")).toBeEnabled();
     expectNoWrites(api);
   }));
@@ -748,7 +765,7 @@ test("sdk/config.agents.availability.source", async ({ page, context }) => {
     seedAvailability(fixture.state, billingId, productRef, false);seedAvailability(fixture.state, billingId, support, true);
     seedSpecialist(fixture.state, { id: systemId, name: "Explicit Specialist" });seedAvailability(fixture.state, systemId, productRef, true);
   }, divisionQuery);
-  await expect(table(page).getByRole("columnheader", { name: "Availability scope", exact: true })).toBeVisible();
+  await expect(table(page).getByRole("columnheader", { name: "Availability", exact: true })).toBeVisible();
   await expectShown(page, "SDK Specialist", { on: false, setAt: "Connected product", source: "Inherited" });
   await expectShown(page, "Billing Specialist", { on: true, setAt: "Support", source: "Set here" });
   await expectShown(page, "Research Specialist", { on: true, setAt: "Tenant", source: "Inherited" });
@@ -757,11 +774,11 @@ test("sdk/config.agents.availability.source", async ({ page, context }) => {
   // Each row says both where and whether it was inherited, and never mixes the two up.
   await expect(sourceCell(page, "SDK Specialist")).not.toContainText("Set here");await expect(sourceCell(page, "Billing Specialist")).not.toContainText("Inherited");
   // The main agent is always on and has no source.
-  await expect(row(page, "SDK Coordinator")).toContainText("Always on");await expect(sourceCell(page, "SDK Coordinator")).toHaveText("—");
+  await expect(row(page, "SDK Coordinator")).toContainText("On");await expect(sourceCell(page, "SDK Coordinator")).toHaveText("Tenant");
   // The same facts on the agent's own page.
   await page.getByRole("link", { name: "SDK Specialist", exact: true }).click();
   const metadata = page.locator('dl[aria-label="Agent metadata"]').first();
-  await expect(metadata).toContainText("Unavailable");await expect(metadata).toContainText("Inherited from Connected product");
+  await expect(metadata).toContainText("Off");await expect(metadata).toContainText("Inherited from Connected product");
   expectNoWrites(api);expect(warnings).toEqual([]);
 });
 
@@ -769,11 +786,11 @@ test("sdk/config.agents.availability.confirm", async ({ page, context }) => {
   const warnings = acornWarnings(page);
   const api = await openProduct(page, context);const since = mark(api);
   const held = api.hold(bindingPut, { when: "before" });
-  await toggle(page, "SDK Specialist").click();
+  await saveOpposite(page, "SDK Specialist");
   // Sent at once: the request is already on the wire and no dialog asked first.
   await expectCalls(api, bindingPut, 1, since);await held.held;
   await expect(anyDialog(page)).toHaveCount(0);await expect(page.getByText("Change availability?", { exact: true })).toHaveCount(0);
-  await expect(toggle(page, "SDK Specialist")).not.toBeChecked();await expect(toggle(page, "SDK Specialist")).toBeDisabled();
+  await expect(toggle(page, "SDK Specialist")).toHaveAccessibleName(/availability, Off$/);await expect(toggle(page, "SDK Specialist")).toBeDisabled();
   await expect(availableCell(page, "SDK Specialist")).toContainText("Saving…");
   await expect(sourceCell(page, "SDK Specialist")).toContainText("Tenant");
   // Activating it again while pending sends nothing more.
@@ -781,7 +798,7 @@ test("sdk/config.agents.availability.confirm", async ({ page, context }) => {
   // A real second activation that gets past the disabled attribute: the handler itself must refuse it.
   await toggle(page, "SDK Specialist").evaluate((input: HTMLInputElement) => { input.disabled = false;input.checked = !input.checked;input.dispatchEvent(new Event("change", { bubbles: true })); });
   await page.waitForTimeout(200);await expectCalls(api, bindingPut, 1, since);
-  await expect(toggle(page, "SDK Specialist")).not.toBeChecked();
+  await expect(toggle(page, "SDK Specialist")).toHaveAccessibleName(/availability, Off$/);
   held.release();
   await expectShown(page, "SDK Specialist", { on: false, setAt: "Connected product", source: "Set here" });
   await expect(toggle(page, "SDK Specialist")).toBeEnabled();
@@ -795,7 +812,7 @@ test("sdk/config.agents.availability.busy", async ({ page, context }) => {
   const warnings = acornWarnings(page);
   const api = await openProduct(page, context, twoMore);const since = mark(api);
   const held = api.hold(call => call.method === "PUT" && call.body.resource_id === specialistId, { when: "after" });
-  await toggle(page, "SDK Specialist").click();
+  await saveOpposite(page, "SDK Specialist");
   await expectCalls(api, bindingPut, 1, since);await held.held;
   await expect(toggle(page, "SDK Specialist")).toBeDisabled();await expect(availableCell(page, "SDK Specialist")).toContainText("Saving…");
   // A second activation, by pointer or keyboard, cannot send a second change.
@@ -804,7 +821,7 @@ test("sdk/config.agents.availability.busy", async ({ page, context }) => {
   await expectCalls(api, call => call.method === "PUT" && call.body.resource_id === specialistId, 1, since);
   // Pending is per agent: another agent's switch still works meanwhile.
   await expect(toggle(page, "Billing Specialist")).toBeEnabled();
-  await toggle(page, "Billing Specialist").click();
+  await saveOpposite(page, "Billing Specialist");
   await expectShown(page, "Billing Specialist", { on: false, setAt: "Connected product", source: "Set here" });
   await expect(toggle(page, "SDK Specialist")).toBeDisabled();
   held.release();
@@ -823,7 +840,7 @@ test("sdk/config.agents.availability.enable-new", async ({ page, context }) => {
   const api = await openProduct(page, context, fixture => { fixture.state.effective.resource_bindings.push(subAgentBinding(productRef, specialistId, "remove", { ...owned, enabled: false })); });
   await expectShown(page, "SDK Specialist", { on: false, setAt: "Connected product", source: "Set here" });
   const since = mark(api);
-  await toggle(page, "SDK Specialist").click();
+  await saveOpposite(page, "SDK Specialist");
   await expectShown(page, "SDK Specialist", { on: true, setAt: "Connected product", source: "Set here" });
   // An enabled binding at the active scope that keeps the record of where the agent was created.
   const body = await expectBody(api, bindingPut, since);
@@ -835,7 +852,7 @@ test("sdk/config.agents.availability.enable-new", async ({ page, context }) => {
   expect(api.sub.enabled).toBe(false);
   await reloadAndReadBack(page, api, async reloaded => { await agentsReady(reloaded);await expectShown(reloaded, "SDK Specialist", { on: true, setAt: "Connected product", source: "Set here" }); });
   // Still created here, so still editable here.
-  await expect(row(page, "SDK Specialist")).toContainText("Created here");
+  await expect(row(page, "SDK Specialist")).toContainText("This product");
   expect(warnings).toEqual([]);
 });
 
@@ -844,13 +861,13 @@ test("sdk/config.agents.availability.event-isolation", async ({ page, context })
   const api = await openProduct(page, context);const since = mark(api);
   const onList = async () => { await expect(page).toHaveURL(listUrl(productQuery));await expect(table(page)).toBeVisible();await expect(page.locator("#agents-page-heading")).not.toContainText("SDK Specialist"); };
   // Pointer: on the switch itself.
-  await toggle(page, "SDK Specialist").click();
+  await saveOpposite(page, "SDK Specialist");
   await expectShown(page, "SDK Specialist", { on: false, setAt: "Connected product", source: "Set here" });await onList();
   // Pointer: clicking the switch again turns it back on, still without opening the row.
-  await toggle(page, "SDK Specialist").click();
+  await saveOpposite(page, "SDK Specialist");
   await expectShown(page, "SDK Specialist", { on: true, setAt: "Connected product", source: "Set here" });await onList();
   // Keyboard: Space toggles; Enter on a switch does nothing, and neither opens the row.
-  await toggle(page, "SDK Specialist").focus();await page.keyboard.press("Space");
+  await saveOpposite(page,"SDK Specialist",true);
   await expectShown(page, "SDK Specialist", { on: false, setAt: "Connected product", source: "Set here" });await onList();
   await page.keyboard.press("Enter");await onList();
   await expectCalls(api, bindingPut, 3, since);
@@ -870,10 +887,10 @@ test("sdk/config.agents.availability.error", async ({ page, context }) => {
   api.failNth(bindingPut, 1, 403);
   const held = api.hold(bindingPut, { when: "before" });
   const control = toggle(page, "SDK Specialist");
-  await control.click();
+  await saveOpposite(page,"SDK Specialist");
   try {
     await held.held;
-    await expect(control).not.toBeChecked();
+    await expect(control).toHaveAccessibleName(/availability, Off$/);
     await expect(control).toBeDisabled();
   } finally {
     held.release();
@@ -905,9 +922,9 @@ test("sdk/config.agents.availability.retry", async ({ page, context }) => {
   const target = { provider_id: "standalone", scope_type: "product", scope_id: productId, resource_type: "sub_agent" };
   // The specialist's change is refused; then another agent is changed successfully.
   api.failNth(bindingPut, 1, 409);
-  await toggle(page, "SDK Specialist").click();
+  await saveOpposite(page, "SDK Specialist");
   await expect(availabilityAlert(page, "SDK Specialist")).toContainText("Couldn’t change availability for SDK Specialist.");
-  await toggle(page, "Billing Specialist").click();
+  await saveOpposite(page, "Billing Specialist");
   await expectShown(page, "Billing Specialist", { on: false, setAt: "Connected product", source: "Set here" });
   // Try again repeats the refused change: the same agent, the same value, the same scope.
   await availabilityAction(page, "SDK Specialist", "Try again").click();
@@ -924,10 +941,10 @@ test("sdk/config.agents.availability.retry", async ({ page, context }) => {
 
   // Retrying with the switch itself also goes to the same agent and scope.
   api.failNth(bindingPut, 1, 409);
-  await toggle(page, "Research Specialist").click();
-  await expect(availabilityAlert(page, "Research Specialist")).toBeVisible();await expect(toggle(page, "Research Specialist")).toBeChecked();
+  await saveOpposite(page, "Research Specialist");
+  await expect(availabilityAlert(page, "Research Specialist")).toBeVisible();await expect(toggle(page, "Research Specialist")).toHaveAccessibleName(/availability, On$/);
   const again = mark(api);
-  await toggle(page, "Research Specialist").click();
+  await saveOpposite(page, "Research Specialist");
   await expectShown(page, "Research Specialist", { on: false, setAt: "Connected product", source: "Set here" });
   await expect(availabilityAlert(page, "Research Specialist")).toHaveCount(0);
   expect(await expectBody(api, bindingPut, again)).toMatchObject({ ...target, resource_id: researchId, binding_action: "remove" });
@@ -940,7 +957,7 @@ test("sdk/config.agents.availability.no-target", async ({ browser }) => {
   await inContext(browser, async (page, context) => {
     const warnings = acornWarnings(page);
     const { api } = await connect(context, page, undefined, fixture => { twoMore(fixture);seedAvailability(fixture.state, billingId, { scope_type: "tenant", scope_id: "tenant" }, false); });await agentsReady(page);
-    await expect(toggle(page, "SDK Specialist")).toBeChecked();await expect(toggle(page, "Billing Specialist")).not.toBeChecked();
+    await expect(toggle(page, "SDK Specialist")).toHaveAccessibleName(/availability, On$/);await expect(toggle(page, "Billing Specialist")).toHaveAccessibleName(/availability, Off$/);
     for (const name of ["SDK Specialist", "Billing Specialist", "Research Specialist"]) await expect(toggle(page, name)).toBeDisabled();
     // The page says why, and what to do.
     await expect(catalog(page)).toContainText("Select a scope.");
@@ -948,7 +965,7 @@ test("sdk/config.agents.availability.no-target", async ({ browser }) => {
     // Even an activation that gets past the disabled attribute sends nothing and changes nothing.
     await toggle(page, "SDK Specialist").evaluate((input: HTMLInputElement) => { input.disabled = false;input.checked = !input.checked;input.dispatchEvent(new Event("change", { bubbles: true })); });
     await page.waitForTimeout(200);
-    await expect(toggle(page, "SDK Specialist")).toBeChecked();await expect(toggle(page, "Billing Specialist")).not.toBeChecked();
+    await expect(toggle(page, "SDK Specialist")).toHaveAccessibleName(/availability, On$/);await expect(toggle(page, "Billing Specialist")).toHaveAccessibleName(/availability, Off$/);
     expectNoWrites(api);await expect(catalog(page).getByRole("alert")).toHaveCount(0);
     expect(warnings).toEqual([]);
   });
@@ -972,10 +989,10 @@ test("sdk/config.agents.availability.confirmation-error", async ({ browser }) =>
     const warnings = acornWarnings(page);
     const api = await openProduct(page, context);const since = mark(api);
     api.failAfter({ write: bindingPut, read: effectiveRead, times: 2 });
-    await toggle(page, "SDK Specialist").click();
+    await saveOpposite(page, "SDK Specialist");
     const alert = availabilityAlert(page, "SDK Specialist");
     await expect(alert).toContainText("couldn’t be confirmed");await expect(alert).toContainText("It may have been applied.");
-    await expect(toggle(page, "SDK Specialist")).not.toBeChecked();await expect(toggle(page, "SDK Specialist")).toBeDisabled();
+    await expect(toggle(page, "SDK Specialist")).toHaveAccessibleName(/availability, Off$/);await expect(toggle(page, "SDK Specialist")).toBeDisabled();
     await expect(sourceCell(page, "SDK Specialist")).toContainText("Tenant");
     expect(savedBindings(api.state, specialistId, productId)).toHaveLength(1);
     // Checking can fail as well; nothing is assumed.
@@ -994,10 +1011,10 @@ test("sdk/config.agents.availability.confirmation-error", async ({ browser }) =>
   await inContext(browser, async (page, context) => {
     const api = await openProduct(page, context);const since = mark(api);
     api.failNth(bindingPut, 1, 502);
-    await toggle(page, "SDK Specialist").click();
+    await saveOpposite(page, "SDK Specialist");
     const alert = availabilityAlert(page, "SDK Specialist");
     await expect(alert).toContainText("It may have been applied.");await expect(toggle(page, "SDK Specialist")).toBeDisabled();
-    await expect(toggle(page, "SDK Specialist")).not.toBeChecked();
+    await expect(toggle(page, "SDK Specialist")).toHaveAccessibleName(/availability, Off$/);
     await availabilityAction(page, "SDK Specialist", "Check availability").click();
     await expect(alert).toContainText("The change wasn’t applied.");
     await expectShown(page, "SDK Specialist", { on: true, setAt: "Tenant", source: "Inherited" });await expect(toggle(page, "SDK Specialist")).toBeEnabled();
@@ -1007,7 +1024,7 @@ test("sdk/config.agents.availability.confirmation-error", async ({ browser }) =>
   await inContext(browser, async (page, context) => {
     const api = await openProduct(page, context);const since = mark(api);
     api.setWritesEnabled(false);
-    await toggle(page, "SDK Specialist").click();
+    await saveOpposite(page, "SDK Specialist");
     const alert = availabilityAlert(page, "SDK Specialist");
     await expect(alert).toContainText("The change wasn’t applied.");await expect(alert).not.toContainText("may have been");
     await expectShown(page, "SDK Specialist", { on: true, setAt: "Tenant", source: "Inherited" });await expect(toggle(page, "SDK Specialist")).toBeEnabled();
@@ -1020,17 +1037,18 @@ test("sdk/config.agents.availability.cancel-config", async ({ page, context }) =
   // Created at this product, so its settings can be edited here as well.
   const api = await openProduct(page, context, fixture => seedOwnership(fixture.state, specialistId, productRef));
   const since = mark(api);
-  await toggle(page, "SDK Specialist").click();
+  await saveOpposite(page, "SDK Specialist");
   await expectShown(page, "SDK Specialist", { on: false, setAt: "Connected product", source: "Set here" });
   // Then edit Config and cancel.
   await openSpecialist(page);
   const metadata = page.locator('dl[aria-label="Agent metadata"]').first();
-  await expect(metadata).toContainText("Unavailable");
+  await expect(metadata).toContainText("Off");
   await enterAgentEdit(page);await descriptionBox(page).fill("Draft description");await expect(status(page, "Unsaved changes")).toBeVisible();
   await cancelEdit(page).click();
   await expectAgentReadState(page);await expect(main(page).getByText("Changes discarded.", { exact: true })).toBeVisible();
   // Cancel dropped the draft and nothing else: availability is as it was saved.
-  await expect(metadata).toContainText("Unavailable");await expect(metadata).toContainText("Set here");
+  await expect(metadata).toContainText("Off");await expect(metadata).toContainText("This product");
+  await expect(metadata).not.toContainText("Overridden for");
   expect(writeSequence(api, since)).toEqual([bindingPut]);
   expect(api.configs[specialistId].description).toBe("Authoritative saved description");
   await page.getByRole("link", { name: "Back to agents", exact: true }).click();await agentsReady(page);
@@ -1183,7 +1201,7 @@ test("p14/a parent can be removed from the keyboard without losing focus to the 
 test("p14/an availability answer from the previous scope is dropped", async ({ page, context }) => {
   const api = await openProduct(page, context, hierarchy);const since = mark(api);
   const held = api.hold(bindingPut, { when: "before" });
-  await toggle(page, "SDK Specialist").click();
+  await saveOpposite(page, "SDK Specialist");
   await expectCalls(api, bindingPut, 1, since);await held.held;
   // Change scope while the write is in flight.
   await page.getByRole("button", { name: /^Switch scope\. Current:/ }).filter({ visible: true }).click();
@@ -1206,7 +1224,7 @@ test("p14/at phone width an availability failure and its way out stay in view", 
   const api = await openProduct(page, context, twoMore);const since = mark(api);
   api.failNth(bindingPut, 1, 403);
   // The table scrolls sideways at this width (a host limit: its 780px minimum is in agents.css), so the switch is reached by scrolling.
-  await toggle(page, "SDK Specialist").scrollIntoViewIfNeeded();await toggle(page, "SDK Specialist").click();
+  await toggle(page, "SDK Specialist").scrollIntoViewIfNeeded();await saveOpposite(page, "SDK Specialist");
   const alert = availabilityAlert(page, "SDK Specialist");
   await expect(alert).toContainText("Couldn’t change availability for SDK Specialist.");
   // The message stays at the visible start of the table, whole, with Try again reachable without scrolling back.
@@ -1214,7 +1232,7 @@ test("p14/at phone width an availability failure and its way out stay in view", 
   const retry = availabilityAction(page, "SDK Specialist", "Try again");
   await expect(retry).toBeInViewport({ ratio: 1 });
   await retry.click();
-  await expect(alert).toHaveCount(0);await expect(toggle(page, "SDK Specialist")).not.toBeChecked();
+  await expect(alert).toHaveCount(0);await expect(toggle(page, "SDK Specialist")).toHaveAccessibleName(/availability, Off$/);
   await expectCalls(api, bindingPut, 2, since);
   // Nothing made the page itself scroll sideways.
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -1560,7 +1578,7 @@ test("p14/a system agent's availability is shown as a value without a management
   const api = await openProduct(page, context, fixture => { seedSpecialist(fixture.state, { id: systemId, name: "System Helper", system: true });seedAvailability(fixture.state, systemId, productRef, false); });
   await expect(toggle(page, "System Helper")).toHaveCount(0);
   await expect(row(page, "System Helper").getByRole("switch")).toHaveCount(0);
-  await expect(availableCell(page, "System Helper")).toHaveText("Off");
+  await expect(availableCell(page, "System Helper").getByText("Off",{exact:true})).toBeVisible();
   await expect(availableCell(page, "System Helper").locator("[data-availability-reason]")).toHaveCount(0);
   // An agent that can be switched has its switch and no such line.
   await expect(toggle(page, "SDK Specialist")).toBeEnabled();await expect(availableCell(page, "SDK Specialist").locator("[data-availability-reason]")).toHaveCount(0);

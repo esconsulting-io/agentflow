@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import {computed,ref} from 'vue';
-import {AcornBadge,AcornCollection,AcornDataTable,AcornSwitch} from '@es-agentflow/acorn-ui-vue';
+import ResourceAvailability from "../tables/ResourceAvailability.vue";
+import {AcornBadge,AcornCollection,AcornDataTable} from '@es-agentflow/acorn-ui-vue';
 import type {AcornDataTableInstance,CollectionActionRequestDetail,CollectionValue,DataTableColumn,DataTableValue,FilterSetChangeDetail} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import TableRecordIdentity from '../tables/TableRecordIdentity.vue';
 import {artifactLabel,artifactSource,artifactDisplayMode} from '../../lib/artifacts';
 import type {ArtifactTypeRecord} from '../../lib/artifacts';
 import {availabilityFilter,choiceFilter,emptyFilters,filterChoices,matchesAvailability} from '../../lib/collection-filters';
-const props=defineProps<{types:ArtifactTypeRecord[];state:'loading'|'ready'|'error';canCreate:boolean;canSetAvailability?:boolean;availabilityBusy?:boolean;errorMessage?:string;panelOpen?:boolean}>();
-const emit=defineEmits<{retry:[];create:[];select:[type:ArtifactTypeRecord,source:HTMLButtonElement];availability:[type:ArtifactTypeRecord,available:boolean,source:HTMLInputElement]}>();
+const props=defineProps<{scoped?:boolean;types:ArtifactTypeRecord[];state:'loading'|'ready'|'error';canCreate:boolean;canSetAvailability?:boolean;availabilityBusy?:boolean;errorMessage?:string;panelOpen?:boolean}>();
+const emit=defineEmits<{retry:[];create:[];select:[type:ArtifactTypeRecord,source:HTMLButtonElement];availability:[type:ArtifactTypeRecord,available:boolean|null,source:HTMLElement]}>();
 const query=ref('');
 const filters=ref(emptyFilters);
 const displayModes=computed(()=>[...new Set([
@@ -64,10 +65,10 @@ const columns:DataTableColumn<ArtifactTypeRecord>[]=[
  {id:'description',label:'Description',value:t=>t.description??'—',minWidth:'16rem',responsivePriority:'secondary'},
  {id:'display',label:'Display mode',value:artifactDisplayMode,minWidth:'7rem',responsivePriority:'tertiary'},
  {id:'source',label:'Source',value:artifactSource,minWidth:'5rem',responsivePriority:'secondary'},
- {id:'availability',label:'Available',value:t=>t.available?'Available':'Unavailable',minWidth:'7rem',responsivePriority:'primary'},
+ {id:'availability',label:'Availability',value:t=>t.available?'Available':'Unavailable',minWidth:'7rem',responsivePriority:'primary'},
 ];
 const TypesTable=AcornDataTable as new()=>AcornDataTableInstance<ArtifactTypeRecord>;
-const table=computed<DataTableValue<ArtifactTypeRecord>>(()=>({label:'Artifact types', identitySize: 'compact',rows:props.state==='ready'?rows.value:[],rowKey:t=>t.id,columns,captionVisibility: 'visually-hidden',responsive:'priority',priorityOverflow:'scroll',rowActivation:true,rowDividers:'header-only',result:props.state==='loading'?{status:'loading',message:'Loading artifact types…'}:{status:'ready'}}));
+const table=computed<DataTableValue<ArtifactTypeRecord>>(()=>({label:'Artifact types', identitySize: 'compact',rows:props.state==='ready'?rows.value:[],rowKey:t=>t.id,columns:props.scoped?[...columns,{id:'createdIn',label:'Created in',value:t=>t.availabilitySource?.createdIn??'Tenant',minWidth:'8rem',responsivePriority:'secondary'}]:columns,captionVisibility: 'visually-hidden',responsive:'priority',priorityOverflow:'scroll',rowActivation:true,rowDividers:'header-only',result:props.state==='loading'?{status:'loading',message:'Loading artifact types…'}:{status:'ready'}}));
 function changeFilters(event:CustomEvent<FilterSetChangeDetail>){
   if(event.detail.validation.valid)filters.value=event.detail.value;
 }
@@ -76,14 +77,14 @@ function clearFilters(){
   query.value='';
 }
 function action(event:CustomEvent<CollectionActionRequestDetail>){if(event.detail.id==='retry')emit('retry');else if(event.detail.id==='create'&&props.canCreate&&props.state==='ready'&&!props.panelOpen)emit('create');}
-function availability(type:ArtifactTypeRecord,event:Event){const input=event.target as HTMLInputElement;input.checked=type.available;if(props.canSetAvailability&&!props.availabilityBusy)emit('availability',type,!type.available,input);}
 </script>
 <template>
  <AcornCollection ref="collectionElement" :value="collection" aria-label="Registered artifact types" :role="state==='error'?'alert':'region'" @collection-action-request="action" @collection-query-request="query=$event.detail.query" @collection-filter-change-request="changeFilters" @collection-clear-request="clearFilters">
   <TypesTable :value="table"><template #cell="{row,columnId,value}">
    <TableRecordIdentity v-if="columnId==='name'" :name="artifactLabel(row)" :description="row.description??''" icon="page.artifacts" :record-icon="row" :action-label="`View ${artifactLabel(row)} details`" @activate="emit('select',row,$event.currentTarget as HTMLButtonElement)" />
    <AcornBadge v-else-if="columnId==='source'" :tone="value==='User'?'info':'neutral'" size="sm">{{value}}</AcornBadge>
-   <template v-else-if="columnId==='availability'"><AcornSwitch v-if="canSetAvailability" size="sm" @click.stop><input :id="'artifact-availability-'+row.id" type="checkbox" role="switch" :aria-label="`Make ${artifactLabel(row)} available`" :checked="row.available" :disabled="availabilityBusy" @change="availability(row,$event)"/></AcornSwitch><AcornBadge v-else :tone="row.available?'success':'neutral'" size="sm">{{value}}</AcornBadge></template>
+   <ResourceAvailability v-else-if="columnId==='availability'" :name="artifactLabel(row)" :source="row.availabilitySource"
+     :enabled="row.available" :disabled="!canSetAvailability||availabilityBusy" @save="(value,trigger)=>emit('availability',row,value,trigger)" />
    <span v-else-if="columnId==='description'" class="artifact-type-description-text" data-acorn-table-description>{{ value }}</span>
    <AcornText v-else>{{ value }}</AcornText>
   </template><template #state="{kind,message}"><CollectionLoadingState v-if="kind==='loading'" :message="message" /></template></TypesTable>

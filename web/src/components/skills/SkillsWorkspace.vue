@@ -2,7 +2,7 @@
 import LoadingStatus from "../LoadingStatus.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import { AcornBadge, AcornButton, AcornEmptyState, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from '@es-agentflow/acorn-ui-vue';
+import { AcornLoadingIndicator, AcornButton, AcornEmptyState, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from '@es-agentflow/acorn-ui-vue';
 import type { CollectionAction, CollectionActionPresentation, CollectionActionRenderer, MenuSelectDetail } from '@es-agentflow/acorn-ui-vue';
 import ResourceCatalogCollection from '../catalogs/ResourceCatalogCollection.vue';
 import AppIcon from '../AppIcon.vue';
@@ -19,7 +19,6 @@ import type { WorkspaceContext } from '../../lib/workspace-scope';
 import type { SkillsCompanionView, SkillsDetail, SkillsRecord } from '../../lib/skills';
 import {skillsAvailabilityTarget,skillsAvailabilityBinding,SkillsAvailabilityError} from '../../lib/skills-availability';
 import {contextLabel} from '../../lib/workspace-scope';
-import SkillAvailabilityFlow from './SkillAvailabilityFlow.vue';
 import SkillAvailabilitySwitch from './SkillAvailabilitySwitch.vue';
 import SkillDeleteFlow from './SkillDeleteFlow.vue';
 import{createSkillsDeleteController}from'../../lib/skills-delete-controller';
@@ -94,7 +93,7 @@ const companion = shallowRef<SkillsCompanionView | null>(null);
 const closing = ref(false);
 const panelOpen = computed(() => companion.value !== null && !closing.value), panelLabel = computed(() => companion.value?.title ?? 'Skill');
 const listRevision = ref(0);
-const availability=shallowRef<{record:SkillsRecord;owner:SkillsRepository;target:ReturnType<typeof skillsAvailabilityTarget>;label:string;enabled:boolean;source:HTMLElement;phase:'confirm'|'pending'|'rejected'|'unconfirmed'|'checking';error:string}|null>(null);
+const availability=shallowRef<{record:SkillsRecord;owner:SkillsRepository;target:ReturnType<typeof skillsAvailabilityTarget>;label:string;enabled:boolean;reset:boolean;source:HTMLElement;phase:'confirm'|'pending'|'rejected'|'unconfirmed'|'checking';error:string}|null>(null);
 const restoreAvailability=ref('');
 const availabilityLocked=computed(()=>Boolean(availability.value&&['pending','unconfirmed','checking'].includes(availability.value.phase)));
 const saveController = createSkillsSaveController({repository:()=>repository.value,view:()=>companion.value,open:()=>panelOpen.value,setView:view=>{companion.value=view;},ready:readyView,editor:makeEditor,invalidate:()=>listRevision.value++});
@@ -270,15 +269,19 @@ function readyView(detail: SkillsDetail, owner: SkillsRepository): SkillsCompani
     ...(detail.source === 'User' && detail.editable !== false && permissions.value.update ? {edit:{pending:false,error:'',start:()=>{void prepareEdit();}}}:{}),
     ...(!permissions.value.update?{readOnlyReason:'You don’t have permission to edit skills in this workspace.'}:{})};
 }
-function requestAvailability(record:SkillsRecord,source:HTMLInputElement){
+function requestAvailability(record:SkillsRecord,source:HTMLElement,value:boolean|null){
  if(!accessReady.value||!permissions.value.availability||!record.id||availability.value||changesLocked.value||companion.value?.editor)return;
- availability.value={record:structuredClone(record),owner:repository.value,target:skillsAvailabilityTarget(props.context),label:contextLabel(props.context),enabled:!record.available,source,phase:'confirm',error:''};
+ availability.value={record:structuredClone(record),owner:repository.value,target:skillsAvailabilityTarget(props.context),label:contextLabel(props.context),enabled:value??record.availabilitySource?.parent?.enabled??record.available,reset:value===null,source,phase:'confirm',error:''};
+ void changeAvailability();
 }
 async function cancelAvailability(){const operation=availability.value;if(operation?.phase!=='confirm')return;availability.value=null;await nextTick();if(operation.source.isConnected)operation.source.focus({preventScroll:true});}
 async function changeAvailability(){
  const operation=availability.value;if(!operation||!['confirm','rejected'].includes(operation.phase))return;
  availability.value={...operation,phase:'pending',error:''};
- try{const signal=new AbortController().signal;if(operation.target.path.length)await operation.owner.upsertBinding(skillsAvailabilityBinding(operation.target,operation.record.id,operation.enabled),signal);else await operation.owner.setEnabled(operation.record.id,operation.enabled,signal);}
+ try{const signal=new AbortController().signal;if(operation.reset){
+  if(!operation.owner.resetAvailability||!operation.record.availabilitySource?.local)throw Error('No override to reset.');
+  await operation.owner.resetAvailability(operation.record.id,signal);
+ }else if(operation.target.path.length)await operation.owner.upsertBinding(skillsAvailabilityBinding(operation.target,operation.record.id,operation.enabled),signal);else await operation.owner.setEnabled(operation.record.id,operation.enabled,signal);}
  catch(error){availability.value={...operation,phase:error instanceof SkillsAvailabilityError&&error.outcome==='rejected'?'rejected':'unconfirmed',error:error instanceof SkillsAvailabilityError&&error.outcome==='rejected'?'Unable to change availability. Retry the original target when ready.':'Couldn’t confirm availability. Check the original target before trying another change.'};return;}
  await checkAvailability();
 }
@@ -287,7 +290,8 @@ async function checkAvailability(){
  availability.value={...operation,phase:'checking',error:''};
  try{
   const signal=new AbortController().signal,[rows,detail]=await Promise.all([operation.owner.list(signal),operation.owner.retrieve(operation.record.id,signal)]);
-  if(rows.find(row=>row.id===operation.record.id)?.available!==operation.enabled||detail.available!==operation.enabled)throw new Error('Independent availability differs.');
+  const saved=rows.find(row=>row.id===operation.record.id);
+  if(!saved||saved.available!==detail.available||(operation.reset?saved.availabilitySource?.local!==false||detail.availabilitySource?.local!==false:saved.available!==operation.enabled||saved.availabilitySource?.parent&&!saved.availabilitySource.local))throw new Error('Independent availability differs.');
   if(repository.value.key===operation.owner.key){
    if(companion.value?.id===detail.id&&companion.value.contextKey===operation.owner.key&&!companion.value.editor)companion.value=readyView(detail,operation.owner);
    restoreAvailability.value=operation.record.id;listRevision.value++;
@@ -295,8 +299,7 @@ async function checkAvailability(){
   availability.value=null;
  }catch{availability.value={...operation,phase:'unconfirmed',error:'Couldn’t confirm availability. Check the original target before trying another change.'};}
 }
-function scopeTone(record:SkillsRecord){return record.scopeTone??'neutral';}
-function recordReady(record:SkillsRecord,source:HTMLInputElement){
+function recordReady(record:SkillsRecord,source:HTMLElement){
  if(deletedFocus.value?.id!==record.id||deletedFocus.value.contextKey!==repository.value.key)return;
  const target=source.closest('tr')?.querySelector<HTMLElement>('[data-resource-catalog-open]');
  if(target){deletedFocus.value=null;target.focus({preventScroll:true});}
@@ -308,11 +311,11 @@ holdStartupWhile(() => accessPending.value);
  <template v-if="accessReady">
   <ResourceCatalogCollection ref="catalogCollection" v-model:search-query="catalogQuery" section="skills" details-available :data-key="JSON.stringify([repository.key,listRevision])" :load-records="loadRecords" :cached-records="cachedRecords" :consume-initial-records="consumeInitialRecords" :defer-initial-load="backgroundRevalidating" :columns="columns" :search-values="skillsSearchValues" :primary-action="primaryAction" :render-action="renderAction" :activatable="!changesLocked" :selected-id="companion?.id" @select-record="selectRecord">
     <template #availability="{record}"><SkillAvailabilitySwitch :record="record" :disabled="Boolean(!permissions.availability || availability && (availability.record.id !== record.id || availability.phase !== 'confirm') || changesLocked || companion?.editor)" :disabled-reason="!permissions.availability?'You don’t have permission to change Skills availability in this workspace.':changesLocked?'Finish checking the current skill change first.':companion?.editor?'Close the skill editor before changing availability.':undefined" :restore="restoreAvailability === record.id" @request="requestAvailability" @restored="restoreAvailability = ''" @ready="recordReady" /></template>
-    <template #scope="{record}"><AcornBadge :tone="scopeTone(record)" size="sm">{{record.scopeLabel || 'Tenant default'}}</AcornBadge></template>
+    <template #scope="{record}">{{ (record as SkillsRecord).availabilitySource?.createdIn || 'Tenant' }}</template>
   </ResourceCatalogCollection>
   <SkillLeaveFlow v-if="leaveController.confirmation.value" :name="leaveController.confirmation.value.name" :return-target="leaveController.confirmation.value.source" @decide="leaveController.decide($event)" />
   <AcornInlineAlert v-if="leaveController.notice.value" tone="warning" announcement="polite"><div data-acorn-inline-alert-message>{{leaveController.notice.value}}</div></AcornInlineAlert>
-  <SkillAvailabilityFlow v-if="availability && ['confirm','pending','checking'].includes(availability.phase)" :name="availability.record.name" :target-label="availability.label" :enabled="availability.enabled" :busy="availability.phase !== 'confirm'" :return-target="availability.source" @confirm="changeAvailability" @cancel="cancelAvailability" />
+  <AcornLoadingIndicator v-if="availabilityLocked" variant="spinner" aria-label="Checking availability" />
   <AcornInlineAlert v-if="availability?.error" :tone="availability.phase === 'rejected' ? 'critical' : 'warning'" announcement="assertive"><div data-acorn-inline-alert-message><p>{{availability.record.name}} — {{availability.label}}: {{availability.error}}</p></div><div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" :disabled="availability.phase === 'checking'" @click="availability.phase === 'rejected' ? changeAvailability() : checkAvailability()">{{availability.phase === 'rejected'?'Retry availability':'Check availability'}}</button></AcornButton></div></AcornInlineAlert>
   <AcornInlineAlert v-if="saveController.operation.value && ['unconfirmed','checking'].includes(saveController.operation.value.phase) && (!companion?.editor || companion.contextKey !== saveController.operation.value.intent.contextKey)" tone="warning" announcement="polite"><div data-acorn-inline-alert-message>A save for {{ saveController.operation.value.intent.canonicalName }} needs confirmation in its original workspace.</div><div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" :disabled="saveController.operation.value.phase === 'checking'" @click="saveController.check()">Check saved state</button></AcornButton></div></AcornInlineAlert>
   <SkillDeleteFlow v-if="deleteController.operation.value && ['confirm','pending','checking'].includes(deleteController.operation.value.phase)" :name="deleteController.operation.value.name" :busy="deleteController.operation.value.phase !== 'confirm'" :return-target="deleteController.operation.value.source" @confirm="deleteController.confirm()" @cancel="deleteController.cancel()" />

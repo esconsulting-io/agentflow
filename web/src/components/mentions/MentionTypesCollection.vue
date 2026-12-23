@@ -3,7 +3,8 @@ import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
 import CollectionLoadingAnnouncement from "../tables/CollectionLoadingAnnouncement.vue";
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import { computed, ref } from 'vue';
-import { AcornBadge, AcornButton, AcornCollection, AcornStack, AcornSwitch, AcornTable } from '@es-agentflow/acorn-ui-vue';
+import ResourceAvailability from "../tables/ResourceAvailability.vue";
+import { AcornButton, AcornCollection, AcornStack, AcornTable } from '@es-agentflow/acorn-ui-vue';
 import type { AcornCollectionRef, CollectionActionRequestDetail, CollectionQueryRequestDetail, CollectionRowActivateRequestDetail, CollectionValue } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
@@ -57,7 +58,7 @@ function recoverAvailability(row: MentionTypeSummary, event: Event, action: 'che
             <th v-for="column in columns" :key="column.field" scope="col" :aria-sort="ariaSort(column.field)">
               <button type="button" data-acorn-table-header-action :disabled="state !== 'ready'" @click="emit('sort', column.field)">{{ column.label }}<AppIcon :name="sort?.field === column.field ? sort.direction === 'asc' ? 'action.sort-asc' : 'action.sort-desc' : 'action.sort'" /></button>
             </th>
-            <th scope="col">Enabled</th>
+            <th scope="col">Availability</th>
           </tr></thead>
           <tbody>
             <tr v-if="state === 'loading'"><td colspan="5"><CollectionLoadingState decorative message="Loading mention types…" /></td></tr>
@@ -67,10 +68,9 @@ function recoverAvailability(row: MentionTypeSummary, event: Event, action: 'che
               <td><code>{{ row.trigger }}</code></td>
               <td>{{ mentionProviderLabel(row, providers) }}</td>
               <td><AcornStack align="start" class="mention-availability">
-                <AcornBadge v-if="!availability" :tone="row.enabled ? 'success' : 'neutral'" size="sm">{{ row.enabled ? 'Enabled' : 'Disabled' }}</AcornBadge>
-                <AcornStack v-else direction="inline" align="start">
-                <AcornSwitch size="sm"><input type="checkbox" role="switch" :aria-label="`Enable ${row.label}`" :checked="availability.displayed(row)" :disabled="Boolean(availability.reason(row))" :aria-describedby="availability.reason(row) ? `mention-availability-${row.id}` : undefined" @click.stop @keydown.stop @change="availability.set(row, ($event.target as HTMLInputElement).checked)" /></AcornSwitch>
-                </AcornStack>
+                <ResourceAvailability :name="row.label" :enabled="availability?.displayed(row) ?? row.enabled"
+                  :disabled="!availability || Boolean(availability.reason(row))" :reason="availability?.reason(row) || undefined"
+                  @save="$event !== null && availability?.set(row,$event)" />
                 <AcornText v-if="availability?.entry(row)" size="sm" :role="activeId===row.id ? undefined : ['pending','checking'].includes(availability.entry(row)!.phase) ? 'status' : 'alert'"><p :id="`mention-availability-${row.id}`">{{ availability.entry(row)!.message }}</p></AcornText>
                 <AcornText v-else-if="availability?.reason(row)" tone="secondary"><p :id="`mention-availability-${row.id}`">{{ availability.reason(row) }}</p></AcornText>
                 <AcornButton v-if="availability?.entry(row)?.phase === 'error'" variant="secondary" size="sm"><button type="button" @click.stop="recoverAvailability(row,$event,'retry')" @keydown.stop>Retry availability change</button></AcornButton>

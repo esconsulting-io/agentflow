@@ -48,6 +48,15 @@ export const relationshipsDomain: WireDomain = {
   name: "relationships",
   handle(request) {
     const { path, method, body, state } = request;
+    if (path === "/api/v1/admin/scopes/resource-bindings" && method === "DELETE") {
+      const query = request.url.searchParams;
+      const index = state.effective.resource_bindings.findIndex(item =>
+        item.provider === query.get('provider_id') && item.scope_type === query.get('scope_type') &&
+        item.scope_id === query.get('scope_id') && item.resource_type === query.get('resource_type') &&
+        item.resource_id === query.get('resource_id'));
+      if (index >= 0 && request.writesEnabled) state.effective.resource_bindings.splice(index, 1);
+      return request.reply({ deleted: index >= 0 });
+    }
     if (path === "/api/v1/admin/scopes/resource-bindings" && method === "PUT") {
       // ScopedResourceBinding. Core keeps one binding per provider, scope and resource.
       const same = (item: Record<string, unknown>) => item.provider === body.provider_id && item.scope_type === body.scope_type && item.scope_id === body.scope_id && item.resource_type === body.resource_type && item.resource_id === body.resource_id;

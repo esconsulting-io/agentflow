@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResourceAvailability from "../tables/ResourceAvailability.vue";
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import ReadFailureAlert from "../ReadFailureAlert.vue";
 import { computed, ref, watch } from 'vue';
@@ -15,8 +16,8 @@ import type { KnowledgeBaseRowOperation } from '../../lib/knowledge-base-row-ope
 import { knowledgeBaseColumns, knowledgeBaseStatus, sortKnowledgeBases } from '../../lib/knowledge-bases';
 import { choiceFilter, choicesValue, filterChoices } from '../../lib/collection-filters';
 
-const props = defineProps<{ records: KnowledgeBaseSummary[]; state: 'loading' | 'ready' | 'error' | 'access-denied'; query: string; groups: readonly string[]; sort: KnowledgeBaseSort; operations:Record<string,KnowledgeBaseRowOperation>;canRefresh:boolean;canDelete:boolean;canRecover?:boolean;blockedKbIds?:ReadonlySet<string> }>();
-const emit = defineEmits<{ query: [query: string]; groups: [groups: readonly string[]]; sort: [sort: KnowledgeBaseSort]; retry: []; select:[row:KnowledgeBaseSummary,source:HTMLButtonElement];create:[source:HTMLButtonElement];activity:[source:HTMLButtonElement];refresh:[row:KnowledgeBaseSummary];delete:[row:KnowledgeBaseSummary] }>();
+const props = defineProps<{ availabilityBusy?:boolean;availabilityBlocked?:(id:string)=>boolean;records: KnowledgeBaseSummary[]; state: 'loading' | 'ready' | 'error' | 'access-denied'; query: string; groups: readonly string[]; sort: KnowledgeBaseSort; operations:Record<string,KnowledgeBaseRowOperation>;canRefresh:boolean;canDelete:boolean;canRecover?:boolean;blockedKbIds?:ReadonlySet<string> }>();
+const emit = defineEmits<{ availability:[row:KnowledgeBaseSummary,value:boolean|null];query: [query: string]; groups: [groups: readonly string[]]; sort: [sort: KnowledgeBaseSort]; retry: []; select:[row:KnowledgeBaseSummary,source:HTMLButtonElement];create:[source:HTMLButtonElement];activity:[source:HTMLButtonElement];refresh:[row:KnowledgeBaseSummary];delete:[row:KnowledgeBaseSummary] }>();
 const KnowledgeBaseDataTable = AcornDataTable as new () => AcornDataTableInstance<KnowledgeBaseSummary>;
 const collection = ref<AcornCollectionRef | null>(null);
 const tableElement = ref<AcornDataTableInstance<KnowledgeBaseSummary> | null>(null);
@@ -108,11 +109,13 @@ const columns: DataTableColumn<KnowledgeBaseSummary>[] = [
     ...(column.minWidth ? { minWidth: column.minWidth } : {}),
     alignment: column.field === 'files' || column.field === 'chunks' ? 'end' : undefined,
   })),
+  {id:'availability',label:'Availability',value:row=>row.availability?.enabled,minWidth:'8rem',responsivePriority:'primary'},
+  {id:'createdIn',label:'Created in',value:row=>row.availability?.createdIn,minWidth:'8rem',responsivePriority:'secondary'},
   // eslint-disable-next-line acorn/no-actions-column-header -- DataTable requires a label and actions:true visually hides it; table-guidance verifies the rendered header.
   { id: 'actions', label: 'Actions', value: () => '', actions: true, width: '1%', minWidth: '2rem', alignment: 'end', responsivePriority: 'primary' },
 ];
 const table = computed<DataTableValue<KnowledgeBaseSummary>>(() => ({
-  label: 'Knowledge Bases', rows: pageRows.value, rowKey: row => row.id, columns,
+  label: 'Knowledge Bases', rows: pageRows.value, rowKey: row => row.id, columns:props.records.some(row=>row.availability)?columns:columns.filter(c=>c.id!=='availability'&&c.id!=='createdIn'),
   identitySize: 'compact', priorityOverflow: 'scroll', captionVisibility: 'visually-hidden',
   sort: props.sort ? { columnId: props.sort.field, direction: props.sort.direction } : null,
   result: props.state === 'loading' ? { status: 'loading', message: 'Loading knowledge bases…' } : props.state === 'error' ? { status: 'error', message: 'Couldn’t load knowledge bases.' } : { status: 'ready' },
@@ -171,6 +174,12 @@ const dateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'nume
         <template v-else-if="columnId === 'group'"><span class="kb-group" :title="String(value)">{{ value }}</span></template>
         <template v-else-if="columnId === 'files' || columnId === 'chunks'"><span data-acorn-table-numeric>{{ value }}</span></template>
         <template v-else-if="columnId === 'updatedAt'"><time v-if="row.updatedAt" :datetime="row.updatedAt" :title="row.updatedAt">{{ dateFormat.format(new Date(row.updatedAt)) }}</time><span v-else>—</span></template>
+        <ResourceAvailability v-else-if="columnId==='availability' && row.availability" :name="row.name"
+          :enabled="row.availability.enabled" :source="{...row.availability,local:false}"
+          :disabled="availabilityBusy||!row.availability.editable||availabilityBlocked?.(row.id)||blockedKbIds?.has(row.id)"
+          :reason="!row.availability.editable?'Only an administrator where this knowledge base was created can change availability.':undefined"
+          @save="emit('availability',row,$event)" />
+        <span v-else-if="columnId==='createdIn'">{{value}}</span>
         <TableRowActions v-else-if="columnId === 'actions'" :name="row.name" :actions="rowActions(row)"
           @select="(action, source) => selectAction(row, action, source)" />
       </template>

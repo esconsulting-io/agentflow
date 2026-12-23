@@ -21,6 +21,20 @@ async function setup(scoped = false, prepare?: (api: ReturnType<typeof sdkApiFix
   await repository.list(signal());
   return { api, repository };
 }
+test('reset deletes only the agent override and reads the inherited value back', async () => {
+  const {api,repository} = await setup(true);
+  await repository.setAvailability(billingId, false);
+  const changed = await repository.setAvailability(specialistId, false);
+  assert.equal(changed.availabilitySource?.local, true);
+  const reset = await repository.setAvailability(specialistId, true, true);
+  assert.equal(reset.available, true);
+  assert.equal(reset.availabilitySource?.local, false);
+  assert.equal(api.calls.filter(call => call.method === 'DELETE').length, 1);
+  assert.equal((await repository.readAvailability(billingId, signal())).available, false);
+  await assert.rejects(repository.setAvailability(specialistId, true, true));
+  assert.equal(api.calls.filter(call => call.method === 'DELETE').length, 1);
+});
+
 const patches = (api: ReturnType<typeof sdkApiFixture>) => api.calls.filter(call => call.method === "PATCH");
 const puts = (api: ReturnType<typeof sdkApiFixture>) => api.calls.filter(call => call.method === "PUT");
 

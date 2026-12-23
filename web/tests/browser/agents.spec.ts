@@ -53,9 +53,12 @@ test("local/config.agents.list", async ({ page }) => {
   await ready(page);await expect(page.getByRole("heading", { name: "Agents", exact: true , level: 1})).toBeVisible();
   await expect(page.locator("acorn-collection acorn-data-table > acorn-table")).toHaveAttribute("variant", "management");
   await expect(page.locator("acorn-collection acorn-data-table > acorn-table")).toHaveAttribute("row-dividers", "header-only");
-  await expect(page.locator("thead th")).toHaveText(["Name", "Description", "Available", "Availability scope", "Created in"]);
+  await expect(page.locator("thead th")).toHaveText(["Name", "Description", "Availability", "Created in"]);
   await expect(page.locator("tbody th[scope=row]")).toHaveCount(8);
-  await expect(page.getByText("Always on", { exact: true })).toBeVisible();
+  const fixed = page.getByRole('row',{name:/Main agent/}).getByText('On',{exact:true});
+  await fixed.focus();
+  await expect(page.getByText(/The primary AI agent coordinates sub-agents/)).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(page.getByRole("button", { name: "New agent", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "New agent", exact: true }).hover();
   await expect(page.getByRole("button", { name: "New agent", exact: true })).toHaveAccessibleDescription("Agents can’t be created in this workspace.");
@@ -63,7 +66,7 @@ test("local/config.agents.list", async ({ page }) => {
   await page.getByRole("button", { name: "New agent", exact: true }).hover();
   await expect(page.getByText("Agents can’t be created in this workspace.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "New agent", exact: true })).toHaveAccessibleDescription("Agents can’t be created in this workspace.");
-  await expect(page.getByText('Managed by AgentFlow', { exact: true })).toHaveCount(0);await expect(page.getByRole('switch', { name: 'Available: Report Writer', exact: true })).toHaveCount(0);
+  await expect(page.getByText('Managed by AgentFlow', { exact: true })).toBeHidden();await expect(page.getByRole('switch', { name: 'Available: Report Writer', exact: true })).toHaveCount(0);
   await expect(page.getByText(/^1–8 of 8 agents/)).toHaveCount(0);
   await expect(page.getByText("Settings are edited where an agent was created.", { exact: false })).toHaveCount(0);
   expect(diagnostics).toEqual([]);
@@ -210,7 +213,7 @@ test("catalog keeps long names on one line and availability ahead of secondary c
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(table.getByRole('columnheader', { name: 'Description', exact: true })).toBeHidden();
-  await expect(table.getByRole('switch', { name: `Available: ${name}`, exact: true })).toBeInViewport();
+  await expect(table.getByRole('button', {name:name+' availability, On'})).toBeInViewport();
   if (process.env.AGENT_CATALOG_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.AGENT_CATALOG_SCREENSHOT_DIR}/agent-catalog-mobile.jpg` });
   await identity.focus();await expect(page.getByRole('tooltip')).toContainText(name);
   await page.keyboard.press('Escape');
@@ -277,9 +280,10 @@ test("agent rows show the shared clickable treatment without changing switch beh
   await description.hover();await expect(row).toHaveCSS("cursor", "pointer");
   await expect.poll(() => description.evaluate(cell => getComputedStyle(cell).backgroundColor)).not.toBe(background);
   await expect(description).toHaveCSS("background-clip", "padding-box");
-  // P14: the switch saves at once, with no dialog, and does not open the row.
+  await row.getByRole('button',{name:'Appointment Scheduler availability, On'}).click();
   await row.getByRole("switch", { name: "Available: Appointment Scheduler" }).click();
-  await expect(row.getByRole("switch", { name: "Available: Appointment Scheduler" })).not.toBeChecked();await expect(page.getByRole("dialog")).toHaveCount(0);await expect(page).toHaveURL(new RegExp(list + "$"));
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(row.getByRole('button',{name:'Appointment Scheduler availability, Off'})).toBeVisible();await expect(page.getByRole("dialog")).toHaveCount(0);await expect(page).toHaveURL(new RegExp(list + "$"));
 });
 test("local/config.agents.deep-link.open", async ({ page }) => {
   await page.goto(detailPath(appointment, "tools"));await expect(page.getByRole("heading", { name: "Tools", exact: true, level: 3 })).toBeVisible();await page.reload();await expect(page.getByRole("heading", { name: "Tools", exact: true, level: 3 })).toBeVisible();await expect(page.getByRole("link", { name: "Back to agents", exact: true })).toBeVisible();
@@ -516,8 +520,14 @@ test("assigned resource filters carry from view to edit without changing members
   await expect(section).toBeVisible();
   expect(writes).toEqual([]);
 });
-test("an availability switch changes one row at once, with no confirmation dialog", async ({ page }) => {
-  await ready(page);const control = page.getByRole("switch", { name: "Available: Customer Support", exact: true });await expect(control).toBeChecked();await control.click();await expect(control).not.toBeChecked();await expect(page.getByRole("dialog")).toHaveCount(0);await expect(page).toHaveURL(new RegExp(list + "$"));await expect(page.getByRole("row", { name: /Customer Support/ })).toContainText("Set here");await expect(page.getByRole("switch", { name: "Available: Appointment Scheduler", exact: true })).toBeChecked();
+test("an availability change affects only the selected agent", async ({ page }) => {
+  await ready(page);
+  await page.getByRole('button',{name:'Customer Support availability, On'}).click();
+  await page.getByRole('switch',{name:'Available: Customer Support'}).click();
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Customer Support availability, Off'})).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(list + "$"));
+  await expect(page.getByRole('button',{name:'Appointment Scheduler availability, On'})).toBeVisible();
 });
 test("local/config.agents.detail.error", async ({ page }) => {
   await page.route("**/demo/agents.json?*", route => part(route) === "detail" ? route.fulfill({ status: 503 }) : route.continue());await page.goto(detailPath());await expect(page.getByText("Couldn’t load agent details.", { exact: true })).toBeVisible();await expect(page.getByRole("navigation", { name: "Agent sections" })).toBeVisible();await expect(page.getByRole("button", { name: "Retry loading agent details", exact: true })).toBeEnabled();await expect(page.getByRole("button", { name: "Edit agent", exact: true })).toBeDisabled();
@@ -561,5 +571,5 @@ test("narrow workspace navigation closes after selection and the document does n
   await page.setViewportSize({ width: 390, height: 844 });await page.goto(detailPath());await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();await page.getByRole("button", { name: "Open navigation", exact: true }).click();const nav = page.getByRole("navigation", { name: "Mobile workspace navigation", exact: true });await expect(nav).toBeVisible();await nav.getByRole("link", { name: "Instructions", exact: true }).click();await expect(nav).toBeHidden();await expect(page.getByRole("tab", { name: "Full Preview", exact: true })).toBeVisible();expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 test("a view-only catalog allows inspection and blocks all mutation controls", async ({ page }) => {
-  const viewer = structuredClone(fixture);viewer.permissions.availability = false;viewer.agents.forEach((agent: { editable: boolean }) => agent.editable = false);await page.route("**/demo/agents.json?*", route => route.fulfill({ json: viewer }));await ready(page);await expect(page.getByRole("switch", { name: "Available: Appointment Scheduler", exact: true })).toBeDisabled();await page.getByRole("link", { name: "Appointment Scheduler", exact: true }).click();await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();await expect(page.getByRole("button", { name: "Edit agent", exact: true })).toHaveCount(0);
+  const viewer = structuredClone(fixture);viewer.permissions.availability = false;viewer.agents.forEach((agent: { editable: boolean }) => agent.editable = false);await page.route("**/demo/agents.json?*", route => route.fulfill({ json: viewer }));await ready(page);await expect(page.getByRole('button',{name:/Appointment Scheduler availability/})).toBeDisabled();await page.getByRole("link", { name: "Appointment Scheduler", exact: true }).click();await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();await expect(page.getByRole("button", { name: "Edit agent", exact: true })).toHaveCount(0);
 });

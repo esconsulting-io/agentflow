@@ -1,3 +1,4 @@
+import { availabilitySource } from './resource-availability.ts';
 import { createSessionScopeDirectory } from "./local-workspace.ts";
 import { hasSessionAuthorization } from "./local-session.ts";
 import { ArtifactDetailsConflict, artifactDetailsBaseline, artifactDetailsFields, artifactDetailsMatch, canEditArtifactDetails } from './artifact-details.ts';
@@ -19,7 +20,7 @@ import { scopedCoreSession } from './scoped-core-session.ts';
 import {
  getSettingsApiV1SettingsGet, listToolkitsApiV1ToolkitsGet, getEffectiveConfigApiV1AdminScopesEffectiveConfigGet,
  listArtifactTypesApiV1ArtifactTypesGet, getArtifactTypeApiV1ArtifactTypesArtifactTypeIdGet, updateArtifactTypeApiV1ArtifactTypesArtifactTypeIdPatch,
- putScopedResourceBindingApiV1AdminScopesResourceBindingsPut, getArtifactApiV1ArtifactsArtifactIdGet,
+ deleteScopedResourceBindingApiV1AdminScopesResourceBindingsDelete, putScopedResourceBindingApiV1AdminScopesResourceBindingsPut, getArtifactApiV1ArtifactsArtifactIdGet,
  updateArtifactContentApiV1ArtifactsArtifactIdContentPatch, createArtifactTypeFromDraftApiV1ArtifactTypesFromDraftPost,
  listAgentArtifactTypesApiV1AgentsAgentIdArtifactTypesGet, assignAgentArtifactTypesApiV1AgentsAgentIdArtifactTypesArtifactTypeIdPut,
 } from '@es-agentflow/sdk';
@@ -126,6 +127,7 @@ export function createSdkArtifactsRepository(options:SdkArtifactsOptions):Artifa
  }
  function availability(type:ArtifactType,config:EffectiveConfig|null):ArtifactType{
   if(!config)return type;
+  type={...type,availabilitySource:availabilitySource(context.path,config,'artifact_type',[type.id],type.available,type.owner_scope)};
   const decisions=config.resource_decisions.filter(item=>item.resource_type==='artifact_type'&&item.resource_id===type.id&&item.enabled!==null);
   if(decisions.length>1)throw Error('Conflicting artifact availability decisions.');
   if(decisions[0])return{...type,available:decisions[0].enabled!};
@@ -221,10 +223,17 @@ export function createSdkArtifactsRepository(options:SdkArtifactsOptions):Artifa
    });
   },
   setAvailability(command,signal){return run(command.context,signal,true,async op=>{
-   if(command.mode!==(context.path?'scope':'tenant'))throw Error('Artifact availability target changed.');
+   if(command.reset&&!context.path||command.mode!==(context.path?'scope':'tenant'))throw Error('Artifact availability target changed.');
    if(context.path){const binding=command.binding,path=context.path;
     if(binding.provider_id!==context.provider.provider_id||binding.scope_type!==path.scope.scope_type||binding.scope_id!==path.scope.scope_id||JSON.stringify(binding.path)!==JSON.stringify(path.path)||binding.resource_type!=='artifact_type'||binding.resource_id!==command.id||binding.binding_action!==(command.available?'add':'remove')||binding.binding_document.enabled!==command.available)throw Error('Artifact binding identity changed.');
-    parseScopedResourceBinding((await putScopedResourceBindingApiV1AdminScopesResourceBindingsPut({...op.request(),body:{...binding,scope_id:path.scope.scope_id,path:path.path}})).data);
+    if(command.reset){
+     const current=await type(op,command.id);
+     if(!current.availabilitySource?.local)throw Error('No artifact override to reset.');
+     await deleteScopedResourceBindingApiV1AdminScopesResourceBindingsDelete({...op.request(),query:{
+      provider_id:binding.provider_id,scope_type:binding.scope_type,scope_id:path.scope.scope_id,
+      path:path.path.map(ref=>ref.scope_type+':'+ref.scope_id),resource_type:'artifact_type',resource_id:command.id,
+     }});
+    }else parseScopedResourceBinding((await putScopedResourceBindingApiV1AdminScopesResourceBindingsPut({...op.request(),body:{...binding,scope_id:path.scope.scope_id,path:path.path}})).data);
    }else parseArtifactTypeDetail((await updateArtifactTypeApiV1ArtifactTypesArtifactTypeIdPatch({...op.request(),path:{artifact_type_id:command.id},body:{available:command.available}})).data);
    return type(op,command.id);
   });},

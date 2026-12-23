@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import {ref,onMounted} from 'vue';
-import {AcornSwitch} from '@es-agentflow/acorn-ui-vue';
+import ResourceAvailability from "../tables/ResourceAvailability.vue";
 import type {SkillsRecord} from '../../lib/skills';
 const props=defineProps<{record:SkillsRecord;disabled:boolean;restore?:boolean;disabledReason?:string}>();
-const emit=defineEmits<{request:[record:SkillsRecord,source:HTMLInputElement];restored:[];ready:[record:SkillsRecord,source:HTMLInputElement]}>();
-const input=ref<HTMLInputElement|null>(null);
-function change(event:Event){const source=event.currentTarget as HTMLInputElement;source.checked=props.record.available;if(!props.disabled)emit('request',props.record,source);}
-onMounted(()=>{if(props.restore){input.value?.focus({preventScroll:true});emit('restored');}if(input.value)emit('ready',props.record,input.value);});
+const emit=defineEmits<{request:[record:SkillsRecord,source:HTMLElement,value:boolean|null];restored:[];ready:[record:SkillsRecord,source:HTMLElement]}>();
+const editor=ref<InstanceType<typeof ResourceAvailability>>();
+onMounted(()=>{
+ const trigger=editor.value?.trigger;
+ if(!trigger)return;
+ if(props.restore){trigger.focus({preventScroll:true});emit('restored');}
+ emit('ready',props.record,trigger);
+});
 </script>
-<template><AcornSwitch size="sm"><input ref="input" type="checkbox" role="switch" :aria-label="`Available: ${record.name}`" :aria-description="disabledReason" :checked="record.available" :disabled="disabled" @change="change" /></AcornSwitch></template>
+<template>
+ <ResourceAvailability ref="editor" :name="record.name" :enabled="record.available" :source="record.availabilitySource"
+   :disabled="disabled" :reason="disabledReason" @save="(value,source)=>emit('request',record,source,value)" />
+</template>

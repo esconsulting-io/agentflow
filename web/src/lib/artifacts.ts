@@ -2,9 +2,9 @@ import { parseArtifactTypeDetail, parseArtifactTypeSummary } from "./responses/a
 import type { ArtifactTypeSummary } from "./responses/artifacts.ts";
 import type {WorkspaceContext} from './workspace-scope';
 
-export type ArtifactTypeRecord=ArtifactTypeSummary & {body?:string};
+export type ArtifactTypeRecord=ArtifactTypeSummary & {body?:string;availabilitySource?:import('./resource-availability.ts').AvailabilitySource};
 export interface ArtifactsHost{state:'ready'|'target-selection'|'provisioning'|'verification-error';canManage:boolean|null;canCreate:boolean;canSetAvailability:boolean;tenantId:string;mainAgentId:string|null}
-export interface ArtifactAvailabilityCommand{context:string;id:string;available:boolean;mode:'tenant'|'scope';binding:{resource_type:'artifact_type';resource_id:string;binding_action:'add'|'remove';binding_document:{enabled:boolean};provider_id:string;scope_type:string;scope_id:string|null;path:unknown[]}}
+export interface ArtifactAvailabilityCommand{reset?:boolean;context:string;id:string;available:boolean;mode:'tenant'|'scope';binding:{resource_type:'artifact_type';resource_id:string;binding_action:'add'|'remove';binding_document:{enabled:boolean};provider_id:string;scope_type:string;scope_id:string|null;path:unknown[]}}
 export interface ArtifactAvailabilityConfirmation{command:ArtifactAvailabilityCommand;label:string;targetLabel:string;current:ArtifactTypeRecord}
 export class ArtifactWriteError extends Error{readonly definite:boolean;constructor(definite:boolean){super('Could not complete the artifact operation.');this.definite=definite;}}
 export interface ArtifactIntakeState{label:string;description:string;error:string;busy?:boolean;change(field:'label'|'description',value:string):void;submit():void}

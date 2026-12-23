@@ -1,3 +1,4 @@
+import { availabilitySource } from '../lib/resource-availability';
 import {computed,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
 import type { EffectiveConfig } from "../lib/responses/resources/admin_scopes.ts";
 import type {WorkspaceContext} from '../lib/workspace-scope';
@@ -10,15 +11,20 @@ import {ToolsOperationError} from '../lib/tool-settings';
 interface Operation{owner:string;target:ToolsScopeTarget;resource:ToolsScopeResource;enabled:boolean|null;accepted:boolean;unknown:boolean}
 const journals=new Map<string,Operation>();
 export function useToolsScopeAvailability(options:{host:()=>ToolsHost|null;context:()=>WorkspaceContext|undefined;repository:()=>ToolsRepository;denied:()=>Promise<void>}){
- const policy=shallowRef<EffectiveConfig|null>(null),resources=shallowRef<ToolsScopeResource[]>([]),state=ref<'loading'|'ready'|'error'>('loading'),error=ref(''),message=ref(''),busy=ref(false),operation=shallowRef<Operation|null>(null),confirm=shallowRef<{resource:ToolsScopeResource;enabled:boolean|null;source:HTMLElement}|null>(null),returnFocus=shallowRef<HTMLElement|null>(null);
+ const policy=shallowRef<EffectiveConfig|null>(null),resources=shallowRef<ToolsScopeResource[]>([]),state=ref<'loading'|'ready'|'error'>('loading'),error=ref(''),message=ref(''),busy=ref(false),operation=shallowRef<Operation|null>(null);
  const target=computed(()=>{try{return toolsScopeTarget(options.context());}catch{return null;}}),contextKey=computed(()=>toolsContextKey(options.context()));
  const owner=computed(()=>{const host=options.host();return host?JSON.stringify([toolsResourceKey({key:contextKey.value,host}),target.value]):'';}),active=computed(()=>options.host()?.configurationScope==='override');
  const editable=computed(()=>active.value&&state.value==='ready'&&!busy.value&&!operation.value&&options.host()?.state==='ready'&&options.host()?.permissions.manage&&Boolean(target.value));
  let request:AbortController|null=null,version=0,alive=true;
  const current=(who:string,epoch:number,signal:AbortSignal)=>alive&&who===owner.value&&version===epoch&&!signal.aborted;
- function status(resource:ToolsScopeResource){const decision=policy.value?.resource_decisions.find(item=>item.resource_type===resource.type&&item.resource_id===resource.id),leaf=target.value;const local=Boolean(decision&&decision.scope_type===leaf?.scope_type&&decision.scope_id===leaf?.scope_id);const segment=options.context()?.path?.segments.find(item=>item.ref.scope_type===decision?.scope_type&&item.ref.scope_id===decision?.scope_id);return{enabled:decision?.enabled??resource.defaultEnabled,local,owner:decision?(local?'Local · ':'Inherited · ')+(segment?.display_name||segment?.label||decision.scope_id):'Tenant default'};}
+ function status(resource:ToolsScopeResource){
+  const config=policy.value;
+  const decision=config?.resource_decisions.find(item=>item.resource_type===resource.type&&item.resource_id===resource.id);
+  const source=availabilitySource(options.context()?.path??null,config,resource.type,[resource.id],resource.defaultEnabled);
+  return {enabled:decision?.enabled??resource.defaultEnabled,source,local:source.local,owner:source.target};
+ }
  async function refresh(){
-  if(!active.value)return;request?.abort();const signal=(request=new AbortController()).signal,epoch=++version,who=owner.value,host=options.host(),leaf=target.value;confirm.value=null;
+  if(!active.value)return;request?.abort();const signal=(request=new AbortController()).signal,epoch=++version,who=owner.value,host=options.host(),leaf=target.value;
   if(!host||host.state!=='ready'||!leaf){state.value='error';error.value='Choose an authorized leaf workspace before changing availability.';return;}
   state.value='loading';error.value='';const context={key:contextKey.value,host};
   try{const effectiveRead=options.repository().readEffectiveResources(context,leaf,signal).then(value=>({status:'fulfilled' as const,value}),reason=>({status:'rejected' as const,reason}));const lists=await Promise.allSettled((['tools','mcp-servers','integrations'] as const).map(section=>section==='integrations'&&host.integrations?.list===false?Promise.resolve([]):options.repository().list(section,signal,{...host,contextKey:contextKey.value})));if(!current(who,epoch,signal))return;
@@ -28,16 +34,14 @@ export function useToolsScopeAvailability(options:{host:()=>ToolsHost|null;conte
    state.value='ready';
   }catch(reason){if(!current(who,epoch,signal))return;state.value='error';error.value=(operation.value?.accepted?'Availability saved but unconfirmed. ':operation.value?'Availability outcome remains unknown. ':'')+(reason instanceof ToolsOperationError&&reason.status===403?'Scope policy access was denied.':reason instanceof Error?reason.message:'Effective policy could not be read.');if(reason instanceof ToolsOperationError&&reason.status===403)await options.denied();}
  }
- function change(resource:ToolsScopeResource,enabled:boolean|null,source:HTMLElement){if(!editable.value)return;returnFocus.value=source;if(resource.type==='integration')void write(resource,enabled);else confirm.value={resource,enabled,source};}
+ function change(resource:ToolsScopeResource,enabled:boolean|null){if(!editable.value)return;void write(resource,enabled);}
  async function write(resource:ToolsScopeResource,enabled:boolean|null){
-  const leaf=target.value,host=options.host();if(!editable.value||!leaf||!host)return;confirm.value=null;busy.value=true;error.value='';message.value='';const who=owner.value,epoch=version,signal=(request=new AbortController()).signal,context={key:contextKey.value,host},pending:Operation={owner:who,target:leaf,resource:{...resource},enabled,accepted:false,unknown:false};operation.value=pending;journals.set(who,pending);
+  const leaf=target.value,host=options.host();if(!editable.value||!leaf||!host)return;busy.value=true;error.value='';message.value='';const who=owner.value,epoch=version,signal=(request=new AbortController()).signal,context={key:contextKey.value,host},pending:Operation={owner:who,target:leaf,resource:{...resource},enabled,accepted:false,unknown:false};operation.value=pending;journals.set(who,pending);
   try{if(enabled===null)await options.repository().deleteLeafBinding(context,leaf,resource.type,resource.id,signal);else await options.repository().saveLeafBinding(context,leaf,resource.type,resource.id,enabled,signal);pending.accepted=true;journals.set(who,pending);if(!current(who,epoch,signal))return;await refresh();}
   catch(reason){if(!current(who,epoch,signal))return;const unknown=reason instanceof ToolsOperationError&&reason.status===202;if(unknown){pending.unknown=true;journals.set(who,pending);state.value='error';error.value='Availability outcome remains unknown. Check saved policy before any other change.';}else{journals.delete(who);operation.value=null;error.value=reason instanceof Error?reason.message:'Availability change was rejected.';if(reason instanceof ToolsOperationError&&reason.status===403){state.value='error';await options.denied();}}}
   finally{if(alive&&owner.value===who)busy.value=false;}
  }
- function confirmChange(){const pending=confirm.value;if(pending)void write(pending.resource,pending.enabled);}
- watch([owner,active],()=>{version++;request?.abort();request=null;policy.value=null;resources.value=[];operation.value=journals.get(owner.value)??null;busy.value=false;confirm.value=null;error.value='';message.value='';if(active.value)void refresh();},{immediate:true});
- watch(()=>options.host()?.permissions.manage,allowed=>{if(!allowed)confirm.value=null;});
- onBeforeUnmount(()=>{alive=false;version++;request?.abort();confirm.value=null;});
- return{active,target,resources,policy,state,error,message,busy,operation,editable,confirm,returnFocus,status,refresh,change,confirmChange};
+ watch([owner,active],()=>{version++;request?.abort();request=null;policy.value=null;resources.value=[];operation.value=journals.get(owner.value)??null;busy.value=false;error.value='';message.value='';if(active.value)void refresh();},{immediate:true});
+ onBeforeUnmount(()=>{alive=false;version++;request?.abort();});
+ return{active,target,resources,policy,state,error,message,busy,operation,editable,status,refresh,change};
 }

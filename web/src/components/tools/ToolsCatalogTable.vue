@@ -7,7 +7,8 @@ import {useReadRecovery} from "../../composables/useReadRecovery";
 import {retryRead} from "../../lib/read-recovery";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from "vue";
-import { AcornTooltip, AcornBadge, AcornBox, AcornDialog, AcornCollection, AcornDataTable, AcornButton, AcornEmptyState, AcornMenu, AcornMenuItem, AcornStack, AcornSurfaceHeader, AcornSwitch } from "@es-agentflow/acorn-ui-vue";
+import ResourceAvailability from "../tables/ResourceAvailability.vue";
+import { AcornTooltip, AcornCollection, AcornDataTable, AcornButton, AcornEmptyState, AcornMenu, AcornMenuItem, AcornStack, AcornSurfaceHeader } from "@es-agentflow/acorn-ui-vue";
 import type { AcornDataTableInstance, CollectionQueryRequestDetail, CollectionValue, DataTableColumn, DataTableSort, DataTableValue, FilterSetChangeDetail, MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import AppIcon from "../AppIcon.vue";
 import TableRecordIdentity from "../tables/TableRecordIdentity.vue";
@@ -78,7 +79,7 @@ function createTool(event: CustomEvent<MenuSelectDetail>) {
 const toolColumns: DataTableColumn<CatalogRow>[] = [
   { id: 'name', label: 'Name', value: row => row.name, identity: true, sortable: true, minWidth: '10rem', responsivePriority: 'primary' },
   { id: 'description', label: 'Description', value: row => row.description, minWidth: '14rem', responsivePriority: 'tertiary' },
-  { id: 'enabled', label: 'Enabled', value: row => row.enabled, sortable: true, minWidth: '6.5rem', width: '1%', responsivePriority: 'primary' },
+  { id: 'enabled', label: 'Availability', value: row => row.enabled, sortable: true, minWidth: '6.5rem', width: '1%', responsivePriority: 'primary' },
   { id: 'group', label: 'Group', value: row => row.group || 'None', sortable: true, minWidth: '10rem', width: '1%', responsivePriority: 'secondary' },
   { id: 'type', label: 'Type', value: row => row.toolInfo ? typeLabels[row.toolInfo.source] : '—', minWidth: '7rem', width: '1%', responsivePriority: 'secondary' },
 ];
@@ -91,16 +92,13 @@ function queryRequest(event: CustomEvent<CollectionQueryRequestDetail>) { query.
 function clearFilters() { filters.value = emptyFilters; query.value = ''; }
 function toolSort(event: CustomEvent<DataTableSort | null>) { if (!event.detail || loading.value || state.value === 'error') return;sortField.value = event.detail.columnId as CatalogField;direction.value = event.detail.direction; }
 let request: AbortController | null = null;
-const availability = shallowRef<{ row: CatalogRow; enabled: boolean; control: HTMLInputElement } | null>(null), availabilityReturn = shallowRef<HTMLInputElement | null>(null), changingAvailability = ref<string | null>(null), availabilityError = ref('');
+const changingAvailability = ref<string | null>(null), availabilityError = ref('');
 let availabilityRequest: AbortController | null = null;
-function requestAvailability(event: Event, row: CatalogRow) {
-  const control = event.target as HTMLInputElement;control.checked = row.enabled === 'Enabled';
-  if (!props.host.permissions.manage || props.host.configurationScope==='override'||pendingToolWrite({key:props.contextKey,host:props.host},row.id)||changingAvailability.value) return;
-  availabilityReturn.value = control;availability.value = { row, enabled: row.enabled !== 'Enabled', control };availabilityError.value = '';
-}
-async function changeAvailability() {
-  const pending = availability.value;if (!pending || changingAvailability.value) return;
-  availability.value = null;changingAvailability.value = pending.row.id;
+async function changeAvailability(row: CatalogRow, enabled: boolean | null) {
+  if (enabled === null || !props.host.permissions.manage || props.host.configurationScope==='override' || pendingToolWrite({key:props.contextKey,host:props.host},row.id) || changingAvailability.value) return;
+  const pending = { row, enabled };
+  availabilityError.value = '';
+  changingAvailability.value = row.id;
   const current = availabilityRequest = new AbortController();
   const change = (enabled: boolean) => { records.value = records.value.map(row => row.id === pending.row.id ? { ...row, enabled: enabled ? 'Enabled' : 'Disabled' } : row); };
   const captured={key:props.contextKey,host:props.host};beginToolWrite(captured,{id:pending.row.id,stage:'availability',expected:{enabled:pending.enabled}});change(pending.enabled);
@@ -196,11 +194,6 @@ function openTool(row: CatalogRow, source: HTMLButtonElement) {
   emit("select-tool", row, source, searchInput.value);
 }
 
-function tone(value: unknown): "success" | "warning" | "danger" | "neutral" {
-  if (["Enabled", "Active", "Passed", "Installed", "Passed this session"].includes(String(value))) return "success";
-  if (value === "Failed" || value === "Failed this session") return "danger";
-  return "neutral";
-}
 
 watch(() => props.active, active => {
   if (active && state.value === "idle") void load();
@@ -237,8 +230,10 @@ holdStartupWhile(() => props.active && loading.value && (props.section !== "inte
           <template #cell="{ row, columnId, value }">
             <TableRecordIdentity v-if="columnId === 'name'" :id="'tool-manage-'+row.id" :name="row.name" :description="row.description" icon="page.tools" :record-icon="row" :action-label="`View ${row.name}`" :aria-expanded="selectedToolId === row.id" :aria-controls="selectedToolId === row.id ? 'tool-details-panel' : undefined" @activate="openTool(row, $event.currentTarget as HTMLButtonElement)" />
             <span v-else-if="columnId === 'description'" class="tools-table-description" data-acorn-table-description>{{ value }}</span>
-            <AcornSwitch v-else-if="columnId === 'enabled' && host.permissions.manage && host.configurationScope !== 'override' && row.toolInfo" size="sm"><input :id="`tool-availability-${row.id}`" type="checkbox" role="switch" :aria-label="`${row.name} availability`" :checked="row.enabled === 'Enabled'" :disabled="changingAvailability === row.id || Boolean(pendingToolWrite({key:contextKey,host},row.id))" @change="requestAvailability($event,row)"></AcornSwitch>
-            <AcornBadge v-else-if="columnId === 'enabled'" :tone="tone(value)" size="sm">{{ value }}</AcornBadge><span v-else>{{ value }}</span>
+            <ResourceAvailability v-else-if="columnId === 'enabled'" :name="row.name" :enabled="row.enabled === 'Enabled'"
+              :disabled="!host.permissions.manage || host.configurationScope === 'override' || !row.toolInfo || !!changingAvailability || Boolean(pendingToolWrite({key:contextKey,host},row.id))"
+              @save="changeAvailability(row,$event)" />
+            <span v-else>{{ value }}</span>
           </template>
           <template #state="{kind,message,requestRetry}">
             <CollectionLoadingState v-if="kind === 'loading'" :message="message" />
@@ -260,5 +255,4 @@ holdStartupWhile(() => props.active && loading.value && (props.section !== "inte
     <AcornText v-if="availabilityError" size="sm" role="alert"><p>{{ availabilityError }}</p></AcornText>
     <AcornText v-if="section==='mcp-servers'&&mcpNotice" size="sm" :role="mcpNoticeError?'alert':'status'"><p>{{mcpNotice}}</p></AcornText>
   </AcornStack>
-  <Teleport to="body"><AcornDialog v-if="section === 'tools' && active" :open="Boolean(availability)" controlled :final-focus-element="availabilityReturn" @dialog-open-change="!$event.detail.open && (availability = null)"><section data-acorn-dialog-content><header><AcornSurfaceHeader><AcornHeading slot="heading" size="sm"><h2 data-acorn-dialog-title>{{ availability?.enabled ? 'Enable' : 'Disable' }} {{ availability?.row.name }}?</h2></AcornHeading></AcornSurfaceHeader></header><div data-acorn-dialog-body><AcornBox><AcornText size="sm"><p>Change tenant catalog availability for {{ targetLabel }}. Existing agent assignments are preserved.</p></AcornText></AcornBox></div><footer class="tool-settings-actions"><AcornButton variant="secondary" size="sm"><button type="button" data-acorn-dialog-close @click="availability = null">Cancel</button></AcornButton><AcornButton variant="primary" size="sm"><button type="button" @click="changeAvailability">{{ availability?.enabled ? 'Enable' : 'Disable' }} {{ availability?.row.name }}</button></AcornButton></footer></section></AcornDialog></Teleport>
 </template>

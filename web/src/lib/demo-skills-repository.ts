@@ -1,3 +1,4 @@
+import { availabilitySource } from './resource-availability.ts';
 import { loadDemoResourceCatalog } from './resource-catalog.ts';
 import { skillsContextKey } from './skills.ts';
 import type { SkillsDetail, SkillsRecord } from './skills.ts';
@@ -33,11 +34,11 @@ export function createDemoSkillsRepository(context: WorkspaceContext): SkillsRep
   const seedDetail = (record: SkillsRecord): SkillsDetail => parseSkillsDetail({ ...record, body: `# ${record.name}\n\n${record.description}`, revision: 1, required_tools: [], files: record.id === 'skill-scheduling' ? Object.entries(sampleFiles).map(([path,content]) => ({path,size:content.length})) : [] });
   async function applyPolicy<T extends Pick<SkillsRecord,'id'|'name'|'available'>>(rows:T[],signal:AbortSignal):Promise<T[]> {
     const raw=await read('effective','',signal);
-    if(Array.isArray(raw)){
-      const base=rows.map(row=>({...row,available:enablement.get(row.id)??row.available}));
-      return bindings.length?applySkillsAvailability(base,{provider_id:tenantKey,path:availabilityTarget.path,config:{},sources:[],tool_decisions:[],resource_bindings:bindings,resource_decisions:[]},availabilityTarget):base;
-    }
-    return applySkillsAvailability(rows,skillsAvailabilityPolicy(raw,availabilityTarget),availabilityTarget);
+    const base=rows.map(row=>({...row,available:enablement.get(row.id)??row.available}));
+    const policy=Array.isArray(raw)?{provider_id:tenantKey,path:availabilityTarget.path,config:{},sources:[],tool_decisions:[],resource_bindings:bindings,resource_decisions:[]}:skillsAvailabilityPolicy(raw,availabilityTarget);
+    return applySkillsAvailability(base,policy,availabilityTarget).map((row,i)=>({...row,
+      availabilitySource:availabilitySource(context.path,policy,'skill',[row.id,row.name],base[i]!.available),
+    }));
   }
   async function writeAvailability(view:'set-enabled'|'upsert-binding',body:{id:string;enabled:boolean}|SkillsAvailabilityBinding,signal:AbortSignal):Promise<void>{
     signal.throwIfAborted();let response:Response;
@@ -128,6 +129,10 @@ export function createDemoSkillsRepository(context: WorkspaceContext): SkillsRep
     create: (payload,signal) => write('create',payload,signal),
     update: (id,payload,signal) => write('update',payload,signal,id),
     setEnabled:(id,enabled,signal)=>writeAvailability('set-enabled',{id,enabled},signal),
+    async resetAvailability(id,signal){
+      signal.throwIfAborted();
+      for(let i=bindings.length-1;i>=0;i--)if(bindings[i]?.resource_id===id)bindings.splice(i,1);
+    },
     upsertBinding:(binding,signal)=>writeAvailability('upsert-binding',binding,signal),
     async exists(id,signal){
       try{const raw=await read('detail',id,signal);if(Array.isArray(raw))return!removed.has(id)&&(saved.has(id)||raw.some(row=>row?.id===id));const detail=parseSkillsDetail((raw as {detail?:unknown})?.detail);if(detail.id!==id)throw new Error('Wrong skill identity.');return true;}

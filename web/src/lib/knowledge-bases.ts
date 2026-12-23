@@ -9,6 +9,7 @@ import type { KnowledgeBaseSearchRequest } from './knowledge-base-search.ts';
 
 export const knowledgeBasesPath = routedViews.knowledgeBases.path;
 export interface KnowledgeBaseSummary {
+  availability?: { enabled:boolean; editable:boolean; createdIn:string; target:string };
   id: string;
   name: string;
   description: string;

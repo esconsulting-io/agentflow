@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import {computed,ref} from 'vue';
-import {AcornBadge,AcornButton,AcornCollection,AcornDataTable,AcornEmptyState,AcornInlineAlert,AcornModelChip,AcornStack,AcornSwitch,AcornTooltip} from '@es-agentflow/acorn-ui-vue';
+import ResourceAvailability from "../tables/ResourceAvailability.vue";
+import {AcornBadge,AcornButton,AcornCollection,AcornDataTable,AcornEmptyState,AcornInlineAlert,AcornModelChip,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import type {AcornDataTableInstance,CollectionActionRequestDetail,CollectionValue,DataTableColumn,DataTableSort,DataTableValue} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import TableRecordIdentity from '../tables/TableRecordIdentity.vue';
@@ -39,7 +40,8 @@ const columns = computed<DataTableColumn<GuardrailRecord>[]>(() => {
  return [
   {id:'label',label:'Guardrail',value:r=>r.label,identity:true,sortable:true,minWidth:'14rem',responsivePriority:'primary'},
   {id:'model',label:'Model',value:row=>names.get(row.model ?? '')??'—',sortable:true,minWidth:'9rem',responsivePriority:'secondary'},
-  {id:'enabled',label:props.scope?'Available':'Enabled',value:r=>props.scope?r.available:r.enabled,minWidth:props.scope?'15rem':'7rem',width:'1%',responsivePriority:'primary'},
+  {id:'enabled',label:'Availability',value:r=>props.scope?r.available:r.enabled,minWidth:'9rem',width:'1%',responsivePriority:'primary'},
+  ...(props.scope ? [{id:'createdIn',label:'Created in',value:()=>'Tenant',minWidth:'7rem',responsivePriority:'secondary' as const}] : []),
   {id:'evaluator',label:'Evaluator',value:r=>r.evaluator_type==='llm'?'LLM':'Deterministic',width:'1%',minWidth:'7rem',responsivePriority:'secondary'},
  ];
 });
@@ -47,11 +49,6 @@ const collection=computed<CollectionValue>(()=>({title:'Guardrails',headingLevel
 const table=computed<DataTableValue<GuardrailRecord>>(()=>({label:'Guardrails', identitySize: 'compact',rows:rows.value,rowKey:r=>r.id,columns:columns.value,sort:sort.value,result:props.state==='loading'?{status:'loading',message:'Loading guardrails…'}:props.state==='error'?{status:'error',message:props.scope?'Couldn’t load scoped guardrails.':'Couldn’t load guardrails.'}:{status:'ready'},emptyMessage:query.value.trim()?'No matching guardrails found':'No guardrails available',captionVisibility: 'visually-hidden',responsive:'priority',rowActivation:true,rowDividers:'header-only'}));
 function displayedAvailability(row: GuardrailRecord) {
  return props.operations?.[row.id]?.availabilityIntent ?? (props.scope ? row.available : row.enabled);
-}
-function toggle(event: Event, row: GuardrailRecord) {
- const input = event.target as HTMLInputElement;
- emit('toggle', row, input.checked);
- input.checked = displayedAvailability(row);
 }
 function focusCollection(){const input=document.querySelector<HTMLInputElement>('input[aria-label="Search guardrails"]');input?.focus({preventScroll:true});}
 function collectionAction(event:CustomEvent<CollectionActionRequestDetail>){
@@ -68,9 +65,10 @@ defineExpose({focusCollection});
  <template #cell="{row,columnId,value}">
  <TableRecordIdentity v-if="columnId==='label'" :name="row.label" icon="page.guardrails" :description="row.description" :action-label="row.label" :aria-current="selectedId===row.id?'true':undefined" @activate="$emit('select',row,$event.currentTarget as HTMLElement)" />
  <div v-else-if="columnId==='enabled'" class="guardrail-availability-cell"><div class="guardrail-availability-controls">
- <AcornBadge v-if="scope" size="sm" :tone="statuses?.[row.id]?.local?'info':'neutral'" :title="statuses?.[row.id]?.detail">{{ statuses?.[row.id]?.label??'Tenant default' }}</AcornBadge>
- <AcornSwitch size="sm"><input type="checkbox" role="switch" :aria-label="`${scope?'Available':'Enabled'}: ${row.label}`" :checked="displayedAvailability(row)" :disabled="!mutationsReady||host?.canManageTenant!==true||!(scope?host.scopeWrite:host.update)||state!=='ready'||Boolean(scopeError)||['saving','unconfirmed'].includes(operations?.[row.id]?.status??'')" :title="host?.canManageTenant!==true?'Tenant admin permission required to edit.':scopeError?'Reload current availability before changing it.':['saving','unconfirmed'].includes(operations?.[row.id]?.status??'')?'Wait for saved-state confirmation.':undefined" @change="toggle($event,row)"></AcornSwitch>
- <AcornTooltip v-if="scope&&statuses?.[row.id]?.local"><AcornButton variant="secondary" size="sm"><button type="button" :aria-label="`Reset availability override: ${row.label}`" :disabled="host?.canManageTenant!==true||!host.scopeWrite||Boolean(scopeError)||['saving','unconfirmed'].includes(operations?.[row.id]?.status??'')" @click="$emit('resetScope',row)">Reset</button></AcornButton><template #content><span>{{ host?.canManageTenant!==true?'Tenant admin permission required to edit.':!host.scopeWrite?'Updating scoped availability is unavailable.':scopeError?'Reload current availability before changing it.':['saving','unconfirmed'].includes(operations?.[row.id]?.status??'')?'Wait for saved-state confirmation.':'Use inherited availability.' }}</span></template></AcornTooltip></div>
+ <ResourceAvailability :name="row.label" :enabled="displayedAvailability(row)" :source="scope ? statuses?.[row.id]?.source : undefined"
+   :disabled="!mutationsReady||host?.canManageTenant!==true||!(scope?host.scopeWrite:host.update)||state!=='ready'||Boolean(scopeError)||['saving','unconfirmed'].includes(operations?.[row.id]?.status??'')"
+   :reason="host?.canManageTenant!==true?'Tenant admin permission required to edit.':scopeError?'Reload current availability before changing it.':undefined"
+   @save="$event===null ? emit('resetScope',row) : emit('toggle',row,$event)" /></div>
  <AcornText v-if="operations?.[row.id]?.error" size="sm" role="alert"><p>{{ operations[row.id].error }}</p></AcornText><AcornButton v-if="operations?.[row.id]?.status==='unconfirmed'" variant="secondary" size="sm"><button type="button" :aria-label="`Check saved state: ${row.label}`" @click="$emit('check',row.id)">Check saved state</button></AcornButton></div>
  <AcornBadge v-else-if="columnId==='evaluator'" size="sm">{{ value }}</AcornBadge><div v-else-if="columnId==='model'&&row.model?.trim()" class="guardrail-model-cell">
   <AcornModelChip :model="row.model" :label="modelLabel(row)" :provider="modelsById.get(row.model)?.provider" overflow="wrap" presentation="inline" />

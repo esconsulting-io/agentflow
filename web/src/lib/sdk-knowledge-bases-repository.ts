@@ -1,3 +1,4 @@
+import { availabilitySource } from './resource-availability.ts';
 import {
   createKbFromFilesApiV1KnowledgeBasesPost, createKbFromUrlApiV1KnowledgeBasesFromUrlPost,
   deleteKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdDelete, getBatchOutputApiV1BatchesBatchIdOutputGet,
@@ -71,7 +72,13 @@ export function createSdkKnowledgeBasesRepository(options: SdkKnowledgeBasesOpti
     },
     async list({ include_unavailable, signal }) {
       const rows = await everyKnowledgeBase(request(signal), { include_unavailable });
-      signal.throwIfAborted();return parseKnowledgeBases(rows.map(summarizeKnowledgeBase));
+      signal.throwIfAborted();
+      return parseKnowledgeBases(rows.map(summarizeKnowledgeBase)).map((record,index)=>{
+        const row=rows[index]!;
+        const {createdIn,target}=availabilitySource(scope,null,'knowledge_base',[row.id],row.available,row.owner_scope);
+        const owned=scope ? row.scope_relation==='local' : !row.owner_scope;
+        return {...record,availability:{enabled:row.available,editable:owned&&row.editable,createdIn,target}};
+      });
     },
     async retrieve(id, signal) { const row = parseKnowledgeBaseDetail((await getKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdGet({...request(signal)(), path:{knowledge_base_id:id}})).data);signal.throwIfAborted();return mapKnowledgeBaseRecord(row); },
     async files(id, signal) {
