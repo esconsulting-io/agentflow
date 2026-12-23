@@ -428,7 +428,7 @@ test("local/lab.explorer.filter — selects multiple loaded owners and reopens c
   await expect(filters).toHaveAccessibleName("Filter conversations");
   const singleOwner = filters.getByRole("button", { name: "Owner: Maya Chen", exact: true, pressed: false });
   await expect(singleOwner).toHaveText("Maya Chen");
-  await expect(singleOwner.locator("[data-filter-chip-plus]")).toBeVisible();
+  await expect(singleOwner.locator("[data-filter-chip-circle]")).toBeVisible();
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await expect(page.getByRole("link", { name: second.title })).toBeVisible();
   const ownerTrigger = filters.getByRole("button", { name: /^Owner(?:: |$)/ });

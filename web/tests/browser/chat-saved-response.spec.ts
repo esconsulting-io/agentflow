@@ -163,7 +163,7 @@ test('an empty read-only conversation follows the reply with centered progress a
 
 test('the follow-up draft stays editable after a stream failure and survives reconnection', async ({ context, page }) => {
   const saved = savedRun();
-  saved.wire.failures.set('GET ' + streamPath, 404);
+  saved.wire.failures.set('GET ' + streamPath, 503);
   const { close } = await connectLiveChat(context, page, saved.wire);
   try {
     const check = page.getByRole('button', { name: 'Check saved response', exact: true });

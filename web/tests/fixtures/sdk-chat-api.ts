@@ -75,7 +75,7 @@ export function sdkChatApi(reasoningSettings?:{showReasoning:boolean}){
     : { type: 'conversation_update', content: { conversation_id: id, cursor, delta: {
      ...common, removed_message_ids: [], changed_parts: [], removed_part_ids: [],
     } } };
-   target.enqueue(encoder.encode(`id: ${id}:${seq}\ndata: ${JSON.stringify({ ...event, conversation_id: id, seq })}\n\n`));
+   target.enqueue(encoder.encode(`id: ${id}:${seq}\ndata: ${JSON.stringify({ ...event, conversation_id: id, event_id: `${id}:${seq}`, seq })}\n\n`));
   }
   function disconnect(target: ReadableStreamDefaultController<Uint8Array>) {
    if (listeners.delete(target)) target.close();
@@ -209,7 +209,10 @@ export function sdkChatApi(reasoningSettings?:{showReasoning:boolean}){
   }
   if(path==='/api/v1/conversations'){
    if(method==='POST'){const value={...initial,id:crypto.randomUUID(),agent_id:body.agent_id,title:'New conversation',origin_id:body.origin_id,origin_metadata:body.origin_metadata};conversations.set(String(value.id),value);messages.set(String(value.id),[]);return reply({conversation:value});}
-   const entries=[...conversations.keys()].map(conversationInfo);
+   const title=url.searchParams.get('title_query')?.toLocaleLowerCase(),attention=url.searchParams.get('attention_status');
+   const entries=[...conversations.keys()].map(conversationInfo)
+    .filter(entry=>!title||String((entry as {title?:unknown}).title??'').toLocaleLowerCase().includes(title))
+    .filter(entry=>!attention||entry.attention_status===(attention==='none'?null:attention));
    const offset=Number(url.searchParams.get('cursor')??0),limit=Number(url.searchParams.get('limit')??50);
    const next=offset+limit;
    return reply({conversations:entries.slice(offset,next),next_cursor:next<entries.length?String(next):null,has_more:next<entries.length});

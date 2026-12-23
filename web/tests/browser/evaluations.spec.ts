@@ -1220,15 +1220,15 @@ test("the leaderboard combines and clears filters as the chart target changes", 
   const filters = leaderboard.getByRole("group", { name: "Filter candidates" });
   await filters.getByRole("button", { name: "Frontier only", exact: true }).click();
   const meetsTarget = filters.getByRole("button", { name: /^Meets target/ });
-  const plus = meetsTarget.locator("[data-filter-chip-plus]");
+  const circle = meetsTarget.locator("[data-filter-chip-circle]");
   const check = meetsTarget.locator("[data-filter-chip-graphic]");
   await expect(meetsTarget).toHaveText("At least 100% judged accuracy");
-  await expect(plus).toBeVisible();
+  await expect(circle).toBeVisible();
   await expect(check).toBeHidden();
   await meetsTarget.press("Enter");
   await expect(meetsTarget).toHaveAttribute("aria-pressed", "true");
   await expect(meetsTarget).toHaveText("At least 100% judged accuracy");
-  await expect(plus).toBeHidden();
+  await expect(circle).toBeHidden();
   await expect(check).toBeVisible();
   await expect(filters.getByRole("listbox")).toBeHidden();
   await expect(comparison.getByRole("row")).toHaveCount(2);

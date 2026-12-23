@@ -1084,7 +1084,7 @@ test('Chat can switch agents in the same conversation and remembers the agent af
  await expect(page.getByRole('article', { name: /^SDK Coordinator.*response$/ })).toContainText('Hello from Core');
  await expect(page.getByRole('article', { name: /^Research agent.*response$/ })).toContainText('The dates match the schedule.');
 });
-test('saved Chat searches all history pages and retries a failed page without losing the selected draft', async ({page,context})=>{
+test('saved Chat searches titles on the server and retries a failed search without losing the selected draft', async ({page,context})=>{
  const wire=sdkChatApi();
  const saved=wire.conversations.get(savedChatId)!;
  for(let index=1;index<50;index++){
@@ -1098,9 +1098,9 @@ test('saved Chat searches all history pages and retries a failed page without lo
  let pageFailures=2;
  wire.fetcher=async(input,init)=>{
   const url=new URL(input instanceof Request?input.url:input);
-  if(url.pathname.endsWith('/api/v1/conversations')&&url.searchParams.get('cursor')==='50'&&pageFailures>0){
+  if(url.pathname.endsWith('/api/v1/conversations')&&url.searchParams.has('title_query')&&pageFailures>0){
    pageFailures--;
-   return Response.json({detail:'Saved history page unavailable'},{status:503});
+   return Response.json({detail:'Saved chat search unavailable'},{status:503});
   }
   return fetcher(input,init);
  };
@@ -1131,7 +1131,7 @@ test('saved Chat searches all history pages and retries a failed page without lo
  await openSavedConversation(page,'Saved conversation');
  await expect(message(page)).toHaveText('Keep this draft while I look up the budget');
  const pageRequests=wire.calls.filter(call=>call.path==='/api/v1/conversations'&&call.method==='GET');
- expect(pageRequests.map(call=>new URLSearchParams(call.query).get('cursor'))).toContain('50');
+ expect(pageRequests.map(call=>new URLSearchParams(call.query).get('title_query'))).toContain('BUDGET');
  expect(pageRequests.every(call=>{
   const query=new URLSearchParams(call.query);
   return query.get('scope')==='visible'&&query.get('origin_type')==='user_chat';

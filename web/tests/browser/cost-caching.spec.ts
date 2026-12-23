@@ -112,7 +112,7 @@ test('Cost Caching keeps tenant-wide usage out of a nested Standalone scope', as
   const overview = page.getByRole('tab', { name: 'Overview', exact: true });
   await overview.click();
   await expect(page.getByRole('heading', { name: 'Selected range totals', exact: true })).toBeVisible();
-  expect(wire.calls.some(call => call.path === '/api/v1/admin/usage/summary')).toBe(true);
+  await expect.poll(() => wire.calls.some(call => call.path === '/api/v1/admin/usage/summary')).toBe(true);
 
   await page.getByRole('tab', { name: 'Caching', exact: true }).click();
   await expect(caching(page)).toContainText('Choose Tenant level to view caching');
