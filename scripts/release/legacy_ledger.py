@@ -12,7 +12,12 @@ The ledger is generated read-only from the legacy repository's published release
     python scripts/release/legacy_ledger.py check --source esconsulting-io/agentflow-legacy
 
 `--source` is where the releases are read from; the ledger always records `LEGACY_REPOSITORY`, the archive's name
-after the move. `check` exits non-zero when the ledger and the source disagree. Needs an authenticated `gh`.
+after the move. `check` exits non-zero when the ledger and the source disagree. Needs an authenticated `gh` and a
+checkout whose `--main-ref` (default `origin/main`) is this repository's `main`.
+
+Each entry's `main_commit` is the oldest commit on `main` whose tree is byte-identical to the release's tree, or null.
+Most legacy release commits are not in this repository (the history was scrubbed), but the scrubbed `main` holds an
+identical snapshot of each, so tools that read a release's files (MIG-6 reads the latest stable's schema) use that.
 """
 
 import argparse
@@ -48,7 +53,27 @@ def tag_commits(source: str) -> dict[str, str]:
     return commits | peeled
 
 
-def build(releases: list[dict], commits: dict[str, str]) -> dict:
+def release_trees(source: str, commits: dict[str, str]) -> dict[str, str]:
+    """Commit -> tree for each release commit, read from the source repository's API (the objects need not be local)."""
+    return {
+        commit: subprocess.check_output(
+            ["gh", "api", f"repos/{source}/git/commits/{commit}", "--jq", ".tree.sha"], text=True
+        ).strip()
+        for commit in sorted(set(commits.values()))
+    }
+
+
+def main_commits_by_tree(main_ref: str) -> dict[str, str]:
+    """Tree -> the oldest commit on `main_ref` with that tree."""
+    log = subprocess.check_output(["git", "log", "--reverse", "--format=%H %T", main_ref], cwd=ROOT, text=True)
+    oldest: dict[str, str] = {}
+    for line in log.splitlines():
+        commit, tree = line.split()
+        oldest.setdefault(tree, commit)
+    return oldest
+
+
+def build(releases: list[dict], commits: dict[str, str], trees: dict[str, str], main_by_tree: dict[str, str]) -> dict:
     """The ledger document for the published (non-draft) releases, oldest first by publication time."""
     entries = []
     for release in releases:
@@ -67,6 +92,7 @@ def build(releases: list[dict], commits: dict[str, str]) -> dict:
             {
                 "tag": tag,
                 "commit": commits[tag],
+                "main_commit": main_by_tree.get(trees[commits[tag]]),
                 "published_at": release["published_at"],
                 "prerelease": release["prerelease"],
                 "immutable": release.get("immutable", False),
@@ -81,8 +107,14 @@ def render(ledger: dict) -> str:
     return json.dumps(ledger, indent=2) + "\n"
 
 
-def read_source(source: str) -> dict:
-    return build(_gh_json(f"repos/{source}/releases?per_page=100"), tag_commits(source))
+def read_source(source: str, main_ref: str) -> dict:
+    commits = tag_commits(source)
+    return build(
+        _gh_json(f"repos/{source}/releases?per_page=100"),
+        commits,
+        release_trees(source, commits),
+        main_commits_by_tree(main_ref),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -90,8 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=("write", "check"))
     parser.add_argument("--source", required=True, help="owner/name to read the legacy releases from")
     parser.add_argument("--ledger", type=Path, default=LEDGER)
+    parser.add_argument("--main-ref", default="origin/main", help="this repository's main, for main_commit")
     args = parser.parse_args(argv)
-    expected = render(read_source(args.source))
+    expected = render(read_source(args.source, args.main_ref))
     if args.command == "write":
         args.ledger.parent.mkdir(parents=True, exist_ok=True)
         args.ledger.write_text(expected)

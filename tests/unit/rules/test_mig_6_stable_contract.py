@@ -8,6 +8,7 @@ v0.8.0 tag; CI runs it in the lint job, whose checkout has every tag (the test j
 from __future__ import annotations
 
 import ast
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -417,6 +418,23 @@ def test_a_missing_stable_tag_fails_instead_of_skipping(tree: GitTree) -> None:
     assert len(found) == 1
     assert found[0][0] == mig6.DROP
     assert "cannot check against the stable release" in found[0][3]
+
+
+def test_after_the_repository_move_the_legacy_stable_is_read_from_its_main_snapshot(tree: GitTree) -> None:
+    # The new repository has the release's tree on main but not its tag; the ledger names the snapshot commit.
+    snapshot = tree.git("rev-parse", "v1.0.0^{commit}").strip()
+    tree.git("tag", "-d", "v1.0.0")
+    entries = [{"tag": "v1.0.0", "main_commit": snapshot}, {"tag": "v0.9.0rc1", "main_commit": None}]
+    tree.write(mig6.LEDGER, json.dumps({"repository": "o/legacy", "releases": entries}))
+    tree.commit("record legacy releases")
+    tree.git("remote", "add", "origin", f"file://{tree.root}")
+    tree.branch()
+    tree.add_revision("0500", 'op.drop_column("widgets", "legacy_flag")')
+
+    found = tree.findings()
+
+    assert [rule for rule, _, _, _ in found] == [mig6.DROP]
+    assert "v1.0.0 still maps" in found[0][3]
 
 
 def test_a_shallow_clone_without_tags_fetches_the_stable_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

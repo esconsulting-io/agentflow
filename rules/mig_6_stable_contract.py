@@ -16,7 +16,9 @@ merged history is exempt.
   stable tag (newest ``vX.Y.Z``, no pre-release suffix). "Mapped" means the tag's ORM models (``__tablename__``
   classes, their mixins, ``Table(...)`` declarations) or its ``migrations/schema_contract.py`` list it. The tag's files
   are read with ``git show <tag>:<path>``; a clone without the tag fetches it, and a drop the rule cannot resolve or a
-  tag it cannot read fails rather than passing.
+  tag it cannot read fails rather than passing. Stable releases cut before Core moved repository are in
+  ``release-history/legacy-releases.json``: their tags are only in the legacy repository, so the rule reads the
+  ``main`` commit the ledger records with a byte-identical tree (``main_commit``) instead.
   A table that release lists in ``RETIRED_TABLES`` (``framework/database/sql_managed_schema.py``) is not mapped unless
   an ORM class names it or the schema contract lists it: its ``Table(...)`` shape is kept only so the schema-drift
   check matches the database, and DATA-6/unreferenced-table already holds that no application code names it.
@@ -37,6 +39,7 @@ import ast
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cache
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -53,6 +56,8 @@ CONTRACT = "agentflow_core/migrations/schema_contract.py"
 SQL_MANAGED = "framework/database/sql_managed_schema.py"
 RETIRED_TABLES = "RETIRED_TABLES"
 STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+LEDGER = "release-history/legacy-releases.json"
+_SHA = re.compile(r"[0-9a-f]{40}")
 WHEN = "after a stable release that no longer maps it"
 COMPATIBLE_AFTER = "compatible_after"
 
@@ -547,29 +552,72 @@ def _newest_stable(names: Iterable[str]) -> str | None:
     return max(versions)[1] if versions else None
 
 
+def legacy_stables(root: Path) -> dict[str, str]:
+    """Stable tag -> the ``main`` commit with its tree, for stable releases cut before the repository move."""
+    path = root / LEDGER
+    if not path.exists():
+        return {}
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))["releases"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise StableTagError(f"cannot read {LEDGER}: {error}") from error
+    stables = {}
+    for entry in entries:
+        tag, commit = entry.get("tag"), entry.get("main_commit")
+        if not isinstance(tag, str) or not STABLE_TAG.match(tag):
+            continue
+        if commit is None:
+            continue
+        if not isinstance(commit, str) or not _SHA.fullmatch(commit):
+            raise StableTagError(f"{LEDGER} gives {tag} main_commit {commit!r}, which is not a full commit SHA")
+        stables[tag] = commit
+    return stables
+
+
 def latest_stable_tag(root: Path) -> str:
-    """The newest local ``vX.Y.Z`` tag; a clone without one (shallow CI) fetches the newest from origin."""
+    """The newest ``vX.Y.Z`` tag, local or legacy; a clone without a local one (shallow CI) fetches it from origin."""
     try:
         local = _newest_stable(_git(root, "tag", "--list", "v*").splitlines())
     except (subprocess.CalledProcessError, FileNotFoundError) as error:
         raise StableTagError(f"cannot list git tags: {error}") from error
-    if local is not None:
-        return local
-    try:
-        remote = _git(root, "ls-remote", "--tags", "--refs", "origin", "v*")
-        newest = _newest_stable(line.rsplit("refs/tags/", 1)[-1] for line in remote.splitlines() if line)
-        if newest is None:
-            raise StableTagError("origin has no vX.Y.Z tag")
-        _git(root, "fetch", "--quiet", "--no-tags", "origin", f"+refs/tags/{newest}:refs/tags/{newest}")
-    except (subprocess.CalledProcessError, FileNotFoundError) as error:
-        detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
-        raise StableTagError(f"no stable vX.Y.Z tag locally and fetching it from origin failed: {detail}") from error
+    legacy = legacy_stables(root)
+    if local is None:
+        try:
+            remote = _git(root, "ls-remote", "--tags", "--refs", "origin", "v*")
+            local = _newest_stable(line.rsplit("refs/tags/", 1)[-1] for line in remote.splitlines() if line)
+            if local is not None:
+                _git(root, "fetch", "--quiet", "--no-tags", "origin", f"+refs/tags/{local}:refs/tags/{local}")
+        except (subprocess.CalledProcessError, FileNotFoundError) as error:
+            detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
+            raise StableTagError(
+                f"no stable vX.Y.Z tag locally and fetching it from origin failed: {detail}"
+            ) from error
+    newest = _newest_stable([*legacy, *([local] if local else [])])
+    if newest is None:
+        raise StableTagError(f"neither origin nor {LEDGER} has a vX.Y.Z release")
     return newest
+
+
+def _readable_ref(root: Path, tag: str) -> str:
+    """``tag`` when this clone has it; otherwise the ledger's ``main`` commit for it, fetched if this clone lacks it."""
+    if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{tag}^{{commit}}"], cwd=root).returncode == 0:
+        return tag
+    commit = legacy_stables(root).get(tag)
+    if commit is None:
+        return tag  # stable_schema reports the unreadable tag
+    present = ["git", "cat-file", "-e", f"{commit}^{{commit}}"]
+    if subprocess.run(present, cwd=root, capture_output=True).returncode != 0:
+        try:
+            _git(root, "fetch", "--quiet", "--no-tags", "origin", commit)
+        except subprocess.CalledProcessError as error:
+            raise StableTagError(f"cannot fetch {tag}'s main commit {commit}: {error.stderr.strip()}") from error
+    return commit
 
 
 @cache
 def stable_schema(root: Path, tag: str) -> StableSchema:
     """Read ``tag``'s ORM models and schema contract with ``git show``; never imports the old code."""
+    label, tag = tag, _readable_ref(root, tag)
     try:
         # No ``\b``: BSD regex (macOS git) does not support it and would skip ``sa.Table(`` files. The AST parse
         # below decides what is mapped.
@@ -604,7 +652,7 @@ def stable_schema(root: Path, tag: str) -> StableSchema:
         source = ""  # a release without the file retires nothing
     if source:
         retired = retired_tables(ast.parse(source, filename=f"{tag}:{SQL_MANAGED}")) - class_tables(trees)
-    return StableSchema(tag, orm_tables(trees), contract_tables, contract_columns, retired)
+    return StableSchema(label, orm_tables(trees), contract_tables, contract_columns, retired)
 
 
 # -------------------------------------------------------------------------------------------- the findings
