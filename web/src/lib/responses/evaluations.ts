@@ -42,7 +42,8 @@ export interface EvaluationToolMock {
   response: unknown;
 }
 
-export type EvaluationRunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+const EVALUATION_RUN_STATUSES = ["queued", "running", "completed", "failed", "cancelled"] as const;
+export type EvaluationRunStatus = (typeof EVALUATION_RUN_STATUSES)[number];
 
 export type EvaluationAttemptStatus =
   | "pending"
@@ -808,6 +809,7 @@ export function parseEvaluationLabRunReference(value: unknown): EvaluationLabRun
   const raw = asRecord(value, "EvaluationLabRunReference");
   return {
     run_id: requireString(raw, "run_id"),
+    status: requireEnumField(raw, "status", EVALUATION_RUN_STATUSES),
     candidate_ids: requiredStrictStringArray(raw, "candidate_ids"),
     scope: requireEnumField(raw, "scope", ["attempt", "question_set"] as const),
 

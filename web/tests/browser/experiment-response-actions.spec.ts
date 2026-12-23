@@ -78,9 +78,9 @@ async function fixture(page: Page, context: BrowserContext, options: {
       source_user_part_id: "original-request", source_agent_id: "alpha" },
     evaluation_source: { run_id: "original-eval", attempt_id: "original-answer" },
     evaluation_runs: [
-      { run_id: "prior-eval", scope: "attempt", candidate_ids: ["slot-1", "slot-2"] },
-      ...(options.roundTrip ? [{ run_id: handoffRunId, scope: "attempt", candidate_ids: ["slot-2", "slot-1"] }] : []),
-      ...(validated ? [{ run_id: "validated", scope: "question_set", candidate_ids: ["slot-2"] }] : []),
+      { run_id: "prior-eval", status: "completed", scope: "attempt", candidate_ids: ["slot-1", "slot-2"] },
+      ...(options.roundTrip ? [{ run_id: handoffRunId, status: "completed", scope: "attempt", candidate_ids: ["slot-2", "slot-1"] }] : []),
+      ...(validated ? [{ run_id: "validated", status: "completed", scope: "question_set", candidate_ids: ["slot-2"] }] : []),
     ],
     messages: [{ id: "baseline-turn", prompt: "Evaluate the intake checklist", created_at: stamp, responses: [
       { candidate_id: "slot-1", message_id: "request-1", status: "completed", observed: true, content: "Original recorded answer." },

@@ -42,7 +42,7 @@ export function sdkToolsApi(){
   }
   if(path===`/api/v1/agents/${resourceAuthor.id}/chat`&&method==='POST'){
    messages.push({id:body.message_id,role:'user',content:body.message},{id:'assistant-sdk-tools-'+messages.length,role:'assistant',content:'Describe the inputs for your SDK tool.'});
-   return new Response('data: '+JSON.stringify({type:'final_response',content:'Describe the inputs for your SDK tool.',message_id:'assistant-sdk-tools',conversation_id:conversation.id})+'\n\n',{headers:{'Content-Type':'text/event-stream'}});
+   return new Response('data: '+JSON.stringify({type:'end',call_id:'tool-author',content:{role:'agent',result:'Describe the inputs for your SDK tool.'},message_id:body.message_id,conversation_id:conversation.id})+'\n\n',{headers:{'Content-Type':'text/event-stream'}});
   }
   if(path==='/api/v1/toolkits'&&method==='GET')return identity.admin?reply(modules):deny(403);
   if(path==='/api/v1/toolkits/validate'||path==='/api/v1/toolkits/import'){

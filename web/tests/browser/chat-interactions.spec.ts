@@ -208,9 +208,9 @@ test('a pending question keeps its card through reconnect and partial completion
     await expect(turn.locator('acorn-question-interaction')).toHaveCount(1);
     expect(actionPosts).toHaveLength(0);
     await card.getByRole('button', { name: 'Send answer', exact: true }).click();
-    const submitted = card.locator('[data-question-history]').getByText('Response submitted', { exact: true });
+    const answeredHistory = card.locator('[data-question-history]').getByText('Question answered', { exact: true });
     await expect(option).toBeHidden();
-    await submitted.click();
+    await answeredHistory.click();
     await expect(option).toBeVisible();
     wire.advanceRecovery();
     await expect(card.locator('[data-question-history]').getByText('Question answered', { exact: true })).toBeVisible();
@@ -264,6 +264,7 @@ for (const mode of ['preset', 'custom', 'steps'] as const) {
       { ...root, type: 'start', seq: 1, content: { role: 'agent' } },
       { ...root, type: 'delta', seq: 2, content: intro },
       { ...tool, type: 'question_required', seq: 3, content: { id: 'venue-details', questions } },
+      { ...root, type: 'end', seq: 4, content: { role: 'agent', result: intro } },
     ]);
     wire.hold(true);
     const { close } = await connectLiveChat(context, page, wire);
@@ -372,11 +373,11 @@ for (const mode of ['preset', 'custom', 'steps'] as const) {
           { answers: { venue: 'northside' } },
         ]);
       }
-      const submitted = card.locator('[data-question-history]').getByText('Response submitted', { exact: true });
-      await expect(submitted).toBeVisible();
+      const answeredHistory = card.locator('[data-question-history]').getByText('Question answered', { exact: true });
+      await expect(answeredHistory).toBeVisible();
       await expect(card.locator('[data-question-fields]')).toBeHidden();
       if (mode === 'steps') {
-        await submitted.click();
+        await answeredHistory.click();
         await expect(card.getByRole('radio', { name: longChoice })).toBeChecked();
         await expect(card.getByRole('textbox', { name: followUp, exact: true })).toHaveValue('Use the east entrance after 6 pm.');
         await expect(submit).toBeHidden();
@@ -508,7 +509,7 @@ test('Skip resumes the same turn and restores the skipped question after reload'
     await expect(skip).toBeFocused();
     await expect(skip).toHaveCSS('outline-style', 'solid');
     await skip.click();
-    await expect(card.locator('[data-question-history]').getByText('Response submitted', { exact: true })).toBeVisible();
+    await expect(card.locator('[data-question-history]').getByText('Question skipped', { exact: true })).toBeVisible();
     await expect(skip).toBeHidden();
     expect(responses).toEqual([{ answers: {} }]);
 

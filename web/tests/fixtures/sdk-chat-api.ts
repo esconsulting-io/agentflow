@@ -175,7 +175,11 @@ export function sdkChatApi(reasoningSettings?:{showReasoning:boolean}){
    return Response.json({detail:'Attachment not found'},{status:404});
   }
   if(method==='GET'&&/\/conversations\/[^/]+\/stream$/.test(path)&&recovery){
-   const frames=recovery.map(event=>'data: '+JSON.stringify(event)+'\n\n');
+   const frames=recovery.map(event=>'data: '+JSON.stringify({event_id:`conversation:${event.conversation_id}:seq:${event.seq}`,...event})+'\n\n');
+   const last=recovery.at(-1)!;
+   const {conversation_id,seq}=last;
+   const {cursor}=last.content as Record<string,unknown>;
+   frames.push('data: '+JSON.stringify({type:'conversation_stream_complete',event_id:`complete:${conversation_id}:${seq}`,conversation_id,seq,content:{conversation_id,cursor}})+'\n\n');
    const headers={'Content-Type':'text/event-stream'};
    if(!holdRecovery){finishPending();return new Response(frames.join(''),{headers});}
    return new Response(new ReadableStream({start(controller){

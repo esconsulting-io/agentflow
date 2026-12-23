@@ -403,7 +403,7 @@ export function createSdkExperimentsRepository(
   ) {
     const { candidate, conversation } = target;
     const payload = laneOptions(lane, candidate);
-    const body={...payload,message:text,conversation_id:conversation.id,message_id:lane.message_id,stream:true};
+    const body={...payload,message:text,conversation_id:conversation.id,message_id:lane.message_id,stream:true as const};
     const controller=new AbortController();
     const request=sdk.request();
     const options={...request,body,signal:AbortSignal.any([signal,controller.signal,request.signal]),sseMaxRetryAttempts:1};
