@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { AcornFilePreview } from '@es-agentflow/acorn-ui-vue';
+import { AcornFilePreview, AcornInlineAlert } from '@es-agentflow/acorn-ui-vue';
 import type { FilePreviewState } from '@es-agentflow/acorn-ui-vue';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watchPostEffect } from 'vue';
 import { chatImagePreviewMime, chatPdfAssetsUrl } from '../../lib/chat-file-preview-kind';
 import { createOfficeAttachmentReader, officeAttachmentPreviewMaxBytes, readOfficeAttachment } from '../../lib/chat-office-attachment-preview';
 import { FilesSessionChangedError, workspaceFilePreviewKind } from '../../lib/workspace-files';
 import type { WorkspaceFileDetail, WorkspaceFilesRepository } from '../../lib/workspace-files';
-import { AcornText } from '../AcornTypography';
 import FileContentPreview from '../FileContentPreview.vue';
 
 const props = defineProps<{ detail: WorkspaceFileDetail; repository: WorkspaceFilesRepository }>();
@@ -89,10 +88,12 @@ onBeforeUnmount(() => lifetime.abort());
 
 <template>
   <template v-if="showText">
-    <FileContentPreview v-if="detail.text" :title="kind === 'text' ? detail.file.name : 'Extracted content'"
-      :content="detail.text" :language="language" :heading-level="4" />
-    <AcornText v-else size="sm"><p>{{ detail.file.processing === 'processing' ? 'This file is still processing.' : detail.file.error || 'No extracted content is available.' }}</p></AcornText>
-    <AcornText v-if="detail.file.truncated" role="status" size="sm"><p>This preview is truncated. Export the original file for its complete contents.</p></AcornText>
+    <AcornInlineAlert v-if="!detail.text" :tone="detail.file.processing === 'processing' ? 'info' : 'warning'" announcement="polite"><div data-acorn-inline-alert-message>{{ detail.file.processing === 'processing' ? 'This file is still processing.' : detail.file.error || 'No extracted content is available.' }}</div></AcornInlineAlert>
+    <template v-else>
+      <AcornInlineAlert v-if="detail.file.truncated" tone="info" announcement="polite"><div data-acorn-inline-alert-message>This preview is truncated. Export the original file for its complete contents.</div></AcornInlineAlert>
+      <FileContentPreview :title="kind === 'text' ? detail.file.name : 'Extracted content'"
+        :content="detail.text" :language="language" :heading-level="4" />
+    </template>
   </template>
   <AcornFilePreview v-else :preview="nativePreview" :pdf-assets-url="kind === 'pdf' ? chatPdfAssetsUrl : null" @file-preview-retry-request="loadOriginal">
     <div ref="officeContent" data-acorn-file-preview-content></div>

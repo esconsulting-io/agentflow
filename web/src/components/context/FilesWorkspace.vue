@@ -8,7 +8,7 @@ import CollectionLoadingAnnouncement from "../tables/CollectionLoadingAnnounceme
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,nextTick,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
-import {AcornBadge,AcornBox,AcornButton,AcornCollection,AcornConfirmationDialog,AcornDrawer,AcornFileType,AcornInformationList,AcornInlineAlert,AcornLoadingIndicator,AcornMainContent,AcornSplitLayout,AcornStack,AcornSurfaceHeader,AcornTable} from '@es-agentflow/acorn-ui-vue';
+import {AcornBadge,AcornBox,AcornButton,AcornCollection,AcornConfirmationDialog,AcornContentSection,AcornDrawer,AcornFileType,AcornInformationList,AcornInlineAlert,AcornLoadingIndicator,AcornMainContent,AcornSplitLayout,AcornStack,AcornSurfaceHeader,AcornTable} from '@es-agentflow/acorn-ui-vue';
 import type {AcornCollectionRef,CollectionActionRequestDetail,CollectionQueryRequestDetail,CollectionResult,CollectionRowActivateRequestDetail,CollectionValue,DrawerOpenChangeDetail,FilterSetChangeDetail,FilterSetValue} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
@@ -78,7 +78,8 @@ const collectionValue=computed<CollectionValue>(()=>({
  }:{}),
  result:catalogResult.value,
 }));
-const detail=shallowRef<WorkspaceFileDetail|null>(null),detailState=ref<'loading'|'ready'|'error'|'missing'|'retired'>('loading'),detailMessage=ref(''),downloading=ref(false),downloadMessage=ref('');
+const detail=shallowRef<WorkspaceFileDetail|null>(null),detailState=ref<'loading'|'ready'|'error'|'missing'|'retired'>('loading'),detailMessage=ref(''),downloading=ref(false),downloadMessage=ref(''),downloadFailed=ref(false);
+const previewBounds={primaryMin:384,companionMin:320,companionMax:320};
 const primary=ref<HTMLElement|null>(null),detailHeading=ref<HTMLElement|null>(null),lastOpener=shallowRef<{id:string;element:HTMLElement}|null>(null),narrow=ref(false);
 const previewDrawer=ref<InstanceType<typeof AcornDrawer>|null>(null);
 const previewReturn=shallowRef<HTMLElement|null>(null);
@@ -178,9 +179,9 @@ function changePage(next:number){
  emit('navigate',url({filePage:next>1?String(next):null}),false);
 }
 async function download(){
- const current=detail.value?.file;if(!current||downloading.value)return;downloadRequest?.abort();const operation=downloadRequest=new AbortController();downloading.value=true;downloadMessage.value='';
+ const current=detail.value?.file;if(!current||downloading.value)return;downloadRequest?.abort();const operation=downloadRequest=new AbortController();downloading.value=true;downloadMessage.value='';downloadFailed.value=false;
  try{const bytes=await props.repository.download(current,operation.signal);if(!alive||operation!==downloadRequest||operation.signal.aborted||current.id!==selected.value)return;const source=URL.createObjectURL(new Blob([new Uint8Array(bytes).buffer],{type:'application/octet-stream'}));const link=document.createElement('a');link.href=source;link.download=current.name;document.body.append(link);link.click();link.remove();blobs.set(source,setTimeout(()=>{URL.revokeObjectURL(source);blobs.delete(source);},1000));downloadMessage.value='Download started.';}
- catch(error){if(!alive||operation!==downloadRequest||operation.signal.aborted)return;if(error instanceof FilesSessionChangedError)retire();else downloadMessage.value='Couldn’t download this file. Try again.';}
+ catch(error){if(!alive||operation!==downloadRequest||operation.signal.aborted)return;if(error instanceof FilesSessionChangedError)retire();else{downloadFailed.value=true;downloadMessage.value='Couldn’t download this file. Try again.';}}
  finally{if(operation===downloadRequest)downloading.value=false;}
 }
 const fileDateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -252,7 +253,7 @@ holdStartupWhile(() => catalog.value === "loading" || (Boolean(selected.value) &
   <Teleport to="body"><FileUploadPanel v-if="uploading" ref="uploadPanel" :mutations="mutations" :revision="mutationRevision"
    :return-focus="uploadTrigger() ?? collection?.element ?? null" :can-sign-out="canSignOut"
    @close="close" @start="startUpload" @refresh="load()" @sign-out="emit('sign-out')" /></Teleport>
-  <Teleport to="body"><AcornDrawer ref="previewDrawer" :open="Boolean(selected)&&!uploading" controlled size="md"
+  <Teleport to="body"><AcornDrawer ref="previewDrawer" :open="Boolean(selected)&&!uploading" controlled size="lg"
   :initial-focus-element="detailHeading" :final-focus-element="previewReturn??recordOpener(selected)??collection?.element" @drawer-open-change="dismissPreview">
   <section data-acorn-drawer-content data-collection-detail="File preview">
    <header><AcornSurfaceHeader>
@@ -264,29 +265,32 @@ holdStartupWhile(() => catalog.value === "loading" || (Boolean(selected.value) &
     @select="remove" />
    </AcornSurfaceHeader></header>
    <div v-drawer-scroll-fade data-acorn-drawer-body>
-    <AcornBox inset="md" class="file-preview-container">
-     <div class="file-preview-layout">
-      <main class="file-preview-main" aria-label="File content">
-       <AcornInlineAlert v-if="detailState==='error'" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>{{detailMessage}}</div><div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="open">Retry preview</button></AcornButton></div></AcornInlineAlert>
-       <WorkspaceFilePreview v-else-if="detail" :key="detail.file.id" :detail="detail" :repository="repository" @session-ended="retire" />
-       <div v-else-if="detailState==='loading'" class="file-preview-loading" role="status"><AcornLoadingIndicator variant="spinner" aria-hidden="true" /><AcornText size="sm"><p>Loading file preview…</p></AcornText></div>
-       <AcornText v-else role="alert"><p>{{detailMessage||'This file is unavailable.'}}</p></AcornText>
-      </main>
-      <aside v-if="detail" class="file-preview-rail" aria-label="File information">
-       <AcornStack gap="--acorn-space-md">
-        <AcornHeading size="sm"><h3>Details</h3></AcornHeading>
+    <AcornSplitLayout :view="detail?'split':'primary'" companion-position="end" :resizable="false" :bounds="previewBounds"
+     primary-label="File content" companion-label="File information">
+     <template #primary><AcornBox inset="md"><AcornStack direction="block" align="stretch">
+      <AcornInlineAlert v-if="downloadMessage" :tone="downloadFailed?'critical':'success'" announcement="polite"><div data-acorn-inline-alert-message>{{downloadMessage}}</div></AcornInlineAlert>
+      <AcornInlineAlert v-if="mutationState.deletion.message" :tone="mutationState.deletion.phase==='deleting'?'info':'warning'" announcement="polite">
+       <div data-acorn-inline-alert-message>{{mutationState.deletion.message}}</div>
+       <div v-if="mutationState.deletion.phase==='uncertain'" data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" :disabled="mutationState.busy" @click="mutations.checkDeletion">Check deletion state</button></AcornButton></div>
+      </AcornInlineAlert>
+      <AcornInlineAlert v-if="detailState==='error'" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>{{detailMessage}}</div><div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="open">Retry preview</button></AcornButton></div></AcornInlineAlert>
+      <template v-else-if="!detail&&detailState==='loading'"><AcornLoadingIndicator variant="spinner" aria-hidden="true" /><AcornText size="sm" role="status"><p>Loading file preview…</p></AcornText></template>
+      <AcornInlineAlert v-else-if="!detail" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>{{detailMessage||'This file is unavailable.'}}</div></AcornInlineAlert>
+      <WorkspaceFilePreview v-else :key="detail.file.id" :detail="detail" :repository="repository" @session-ended="retire" />
+     </AcornStack></AcornBox></template>
+     <template v-if="detail" #companion><AcornBox inset="md">
+      <AcornContentSection layout="stacked" body-surface="plain">
+       <AcornHeading slot="heading"><h3>Details</h3></AcornHeading>
+       <AcornStack>
         <AcornInformationList layout="stacked" separators="none" value-width="full"><dl>
          <div><dt><AcornText size="sm" tone="secondary"><span>Type</span></AcornText></dt><dd><AcornText size="md"><span>{{detail.file.type||'Unknown'}}</span></AcornText></dd></div>
          <div><dt><AcornText size="sm" tone="secondary"><span>Size</span></AcornText></dt><dd><AcornText size="md"><span>{{workspaceFileSize(detail.file.size)}}</span></AcornText></dd></div>
          <div><dt><AcornText size="sm" tone="secondary"><span>Uploaded</span></AcornText></dt><dd><AcornText size="md"><span>{{date(detail.file.uploadedAt)}}</span></AcornText></dd></div>
         </dl></AcornInformationList>
-        <AcornText v-if="downloadMessage" role="status" size="sm"><p>{{downloadMessage}}</p></AcornText>
-        <AcornText v-if="mutationState.deletion.message" role="status" size="sm"><p>{{mutationState.deletion.message}}</p></AcornText>
-        <AcornButton v-if="mutationState.deletion.phase==='uncertain'" variant="secondary" size="sm"><button type="button" :disabled="mutationState.busy" @click="mutations.checkDeletion">Check deletion state</button></AcornButton>
        </AcornStack>
-      </aside>
-     </div>
-    </AcornBox>
+      </AcornContentSection>
+     </AcornBox></template>
+    </AcornSplitLayout>
    </div>
   </section>
  </AcornDrawer></Teleport>
@@ -297,13 +301,6 @@ holdStartupWhile(() => catalog.value === "loading" || (Boolean(selected.value) &
 .workspace-files-table { min-inline-size: 33rem; }
 .file-type-column { inline-size: 5rem; }
 .file-size-column { inline-size: 7rem; }
-.file-preview-layout { display:grid; grid-template-columns:minmax(0,1fr) 10rem; align-items:start; gap:var(--acorn-space-md); min-width:0; }
-.file-preview-container { container-type:inline-size; }
-.file-preview-main { min-width:0; }
-.file-preview-rail { min-width:0; overflow-wrap:anywhere; }
-.file-preview-loading { display:flex; align-items:center; gap:var(--acorn-space-sm); }
-@container (max-width: 32rem) { .file-preview-layout { grid-template-columns:minmax(0,1fr); gap:var(--acorn-space-lg); } }
-@media (max-width: 42rem) { .file-preview-layout { grid-template-columns:minmax(0,1fr); gap:var(--acorn-space-lg); } }
 .file-preview-title-compact { display:none; }
 @media (max-width: 42rem) { .file-preview-title-full { display:none; } .file-preview-title-compact { display:inline; } }
 @media (max-width: 42rem) { .file-preview-export-label { display:none; } }

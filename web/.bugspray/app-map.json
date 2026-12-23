@@ -11138,11 +11138,12 @@
       ],
       "facts": {
         "task": "inspect-and-export-file",
-        "layout": "file-preview-and-details-rail",
+        "layout": "content-details",
         "export": "surface-header",
         "delete": "surface-header",
         "metadata": "excludes-dominant-processing-state",
-        "width": "md"
+        "status": "inline-alert-before-content",
+        "width": "lg"
       },
       "modes": [
         {
@@ -11151,7 +11152,7 @@
           "facts": {
             "preview": "content-preview",
             "source": "extracted-text",
-            "rail": "stacked-information-list"
+            "details": "content-section-information-list"
           }
         },
         {
@@ -11160,7 +11161,7 @@
           "facts": {
             "preview": "file-preview",
             "source": "original-file",
-            "rail": "stacked-information-list"
+            "details": "content-section-information-list"
           }
         },
         {

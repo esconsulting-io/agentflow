@@ -5532,15 +5532,16 @@ export const routedViews = {
           files: ['src/components/context/FilesWorkspace.vue', 'src/components/context/WorkspaceFilePreview.vue', 'src/lib/workspace-files.ts', 'src/lib/sdk-workspace-files.ts'],
           facts: {
             task: 'inspect-and-export-file',
-            layout: 'file-preview-and-details-rail',
+            layout: 'content-details',
             export: 'surface-header',
             delete: 'surface-header',
             metadata: 'excludes-dominant-processing-state',
-            width: 'md',
+            status: 'inline-alert-before-content',
+            width: 'lg',
           },
           modes: {
-            extracted: { name: 'Read Markdown, code or extracted text', facts: { preview: 'content-preview', source: 'extracted-text', rail: 'stacked-information-list' } },
-            original: { name: 'Open an image, PDF or Office file', facts: { preview: 'file-preview', source: 'original-file', rail: 'stacked-information-list' } },
+            extracted: { name: 'Read Markdown, code or extracted text', facts: { preview: 'content-preview', source: 'extracted-text', details: 'content-section-information-list' } },
+            original: { name: 'Open an image, PDF or Office file', facts: { preview: 'file-preview', source: 'original-file', details: 'content-section-information-list' } },
             unsupported: { name: 'Export a file without a preview', facts: { preview: 'unsupported', export: 'original-file' } },
             unavailable: {
               name: 'Review file processing status',
