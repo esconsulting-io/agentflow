@@ -20,6 +20,23 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.18.0rc3] - 2026-12-23
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: leaves fewer rows in `agent_tools`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.18.0rc3 -->
+
+### What's Changed
+#### Other changes
+* [ES-1233] Point the legacy release ledger at the rewritten main by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2
+
+### New Contributors
+* @Ghvstcode made their first contribution in https://github.com/esconsulting-io/agentflow/pull/2
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/commits/v0.18.0rc3
+
 ## [0.17.0rc1] - 2026-12-21
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
