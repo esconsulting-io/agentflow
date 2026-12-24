@@ -13,7 +13,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from framework.content_sources import SUPPORTED_CONTENT_SUBDIRS
 from framework.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
 
-EXTENSION_API_VERSION = 1
+EXTENSION_API_VERSION = 2
 EXTENSION_EXPORT_NAME = "extension"
 SUPPORTED_EXTENSION_CONTENT_SUBDIRS = (*SUPPORTED_CONTENT_SUBDIRS, "eval_question_sets")
 
@@ -86,7 +86,7 @@ class AgentFlowExtension:
     register: Callable[[], None] | None = None
     content_root: Path | None = None
     # Unversioned installed descriptors were authored against v1, regardless of the host release.
-    api_version: int = 1
+    api_version: int = EXTENSION_API_VERSION
     migrations: ExtensionMigrationSet | None = None
     tenant_chat_settings: bool = False
     evaluation_question_sets: tuple[EvaluationQuestionSetContribution, ...] = ()

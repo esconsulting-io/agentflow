@@ -56,8 +56,6 @@ from framework.file_inputs.attachment_images import resolve_attachment_images
 from framework.file_inputs.user_content import build_user_content
 from framework.file_views import _unsupported
 from framework.image_formats import PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES
-from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.llm._prompt_cache import _apply_anthropic_history_cache, resolve_anthropic_cache_ttls
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import (
@@ -441,84 +439,6 @@ async def test_a_stored_turn_that_said_read_attachment_for_an_image_now_points_t
     assert _image_parts(request[1]) == []
 
 
-async def _search_with_images(
-    image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch, file_ids: list[str], model: str
-) -> tuple[Any, list[str]]:
-    queries: list[str] = []
-
-    async def _search(*, kb_ids, query, options, conversation_history):
-        queries.append(query)
-        return AutomaticKnowledgeSearch({"results": [{"id": "r1"}], "total_results": 1, "search_metadata": {}}, ())
-
-    monkeypatch.setattr(chat_preparation, "automatic_knowledge_search", _search)
-    _bind_context(image_chat)
-    outcome = await chat_preparation.search_knowledge_bases_best_effort(
-        ["kb-1"],
-        message="what does this show?",
-        model=model,
-        retrieval_options=resolve_agent_retrieval_options(KBRetrievalOptions(), None),
-        conversation_history_for_rewrite=None,
-        failure_label="KB search",
-        image_contents=await _attachment_contents(file_ids),
-    )
-    return outcome, queries
-
-
-async def test_a_caption_is_added_to_the_search_query(
-    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    file_id = await _upload(image_history_client, image_chat, _png())
-    seen: list[list[dict[str, Any]]] = []
-
-    def _caption(messages: list[dict[str, Any]]) -> str:
-        seen.append(messages[-1]["content"])
-        return "a red rectangle"
-
-    _serve_llm(monkeypatch, _ScriptedLLM(_caption))
-
-    outcome, queries = await _search_with_images(image_chat, monkeypatch, [file_id], _VISION_MODEL)
-
-    assert queries == ["what does this show?\n\n[image: a red rectangle]"]
-    assert outcome.warnings == []
-    assert [part["type"] for part in seen[0]] == ["text", "image_url"]
-
-
-async def test_a_caption_failure_warns_and_still_searches_the_text(
-    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    file_id = await _upload(image_history_client, image_chat, _png())
-
-    def _provider_down(_messages: list[dict[str, Any]]) -> str:
-        raise ConnectionError("vision provider unreachable")
-
-    _serve_llm(monkeypatch, _ScriptedLLM(_provider_down))
-
-    outcome, queries = await _search_with_images(image_chat, monkeypatch, [file_id], _VISION_MODEL)
-
-    assert queries == ["what does this show?"]
-    assert outcome.results == {"results": [{"id": "r1"}], "total_results": 1, "search_metadata": {}}
-    [warning] = outcome.warnings
-    assert (warning.source, warning.code) == ("knowledge_bases", "image_caption_failed")
-    assert "the caption call failed (ConnectionError)" in warning.message
-    assert "knowledge_bases (image_caption_failed)" in chat_preparation.context_loading_warning_block(outcome.warnings)
-
-
-async def test_no_vision_model_for_the_caption_warns_and_still_searches_the_text(
-    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    file_id = await _upload(image_history_client, image_chat, _png())
-    use_tenant_model_policy(
-        monkeypatch, platform_model_policy(enabled={_TEXT_ONLY_MODEL}), tenant_id=os.environ["TENANT"]
-    )
-
-    outcome, queries = await _search_with_images(image_chat, monkeypatch, [file_id], _TEXT_ONLY_MODEL)
-
-    assert queries == ["what does this show?"]
-    [warning] = outcome.warnings
-    assert warning.code == "image_caption_failed"
-    assert "no vision-capable model is available" in warning.message
-
-
 async def test_gif_is_not_advertised_or_accepted(image_history_client: AsyncClient, image_chat: dict[str, str]) -> None:
     assert ".gif" not in VISION_FILE_TYPES
     assert ".gif" not in view_file.get().description
@@ -854,10 +774,6 @@ async def test_a_follow_up_on_a_text_only_model_runs_on_a_vision_model_while_ima
 
     assert first is not None and supports_vision(first)
     assert again.model == first, "the turn model must stay the same while images stay in history"
-
-    rewrite_history = chat_preparation._conversation_history_for_query_rewrite(history)
-    assert [message["role"] for message in rewrite_history] == ["user", "assistant"]
-    assert "What is in this chart?" in rewrite_history[0]["content"]
 
     plain = _request("Hi", image_chat)
     await chat_preparation._use_vision_model_for_images(plain, [], [{"role": "user", "content": "Hi"}], principal)

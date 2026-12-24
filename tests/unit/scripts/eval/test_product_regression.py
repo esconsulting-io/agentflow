@@ -371,3 +371,78 @@ def test_repeating_questions_does_not_shrink_population_uncertainty(verdict):
     expected = (1 - radius, 1) if verdict == "pass" else (0, radius)
     assert intervals[0] == pytest.approx(expected)
     assert intervals[1] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("cap", "remaining", "status"),
+    [("15", "2", "preflight_passed"), (None, "2", "missing_budget_cap"), ("15", "0", "budget_exhausted")],
+)
+def test_profile_smoke_uses_only_selected_proxy_and_preflight(monkeypatch, tmp_path, cap, remaining, status):
+    monkeypatch.setenv("AGENTFLOW_URL", "https://wrong.test")
+    monkeypatch.setenv("AGENTFLOW_TOKEN", "unrelated")
+    request = tmp_path / "request.json"
+    request.write_text('{"name":"private"}')
+
+    def cli(command, **kwargs):
+        assert command == ["agentflow", "evals", "preflight", "--profile=dev", "--request-file", "-"]
+        assert json.loads(kwargs["input"]) == {"name": "private"}
+        return product.subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=json.dumps(
+                {
+                    "profile": "dev",
+                    "endpoint": "https://example.test/api/agentflow",
+                    "tenant": "team",
+                    "result": {
+                        "candidate_slots": 3,
+                        "judge_slots": 3,
+                        "max_cost_usd": cap,
+                        "budget_status": "available",
+                        "shared_budget": None,
+                        "user_budget": {"remaining_usd": remaining},
+                        "tool_effects_to_acknowledge": [],
+                    },
+                }
+            ).encode(),
+        )
+
+    monkeypatch.setattr(product.subprocess, "run", cli)
+    output, code = product.run(product.parse_args(["--profile", "dev", "smoke", "--request-file", str(request)]))
+    assert output["status"] == status
+    if status == "preflight_passed":
+        assert code == 0 and output["tenant"] == "team" and output["endpoint"] == "https://example.test/api/agentflow"
+    else:
+        assert code == 3
+
+
+def test_completed_batch_can_have_no_answers_but_negative_verdict_is_valid_execution(monkeypatch):
+    batch = receipt("r", verdicts=("fail",))
+    batch["candidates"] = [{}]
+    attempt = batch["questions"][0]["candidate_attempts"][0]
+    monkeypatch.setattr(product, "_api_request", lambda _args: (batch, 0))
+    args = product.parse_args(["--profile", "dev", "verify-run", "--run-id", "r"])
+    assert product.run(args) == ({"status": "executed", "judged": 1}, 0)
+    # Retrying a judge must not hide a new failure behind an old verdict.
+    judge = attempt["judge_attempts"][0]
+    attempt["judge_attempts"].append(dict(judge, attempt_number=2, status="failed", verdict=None))
+    assert product.run(args)[1] == 3
+    attempt.update(status="failed", judge_attempts=[])
+    assert product.run(args)[1] == 3
+
+
+def test_profile_rejection_never_falls_back_to_environment_token_or_prints_response(monkeypatch):
+    monkeypatch.setenv("AGENTFLOW_TOKEN", "unrelated")
+
+    def denied(command, **_kwargs):
+        return product.subprocess.CompletedProcess(
+            command, 3, stdout=b'{"status":"request_failed","http_status":403,"detail":"private"}', stderr=b"private"
+        )
+
+    monkeypatch.setattr(product.subprocess, "run", denied)
+    assert product.run(product.parse_args(["--profile", "dev", "access"])) == (
+        {"status": "request_failed", "http_status": 403},
+        3,
+    )
+    with pytest.raises(SystemExit):
+        product.parse_args(["--profile", "dev", "--base-url", "https://another.test", "access"])

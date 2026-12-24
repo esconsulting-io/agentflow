@@ -143,7 +143,6 @@ def _build_agent_data(name: str, config: AgentConfig) -> dict[str, Any]:
         "voice": config.voice,
         "style": config.style,
         "verbosity": config.verbosity,
-        "retrieval_mode": config.retrieval_mode,
         "llm_config": build_llm_config(config.llm_config),
         "max_turns": config.max_turns,
         "metadata": metadata,
@@ -246,7 +245,7 @@ async def _upsert_system_agents(db: PostgreSQLSessionPool) -> int:
     async with session_scope(db, None) as session:
         rows = await session.execute(
             text(
-                "SELECT name, is_system_agent, extra_metadata AS metadata, llm_config, retrieval_mode "
+                "SELECT name, is_system_agent, extra_metadata AS metadata, llm_config "
                 "FROM agents WHERE lower(name) = ANY(:names)"
             ),
             {"names": [name.lower() for name in configs]},
@@ -269,7 +268,6 @@ async def _upsert_system_agents(db: PostgreSQLSessionPool) -> int:
             # Retrieval and reasoning are tenant-owned after the system agent
             # is first materialized. Bootstrap continues converging code-owned
             # fields, but must not undo user choices made in Agent Configuration.
-            agent_data["retrieval_mode"] = existing.retrieval_mode
             if (
                 agent_config.tenant_configurable_llm
                 and tenant_configurable_llm_from_metadata(existing.metadata)

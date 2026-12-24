@@ -6,7 +6,7 @@ import {
 } from "@es-agentflow/sdk";
 import { parseAgentDetail, parseNewAgentTemplate, STYLES, VERBOSITIES, VOICES } from "../responses/agents.ts";
 import { parseAgentPromptBlocks, parseAgentPromptFullPreview, parsePromptBlockCatalog, parsePromptChip } from "../responses/prompts.ts";
-import { parseAgentLlmConfig, parseAgentLlmConfigUpdate, parseRetrievalMode } from "../responses/models.ts";
+import { parseAgentLlmConfig, parseAgentLlmConfigUpdate } from "../responses/models.ts";
 import { parseKBRetrievalOptions } from "../responses/knowledge-bases.ts";
 import { type AgentCreateOptions, type AgentUpdateFields, type AgentPreviewOptions, type PromptConfigurationSaveOptions, type PromptFullPreviewOptions } from "../responses/resources/agents.ts";
 import type { scopedCoreSession } from "../scoped-core-session.ts";
@@ -14,7 +14,6 @@ import type { scopedCoreSession } from "../scoped-core-session.ts";
 function checkSettings(body: AgentUpdateFields | AgentCreateOptions, create: boolean) {
   if (body.voice !== undefined && !VOICES.includes(body.voice)) throw new TypeError("Invalid response voice.");
   if (body.style !== undefined && !STYLES.includes(body.style)) throw new TypeError("Invalid response style.");
-  if (body.retrieval_mode !== undefined) parseRetrievalMode(body.retrieval_mode);
   if (body.kb_retrieval_options !== undefined) parseKBRetrievalOptions(body.kb_retrieval_options);
   if (body.llm_config != null) (create ? parseAgentLlmConfig : parseAgentLlmConfigUpdate)(body.llm_config);
   if (body.verbosity !== undefined && !VERBOSITIES.includes(body.verbosity)) throw new TypeError("Invalid response verbosity.");

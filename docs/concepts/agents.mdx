@@ -78,7 +78,7 @@ Every agent, root or sub-agent, is managed through `/api/v1/agents`:
 | Category | Fields | Notes |
 | --- | --- | --- |
 | Presentation | `name`, `label`, `display_name_override`, `description`, `icon`, `icon_type`, `icon_color`, `animation_type` | `name` is immutable on code-defined system agents (`409 AGENT_SYSTEM_READONLY`). Icons must be canonical keys from the UI icon contract. |
-| Model & runtime | `llm_config`, `max_turns`, `memory_policy`, `additional_context`, `retrieval_mode`, `kb_retrieval_options` | Explicit model settings are validated against the tenant model policy. When omitted, execution falls back through the tenant model waterfall. |
+| Model & runtime | `llm_config`, `max_turns`, `memory_policy`, `additional_context`, `kb_retrieval_options` | Explicit model settings are validated against the tenant model policy. When omitted, execution falls back through the tenant model waterfall. |
 | Response shaping | `voice`, `style`, `verbosity` | Rendered into the agent's `<response_preferences>` system block and overridable per chat turn. |
 | Availability & approval | `available`, `require_approval` | Unavailable agents cannot be chatted with, run, or delegated to (`MainAgent` is always available). `require_approval` gates delegation when the agent is invoked as a sub-agent. |
 | Interaction | `prompt_chips` | Send `prompt_chips: null` to reset chips to inherited or package defaults. |

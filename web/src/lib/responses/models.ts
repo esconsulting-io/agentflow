@@ -44,16 +44,6 @@ export type AgentLlmConfigUpdate = Pick<AgentLlmConfig, "model"> & {
   [Key in ResettableAgentLlmConfigKey]?: AgentLlmConfig[Key] | null;
 };
 
-export const RETRIEVAL_MODES = ["automatic", "tool_calls", "both"] as const;
-
-export type RetrievalMode = (typeof RETRIEVAL_MODES)[number];
-
-export function parseRetrievalMode(value: unknown): RetrievalMode {
-  if (typeof value !== "string" || !RETRIEVAL_MODES.includes(value as RetrievalMode)) {
-    throw new TypeError("retrieval_mode must be automatic, tool_calls, or both");
-  }
-  return value as RetrievalMode;
-}
 
 export interface ResolvedLlmConfig {
   model: string | null;

@@ -320,6 +320,7 @@ class Tool(Executable):
         concurrency: ToolConcurrencyMode = "bounded",
         parallel_safe: bool = False,
         side_effects: ToolSideEffects = "unclassified",
+        conversation_local: bool = False,
         runtime_visibility: str | None = TOOL_RUNTIME_VISIBILITY_ALWAYS,
         # Whether the tool only acts on sub-agents the calling agent delegates to.
         requires_sub_agents: bool = False,
@@ -451,6 +452,7 @@ class Tool(Executable):
         if side_effects not in {"unclassified", "none", "idempotent", "once"}:
             raise ValueError("Tool side_effects must be unclassified, none, idempotent or once")
         self.side_effects: ToolSideEffects = side_effects
+        self.conversation_local = conversation_local
         self.required_artifacts = frozenset(
             validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {name!r}")
         )

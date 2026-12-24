@@ -1,4 +1,4 @@
-import { parseReasoningConfig, parseResolvedLlmConfig, parseResponseFormat, parseRetrievalMode, type ReasoningConfig, type ResolvedLlmConfig, type ResponseFormat, type RetrievalMode } from "./models.ts";
+import { parseReasoningConfig, parseResolvedLlmConfig, parseResponseFormat, type ReasoningConfig, type ResolvedLlmConfig, type ResponseFormat } from "./models.ts";
 import { type KBRetrievalOptions, parseKBRetrievalOptions } from "./knowledge-bases.ts";
 import { type PromptChip, type PromptChipSource, requiredPromptChips, requirePromptChipSource } from "./prompts.ts";
 import { asRecord, type ExtensibleRecord, optionalBoolean, optionalNumber, optionalString } from "./types.ts";
@@ -90,7 +90,6 @@ export interface Agent {
   llm_config: Record<string, unknown>;
   resolved_llm_config: ResolvedLlmConfig;
   memory_policy: MemoryPolicySettings;
-  retrieval_mode: RetrievalMode;
   kb_retrieval_options: KBRetrievalOptions;
   prompt_chips: PromptChip[];
   prompt_chips_source: PromptChipSource;
@@ -122,7 +121,6 @@ export interface AgentDetail extends Agent {
 export type NewAgentTemplate = import("@es-agentflow/sdk").NewAgentTemplateResponse;
 
 export interface AgentRuntimeOverrides extends ExtensibleRecord {
-  retrieval_mode?: RetrievalMode | null;
   model?: string | null;
   temperature?: number | null;
   max_tokens?: number | null;
@@ -169,7 +167,6 @@ export const AGENT_SUMMARY_KEYS = [
   "llm_config",
   "resolved_llm_config",
   "memory_policy",
-  "retrieval_mode",
   "kb_retrieval_options",
   "prompt_chips",
   "prompt_chips_source",
@@ -262,7 +259,6 @@ export function agentSummaryFields(raw: Record<string, unknown>): Agent {
     llm_config: requireRecordField(raw, "llm_config"),
     resolved_llm_config: parseResolvedLlmConfig(raw["resolved_llm_config"]),
     memory_policy: parseMemoryPolicySettings(raw["memory_policy"]),
-    retrieval_mode: parseRetrievalMode(raw["retrieval_mode"]),
     kb_retrieval_options: parseKBRetrievalOptions(raw["kb_retrieval_options"]),
     prompt_chips: requiredPromptChips(raw, "prompt_chips"),
     prompt_chips_source: requirePromptChipSource(raw, "prompt_chips_source"),
@@ -354,12 +350,6 @@ export function parseAgentRuntimeOverrides(value: unknown): AgentRuntimeOverride
   const raw = asRecord(value, "AgentRuntimeOverrides");
   return {
     ...raw,
-    ...(raw["retrieval_mode"] !== undefined
-      ? {
-          retrieval_mode:
-            raw["retrieval_mode"] === null ? null : parseRetrievalMode(raw["retrieval_mode"]),
-        }
-      : {}),
     model: raw["model"] === null ? null : optionalString(raw["model"]),
     temperature: raw["temperature"] === null ? null : optionalNumber(raw["temperature"]),
     max_tokens: raw["max_tokens"] === null ? null : optionalNumber(raw["max_tokens"]),

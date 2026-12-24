@@ -1601,7 +1601,6 @@ async def test_candidate_catalog_preserves_runtime_defaults_and_display_override
         name="Customer Agent",
         display_name="Stored label",
         is_system_agent=False,
-        retrieval_mode="tool_calls",
     )
     invalid = candidate.model_copy(update={"id": "agent-invalid", "name": "Invalid", "llm_config": {"temperature": 25}})
     monkeypatch.setattr(
@@ -1618,7 +1617,6 @@ async def test_candidate_catalog_preserves_runtime_defaults_and_display_override
     member = authenticated_principal_fixture(user_id="lab-member", tenant_name="test")
     projected, rejected = await _agent_lab_candidates(member)
     assert projected.display_name == "Tenant display override"
-    assert projected.runtime_defaults.retrieval_mode == "tool_calls"
 
     assert not rejected.is_available and rejected.runtime_defaults is None
     assert rejected.unavailable_reason
@@ -1630,10 +1628,7 @@ async def test_candidate_catalog_preserves_runtime_defaults_and_display_override
 
 
 @pytest.mark.parametrize("summary_location", [None, "response", "effective"])
-@pytest.mark.parametrize("overrides,expected", [({}, "automatic"), ({"retrieval_mode": "tool_calls"}, "tool_calls")])
-async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_settings(
-    monkeypatch, overrides, expected, summary_location
-):
+async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_settings(monkeypatch, summary_location):
     monkeypatch.setattr("app.agent_lab_promotion.AgentDefinitionStore", lambda db: db)
     monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
     from app.endpoints import agent_lab
@@ -1641,11 +1636,10 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
     source = AgentConfig(
         id="agent-main",
         name="Source",
-        retrieval_mode="automatic",
         llm_config={"temperature": 1},
         knowledge_bases=[],
     )
-    overrides = {**overrides, "temperature": 0, "response_format": None}
+    overrides = {"temperature": 0, "response_format": None}
     if summary_location == "response":
         overrides["reasoning_summary"] = "detailed"
     session = ConversationData(
@@ -1742,7 +1736,6 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
         return
     result = await operation
     assert result.agent_id == "promoted"
-    assert create.await_args.kwargs["retrieval_mode"] == expected
     assert create.await_args.kwargs["llm_config"] == {"temperature": 0}
     assert create.await_args.kwargs["clone_source_agent_id"] == source.id
     assert create.await_args.kwargs["clone_source_config_fingerprint"] == "a" * 64

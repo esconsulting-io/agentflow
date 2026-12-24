@@ -186,13 +186,10 @@ async def test_preparing_runs_does_not_pin_shared_context_to_the_first_policy(pr
         return []
 
     monkeypatch.setattr(prepared_agent, "_resolve_selected_tool_definitions", tools)
-    prepared_agent.config.retrieval_mode = "both"
     await _prepare_run_trace_events(prepared_agent, request_context=request_context)
-    prepared_agent.config.retrieval_mode = "automatic"
     await _prepare_run_trace_events(prepared_agent, request_context=request_context)
 
-    assert request_context.memory_policy is None and request_context.retrieval_mode is None
-    assert [item.retrieval_mode for item in resolved] == ["both", "automatic"]
+    assert request_context.memory_policy is None
     for item in resolved:
         assert item is not request_context
         assert item.memory_policy.include_user_core is False and item.memory_policy.include_agent_core is False

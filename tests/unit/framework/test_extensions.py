@@ -855,7 +855,7 @@ def test_extension_loader_rejects_unsupported_api_and_bad_content_root(tmp_path:
     monkeypatch.syspath_prepend(str(tmp_path))
 
     try:
-        with pytest.raises(ExtensionLoadError, match="supports api_version=1"):
+        with pytest.raises(ExtensionLoadError, match="supports api_version=2"):
             load_extensions(["future_extension"], registry=ExtensionRegistry())
         with pytest.raises(ExtensionLoadError, match="content_root does not exist"):
             load_extensions(["missing_content"], registry=ExtensionRegistry())

@@ -101,6 +101,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
 
 @tool(
     concurrency="coordination",
+    conversation_local=True,
     supports_async=False,
     label="Ask Question",
     tags=["elicitation", "clarification", "questions"],

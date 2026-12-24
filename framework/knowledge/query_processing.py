@@ -1,7 +1,7 @@
 """Query processing before a knowledge-base search: conversation-aware rewrite, HyDE and multi-query expansion.
 
 ``search_queries`` runs once per search inside ``multi_kb_search.search_knowledge_bases``, so the retrieval tool,
-automatic retrieval and the search endpoints share it; ``SearchParams`` says which steps run. Each enabled step is
+and the search endpoints share it; ``SearchParams`` says which steps run. Each enabled step is
 one background LLM call. A step that fails raises (the provider's error, or ``SearchError`` for unusable output): a
 search never continues with the unprocessed query in place of a requested rewrite, passage or expansion.
 """

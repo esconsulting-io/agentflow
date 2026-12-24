@@ -233,6 +233,13 @@ class EvaluationTimeLimitExceeded(TimeoutError):
     """The harness's own per-attempt time limit expired; the chat itself reported no timeout."""
 
 
+def _attempt_error(exc: Exception, attempt_id: str) -> str:
+    if isinstance(exc, ApiError) and exc.code == ErrorCode.AGENT_CHAT_FAILED and exc.__cause__ is not None:
+        logger.exception("Evaluation chat failed", event="evaluation_chat_failed", data={"attempt_id": attempt_id})
+        return f"{exc.code}: {type(exc.__cause__).__name__} (attempt {attempt_id})"
+    return redact_text(f"{type(exc).__name__}: {exc}", max_chars=500)
+
+
 def _evaluation_error_category(exc: BaseException) -> str:
     if isinstance(exc, _EvaluationChatFailure):
         return exc.error_category
@@ -1277,7 +1284,7 @@ def _build_candidate_executor(
                         attempt_id=attempt.id,
                         status=await failure_status(exc, armed, chat_running=chat_running),
                         conversation_id=conversation_id,
-                        error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
+                        error=_attempt_error(exc, attempt.id),
                         error_category=_evaluation_error_category(exc),
                         failed_turn=turn,
                     ),

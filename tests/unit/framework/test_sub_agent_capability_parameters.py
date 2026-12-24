@@ -338,14 +338,12 @@ class TestSubAgentCapabilityParameters:
         class _StopAfterHandoff(Exception):
             pass
 
-        async def fake_prepare_delegated_knowledge(agent_id, retrieval_options, input, request_context, **kwargs):  # noqa: ARG001
-            # The delegated parent loop hands the run input to retrieval before anything else reads it.
-            captured["input"] = input
+        async def capture(self, message, context, **kwargs):
+            captured["input"] = message
             raise _StopAfterHandoff
+            yield
 
-        monkeypatch.setattr(
-            "framework.knowledge.delegated_retrieval.prepare_delegated_knowledge", fake_prepare_delegated_knowledge
-        )
+        monkeypatch.setattr(Agent, "_do", capture)
         sub = TypedHandoffSubAgentForTest(llm_service=Mock())
         request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED, memory_enabled=False)
 

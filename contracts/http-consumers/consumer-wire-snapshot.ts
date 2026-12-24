@@ -9315,11 +9315,6 @@ export interface components {
              */
             max_turns: number;
             /**
-             * Retrieval Mode
-             * @description How knowledge bases reach the model: searched per turn, tools or both.
-             */
-            retrieval_mode: string;
-            /**
              * Stored Llm Config
              * @description The agent's stored settings; absent keys resolve.
              */
@@ -9635,12 +9630,6 @@ export interface components {
              * @default false
              */
             require_approval?: boolean;
-            /**
-             * Retrieval Mode
-             * @default tool_calls
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             /** Skill Ids */
             skill_ids?: string[];
             /**
@@ -9801,11 +9790,6 @@ export interface components {
              */
             require_approval: boolean;
             resolved_llm_config: components["schemas"]["ResolvedLLMConfig"];
-            /**
-             * Retrieval Mode
-             * @enum {string}
-             */
-            retrieval_mode: "automatic" | "tool_calls" | "both";
             /** Revision */
             revision: number;
             /**
@@ -10970,12 +10954,6 @@ export interface components {
             memory_policy?: components["schemas"]["MemoryPolicy"];
             /** Name */
             name: string;
-            /**
-             * Retrieval Mode
-             * @default tool_calls
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             /** Skill Ids */
             skill_ids?: string[];
             /** Style */
@@ -11063,11 +11041,6 @@ export interface components {
             reasoning_summary?: ("auto" | "concise" | "detailed") | null;
             /** Response Format */
             response_format?: (components["schemas"]["JsonObjectResponseFormat"] | components["schemas"]["JsonSchemaResponseFormat"]) | null;
-            /**
-             * Retrieval Mode
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             /** Temperature */
             temperature?: number | null;
             /** Top P */
@@ -11169,11 +11142,6 @@ export interface components {
              */
             prompt_chips_source: "default" | "agent_override";
             resolved_llm_config: components["schemas"]["ResolvedLLMConfig"];
-            /**
-             * Retrieval Mode
-             * @enum {string}
-             */
-            retrieval_mode: "automatic" | "tool_calls" | "both";
             /**
              * Role
              * @enum {string}
@@ -11400,11 +11368,6 @@ export interface components {
             prompt_chips?: components["schemas"]["PromptChip"][] | null;
             /** Require Approval */
             require_approval?: boolean;
-            /**
-             * Retrieval Mode
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             /**
              * Style
              * @enum {string}
@@ -12944,11 +12907,6 @@ export interface components {
             response_format?: (components["schemas"]["JsonObjectResponseFormat"] | components["schemas"]["JsonSchemaResponseFormat"]) | null;
             /** Response Variants */
             response_variants?: components["schemas"]["ChatResponseVariant"][] | null;
-            /**
-             * Retrieval Mode
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             retrieval_options?: components["schemas"]["RetrievalOptions"] | null;
             /**
              * Retry Failed Turn
@@ -14228,11 +14186,6 @@ export interface components {
             reasoning_summary?: ("auto" | "concise" | "detailed") | null;
             /** Response Format */
             response_format?: (components["schemas"]["JsonObjectResponseFormat"] | components["schemas"]["JsonSchemaResponseFormat"]) | null;
-            /**
-             * Retrieval Mode
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             /** Temperature */
             temperature?: number | null;
             /** Top P */
@@ -18157,11 +18110,6 @@ export interface components {
             reasoning_summary?: ("auto" | "concise" | "detailed") | null;
             /** Response Format */
             response_format?: (components["schemas"]["JsonObjectResponseFormat"] | components["schemas"]["JsonSchemaResponseFormat"]) | null;
-            /**
-             * Retrieval Mode
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             /** Temperature */
             temperature?: number | null;
             /** Top P */
@@ -19804,7 +19752,7 @@ export interface components {
         };
         /**
          * KBRetrievalOptions
-         * @description An agent's retrieval defaults, used by its automatic retrieval and by its ``retrieval`` tool calls.
+         * @description An agent's retrieval defaults, used by its ``retrieval`` tool calls.
          *
          *     ``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` select the query processing both run.
          */
@@ -23238,12 +23186,6 @@ export interface components {
              * @description Tools derived by the destination's resource requirements.
              */
             required_tool_ids: string[];
-            /**
-             * Retrieval Mode
-             * @default tool_calls
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             /** Skill Ids */
             skill_ids: string[];
             /**
@@ -23355,12 +23297,6 @@ export interface components {
              * @description Tools derived by the destination's resource requirements.
              */
             required_tool_ids: string[];
-            /**
-             * Retrieval Mode
-             * @default tool_calls
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             /** Skill Ids */
             skill_ids: string[];
             /**
@@ -24476,12 +24412,6 @@ export interface components {
             /** Name */
             name: string;
             prompt_config: components["schemas"]["PromptConfigurationDraft"];
-            /**
-             * Retrieval Mode
-             * @default tool_calls
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             /** Skill Ids */
             skill_ids?: string[];
             /** Style */
@@ -24702,11 +24632,6 @@ export interface components {
             reasoning_summary?: ("auto" | "concise" | "detailed") | null;
             /** Response Format */
             response_format?: (components["schemas"]["JsonObjectResponseFormat"] | components["schemas"]["JsonSchemaResponseFormat"]) | null;
-            /**
-             * Retrieval Mode
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             /** Temperature */
             temperature?: number | null;
             /** Top P */
@@ -25162,11 +25087,6 @@ export interface components {
             /** Max Turns */
             max_turns: number;
             memory_policy: components["schemas"]["MemoryPolicy"];
-            /**
-             * Retrieval Mode
-             * @enum {string}
-             */
-            retrieval_mode: "automatic" | "tool_calls" | "both";
             /** Style */
             style: string;
             /** Verbosity */
@@ -27192,11 +27112,6 @@ export interface components {
             response_format?: (components["schemas"]["JsonObjectResponseFormat"] | components["schemas"]["JsonSchemaResponseFormat"]) | null;
             /** Response Variants */
             response_variants?: components["schemas"]["ChatResponseVariant"][] | null;
-            /**
-             * Retrieval Mode
-             * @enum {string}
-             */
-            retrieval_mode?: "automatic" | "tool_calls" | "both";
             retrieval_options?: components["schemas"]["RetrievalOptions"] | null;
             /**
              * Retry Failed Turn

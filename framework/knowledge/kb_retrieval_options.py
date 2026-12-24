@@ -32,7 +32,7 @@ _SEARCH_TUNING_FIELDS = (
 
 
 class KBRetrievalOptions(BaseModel):
-    """An agent's retrieval defaults, used by its automatic retrieval and by its ``retrieval`` tool calls.
+    """An agent's retrieval defaults, used by its ``retrieval`` tool calls.
 
     ``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` select the query processing both run.
     """
@@ -140,12 +140,6 @@ class RetrievalOptions(BaseModel):
         if value is None:
             raise ValueError(f"retrieval option {name!r} is unresolved; apply resolve_agent_retrieval_options first")
         return value
-
-    @property
-    def context_chunk_limit(self) -> int:
-        """Most chunks per KB packed into the model input: each hit with its neighbouring chunks."""
-        limit = min(self._resolved("limit"), KB_RETRIEVAL_LIMIT_MAX)
-        return limit * (1 + 2 * self._resolved("neighboring_chunks_count"))
 
     def to_search_params(
         self, *, query: str, conversation_history: list[ConversationHistoryMessage] | None

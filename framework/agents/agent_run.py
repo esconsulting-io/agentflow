@@ -70,7 +70,6 @@ from framework.guardrails.execution import (
 )
 from framework.guardrails.parsing import guardrail_conversation_context
 from framework.guardrails.prompt_block import resolve_prompt_guardrail_turn
-from framework.knowledge import delegated_retrieval
 from framework.llm.context_snapshot import attach_context_usage_snapshot
 from framework.llm.model_registry import normalize_supported_model_id, supports_vision
 from framework.llm.reasoning import ReasoningConfig
@@ -99,7 +98,6 @@ from framework.observability.llmobs import (
 from framework.security.redaction import redact_text
 from framework.tools.foreground_approvals import resumed_foreground_turn_budget
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.retrieval_mode import resolve_retrieval_mode
 from framework.vision.image_parts import count_attachment_images
 
 if TYPE_CHECKING:
@@ -825,7 +823,6 @@ class _RunPreparation:
         )
         self.trace_recorder = TracePhaseRecorder(self.context)
         # Resolve run-owned policy without rewriting a caller's reusable context.
-        retrieval_mode = resolve_retrieval_mode(self.agent.config.retrieval_mode, self.request_context.retrieval_mode)
         self.request_context = dataclasses.replace(
             self.request_context,
             memory_policy=effective_memory_policy(
@@ -838,7 +835,6 @@ class _RunPreparation:
             archival_recall_items=self.request_context.archival_recall_items
             if self.request_context.memory_enabled
             else [],
-            retrieval_mode=retrieval_mode,
         )
 
         self.recovered_user_seq = (
@@ -846,15 +842,6 @@ class _RunPreparation:
             if self.context.parent_call_id is None or resumed_foreground_turn_budget(self.context) is not None
             else None
         )
-
-        if self.request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED:
-            await delegated_retrieval.prepare_delegated_knowledge(
-                self.agent._db_agent_id,
-                self.agent.config.kb_retrieval_options,
-                self.input,
-                self.request_context,
-                model=self.model or self.agent.config.llm_config.get("model"),
-            )
 
         request_context_result: dict[str, Any] = {}
         with self.trace_recorder.capture(
@@ -871,7 +858,6 @@ class _RunPreparation:
             turn_tools = await self.agent.resolve_turn_tools(
                 self.selected_tools,
                 request_context=self.request_context,
-                retrieval_mode=retrieval_mode,
             )
             self.cached_tools, self.allowed_tool_names = turn_tools.definitions, turn_tools.names
             self.allowed_artifact_types = turn_tools.artifact_types

@@ -93,7 +93,6 @@ class AgentContextModel(BaseModel):
     style: str
     verbosity: str
     max_turns: int = Field(description="Most tool-calling turns one run may take.")
-    retrieval_mode: str = Field(description="How knowledge bases reach the model: searched per turn, tools or both.")
 
 
 class AgentContextPromptBlock(BaseModel):
@@ -357,7 +356,6 @@ async def get_agent_context(
             style=config.style,
             verbosity=config.verbosity,
             max_turns=config.max_turns,
-            retrieval_mode=config.retrieval_mode,
         ),
         prompt=AgentContextPrompt(
             blocks=[

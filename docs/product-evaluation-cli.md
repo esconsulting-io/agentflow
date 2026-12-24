@@ -2,7 +2,37 @@
 
 `python -m scripts.eval.product` uses the authenticated in-app evaluation API. It has no independent judge, rubric, replay engine or TSV format. The dashboard runner uses this same product lifecycle. The former standalone replay and five-dimension judge commands are retired.
 
-Set `AGENTFLOW_TOKEN` to the caller's bearer token and pass the API origin with `--base-url` (or `AGENTFLOW_URL`). The client does not load `.env`, resolve provider credentials or follow redirects. Remote origins require HTTPS; loopback HTTP supports disposable local qualification.
+## Authenticated rollout checks
+
+With the matching `@useagentflow/cli` on PATH, sign in once per deployment using its **app URL**. For example, these profiles select Syncly dev-next and the syncly workspace in Honeycomb dev.
+
+```bash
+agentflow login https://syncly.next.syncly-dev.net --profile syncly-dev
+agentflow login https://web-dev.useagentflow.co --profile honeycomb-dev --tenant syncly
+```
+
+The CLI discovers the API endpoint, handles browser sign-in, and refreshes the saved profile. Python passes request JSON over stdin. Profile selection takes precedence over environment settings. A failed profile never retries with an unrelated token. Do not copy personal credentials into CI.
+
+After a rollout, run these checks with the target's profile and a reviewed run request using that deployment's own question set, candidates, judge and spending cap.
+
+```bash
+python -m scripts.eval.product --profile "$PROFILE" access
+python -m scripts.eval.product --profile "$PROFILE" smoke --request-file "$REQUEST"
+```
+
+Both checks are read-only. Check the returned endpoint and tenant. Syncly derives its tenant from the identity and can report a null tenant. The smoke check calls preflight and requires candidate and judge slots, available budget, a positive cap and no pending tool approvals. It cannot verify worker or provider health.
+
+For end-to-end verification, use the ID of a newly completed, explicitly authorized run from that rollout. Check that the saved questions retain the intended environment and tool effects policy before starting paid work.
+
+```bash
+python -m scripts.eval.product --profile "$PROFILE" verify-run --run-id "$RUN_ID"
+```
+
+This fails if the latest attempt or judge for any candidate is missing, incomplete or unscorable, even when the batch reports completed. A scored negative verdict is valid execution. Use the scoring and comparison commands for quality.
+
+## Direct API access
+
+Alternatively, set `AGENTFLOW_TOKEN` to the caller's bearer token and pass the API origin with `--base-url` (or `AGENTFLOW_URL`). The client does not load `.env`, resolve provider credentials or follow redirects. Remote origins require HTTPS; loopback HTTP supports disposable local qualification.
 
 Prepare a JSON object matching `POST /api/v1/evals/runs`: saved question-set IDs, agent ID, candidate model/reasoning settings, optional explicit judge settings and an exact `max_cost_usd`. A candidate may also carry a display `label` and configuration `overrides` (see [Compare configurations in a run](evaluation-improvements.md#compare-configurations-in-a-run)). Use IDs from the target deployment's current catalogs.
 

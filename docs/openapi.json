@@ -624,11 +624,6 @@
             "title": "Max Turns",
             "type": "integer"
           },
-          "retrieval_mode": {
-            "description": "How knowledge bases reach the model: searched per turn, tools or both.",
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "stored_llm_config": {
             "additionalProperties": {
               "$ref": "#/components/schemas/JsonValue"
@@ -656,8 +651,7 @@
           "voice",
           "style",
           "verbosity",
-          "max_turns",
-          "retrieval_mode"
+          "max_turns"
         ],
         "title": "AgentContextModel",
         "type": "object"
@@ -1374,16 +1368,6 @@
             "title": "Require Approval",
             "type": "boolean"
           },
-          "retrieval_mode": {
-            "default": "tool_calls",
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "skill_ids": {
             "items": {
               "type": "string"
@@ -1757,15 +1741,6 @@
           "resolved_llm_config": {
             "$ref": "#/components/schemas/ResolvedLLMConfig"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "revision": {
             "title": "Revision",
             "type": "integer"
@@ -1916,7 +1891,6 @@
           "llm_config",
           "resolved_llm_config",
           "memory_policy",
-          "retrieval_mode",
           "kb_retrieval_options",
           "prompt_chips",
           "prompt_chips_source",
@@ -5401,16 +5375,6 @@
             "title": "Name",
             "type": "string"
           },
-          "retrieval_mode": {
-            "default": "tool_calls",
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "skill_ids": {
             "items": {
               "type": "string"
@@ -5781,15 +5745,6 @@
             ],
             "title": "Response Format"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "temperature": {
             "anyOf": [
               {
@@ -6009,15 +5964,6 @@
           "resolved_llm_config": {
             "$ref": "#/components/schemas/ResolvedLLMConfig"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "role": {
             "enum": [
               "agent",
@@ -6104,7 +6050,6 @@
           "llm_config",
           "resolved_llm_config",
           "memory_policy",
-          "retrieval_mode",
           "kb_retrieval_options",
           "prompt_chips",
           "prompt_chips_source",
@@ -6582,15 +6527,6 @@
           "require_approval": {
             "title": "Require Approval",
             "type": "boolean"
-          },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
           },
           "style": {
             "enum": [
@@ -10817,15 +10753,6 @@
             ],
             "title": "Response Variants"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "retrieval_options": {
             "anyOf": [
               {
@@ -14465,15 +14392,6 @@
               }
             ],
             "title": "Response Format"
-          },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
           },
           "temperature": {
             "anyOf": [
@@ -25907,15 +25825,6 @@
             ],
             "title": "Response Format"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "temperature": {
             "anyOf": [
               {
@@ -30270,7 +30179,7 @@
       },
       "KBRetrievalOptions": {
         "additionalProperties": false,
-        "description": "An agent's retrieval defaults, used by its automatic retrieval and by its ``retrieval`` tool calls.\n\n``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` select the query processing both run.",
+        "description": "An agent's retrieval defaults, used by its ``retrieval`` tool calls.\n\n``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` select the query processing both run.",
         "properties": {
           "enable_hyde": {
             "default": false,
@@ -40192,16 +40101,6 @@
             "title": "Required Tool Ids",
             "type": "array"
           },
-          "retrieval_mode": {
-            "default": "tool_calls",
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "skill_ids": {
             "items": {
               "type": "string"
@@ -40502,16 +40401,6 @@
             },
             "title": "Required Tool Ids",
             "type": "array"
-          },
-          "retrieval_mode": {
-            "default": "tool_calls",
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
           },
           "skill_ids": {
             "items": {
@@ -43546,16 +43435,6 @@
           "prompt_config": {
             "$ref": "#/components/schemas/PromptConfigurationDraft"
           },
-          "retrieval_mode": {
-            "default": "tool_calls",
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "skill_ids": {
             "items": {
               "type": "string"
@@ -44174,15 +44053,6 @@
               }
             ],
             "title": "Response Format"
-          },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
           },
           "temperature": {
             "anyOf": [
@@ -45463,15 +45333,6 @@
           "memory_policy": {
             "$ref": "#/components/schemas/MemoryPolicy"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "style": {
             "title": "Style",
             "type": "string"
@@ -45488,7 +45349,6 @@
         "required": [
           "llm_config",
           "memory_policy",
-          "retrieval_mode",
           "max_turns",
           "voice",
           "style",
@@ -51793,15 +51653,6 @@
               }
             ],
             "title": "Response Variants"
-          },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
           },
           "retrieval_options": {
             "anyOf": [

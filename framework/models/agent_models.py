@@ -27,7 +27,6 @@ from framework.personalization import (
     normalize_voice,
 )
 from framework.utils.prompt_validation import validate_prompt_block_ids
-from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 AGENT_TOOL_COUNT_DESCRIPTION = (
     "Number of active direct agent_tools assignments that are visible in the client catalog; "
@@ -113,7 +112,6 @@ class AgentConfig(BaseAgentInfo):
     llm_config: dict[str, Any] = Field(default_factory=dict)
     _explicit_llm_config_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
-    retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE
     additional_context: dict[str, Any] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
     voice: str = DEFAULT_VOICE

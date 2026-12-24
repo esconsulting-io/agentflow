@@ -1004,7 +1004,6 @@ async def test_runtime_gates_hide_passive_skills_without_changing_assignments(cu
         configured = await AgentFactory.create_from_db(agent._db_agent_id)
         context = RuntimeContext(
             memory_enabled=True,
-            retrieval_mode="automatic",
             knowledge_bases=[],
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
             interactive_client=False,

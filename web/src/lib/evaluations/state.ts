@@ -24,6 +24,7 @@ export function questionSetInput(input: SetInput): SetInput | null {
   if (!name || name.length > 255 || !input.questions.length) return null;
   const questions = input.questions.map(item => ({
     scenario_id: item.scenario_id,
+    ...(item.tool_effects_mode != null ? { tool_effects_mode: item.tool_effects_mode } : {}),
     eval_environment: item.eval_environment,
     turns: item.turns.map(turn => ({ ...turn, question: turn.question.trim(), expected_answer: turn.expected_answer.trim() })),
     ...(item.tool_mocks?.length ? { tool_mocks: item.tool_mocks } : {}),

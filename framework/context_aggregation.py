@@ -2,7 +2,6 @@
 Prompt context aggregation utilities.
 
 This module centralizes how we turn:
-- KB search results (from `framework.knowledge.multi_kb_search`)
 - Uploaded file attachments (from `framework.attachments`)
 and additional entity context (e.g. Salesforce @ mentions)
 into a compact, deterministic LLM input string.
@@ -18,7 +17,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from framework.citations.kb_search_model_view import build_kb_chunk_model_view
 from framework.context.document_rendering import (
     DOCUMENT_HEAD_CHARS,
     DOCUMENT_TAIL_CHARS,
@@ -34,84 +32,17 @@ from framework.context.system_context import (
     named_context_block,
     wrap_turn_context,
 )
-from framework.llm.model_registry import get_model_context_window
 from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.utils.token_count import count_text_tokens
 
 logger = get_logger()
-
-MAX_AUTOMATIC_KB_TOKENS = 16_384
 
 
 @dataclass(frozen=True)
 class AggregatedInput:
     llm_input: str
-    kb_ids: list[str]
-    kb_results_total: int
-    kb_results_included: int
     file_count: int
     entity_count: int
     enrichment_data: dict[str, Any] | None = None  # Structured enrichment for DB persistence
-
-
-def _group_kb_results(
-    kb_results: dict[str, Any] | None,
-    *,
-    max_results_per_kb: int,
-    model: str | None,
-) -> tuple[list[str], int, int, list[str]]:
-    """Pack complete ranked hits within one token allowance shared by all KBs."""
-    if kb_results is None or not kb_results["results"]:
-        return [], kb_results["total_results"] if kb_results is not None else 0, 0, []
-
-    # Preparation may precede model selection. Bound the complete retrieval even in that case.
-    window = get_model_context_window(model) if model else None
-    remaining = min(MAX_AUTOMATIC_KB_TOKENS, window // 4) if window else MAX_AUTOMATIC_KB_TOKENS
-    groups: dict[tuple[str, str], list[str]] = {}
-    included = 0
-    for hit in kb_results["results"]:
-        kb_id, kb_name = hit["kb_id"], hit["kb_name"]
-        header = f'<retrieved_knowledge name="{xml_attr(kb_name)}"'
-        if kb_id:
-            header += f' uuid="{xml_attr(kb_id)}"'
-        header += ">"
-        key = (kb_id, header)
-        lines = groups.get(key, [])
-        if len(lines) >= max_results_per_kb:
-            continue
-        try:
-            chunk, document = build_kb_chunk_model_view(hit)
-        except ValueError as exc:
-            logger.warning(
-                "Skipping KB result without a readable chunk",
-                event="context_aggregation.kb_result_skipped",
-                data={"kb_id": kb_id, **exception_log_data(exc)},
-            )
-            continue
-        result = named_context_block(
-            "result",
-            chunk.content,
-            attrs={
-                "index": len(lines) + 1,
-                "file": document.file_name,
-                "type": "kb",
-                "id": chunk.citation_id,
-                "chunk_index": chunk.chunk_index,
-                "source": chunk.source,
-                "section": chunk.section,
-            },
-        )
-        addition = "\n" + result if lines else f"{header}\n{result}\n</retrieved_knowledge>\n\n"
-        cost = count_text_tokens(addition)
-        if cost > remaining:
-            continue
-        remaining -= cost
-        groups.setdefault(key, []).append(result)
-        included += 1
-
-    blocks = ["\n".join([header, *lines, "</retrieved_knowledge>"]) for (_, header), lines in groups.items()]
-    return blocks, kb_results["total_results"], included, [kb_id for kb_id, _ in groups]
 
 
 UNAVAILABLE_REASON_GUIDANCE = (
@@ -234,12 +165,9 @@ def _format_entity_tags(
 def build_llm_input_with_context_tags(
     *,
     message: str,
-    kb_results: dict[str, Any] | None = None,
     attachments: list[AttachedDocument] | None = None,
     entities: list[ResolvedMention] | None = None,
     unavailable: list[UnavailableContextRef] | None = None,
-    max_kb_results_per_kb: int = 5,
-    model: str | None = None,
     max_document_chars: int = MAX_DOCUMENT_CHARS,
     document_head_chars: int = DOCUMENT_HEAD_CHARS,
     document_tail_chars: int = DOCUMENT_TAIL_CHARS,
@@ -260,12 +188,6 @@ def build_llm_input_with_context_tags(
     )
     unavailable_tag = _format_unavailable_tag([*(unavailable or []), *budget_dropped])
 
-    kb_blocks, kb_total, kb_included, kb_ids = _group_kb_results(
-        kb_results,
-        max_results_per_kb=max_kb_results_per_kb,
-        model=model,
-    )
-
     doc_tags = [
         render_attached_document(
             document,
@@ -276,9 +198,8 @@ def build_llm_input_with_context_tags(
         for document in attachments
     ]
 
-    # Deterministic ordering inside turn_context: mentions -> unavailable -> KB -> documents.
     llm_input = message
-    context_parts = [*entity_tags, *([unavailable_tag] if unavailable_tag else []), *kb_blocks, *doc_tags]
+    context_parts = [*entity_tags, *([unavailable_tag] if unavailable_tag else []), *doc_tags]
     if context_parts:
         connected_source_data = data_provenance_disclosure(
             "\n\n".join(context_parts),
@@ -291,12 +212,6 @@ def build_llm_input_with_context_tags(
     # This allows the LLM to receive the enriched input while the UI shows only
     # the original user message; on history reconstruction the two are recomposed.
     enrichment: dict[str, Any] = {}
-    if kb_total > 0:
-        enrichment["kb_results"] = {
-            "kb_ids": [kid for kid in kb_ids if kid],
-            "total": kb_total,
-            "included": kb_included,
-        }
     if attachments:
         enrichment["attachments"] = [
             {"file_id": document.file_id, "filename": document.filename, "file_type": document.file_type}
@@ -309,9 +224,6 @@ def build_llm_input_with_context_tags(
 
     return AggregatedInput(
         llm_input=llm_input,
-        kb_ids=[kid for kid in kb_ids if kid],
-        kb_results_total=kb_total,
-        kb_results_included=kb_included,
         file_count=len(attachments),
         entity_count=len(entity_tags),
         enrichment_data=enrichment if enrichment else None,

@@ -139,12 +139,18 @@ class _Lab:
         return response
 
     async def body(
-        self, *overrides: dict[str, Any] | None, mode: str = "live", baseline: bool = True
+        self,
+        *overrides: dict[str, Any] | None,
+        mode: str = "live",
+        baseline: bool = True,
+        required: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         """A run request with one changed candidate per ``overrides``, after the unchanged one unless ``baseline`` is
         false. Every candidate costs a full turn and a judge call, so leave out a baseline the test does not read."""
         question = EvaluationQuestionInput(
-            turns=[QuestionTurn(question="Candidate question", expected_answer="x")],
+            turns=[
+                QuestionTurn(question="Candidate question", expected_answer="x", required_tool_calls=list(required))
+            ],
             scenario_id="setup",
             tool_effects_mode=mode,
         )
@@ -305,7 +311,11 @@ async def test_candidate_runs_its_whole_setup_live_and_isolated_and_saves_none_o
                 *_function_call(1, "load_skill", {"skill_name": _SKILL["name"], "file_path": "references/steps.md"}),
                 *_function_call(2, "load_artifact_spec", {"name": "table"}),
                 *_function_call(3, "retrieval", {"query": "incident", "search_type": "keyword"}),
-                *_function_call(4, "save_as_file", {"ref": "art_missing", "format": "csv"}),
+                *(
+                    _function_call(4, "save_as_file", {"ref": "art_missing", "format": "csv"})
+                    if "save_as_file" in _tool_names(call)
+                    else []
+                ),
                 *_function_call(5, lab.child_name, {"message": "Delegated check", "blocking": True}),
             ]
         handle = re.search(r'"cite": "(c\d+)"', _outputs(call)["retrieval"])
@@ -356,7 +366,7 @@ async def test_candidate_runs_its_whole_setup_live_and_isolated_and_saves_none_o
         changed = attempts[-1]
 
         first, answered = (call for call in lab.calls if "calculator" in _tool_names(call))
-        assert {"retrieval", "read_kb_document", "load_artifact_spec"} <= _tool_names(first)
+        assert {"retrieval", "read_kb_document", "load_artifact_spec", "update_artifact"} <= _tool_names(first)
         for offered in ("Drafted supplier checks", policy_kb.name, "Cite the policy.", "table"):
             assert offered in _prompt(first)
         assert "Saved supplier checks" not in _prompt(first)
@@ -383,7 +393,7 @@ async def test_candidate_runs_its_whole_setup_live_and_isolated_and_saves_none_o
     isolated = await lab.client.post("/api/v1/evals/runs", json=isolated_body, headers={"Idempotency-Key": uuid4().hex})
     assert isolated.status_code == 202, isolated.text
     _, results = await completed(isolated.json())
-    assert "TOOL_MOCK_REQUIRED" in results["save_as_file"]
+    assert "save_as_file" not in results
 
     created = await lab.create(body)
     changed, results = await completed(created)
@@ -982,3 +992,13 @@ async def test_applying_replaced_blocks_changes_them_for_this_agent_only_and_rol
     )
     assert (await _prompt_state(other, lab.user.user_id))[0] == other_blocks
     assert "Shared house rule." in await _turn_prompt(lab)
+
+
+async def test_isolated_required_effect_is_rejected_before_queueing(lab):
+    (tool_id,) = await _tool_ids("save_as_file")
+    body = await lab.body({"tools": {"add": [tool_id]}}, mode="isolated", baseline=False, required=("save_as_file",))
+    for path in ("/api/v1/evals/runs/preflight", "/api/v1/evals/runs"):
+        response = await lab.client.post(path, json=body, headers={"Idempotency-Key": uuid4().hex})
+        assert response.status_code == 422, response.text
+        assert "save_as_file" in response.json()["message"] and "saved response" in response.json()["message"]
+    assert lab.calls == []

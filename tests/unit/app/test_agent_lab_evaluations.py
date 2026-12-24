@@ -801,7 +801,6 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
         knowledge_bases=[],
         memory_policy="off",
         kb_retrieval_options=None,
-        retrieval_mode="automatic",
     )
     database = SimpleNamespace(
         get_agent=AsyncMock(return_value=source_agent),

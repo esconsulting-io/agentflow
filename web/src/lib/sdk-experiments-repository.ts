@@ -43,7 +43,7 @@ import { parseAgentToolSummary } from "./responses/tools.ts";
 import { parseArtifact, parseArtifactTypeSummary } from "./responses/artifacts.ts";
 import { parseConversationMetadata, parseConversationTimeline } from "./responses/conversations.ts";
 import { parseKnowledgeBaseSummary } from "./responses/knowledge-bases.ts";
-import { parseModelInfo, type ModelInfo, parseRetrievalMode, parseResponseFormat, parseReasoningConfig } from "./responses/models.ts";
+import { parseModelInfo, type ModelInfo, parseResponseFormat, parseReasoningConfig } from "./responses/models.ts";
 import { parseSkill } from "./responses/skills.ts";
 import { parseEvent } from "./responses/events.ts";
 import type { AgentLabCandidate, AgentLabEffectiveConfig } from "./responses/evaluations.ts";
@@ -212,7 +212,6 @@ function laneOptions(lane: AgentLabMessageLane, candidate: AgentLabCandidate) {
     top_p: runtime.top_p, frequency_penalty: runtime.frequency_penalty, presence_penalty: runtime.presence_penalty,
     reasoning: runtime.reasoning == null ? undefined : parseReasoningConfig(runtime.reasoning), include_reasoning: runtime.include_reasoning, reasoning_summary: runtime.reasoning_summary,
     response_format: runtime.response_format == null ? undefined : parseResponseFormat(runtime.response_format),
-    retrieval_mode: runtime.retrieval_mode == null ? undefined : parseRetrievalMode(runtime.retrieval_mode),
     selected_tools: effective?.selected_tools, skills: effective?.skills, artifacts: effective?.artifacts,
     prompt_blocks: effective?.prompt_blocks, prompt_block_removals: effective?.prompt_block_removals,
   };

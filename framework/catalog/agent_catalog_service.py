@@ -81,7 +81,7 @@ _AGENT_CATALOG_SQL = """
                 )
                 SELECT a.id, a.revision, a.name, a.description, a.icon, a.is_system_agent,
                        a.llm_config, a.memory_policy, a.prompt_chips,
-                       a.retrieval_mode, a.kb_retrieval_options, a.max_turns, a.voice, a.style, a.verbosity,
+                       a.kb_retrieval_options, a.max_turns, a.voice, a.style, a.verbosity,
                        a.keep_messages, a.created_by_user_id, a.sub_agent_count,
                        a.created_at, a.updated_at, a.archived_at IS NULL AS is_active, a.available,
                        CASE WHEN a.id = :detail_agent_id THEN a.additional_context

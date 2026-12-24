@@ -5,7 +5,6 @@ from typing import Any
 
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.utils.retrieval_mode import resolve_retrieval_mode
 
 
 def model_turn_inputs(
@@ -21,7 +20,6 @@ def model_turn_inputs(
         request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, memory_enabled=False)
     request_context = replace(
         request_context,
-        retrieval_mode=resolve_retrieval_mode(agent.config.retrieval_mode, request_context.retrieval_mode),
     )
     if system_messages is None:
         system_messages = agent._build_system_messages(request_context=request_context)

@@ -115,7 +115,6 @@ from framework.utils.prompt_validation import (
     validate_prompt_block_placement,
     validate_prompt_tags,
 )
-from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 logger = get_logger()
 
@@ -896,13 +895,6 @@ class BaseAgentRequest(AgentRuntimeOverrides):
                 raise ValueError(error)
         return self
 
-    @field_validator("retrieval_mode", mode="before")
-    @classmethod
-    def reject_null_retrieval_mode(cls, value: Any) -> Any:
-        if value is None:
-            raise ValueError("retrieval_mode cannot be null; omit it to use the agent setting")
-        return value
-
     message: str = Field(..., max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     title: str | None = Field(default=None, max_length=255)
     # Continuation token: when present the server looks up the existing row
@@ -948,7 +940,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     attachment_ids: list[str] | None = None  # List of file IDs from upload
 
     # Knowledge base integration
-    knowledge_bases: list[str] | None = None  # KB scope for tools and opt-in automatic search
+    knowledge_bases: list[str] | None = None  # KB scope for tools
     retrieval_options: RetrievalOptions | None = None  # Optional per-run KB search tuning
 
     # Skills override (allowlist; narrows agent's effective skill catalog for this run)
@@ -1556,7 +1548,6 @@ class AgentPromptPreviewDefinition(BaseModel):
     voice: str
     style: str
     verbosity: str
-    retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     tool_ids: list[str] = Field(default_factory=list)

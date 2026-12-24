@@ -300,7 +300,7 @@ def test_build_context_usage_snapshot_groups_system_blocks_and_tool_schemas(monk
                 "role": "user",
                 "content": (
                     "<turn_context><datetime>Today</datetime></turn_context>\n\n"
-                    "<retrieved_knowledge>Account note</retrieved_knowledge>\n\n"
+                    "<attached_document>Account note</attached_document>\n\n"
                     "Hello"
                 ),
             },
@@ -314,7 +314,7 @@ def test_build_context_usage_snapshot_groups_system_blocks_and_tool_schemas(monk
     assert categories["prompt_blocks"]["items"][0]["label"] == "Company Context"
     assert categories["turn_context"]["tokens"] > 0
     assert categories["knowledge_files"]["items"][0]["content"] == (
-        "<retrieved_knowledge>Account note</retrieved_knowledge>"
+        "<attached_document>Account note</attached_document>"
     )
     assert categories["tools"]["items"][0]["label"] == "search_records"
 
@@ -470,7 +470,7 @@ def test_build_context_usage_snapshot_preserves_user_message_chunks_around_runti
                     "Question intro\n\n"
                     "<turn_context>Runtime state</turn_context>\n\n"
                     "Middle user text\n\n"
-                    "<retrieved_knowledge>Account note</retrieved_knowledge>\n\n"
+                    "<attached_document>Account note</attached_document>\n\n"
                     "Final user text"
                 ),
             }
@@ -497,7 +497,7 @@ def test_build_context_usage_snapshot_preserves_user_message_chunks_around_runti
         "Question intro",
         "<turn_context>Runtime state</turn_context>",
         "Middle user text",
-        "<retrieved_knowledge>Account note</retrieved_knowledge>",
+        "<attached_document>Account note</attached_document>",
         "Final user text",
     ]
 

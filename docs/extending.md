@@ -1,5 +1,7 @@
 # Extending AgentFlow
 
+Use the default extension API version (2). Pass knowledge base IDs through the runtime scope and use the assigned `retrieval` tool for searches.
+
 An extension is a Python package that adds features to an AgentFlow installation. You'll build a welcome
 desk that can greet visitors and show a greeting card. Then you'll check the agent, tool, card, settings
 and location hierarchy without starting a server. You don't need a database, model key or web app.

@@ -144,7 +144,6 @@ def test_agent_mapping_preserves_exact_user_owned_configuration(model: str, resp
         sub_agent_count=0,
         llm_config={"model": model, "top_p": 0.8, "response_format": response_format},
         memory_policy=MemoryPolicy(),
-        retrieval_mode="both",
         additional_context=None,
         max_turns=10,
         voice="default",

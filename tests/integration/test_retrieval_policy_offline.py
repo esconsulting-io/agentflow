@@ -2,7 +2,7 @@
 
 This measures grounded fixture completion and real search/model-call counts. It does not measure a live model's
 probability of choosing a tool or general answer quality. The scripted provider is the declared ownership boundary;
-all source selection, authorization, automatic recall, retrieval, persistence and prompt assembly are production.
+all source selection, authorization, retrieval, persistence and prompt assembly are production.
 """
 
 import json
@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import chat_preparation, execution, shared
+from app.endpoints import execution, shared
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import clear_context
@@ -81,13 +81,8 @@ async def test_tool_policy_avoids_unrequested_search_and_can_ground_contextual_f
         },
     ]
     active = {}
-    counts = {"automatic": 0, "provider": 0}
+    counts = {"provider": 0}
     wire_input_facts = []
-    real_search = chat_preparation.search_knowledge_bases_best_effort
-
-    async def measured_search(*args, **kwargs):
-        counts["automatic"] += 1
-        return await real_search(*args, **kwargs)
 
     async def deny_unmocked_network(*_args, **_kwargs):
         raise AssertionError("Offline evaluation attempted an unmocked network transport")
@@ -161,7 +156,6 @@ async def test_tool_policy_avoids_unrequested_search_and_can_ground_contextual_f
 
         return stream()
 
-    monkeypatch.setattr(chat_preparation, "search_knowledge_bases_best_effort", measured_search)
     monkeypatch.setattr(litellm_transport.litellm, "aresponses", scripted_provider)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", deny_unmocked_network)
     principal = authenticated_principal_fixture(user_id=_U1, tenant_name=seeded.tenant)
@@ -193,89 +187,78 @@ async def test_tool_policy_avoids_unrequested_search_and_can_ground_contextual_f
                 guardrail_ids=[],
                 llm_config={"model": "openai/gpt-5.4"},
             )
-            assert agent.retrieval_mode == "tool_calls"
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=application), base_url="http://test"
             ) as client:
-                for mode in ("tool_calls", "both", "automatic"):
-                    for case in cases:
-                        active = case
-                        counts = {"automatic": 0, "provider": 0}
-                        wire_input_facts = []
-                        conversation = await ConversationService.create_conversation(
-                            owner_user_id=_U1, agent_id=agent.id, title="Offline retrieval comparison"
+                for case in cases:
+                    active = case
+                    counts = {"provider": 0}
+                    wire_input_facts = []
+                    conversation = await ConversationService.create_conversation(
+                        owner_user_id=_U1, agent_id=agent.id, title="Offline retrieval comparison"
+                    )
+                    db = await get_database()
+                    # Owned historical fixture rows; this comparison exercises their real request hydration.
+                    async with db.async_session_factory() as session, session.begin():
+                        session.add_all(
+                            [
+                                ConversationPart(
+                                    id=f"history_{uuid4().hex}",
+                                    conversation_id=conversation.id,
+                                    part_type=kind,
+                                    seq=seq,
+                                    content=text,
+                                    status="completed",
+                                    started_at=utc_now_aware(),
+                                )
+                                for seq, (kind, text) in enumerate(case["history"], 1)
+                            ]
                         )
-                        db = await get_database()
-
-                        # Owned historical fixture rows; this comparison exercises their real request hydration.
-                        async with db.async_session_factory() as session, session.begin():
-                            session.add_all(
-                                [
-                                    ConversationPart(
-                                        id=f"history_{uuid4().hex}",
-                                        conversation_id=conversation.id,
-                                        part_type=kind,
-                                        seq=seq,
-                                        content=text,
-                                        status="completed",
-                                        started_at=utc_now_aware(),
-                                    )
-                                    for seq, (kind, text) in enumerate(case["history"], 1)
-                                ]
-                            )
-                        message_id = f"up_{uuid4().hex}"
-                        response = await client.post(
-                            f"/api/v1/agents/{agent.id}/chat",
-                            json={
-                                "message": case["message"],
-                                "message_id": message_id,
-                                "conversation_id": conversation.id,
-                                "stream": False,
-                                **({} if mode == "tool_calls" else {"retrieval_mode": mode}),
-                            },
-                        )
-                        assert response.status_code == 200, (mode, case["id"], response.text)
-                        runs = await ConversationService.list_runs(conversation.id, message_id=message_id)
-                        assert len(runs) == 1 and runs[0].status == "completed", (mode, case["id"], runs)
-                        parts = await ConversationService.get_conversation_parts(conversation.id, limit=None)
-                        [user_part] = [part for part in parts if part.id == message_id]
-                        assert user_part.extra_metadata["retrieval_mode"] == mode
-                        answers = [
-                            part.content
-                            for part in parts
-                            if part.part_type == AGENT_TEXT_PART_TYPE and not part.id.startswith("history_")
-                        ]
-                        assert answers, (mode, case["id"], parts)
-                        answer = "".join(answers)
-                        tools = [
-                            part
-                            for part in parts
-                            if part.part_type == "tool_response" and part.tool_name == "retrieval"
-                        ]
-                        assert all(part.status == "completed" for part in tools)
-                        coverage = (
-                            sum(fact in answer for fact in case["facts"]) / len(case["facts"])
-                            if case["facts"]
-                            else None
-                        )
-                        row = {
-                            "mode": mode,
-                            "case": case["id"],
-                            "automatic_searches": counts["automatic"],
-                            "provider_calls": counts["provider"],
-                            "tool_calls": len(tools),
-                            "fact_coverage": coverage,
-                            "requires_lookup": case["query"] is not None,
-                            "first_request_grounded": wire_input_facts[0],
-                        }
-                        report["cases"].append(row)
-                        assert counts["automatic"] == (0 if mode == "tool_calls" else 1), row
-                        if case["facts"] and (mode != "automatic" or case["id"] != "contextual_followup"):
-                            assert coverage == 1.0, row
-                        if case["query"] is None:
-                            assert tools == [], row
-                (tmp_path / "retrieval_policy_report.json").write_text(json.dumps(report, indent=2))
-                print("[retrieval_policy_eval]", json.dumps(report, sort_keys=True))
+                    message_id = f"up_{uuid4().hex}"
+                    response = await client.post(
+                        f"/api/v1/agents/{agent.id}/chat",
+                        json={
+                            "message": case["message"],
+                            "message_id": message_id,
+                            "conversation_id": conversation.id,
+                            "stream": False,
+                        },
+                    )
+                    assert response.status_code == 200, (case["id"], response.text)
+                    runs = await ConversationService.list_runs(conversation.id, message_id=message_id)
+                    assert len(runs) == 1 and runs[0].status == "completed", (case["id"], runs)
+                    parts = await ConversationService.get_conversation_parts(conversation.id, limit=None)
+                    answers = [
+                        part.content
+                        for part in parts
+                        if part.part_type == AGENT_TEXT_PART_TYPE and not part.id.startswith("history_")
+                    ]
+                    assert answers, (case["id"], parts)
+                    answer = "".join(answers)
+                    tools = [
+                        part for part in parts if part.part_type == "tool_response" and part.tool_name == "retrieval"
+                    ]
+                    assert all(part.status == "completed" for part in tools)
+                    coverage = (
+                        sum(fact in answer for fact in case["facts"]) / len(case["facts"]) if case["facts"] else None
+                    )
+                    row = {
+                        "case": case["id"],
+                        "provider_calls": counts["provider"],
+                        "tool_calls": len(tools),
+                        "fact_coverage": coverage,
+                        "requires_lookup": case["query"] is not None,
+                        "first_request_grounded": wire_input_facts[0],
+                    }
+                    report["cases"].append(row)
+                    if case["facts"]:
+                        assert coverage == 1.0, row
+                    if case["query"] is None:
+                        assert tools == [], row
+                    else:
+                        assert not wire_input_facts[0] and len(tools) == 1, row
+            (tmp_path / "retrieval_policy_report.json").write_text(json.dumps(report, indent=2))
+            print("[retrieval_policy_eval]", json.dumps(report, sort_keys=True))
     finally:
         shared.set_agent_registry(previous)
         clear_context()

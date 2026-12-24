@@ -8,92 +8,12 @@ selection, so both must warn regardless of how the KBs were selected.
 """
 
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
 from app.endpoints import chat_preparation as exec_mod
 from framework.execution_contract import ExecutionType
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.utils.prompt_errors import PromptBlockContractError
-
-_OPTIONS = resolve_agent_retrieval_options(KBRetrievalOptions(), None)
-
-
-def _request(*, knowledge_bases: list[str] | None) -> Any:
-    return SimpleNamespace(
-        message="what is the policy?",
-        knowledge_bases=knowledge_bases,
-        retrieval_options=None,
-        enable_query_rewrite=False,
-        model=None,
-    )
-
-
-async def test_agent_default_kb_search_failure_warns(monkeypatch):
-    """A KB search failure warns even when the KBs were the agent's own defaults
-    (``request.knowledge_bases is None``), not an explicit per-call selection."""
-
-    async def _boom(**kwargs):  # noqa: ANN003, ARG001
-        raise RuntimeError("vector db down")
-
-    monkeypatch.setattr(exec_mod, "automatic_knowledge_search", _boom)
-
-    outcome = await exec_mod.search_knowledge_bases_best_effort(
-        ["kb-default"],
-        message="what is the policy?",
-        model=None,
-        retrieval_options=_OPTIONS,
-        conversation_history_for_rewrite=None,
-        failure_label="Knowledge base search",
-    )
-
-    assert outcome.results is None
-    assert len(outcome.warnings) == 1
-    warning = outcome.warnings[0]
-    assert warning.source == "knowledge_bases"
-    assert warning.code == "search_failed"
-    assert warning.requested_count == 1
-
-
-async def test_kb_search_http_exception_still_surfaces(monkeypatch):
-    """User-facing KB HTTP errors are not swallowed into a warning."""
-    from fastapi import HTTPException
-
-    async def _search_conflict(**kwargs):  # noqa: ANN003, ARG001
-        raise HTTPException(status_code=409, detail="search conflict")
-
-    monkeypatch.setattr(exec_mod, "automatic_knowledge_search", _search_conflict)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await exec_mod.search_knowledge_bases_best_effort(
-            ["kb-default"],
-            message="what is the policy?",
-            model=None,
-            retrieval_options=_OPTIONS,
-            conversation_history_for_rewrite=None,
-            failure_label="Knowledge base search",
-        )
-    assert exc_info.value.status_code == 409
-
-
-def test_kb_timeout_warning_reaches_model_block_and_client_payload():
-    """A KB timeout warning renders into both the model-facing block and the
-    machine-readable client payload."""
-    warning = exec_mod._context_loading_timeout_warning("knowledge_bases", requested_count=2)
-
-    block = exec_mod.context_loading_warning_block([warning])
-    assert block is not None
-    assert "<context_loading_warnings>" in block
-    assert "knowledge_bases (search_timeout)" in block
-
-    payload = warning.as_payload()
-    assert payload == {
-        "source": "knowledge_bases",
-        "code": "search_timeout",
-        "message": warning.message,
-        "requested_count": 2,
-    }
 
 
 def test_system_prompt_degradation_warnings_render():
@@ -143,7 +63,9 @@ async def test_with_required_timeout_raises_http_504():
 
         await asyncio.Event().wait()  # Never finishes; the timeout cancels it.
 
-    with pytest.raises(exec_mod.HTTPException) as exc_info:
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc_info:
         await exec_mod._with_required_timeout(_slow(), 0.01, "prompt_configs")
 
     assert exc_info.value.status_code == 504

@@ -83,6 +83,7 @@ from framework.database.job_control.job_claim import current_job_claim, lock_pro
 from framework.database.job_control.job_identity import sub_agent_async_job_id
 from framework.database.job_control.root_turn_authority import RootTurnAuthorityUnavailable, recording_own_cancellation
 from framework.evals.dispatcher import eval_environment_available_tools
+from framework.evals.tool_behavior import blocks_live_tool, find_tool_mock
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.executable import Executable
 from framework.execution.recording import ExecutionService
@@ -105,6 +106,7 @@ from framework.execution_contract import (
 from framework.installation import contributions
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
+from framework.knowledge.tool_access import KB_RETRIEVAL_TOOL_NAMES
 from framework.live_content import get_live_stream_content_type
 from framework.llm.litellm_service import (
     LiteLLMService,
@@ -162,7 +164,6 @@ from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.invariants import present
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.retrieval_mode import KB_RETRIEVAL_TOOL_NAMES
 
 install_model_resolution()
 
@@ -919,6 +920,14 @@ class Agent(
                 tool is None or (permitted is not None and tool_name not in permitted)
             ):
                 continue
+            if (
+                request_context is not None
+                and isinstance(tool, Tool)
+                and blocks_live_tool(request_context.tool_effects_mode, tool)
+                and not tool._is_eval_environment_mock(eval_environment)
+                and find_tool_mock(request_context.eval_tool_mocks, tool) is None
+            ):
+                continue
             if not executable_is_enabled_by_runtime_decisions(
                 resource_decisions,
                 executable=tool,
@@ -1318,7 +1327,6 @@ class Agent(
             "icon_color": self.config.icon_color,
             "llm_config": self.config.llm_config,
             "memory_policy": self.config.memory_policy.model_dump(),
-            "retrieval_mode": self.config.retrieval_mode,
             "kb_retrieval_options": self.config.kb_retrieval_options.model_dump(),
         }
 

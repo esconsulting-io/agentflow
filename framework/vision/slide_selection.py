@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 from typing import Any
 
-from framework.citations.kb_search_model_view import build_kb_chunk_model_view
 from framework.document_parsing.slide_archive import SlideEvidence
 from framework.execution_contract import TRUNCATED_TOOL_RESULT_TYPE
 from framework.models.message_turns import counts_as_user_turn
@@ -35,10 +34,8 @@ def _scores(query: str, documents: list[Counter[str]]) -> list[float]:
     return result
 
 
-def build_automatic_slide_context(
-    query: str, file_contents: list[dict[str, Any]], kb_results: dict[str, Any] | None
-) -> AutomaticSlideContext | None:
-    """Use authorized attachment objects and canonical retrieved sources, never prompt tags."""
+def build_automatic_slide_context(query: str, file_contents: list[dict[str, Any]]) -> AutomaticSlideContext | None:
+    """Use authorized attachment objects."""
     candidates: dict[str, str] = {}
     for file in file_contents:
         metadata = file["metadata"]
@@ -47,18 +44,6 @@ def build_automatic_slide_context(
             and metadata.get("processing_status", "ready") == "ready"
         ):
             candidates[metadata["file_id"]] = file["content"].get("text", "")
-    for result in kb_results.get("results", []) if kb_results is not None else []:
-        try:
-            chunk, document = build_kb_chunk_model_view(result)
-        except ValueError:
-            continue  # Unreadable chunks are also excluded by the canonical KB model view.
-        if (
-            document.file_name
-            and Path(document.file_name).suffix.lower() == ".pptx"
-            and chunk.source
-            and chunk.source.startswith("kb://")
-        ):
-            candidates[chunk.source] = candidates.get(chunk.source, "") + "\n" + chunk.content
     if not candidates:
         return None
     sources = list(candidates)

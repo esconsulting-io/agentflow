@@ -21,7 +21,6 @@ from app.api_errors import ApiError
 from app.asgi import app
 from app.endpoints import (
     agent_assignment_routes,
-    chat_preparation as chat_preparation_endpoints,
     prompts as prompts_endpoints,
 )
 from app.middleware.auth import get_current_user
@@ -38,9 +37,7 @@ from framework.error_codes import ErrorCode
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions import RequestUserProfile
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
-from framework.knowledge.kb_lookup import KnowledgeBaseLoadFailure
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
@@ -83,7 +80,6 @@ class FakeAgent:
         self.config = SimpleNamespace(
             llm_config={"model": "openai/gpt-5.4"},
             memory_policy=MemoryPolicy(),
-            retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -99,9 +95,7 @@ class FakeAgent:
     def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
         return set()
 
-    async def resolve_turn_tools(
-        self, _selected_tools, *, request_context: RuntimeContext, retrieval_mode
-    ) -> TurnTools:
+    async def resolve_turn_tools(self, _selected_tools, *, request_context: RuntimeContext) -> TurnTools:
         await self.bind_runtime_artifact_types(request_context)
         return TurnTools(definitions=[], names=set(), artifact_types=frozenset())
 
@@ -580,48 +574,11 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
         requested_kb_ids: list[str] | None,
         current_user: AuthenticatedPrincipal,
         http_request=None,
-        resolve_default_catalog: bool = False,
     ) -> list[str] | None:
         return None if requested_kb_ids is None else list(requested_kb_ids)
 
-    async def _automatic_knowledge_search(
-        *,
-        kb_ids: list[str],
-        query: str,
-        options: Any,
-        conversation_history: list[dict[str, Any]] | None,
-    ) -> AutomaticKnowledgeSearch:
-        params = options.to_search_params(query=query, conversation_history=conversation_history)
-        captures["kb_calls"].append(
-            {
-                "query": params.query,
-                "kb_ids": list(kb_ids),
-                "limit": params.top_k,
-                "search_type": params.search_type.value if hasattr(params.search_type, "value") else params.search_type,
-                "similarity_threshold": params.similarity_threshold,
-                "enable_query_rewrite": params.enable_query_rewrite,
-                "neighbors": params.neighboring_chunks_count,
-                "query_variant_count": params.query_variant_count,
-            }
-        )
-        return AutomaticKnowledgeSearch(
-            {
-                "results": [
-                    {
-                        "kb_id": kb_ids[0],
-                        "content": "kb-result",
-                        "score": 0.91,
-                    }
-                ],
-                "total_results": 1,
-                "search_metadata": {},
-            },
-            (),
-        )
-
     def _build_llm_input_with_context_tags(
         message: str,
-        kb_results: dict[str, Any] | None,
         attachments: list[AttachedDocument],
         entities: list[ResolvedMention] | None = None,
         unavailable: list[UnavailableContextRef] | None = None,
@@ -630,17 +587,13 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
         captures["context_calls"].append(
             {
                 "message": message,
-                "kb_results": kb_results,
                 "attachments": attachments,
                 "entities": entities,
                 "unavailable": unavailable,
             }
         )
-        kb_count = kb_results["total_results"] if kb_results else 0
         entity_count = len(entities or [])
-        return SimpleNamespace(
-            llm_input=f"{message} [kb={kb_count}] [files={len(attachments)}] [entities={entity_count}]"
-        )
+        return SimpleNamespace(llm_input=f"{message} [files={len(attachments)}] [entities={entity_count}]")
 
     def _build_request_context(
         *,
@@ -739,7 +692,6 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
         "resolve_requested_agent_knowledge_base_scope",
         _resolve_requested_agent_knowledge_base_scope,
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "automatic_knowledge_search", _automatic_knowledge_search)
     monkeypatch.setattr(prompts_endpoints, "build_llm_input_with_context_tags", _build_llm_input_with_context_tags)
 
     async def _load_prompt_configs(user_id: str) -> dict[str, dict[str, Any]]:
@@ -1060,45 +1012,9 @@ async def test_subagent_prompt_blocks_and_missing_paths(prompt_api_harness, requ
         assert missing.json()["code"] == "agent_not_found"
 
 
-@pytest.mark.parametrize(
-    ("outcome", "reason"),
-    [
-        ("search_failed", "Selected knowledge bases could not be searched for this turn."),
-        ("load_failed", "Some knowledge bases could not be loaded for this turn."),
-    ],
-)
-async def test_preview_reports_a_knowledge_base_failure_as_chat_does(prompt_api_harness, monkeypatch, outcome, reason):
-    """Fails when a KB search or load failure fails the whole preview, or is dropped instead of appearing in the
-    preview's unavailable sections and in the user turn the model would see."""
-    agent_id = prompt_api_harness["agent_id"]
-    prompt_api_harness["primary_agent"].config.retrieval_mode = "both"
-
-    async def failing_search(**_kwargs):
-        if outcome == "search_failed":
-            raise RuntimeError("vector store unavailable")
-        failure = KnowledgeBaseLoadFailure(kb_id="kb-1", kb_name="KB", error_type="RuntimeError", message="down")
-        return AutomaticKnowledgeSearch(None, (failure,))
-
-    monkeypatch.setattr(chat_preparation_endpoints, "automatic_knowledge_search", failing_search)
-
-    resp = await _request(
-        "POST",
-        f"/api/v1/agents/{agent_id}/prompt-blocks/preview",
-        json={"message": "Hello there", "knowledge_bases": ["kb-1"]},
-    )
-
-    assert resp.status_code == 200, resp.text
-    data = resp.json()
-    assert data["unavailable_sections"] == [{"section": "knowledge_bases", "reason": reason}]
-    assert any("<context_loading_warnings>" in json.dumps(message) for message in data["messages"])
-
-
-@pytest.mark.parametrize("mode,search_count", [("both", 1), ("automatic", 1), ("tool_calls", 0)])
-async def test_full_prompt_preview_is_deterministic(prompt_api_harness, mode, search_count):
+async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     agent_id = prompt_api_harness["agent_id"]
     agent = prompt_api_harness["primary_agent"]
-    agent.config.retrieval_mode = "both"
-    agent.config.retrieval_mode = mode
 
     captures = prompt_api_harness["captures"]
     prompt_config_service = prompt_api_harness["prompt_config_service"]
@@ -1131,14 +1047,12 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness, mode, se
     assert "blocks=role" in data["system_prompt"]
     assert len(data["messages"]) == 8
     assert data["messages"][-1]["role"] == "user"
-    assert len(captures["kb_calls"]) == search_count
-    assert f"Hello there [kb={search_count}] [files=1] [entities=0]" in data["messages"][-1]["content"]
+    assert captures["kb_calls"] == []
+    assert "Hello there [files=1] [entities=0]" in data["messages"][-1]["content"]
     assert "<turn_context>" in data["messages"][-1]["content"]
 
     assert captures["attachment_calls"][0] == {"file_id": TEST_ATTACHMENT_ID, "tenant": "test-tenant"}
-    if search_count:
-        assert captures["kb_calls"][0]["kb_ids"] == ["kb-1"]
-    assert captures["vision_calls"][0]["text"] == f"Hello there [kb={search_count}] [files=1] [entities=0]"
+    assert captures["vision_calls"][0]["text"] == "Hello there [files=1] [entities=0]"
     assert captures["context_calls"][0]["message"] == "Hello there"
     first_request = agent.system_message_requests[0]
     assert first_request.user_name == "Prompt Tester"
@@ -1379,9 +1293,8 @@ async def test_prospective_full_preview_renders_create_draft_in_requested_order(
 
 @pytest.mark.parametrize("preview_kind", ["prospective", "agent", "sub_agent"])
 @pytest.mark.parametrize("invocation_mode", ["direct", "delegated"])
-@pytest.mark.parametrize("automatic", [False, True])
 async def test_full_preview_renders_staged_resource_assignments(
-    prompt_api_harness, monkeypatch, request, preview_kind, invocation_mode, automatic
+    prompt_api_harness, monkeypatch, request, preview_kind, invocation_mode
 ):
     from framework.context.tool_context import get_skills, get_tools
     from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
@@ -1473,7 +1386,6 @@ async def test_full_preview_renders_staged_resource_assignments(
         "skill_ids": skill_ids,
         "artifact_type_ids": [artifact_id],
         "knowledge_base_ids": [kb_id],
-        "retrieval_mode": "both" if automatic else "tool_calls",
         "kb_retrieval_options": {
             "limit": 3,
             "neighboring_chunks_count": 2,
@@ -1489,9 +1401,7 @@ async def test_full_preview_renders_staged_resource_assignments(
     else:
         saved_type = SubAgent if preview_kind == "sub_agent" else Agent
         agent_id = prompt_api_harness["subagent_id"] if preview_kind == "sub_agent" else prompt_api_harness["agent_id"]
-        saved = saved_type(
-            name="SavedAgent", memory_policy=MemoryPolicy(), retrieval_mode="tool_calls" if automatic else "both"
-        )
+        saved = saved_type(name="SavedAgent", memory_policy=MemoryPolicy())
         saved._db_agent_id = agent_id
         saved_config = saved.config.model_dump()
         monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", AsyncMock(return_value=saved))
@@ -1516,16 +1426,6 @@ async def test_full_preview_renders_staged_resource_assignments(
     assert body["invocation_mode"] == invocation_mode
     assert saved_resource_reads == []
     kb_calls = prompt_api_harness["captures"]["kb_calls"]
-    if automatic:
-        assert len(kb_calls) == 1
-        assert kb_calls[0]["kb_ids"] == [kb_id]
-        assert kb_calls[0]["limit"] == 3
-        assert kb_calls[0]["neighbors"] == 2
-        assert kb_calls[0]["enable_query_rewrite"] is True
-        assert kb_calls[0]["search_type"] == "keyword"
-        assert kb_calls[0]["query_variant_count"] == 3
-    else:
-        assert kb_calls == []
     rendered = {block["block_id"]: block["body"] for block in body["rendered_blocks"]}
     assert (
         json.dumps({"skill_ids": skill_ids, "tool_names": ["load_skill", "retrieval"]}) in rendered["catalog_context"]
@@ -1539,15 +1439,6 @@ async def test_full_preview_renders_staged_resource_assignments(
     artifact_loader.assert_awaited_once()
     kb_loader.assert_awaited_once()
     assert prompt_api_harness["prompt_config_service"].publish_calls == []
-    if invocation_mode == "direct" and not automatic and preview_kind in {"prospective", "agent"}:
-        # New draft omission uses the new default; editing omission preserves the saved policy.
-        omitted_payload = deepcopy(payload)
-        definition = omitted_payload if preview_kind == "prospective" else omitted_payload["agent_draft"]
-        del definition["retrieval_mode"]
-        searches_before = len(kb_calls)
-        omitted_response = await _request("POST", path, json=omitted_payload)
-        assert omitted_response.status_code == 200, omitted_response.text
-        assert len(kb_calls) - searches_before == (0 if preview_kind == "prospective" else 1)
     searches_before_clearing = len(kb_calls)
     if saved is not None:
         assert saved.config.model_dump() == saved_config
@@ -1858,7 +1749,6 @@ async def test_full_prompt_preview_binds_catalog_scoping_before_dynamic_blocks(p
         requested_kb_ids: list[str] | None,
         current_user: AuthenticatedPrincipal,
         http_request=None,
-        resolve_default_catalog: bool = False,
     ) -> list[str] | None:
         return ["kb-allowed"]
 
@@ -1977,48 +1867,6 @@ async def test_full_prompt_preview_rebuilds_context_when_warm_snapshot_is_empty(
         agent_id: {},
         agent.name: {},
     }
-
-
-@pytest.mark.parametrize("automatic", [False, True])
-async def test_full_prompt_preview_uses_agent_scoped_kbs(prompt_api_harness, monkeypatch, automatic):
-    prompt_api_harness["primary_agent"].config.retrieval_mode = "both" if automatic else "tool_calls"
-    agent_id = prompt_api_harness["agent_id"]
-    captures = prompt_api_harness["captures"]
-
-    async def _resolve_requested_agent_knowledge_base_scope(
-        *,
-        agent_db_id: str | None,
-        agent_name: str,
-        requested_kb_ids: list[str] | None,
-        current_user: AuthenticatedPrincipal,
-        http_request=None,
-        resolve_default_catalog: bool = False,
-    ) -> list[str] | None:
-        assert agent_db_id == agent_id
-        assert agent_name == "PromptAgent"
-        assert current_user.tenant_name == "test-tenant"
-        return ["kb-1", "kb-3"]
-
-    monkeypatch.setattr(
-        prompts_endpoints,
-        "resolve_requested_agent_knowledge_base_scope",
-        _resolve_requested_agent_knowledge_base_scope,
-    )
-
-    resp = await _request(
-        "POST",
-        f"/api/v1/agents/{agent_id}/prompt-blocks/preview",
-        json={
-            "message": "Hello there",
-            "knowledge_bases": ["kb-1", "kb-2", "kb-3"],
-        },
-    )
-
-    assert resp.status_code == 200
-    if automatic:
-        assert captures["kb_calls"][0]["kb_ids"] == ["kb-1", "kb-3"]
-    else:
-        assert captures["kb_calls"] == []
 
 
 async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(prompt_api_harness):

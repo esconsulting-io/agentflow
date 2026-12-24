@@ -90,7 +90,6 @@ class _DbAgent:
     verbosity: str = "medium"
     kb_retrieval_options: dict[str, Any] = field(default_factory=dict)
     automatic: bool = False
-    retrieval_mode: str = "both"
     keep_messages: int = 5
     extra_metadata: dict[str, Any] | None = None
     created_at: Any = None

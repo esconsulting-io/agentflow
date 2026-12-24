@@ -76,7 +76,7 @@ async def _agent_retrieval_defaults(
     agent_id: str | None, *, session: "AsyncSession | None" = None
 ) -> KBRetrievalOptions:
     """The calling agent's retrieval settings: its default limit and search type and the query processing (rewrite,
-    expansion, HyDE) its automatic retrieval also runs. A run without an agent has no settings and uses their defaults.
+    expansion, HyDE). A run without an agent has no settings and uses their defaults.
 
     An agent id with no agent row has no knowledge bases, so the call is KNOWLEDGE_BASE_NOT_AVAILABLE.
     """

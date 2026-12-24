@@ -300,9 +300,9 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
     base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     enriched_user_input = (
         "<turn_context>\n"
-        '<retrieved_knowledge name="Accounts">\n'
+        '<attached_document name="Accounts">\n'
         '<result index="1">Adams Group summary</result>\n'
-        "</retrieved_knowledge>\n"
+        "</attached_document>\n"
         "</turn_context>\n\n"
         "What about Adams Group?"
     )

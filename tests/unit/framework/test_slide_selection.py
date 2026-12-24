@@ -38,31 +38,14 @@ def test_quoted_identity_and_image_only_evidence_are_not_lost_to_verbose_matches
     assert relevant_slides("Describe the diagram layers in “What a result looks like”.", slides, limit=2) == [7, 10]
 
 
-def test_trusted_attachment_and_retrieved_original_sources_share_automatic_selection():
+def test_slide_selection_uses_ready_attachments():
     file_id = str(uuid4())
     files = [{"metadata": {"file_id": file_id, "original_name": "deck.pptx"}, "content": {"text": "Revenue"}}]
-    assert build_automatic_slide_context("Revenue", files, None).sources == [file_id]
-    kb = {
-        "results": [
-            {
-                "kb_name": "Test",
-                "chunk": {
-                    "source": "kb://test/deck.pptx",
-                    "chunk_index": 0,
-                    "content": "Revenue",
-                    "metadata": {"file_name": "deck.pptx", "slide_number": 3},
-                },
-            }
-        ]
-    }
-    context = build_automatic_slide_context("Revenue", files, kb)
-    assert set(context.sources) == {file_id, "kb://test/deck.pptx"}
-    assert build_automatic_slide_context("Revenue", [], None) is None
+    assert build_automatic_slide_context("Revenue", files).sources == [file_id]
+    assert build_automatic_slide_context("Revenue", []) is None
     files[0]["metadata"]["processing_status"] = "unavailable"
-    assert build_automatic_slide_context("Revenue", files, None) is None
+    assert build_automatic_slide_context("Revenue", files) is None
 
-
-def test_current_retrieval_model_view_supplies_sources_without_trusting_user_tags_or_prior_turns():
     raw = {
         "results": [
             {

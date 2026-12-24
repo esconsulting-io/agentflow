@@ -94,7 +94,6 @@ from framework.utils.db_session import session_scope, write_scope
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_errors import PromptBlockContractError
-from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 # Workspace-created agents compose their prompt in the sub-agent role, whatever agent they were cloned from.
 CREATED_AGENT_PROMPT_ROLE = ExecutionType.SUB_AGENT
@@ -513,7 +512,6 @@ _BUNDLED_AGENT_CONFIGURATION_FIELDS = (
             "max_turns",
             "memory_policy",
             "prompt_chips",
-            "retrieval_mode",
             "style",
             "verbosity",
             "voice",
@@ -549,7 +547,6 @@ class AgentConfigurationService:
         label: str | None = None,
         llm_config: dict[str, Any] | None = None,
         memory_policy: MemoryPolicy | None = None,
-        retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE,
         icon: str | None = None,
         icon_color: str | None = None,
         animation_type: str | None = None,
@@ -607,7 +604,6 @@ class AgentConfigurationService:
             label=label,
             llm_config=llm_config,
             memory_policy=memory_policy,
-            retrieval_mode=retrieval_mode,
             icon=icon,
             icon_color=icon_color,
             animation_type=animation_type,
@@ -1034,7 +1030,6 @@ class _AgentCreation:
     label: str | None
     llm_config: dict[str, Any] | None
     memory_policy: MemoryPolicy | None
-    retrieval_mode: RetrievalMode
     icon: str | None
     icon_color: str | None
     animation_type: str | None
@@ -1244,7 +1239,6 @@ class _AgentCreation:
             sub_agent_count=0,
             llm_config=model_config,
             memory_policy=self.memory_policy if self.memory_policy is not None else MemoryPolicy(),
-            retrieval_mode=self.retrieval_mode,
             additional_context=self.additional_context,
             max_turns=self.max_turns
             if self.max_turns is not None

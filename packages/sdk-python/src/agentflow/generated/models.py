@@ -259,12 +259,6 @@ class Kind1(StrEnum):
     sub_agent = 'sub_agent'
 
 
-class RetrievalMode(StrEnum):
-    automatic = 'automatic'
-    tool_calls = 'tool_calls'
-    both = 'both'
-
-
 class Style(StrEnum):
     default = 'default'
     balanced = 'balanced'
@@ -7270,7 +7264,6 @@ class ProspectiveSystemPromptPreviewRequest(BaseModel):
     message: constr(max_length=32000) | None = Field('', title='Message')
     name: constr(max_length=255) = Field(..., title='Name')
     prompt_config: PromptConfigurationDraft
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     skill_ids: list[str] | None = Field(None, title='Skill Ids')
     style: str = Field(..., title='Style')
     token_count_mode: TokenCountMode | None = Field('local', title='Token Count Mode')
@@ -7742,7 +7735,6 @@ class RetainedSourceSettings(BaseModel):
     llm_config: dict[str, JsonValue | None] = Field(..., title='Llm Config')
     max_turns: conint(ge=1) = Field(..., title='Max Turns')
     memory_policy: MemoryPolicy
-    retrieval_mode: RetrievalMode = Field(..., title='Retrieval Mode')
     style: str = Field(..., title='Style')
     verbosity: str = Field(..., title='Verbosity')
     voice: str = Field(..., title='Voice')
@@ -18321,11 +18313,6 @@ class AgentContextModel(BaseModel):
     max_turns: int = Field(
         ..., description='Most tool-calling turns one run may take.', title='Max Turns'
     )
-    retrieval_mode: str = Field(
-        ...,
-        description='How knowledge bases reach the model: searched per turn, tools or both.',
-        title='Retrieval Mode',
-    )
     stored_llm_config: dict[str, JsonValue | None] = Field(
         ...,
         description="The agent's stored settings; absent keys resolve.",
@@ -18430,7 +18417,6 @@ class AgentCreateRequest(BaseModel):
     prompt_block_ids: list[str] | None = Field(None, title='Prompt Block Ids')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
     require_approval: bool | None = Field(False, title='Require Approval')
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     skill_ids: list[str] | None = Field(None, title='Skill Ids')
     style: Style | None = Field('default', title='Style')
     sub_agent_ids: list[str] | None = Field(None, title='Sub Agent Ids')
@@ -18545,7 +18531,6 @@ class AgentDetail(BaseModel):
         title='Require Approval',
     )
     resolved_llm_config: ResolvedLLMConfig
-    retrieval_mode: RetrievalMode = Field(..., title='Retrieval Mode')
     revision: int = Field(..., title='Revision')
     role: Role = Field(..., title='Role')
     skill_count: int = Field(..., title='Skill Count')
@@ -18753,7 +18738,6 @@ class AgentPromptPreviewDefinition(BaseModel):
     knowledge_base_ids: list[str] | None = Field(None, title='Knowledge Base Ids')
     memory_policy: MemoryPolicy | None = None
     name: constr(max_length=255) = Field(..., title='Name')
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     skill_ids: list[str] | None = Field(None, title='Skill Ids')
     style: str = Field(..., title='Style')
     tool_ids: list[str] | None = Field(None, title='Tool Ids')
@@ -18833,7 +18817,6 @@ class AgentSummary(BaseModel):
     prompt_chips: list[PromptChip] = Field(..., title='Prompt Chips')
     prompt_chips_source: PromptChipsSource = Field(..., title='Prompt Chips Source')
     resolved_llm_config: ResolvedLLMConfig
-    retrieval_mode: RetrievalMode = Field(..., title='Retrieval Mode')
     role: Role3 = Field(..., title='Role')
     skill_count: int = Field(..., title='Skill Count')
     source: Source1 = Field(
@@ -18886,7 +18869,6 @@ class AgentUpdateRequest(BaseModel):
     name: str | None = Field(None, title='Name')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
     require_approval: bool | None = Field(None, title='Require Approval')
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     style: Style | None = Field('default', title='Style')
     verbosity: Verbosity | None = Field('low', title='Verbosity')
     voice: Voice | None = Field('default', title='Voice')
@@ -21662,7 +21644,6 @@ class PortableAgentConfigurationInput(BaseModel):
         description="Tools derived by the destination's resource requirements.",
         title='Required Tool Ids',
     )
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     skill_ids: list[str] = Field(..., title='Skill Ids')
     style: Style | None = Field('default', title='Style')
     sub_agent_ids: list[str] | None = Field(None, title='Sub Agent Ids')
@@ -21720,7 +21701,6 @@ class PortableAgentConfigurationOutput(BaseModel):
         description="Tools derived by the destination's resource requirements.",
         title='Required Tool Ids',
     )
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     skill_ids: list[str] = Field(..., title='Skill Ids')
     style: Style | None = Field('default', title='Style')
     sub_agent_ids: list[str] | None = Field(None, title='Sub Agent Ids')
@@ -21897,7 +21877,6 @@ class RecordedAgentRuntimeOverrides(BaseModel):
     response_format: JsonObjectResponseFormat | JsonSchemaResponseFormat | None = Field(
         None, title='Response Format'
     )
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     temperature: confloat(ge=0.0, le=2.0) | None = Field(None, title='Temperature')
     top_p: confloat(ge=0.0, le=1.0) | None = Field(None, title='Top P')
 
@@ -22792,7 +22771,6 @@ class AgentRuntimeOverrides(BaseModel):
     response_format: JsonObjectResponseFormat | JsonSchemaResponseFormat | None = Field(
         None, title='Response Format'
     )
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     temperature: confloat(ge=0.0, le=2.0) | None = Field(None, title='Temperature')
     top_p: confloat(ge=0.0, le=1.0) | None = Field(None, title='Top P')
 
@@ -22908,7 +22886,6 @@ class BaseAgentRequest(BaseModel):
         None, title='Response Format'
     )
     response_variants: ResponseVariants | None = Field(None, title='Response Variants')
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     retrieval_options: RetrievalOptions | None = None
     retry_failed_turn: bool | None = Field(False, title='Retry Failed Turn')
     selected_tools: list[str] | None = Field(
@@ -23006,7 +22983,6 @@ class CandidateRuntimeOverrides(BaseModel):
     response_format: JsonObjectResponseFormat | JsonSchemaResponseFormat | None = Field(
         None, title='Response Format'
     )
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     temperature: confloat(ge=0.0, le=2.0) | None = Field(None, title='Temperature')
     top_p: confloat(ge=0.0, le=1.0) | None = Field(None, title='Top P')
 
@@ -23315,7 +23291,6 @@ class EvaluationRuntimeOverrides(BaseModel):
     response_format: JsonObjectResponseFormat | JsonSchemaResponseFormat | None = Field(
         None, title='Response Format'
     )
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     temperature: confloat(ge=0.0, le=2.0) | None = Field(None, title='Temperature')
     top_p: confloat(ge=0.0, le=1.0) | None = Field(None, title='Top P')
 
@@ -23526,7 +23501,6 @@ class SubAgentCallRequest(BaseModel):
         None, title='Response Format'
     )
     response_variants: ResponseVariants | None = Field(None, title='Response Variants')
-    retrieval_mode: RetrievalMode | None = Field('tool_calls', title='Retrieval Mode')
     retrieval_options: RetrievalOptions | None = None
     retry_failed_turn: bool | None = Field(False, title='Retry Failed Turn')
     selected_tools: list[str] | None = Field(

@@ -5,11 +5,9 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
-from pydantic.json_schema import SkipJsonSchema
 
 from framework.memory_policy import MemoryPolicy
 from framework.model_requests.response_formats import ResponseFormat, validate_response_format
-from framework.utils.retrieval_mode import RetrievalMode
 
 
 class AgentRuntimeSettings(BaseModel):
@@ -27,7 +25,6 @@ class AgentRuntimeSettings(BaseModel):
     include_reasoning: StrictBool | None = None
     reasoning_summary: Literal["auto", "concise", "detailed"] | None = None
     memory_policy: MemoryPolicy | None = None
-    retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
 
     response_format: ResponseFormat | None = None
 

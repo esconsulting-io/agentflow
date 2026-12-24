@@ -19,7 +19,7 @@ export interface Turn {
 export interface ToolMock { tool_id: string; tool_name: string; contract_hash: string; response: unknown }
 export interface MockTool { tool_id: string; tool_name: string; label: string; assigned_to_agent?: boolean }
 export interface MockTemplate extends ToolMock { is_mcp: boolean; output_schema: object | null }
-export interface CaseInput { id?: string | null; scenario_id: string | null; eval_environment: string | null; turns: Turn[]; tool_mocks?: ToolMock[] }
+export interface CaseInput { tool_effects_mode?: "isolated" | "live" | null; id?: string | null; scenario_id: string | null; eval_environment: string | null; turns: Turn[]; tool_mocks?: ToolMock[] }
 export interface SetInput { name: string; eval_environment: string | null; questions: CaseInput[] }
 export interface QuestionSet extends SetInput {
   id: string;

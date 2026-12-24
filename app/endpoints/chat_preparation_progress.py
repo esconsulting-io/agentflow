@@ -15,7 +15,6 @@ _PREPARATION_PROGRESS_STATUSES = {
     "history": "Loading conversation...",
     "attachments": "Reading attachments...",
     "context_refs": "Resolving context...",
-    "kb_search": "Searching knowledge bases...",
     "archival_recall": "Checking memory...",
     "conversation_recall": "Checking related conversations...",
     "user_profile": "Loading profile...",

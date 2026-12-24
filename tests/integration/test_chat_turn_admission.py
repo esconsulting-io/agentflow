@@ -71,7 +71,6 @@ async def chat(processing_tenant, monkeypatch):
             id=f"admission_agent_{uuid.uuid4().hex}",
             name=f"Admission{uuid.uuid4().hex}",
             is_system_agent=False,
-            retrieval_mode="both",  # This fixture verifies the configured policy persisted during admission.
             llm_config={"model": "openai/gpt-5.4"},
         )
     )
@@ -195,9 +194,7 @@ async def test_pre_handoff_failure_settles_run_while_root_turn_is_held(
         # An uncontended turn never announces a wait.
         assert _wait_events(response) == []
     assert await _lease_owner(conversation_id) is None
-    user = await ConversationService.get_conversation_part(message_id, conversation_id=conversation_id)
-    # Admission persists the agent's resolved mode, never the request's unset value.
-    assert user is not None and user.extra_metadata["retrieval_mode"] == "both"
+    assert await ConversationService.get_conversation_part(message_id, conversation_id=conversation_id)
 
 
 async def test_busy_turn_keeps_admitted_input_and_returns_retryable_503(chat, monkeypatch):

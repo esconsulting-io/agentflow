@@ -74,7 +74,6 @@ docs/
 - [Agent resource dependencies](agent-resource-dependencies.md): tools, skills, and artifacts pulled in by agent selections.
 - [Custom artifact authoring](custom-artifact-authoring.md), [artifact calls](artifact-calls.md), [reading saved artifacts](artifact-reading.md), and [artifact view controls](artifact-view-controls.md).
 - [Spreadsheet artifacts](spreadsheet-update-mvp.md): formula-driven spreadsheets.
-- [Knowledge search preferences](automatic-kb-search.md): automatic retrieval versus KB tools.
 - [PowerPoint attachments and vision](pptx-attachments-and-vision.md).
 - [Memory system](memory-system-design.md): saved memory, auto-recall, sleep-time curation, and personal wiki.
 - [Scope references](scope-references.md): checking whether a scope still owns records.

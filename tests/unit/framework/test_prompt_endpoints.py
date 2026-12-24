@@ -42,7 +42,6 @@ def _agent(
         name=name,
         role=role,
         _db_agent_id=agent_id,
-        config=SimpleNamespace(retrieval_mode="both"),
         resolve_selected_tool_names=Mock(return_value=set()),
     )
 
@@ -373,7 +372,7 @@ async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest
     monkeypatch.setattr("app.endpoints.agent_assignment_routes.AgentDefinitionStore", lambda db: db)
     rendered = ApiError(418, ErrorCode.PROMPT_PREVIEW_FAILED, "Preview reached the selected agent.")
     agent = _agent()
-    agent.config.memory_policy = MemoryPolicy()
+    agent.config = SimpleNamespace(memory_policy=MemoryPolicy())
     agent.resolve_turn_tools = AsyncMock(side_effect=rendered)
     database = _TenantDatabase()
     _use_tenant_database(monkeypatch, database, _agent(name="CatalogAgent"))

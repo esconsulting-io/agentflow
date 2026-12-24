@@ -143,9 +143,14 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
         if prior:
             events = [SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Probe finished.")]
         else:
-            offered = {entry["name"] for entry in kwargs["tools"]}
+            offered = {entry["name"] for entry in kwargs.get("tools", [])}
             if kind == "queued_child" and child.name in offered:
                 events = _function_call(0, child.name, {"message": "Run the effect probe.", "blocking": False})
+            elif behavior == "missing":
+                assert tool.name not in offered
+                events = [
+                    SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Probe unavailable.")
+                ]
             else:
                 assert tool.name in offered
                 events = _function_call(0, tool.name, {})
@@ -225,17 +230,18 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
     candidate = saved.candidates[0]
     runs = await ConversationService.list_runs(candidate.conversation_id, message_id=message.responses[0].message_id)
     assert len(runs) == 1 and runs[0].status == "completed", runs
-    assert len(calls) >= 4 if kind == "queued_child" else len(calls) == 2
+    if kind == "queued_child":
+        assert len(calls) >= 3  # Root dispatch, child answer and parent follow-up.
     async with db.async_session_factory() as session:
         count = await session.scalar(sa.select(sa.func.count()).select_from(sink))
     assert count == (1 if behavior == "live" else 0)
     parts = await ConversationService.get_conversation_parts(candidate.conversation_id, limit=None)
     responses = [part for part in parts if part.part_type == "tool_response" and part.tool_name == tool.name]
-    assert len(responses) == 1
+    assert len(responses) == (0 if behavior == "missing" else 1)
     if behavior == "missing":
-        assert responses[0].status == "failed"
-        assert responses[0].output_data["error_type"] == "TOOL_MOCK_REQUIRED"
-    elif behavior == "fixture":
+        assert calls
+        assert all(tool.name not in {entry["name"] for entry in call.get("tools", [])} for call in calls)
+    if behavior == "fixture":
         assert responses[0].output_data == mocks[0].response
     job_id = agent_lab_lane_job_id(candidate.conversation_id, message.responses[0].message_id)
     # Reconstruct the accepted-but-unacknowledged queue state after a process dies following run completion.

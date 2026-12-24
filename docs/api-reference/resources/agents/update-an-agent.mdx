@@ -12,7 +12,7 @@ Success: `200` `AgentDetail`. Other documented outcomes: `403` `ApiErrorBody`, `
 
 ## System agents
 
-Bundled/system agents accept edits to all editable configuration fields (`additional_context`, `available`, `description`, `icon`, `kb_retrieval_options`, `llm_config`, `max_turns`, `memory_policy`, `prompt_chips`, `retrieval_mode`, `style`, `verbosity`, `voice`) plus editable metadata (`label`, `require_approval`, `icon_color`, `animation_type`) regardless of whether `tenant_configurable_llm` is set on the decorator. Saved overrides are tracked in `system_agent_overridden_fields` and preserved across deploys. Attempting to edit `name` or other internal fields on a system agent returns HTTP `409` with error code `AGENT_SYSTEM_READONLY`.
+Bundled/system agents accept edits to all editable configuration fields (`additional_context`, `available`, `description`, `icon`, `kb_retrieval_options`, `llm_config`, `max_turns`, `memory_policy`, `prompt_chips`, `style`, `verbosity`, `voice`) plus editable metadata (`label`, `require_approval`, `icon_color`, `animation_type`) regardless of whether `tenant_configurable_llm` is set on the decorator. Saved overrides are tracked in `system_agent_overridden_fields` and preserved across deploys. Attempting to edit `name` or other internal fields on a system agent returns HTTP `409` with error code `AGENT_SYSTEM_READONLY`.
 
 `AgentDetail.tenant_configurable_llm` is currently set to `config.is_system_agent` (not gated on the decorator flag). During tenant bootstrap, setting `tenant_configurable_llm=True` on both the decorator (`@agent` or `@sub_agent`, except the main agent) and existing agent metadata preserves the full saved `llm_config`.
 

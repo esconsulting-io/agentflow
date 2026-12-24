@@ -38,7 +38,6 @@ from framework.security.redaction import redact_text
 from framework.utils.display_name import resolve_agent_display_name
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.json_types import JsonObject
-from framework.utils.retrieval_mode import RetrievalMode
 
 logger = get_logger()
 
@@ -209,7 +208,6 @@ def _catalog_row_config(row: Any) -> AgentConfig:
         llm_config=row["llm_config"],
         memory_policy=row["memory_policy"],
         prompt_chips=row["prompt_chips"],
-        retrieval_mode=row["retrieval_mode"],
         kb_retrieval_options=row["kb_retrieval_options"],
         max_turns=row["max_turns"],
         voice=row["voice"] or DEFAULT_VOICE,
@@ -284,7 +282,6 @@ class AgentCatalogPayload(TypedDict):
     skill_count: int
     llm_config: JsonObject
     memory_policy: JsonObject
-    retrieval_mode: RetrievalMode
     kb_retrieval_options: JsonObject
     prompt_chips: list[JsonObject]
     prompt_chips_source: PromptChipSource
@@ -345,7 +342,6 @@ def _catalog_payload(
         "skill_count": row["skill_count"],
         "llm_config": cfg.llm_config,
         "memory_policy": cfg.memory_policy.model_dump(),
-        "retrieval_mode": cfg.retrieval_mode,
         "kb_retrieval_options": cfg.kb_retrieval_options.model_dump(),
         "prompt_chips": [chip.model_dump() for chip in effective_prompt_chips(cfg.prompt_chips)],
         "prompt_chips_source": prompt_chip_source(cfg.prompt_chips),

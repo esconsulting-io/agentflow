@@ -7,7 +7,6 @@ import asyncio
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,8 +17,6 @@ from framework.context import entity_resolvers
 from framework.context.attached_document import attached_document
 from framework.context_aggregation import build_llm_input_with_context_tags
 from framework.database.base import AttachmentData
-from framework.knowledge.base import Document
-from framework.knowledge.multi_kb_search import _format_search_results
 
 _RESOLVED = {
     "f-txt": {
@@ -148,33 +145,6 @@ async def _attachment_payloads(tmp_path: Path) -> list[dict[str, Any]]:
     ]
 
 
-def _kb_results() -> dict[str, Any]:
-    knowledge_bases = [
-        SimpleNamespace(id="kb-1", name="Handbook", source_type="file"),
-        SimpleNamespace(id="kb-2", name="Wiki & Docs", source_type="file"),
-    ]
-    handbook = {"kb_id": "kb-1", "kb_name": "Handbook", "source_file": "policy.pdf", "document_id": "doc-1"}
-    documents = [
-        Document(
-            id="chunk-a",
-            content="Vacation policy: 20 days <PTO>.",
-            metadata={**handbook, "chunk_index": 3, "chunk_number": 99, "rrf_score": 0.9, "file_name": "policy.pdf"},
-        ),
-        Document(
-            id="chunk-b",
-            content="Expense limits are $50 per day.",
-            metadata={"kb_id": "kb-2", "kb_name": "Wiki & Docs", "source_file": "exp.md", "rrf_score": 0.5},
-        ),
-        Document(
-            id="chunk-c",
-            content="Holidays follow the regional calendar.",
-            metadata={**handbook, "chunk_index": 4, "chunk_number": 99, "rrf_score": 0.4},
-        ),
-    ]
-    results = _format_search_results(documents, knowledge_bases)
-    return {"results": results, "total_results": len(results), "search_metadata": {}}
-
-
 @pytest.fixture
 def resolvers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(entity_resolvers, "MentionTypeStore", lambda db: db)
@@ -197,7 +167,6 @@ async def test_turn_context_renders_producer_output_exactly(tmp_path: Path) -> N
 
     packed = build_llm_input_with_context_tags(
         message="  What changed?\n\n    indented code\n",
-        kb_results=_kb_results(),
         attachments=[attached_document(payload) for payload in await _attachment_payloads(tmp_path)],
         entities=resolution.entities,
         unavailable=resolution.unavailable,
@@ -205,7 +174,7 @@ async def test_turn_context_renders_producer_output_exactly(tmp_path: Path) -> N
 
     assert packed.llm_input == EXPECTED_FULL_TURN
     assert packed.enrichment_data == EXPECTED_ENRICHMENT
-    assert (packed.kb_results_total, packed.kb_results_included, packed.file_count, packed.entity_count) == (3, 3, 7, 4)
+    assert (packed.file_count, packed.entity_count) == (7, 4)
 
 
 @pytest.mark.usefixtures("resolvers")
@@ -259,21 +228,6 @@ EXPECTED_FULL_TURN = "\n".join(
         '<context_ref system="crm" type="account" id="acc-gone" reason="not_found" />',
         '<context_ref system="emails" type="email" id="e-1" reason="timeout" />',
         "</context_refs_unavailable>",
-        "",
-        '<retrieved_knowledge name="Handbook" uuid="kb-1">',
-        ('<result index="1" file="policy.pdf" type="kb" id="kb-1:chunk-a:3" chunk_index="3" source="kb://kb-1/doc-1">'),
-        "Vacation policy: 20 days &lt;PTO&gt;.",
-        "</result>",
-        ('<result index="2" file="policy.pdf" type="kb" id="kb-1:chunk-c:4" chunk_index="4" source="kb://kb-1/doc-1">'),
-        "Holidays follow the regional calendar.",
-        "</result>",
-        "</retrieved_knowledge>",
-        "",
-        '<retrieved_knowledge name="Wiki &amp; Docs" uuid="kb-2">',
-        '<result index="1" file="exp.md" type="kb" chunk_index="1">',
-        "Expense limits are $50 per day.",
-        "</result>",
-        "</retrieved_knowledge>",
         "",
         '<attached_document id="f-txt" file="notes.txt" type="file">',
         "Quarterly notes &lt;draft&gt;",
@@ -377,5 +331,4 @@ EXPECTED_ENRICHMENT = {
         {"id": "6f1c2a8e-0000-4000-8000-000000000001", "name": "Acme <Corp>", "system": "crm", "type": "account"},
         {"id": "U1", "name": "", "system": "slack", "type": "user"},
     ],
-    "kb_results": {"included": 3, "kb_ids": ["kb-1", "kb-2"], "total": 3},
 }
