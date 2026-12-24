@@ -24,5 +24,17 @@
         ]
       }
     ]
+  },
+  "extraKnownMarketplaces": {
+    "acorn": {
+      "source": {
+        "source": "github",
+        "repo": "esconsulting-io/agentflow-ui-neutral",
+        "ref": "andy-claude/acornds-onboard"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "acorn@acorn": true
   }
 }

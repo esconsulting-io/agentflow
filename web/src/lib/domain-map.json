@@ -1,0 +1,4661 @@
+{
+  "supporting": {
+    "chatArtifact": "An artifact card in a conversation that opens beside it in a companion panel. Its fields live in the compiled acorn-ui-agentflow chat UI, so the team should confirm what a card shows before it becomes a full record.",
+    "knowledgeBaseChunk": "A chunk of a knowledge base document: Source, Chunk, Content (KnowledgeBaseContent.vue, Document chunks).",
+    "skillFile": "A support file in a skill, on the skill's Files tab (Add file, Create blank file, Remove file).",
+    "accessLookup": "The result of checking one Sign-in ID on a scope: direct grant, inherited from, truncated (GrantLookup in src/lib/scope-management.ts).",
+    "personalContext": "About you, one form per person: Nickname, Role, Location, Additional context (src/lib/personal-context.ts).",
+    "brandProfile": "Brand, one per tenant: website and logos, company name, overview, colors, typography and links (src/lib/brand-assets.ts, brand-profile-schema.ts).",
+    "topicSettings": "Topic tagging settings: tag conversations, create new topics, active topic limit, and the collection status counts (TopicsPage.vue, TopicCollectionStatus.vue).",
+    "agentSettings": "Personal or tenant chat settings on /configuration/agent: chat identity, welcome message model, follow-up questions model.",
+    "extensionSettings": "Extension settings on /configuration/extensions, a form of sections and fields (src/lib/extension-settings.ts).",
+    "tenantIcon": "A custom tenant icon in the Manage tenant icons drawer.",
+    "usageHeatmapCell": "One UTC hour of activity: Day, UTC hour, Requests, Sub-agent calls, Tool calls, Active users, Intensity level."
+  },
+  "valueSets": {
+    "agentAvailability": {
+      "alwaysOn": {
+        "label": "Always on",
+        "tone": "neutral"
+      },
+      "on": {
+        "label": "On",
+        "tone": "success",
+        "badge": false
+      },
+      "off": {
+        "label": "Off",
+        "tone": "neutral",
+        "badge": false
+      }
+    },
+    "agentKind": {
+      "main": {
+        "label": "Main",
+        "tone": "neutral"
+      },
+      "specialist": {
+        "label": "Specialist",
+        "tone": "neutral"
+      },
+      "system": {
+        "label": "System",
+        "tone": "neutral"
+      }
+    },
+    "readOnly": {
+      "false": {
+        "label": "Read only",
+        "tone": "neutral"
+      },
+      "true": {
+        "label": "Editable",
+        "tone": "neutral",
+        "badge": false
+      }
+    },
+    "assignmentAvailability": {
+      "available": {
+        "label": "Available",
+        "tone": "success"
+      },
+      "unavailable": {
+        "label": "Unavailable for new assignments",
+        "tone": "warning"
+      },
+      "disabled": {
+        "label": "Disabled in catalog",
+        "tone": "warning"
+      },
+      "missing": {
+        "label": "No longer in catalog",
+        "tone": "warning"
+      }
+    },
+    "approvalRequired": {
+      "required": {
+        "label": "Required",
+        "tone": "neutral"
+      },
+      "notRequired": {
+        "label": "Not required",
+        "tone": "neutral",
+        "badge": false
+      }
+    },
+    "conversationAttention": {
+      "needs_approval": {
+        "label": "Needs approval",
+        "tone": "success"
+      },
+      "needs_reply": {
+        "label": "Needs reply",
+        "tone": "info"
+      },
+      "needs_review": {
+        "label": "Needs review",
+        "tone": "warning"
+      }
+    },
+    "responseActivity": {
+      "true": {
+        "label": "Response in progress",
+        "tone": "info"
+      },
+      "false": {
+        "label": "Idle",
+        "tone": "neutral",
+        "badge": false
+      }
+    },
+    "conversationFeedback": {
+      "both": {
+        "label": "Positive and negative",
+        "tone": "neutral"
+      },
+      "positive": {
+        "label": "Positive",
+        "tone": "neutral"
+      },
+      "negative": {
+        "label": "Negative",
+        "tone": "neutral"
+      },
+      "none": {
+        "label": "No feedback",
+        "tone": "neutral",
+        "badge": false
+      }
+    },
+    "traceStepStatus": {
+      "running": {
+        "label": "In progress",
+        "tone": "info"
+      },
+      "failed": {
+        "label": "Failed",
+        "tone": "danger"
+      },
+      "cancelled": {
+        "label": "Cancelled",
+        "tone": "neutral"
+      },
+      "end": {
+        "label": "Completed",
+        "tone": "success"
+      }
+    },
+    "topicStatus": {
+      "active": {
+        "label": "Active",
+        "tone": "success"
+      },
+      "archived": {
+        "label": "Archived",
+        "tone": "neutral"
+      },
+      "reserved": {
+        "label": "Reserved",
+        "tone": "neutral"
+      }
+    },
+    "fileProcessing": {
+      "processing": {
+        "label": "Processing",
+        "tone": "neutral"
+      },
+      "unavailable": {
+        "label": "Unavailable",
+        "tone": "warning"
+      },
+      "ready": {
+        "label": "Ready",
+        "tone": "neutral",
+        "badge": false
+      }
+    },
+    "knowledgeBaseStatus": {
+      "requires_refresh": {
+        "label": "Refresh required",
+        "tone": "warning"
+      },
+      "processing": {
+        "label": "Processing",
+        "tone": "neutral"
+      },
+      "cancelled": {
+        "label": "Cancelled",
+        "tone": "neutral"
+      },
+      "failed": {
+        "label": "Failed",
+        "tone": "danger"
+      },
+      "ready": {
+        "label": "Ready",
+        "tone": "success",
+        "badge": false
+      }
+    },
+    "visibility": {
+      "public": {
+        "label": "Public",
+        "tone": "neutral"
+      },
+      "private": {
+        "label": "Private",
+        "tone": "neutral"
+      }
+    },
+    "memoryKind": {
+      "core": {
+        "label": "Core",
+        "tone": "neutral"
+      },
+      "archival": {
+        "label": "Archival",
+        "tone": "neutral"
+      }
+    },
+    "memoryScope": {
+      "user": {
+        "label": "User",
+        "tone": "neutral"
+      },
+      "agent": {
+        "label": "Agent",
+        "tone": "neutral"
+      }
+    },
+    "enabled": {
+      "enabled": {
+        "label": "Enabled",
+        "tone": "success"
+      },
+      "disabled": {
+        "label": "Disabled",
+        "tone": "neutral"
+      }
+    },
+    "availability": {
+      "available": {
+        "label": "Available",
+        "tone": "success"
+      },
+      "unavailable": {
+        "label": "Unavailable",
+        "tone": "neutral"
+      }
+    },
+    "toolType": {
+      "system": {
+        "label": "System",
+        "tone": "neutral"
+      },
+      "custom": {
+        "label": "Custom",
+        "tone": "neutral"
+      },
+      "customApi": {
+        "label": "Custom API",
+        "tone": "neutral"
+      },
+      "toolkit": {
+        "label": "Toolkit",
+        "tone": "neutral"
+      },
+      "mcp": {
+        "label": "MCP",
+        "tone": "neutral"
+      }
+    },
+    "serverStatus": {
+      "active": {
+        "label": "Active",
+        "tone": "success"
+      },
+      "disabled": {
+        "label": "Disabled",
+        "tone": "neutral"
+      }
+    },
+    "connectionTest": {
+      "passed": {
+        "label": "Passed",
+        "tone": "success"
+      },
+      "failed": {
+        "label": "Failed",
+        "tone": "danger"
+      },
+      "catalogSaved": {
+        "label": "Catalog saved",
+        "tone": "neutral"
+      },
+      "tested": {
+        "label": "Tested",
+        "tone": "neutral"
+      },
+      "notTested": {
+        "label": "Not tested",
+        "tone": "neutral"
+      }
+    },
+    "installation": {
+      "installed": {
+        "label": "Installed",
+        "tone": "success"
+      },
+      "customApi": {
+        "label": "Custom API",
+        "tone": "neutral"
+      },
+      "notInstalled": {
+        "label": "Not installed",
+        "tone": "neutral"
+      }
+    },
+    "credentials": {
+      "saved": {
+        "label": "Saved",
+        "tone": "neutral"
+      },
+      "missing": {
+        "label": "Missing",
+        "tone": "neutral"
+      },
+      "none": {
+        "label": "No auth required",
+        "tone": "neutral"
+      }
+    },
+    "source": {
+      "user": {
+        "label": "User",
+        "tone": "info"
+      },
+      "system": {
+        "label": "System",
+        "tone": "neutral"
+      }
+    },
+    "bindingScope": {
+      "target": {
+        "label": "{level} override",
+        "tone": "info"
+      },
+      "inherited": {
+        "label": "Inherited override",
+        "tone": "warning"
+      },
+      "tenantDefault": {
+        "label": "Tenant default",
+        "tone": "neutral"
+      }
+    },
+    "evaluator": {
+      "llm": {
+        "label": "LLM",
+        "tone": "neutral"
+      },
+      "deterministic": {
+        "label": "Deterministic",
+        "tone": "neutral"
+      }
+    },
+    "yesNo": {
+      "yes": {
+        "label": "Yes",
+        "tone": "neutral"
+      },
+      "no": {
+        "label": "No",
+        "tone": "neutral"
+      }
+    },
+    "providerAccess": {
+      "on": {
+        "label": "On",
+        "tone": "neutral"
+      },
+      "off": {
+        "label": "Off",
+        "tone": "neutral"
+      },
+      "saved": {
+        "label": "Saved",
+        "tone": "neutral"
+      },
+      "missing": {
+        "label": "Missing",
+        "tone": "neutral"
+      }
+    },
+    "keySaved": {
+      "available": {
+        "label": "Available",
+        "tone": "neutral"
+      },
+      "missing": {
+        "label": "Missing",
+        "tone": "neutral"
+      }
+    },
+    "vision": {
+      "true": {
+        "label": "Vision",
+        "tone": "neutral"
+      },
+      "false": {
+        "label": "No vision",
+        "tone": "neutral",
+        "badge": false
+      }
+    },
+    "disabled": {
+      "true": {
+        "label": "Disabled",
+        "tone": "neutral"
+      },
+      "false": {
+        "label": "Enabled",
+        "tone": "neutral",
+        "badge": false
+      }
+    },
+    "runStatus": {
+      "queued": {
+        "label": "Queued",
+        "tone": "neutral"
+      },
+      "running": {
+        "label": "Running",
+        "tone": "neutral"
+      },
+      "completed": {
+        "label": "Completed",
+        "tone": "success"
+      },
+      "failed": {
+        "label": "Failed",
+        "tone": "neutral"
+      },
+      "cancelled": {
+        "label": "Cancelled",
+        "tone": "neutral"
+      }
+    },
+    "attemptOutcome": {
+      "pass": {
+        "label": "Pass",
+        "tone": "success"
+      },
+      "fail": {
+        "label": "Fail",
+        "tone": "danger"
+      },
+      "error": {
+        "label": "Error",
+        "tone": "danger"
+      },
+      "unjudged": {
+        "label": "Not judged",
+        "tone": "neutral"
+      },
+      "running": {
+        "label": "Running",
+        "tone": "neutral"
+      },
+      "pending": {
+        "label": "Pending",
+        "tone": "neutral"
+      }
+    },
+    "candidateMarker": {
+      "bestValue": {
+        "label": "Best value at target",
+        "tone": "success"
+      },
+      "frontier": {
+        "label": "Frontier",
+        "tone": "info"
+      },
+      "baseline": {
+        "label": "Baseline",
+        "tone": "neutral"
+      }
+    },
+    "experimentType": {
+      "comparison": {
+        "label": "Comparison",
+        "tone": "neutral"
+      },
+      "evaluation": {
+        "label": "Evaluation experiment",
+        "tone": "neutral"
+      }
+    },
+    "experimentAccess": {
+      "owner": {
+        "label": "Owner",
+        "tone": "neutral"
+      },
+      "editor": {
+        "label": "Editor",
+        "tone": "neutral"
+      },
+      "viewer": {
+        "label": "Viewer",
+        "tone": "neutral"
+      },
+      "unknown": {
+        "label": "Unknown",
+        "tone": "neutral",
+        "badge": false
+      }
+    }
+  },
+  "objects": {
+    "agent": {
+      "label": "Agent",
+      "plural": "Agents",
+      "source": "src/lib/agents.ts (AgentSummary, AgentDetail, AgentConfig); mapped from SDK Agent in src/lib/agents/catalog.ts; table src/components/agents/AgentsTable.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "empty": "—",
+          "rank": 2
+        },
+        {
+          "key": "available",
+          "label": "Available",
+          "format": "badge",
+          "values": "agentAvailability",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "A switch when the viewer can set availability; the main agent shows Always on.",
+          "rank": 3
+        },
+        {
+          "key": "availabilitySetAt",
+          "label": "Availability scope",
+          "format": "text",
+          "refers": "scope",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Sub-label Set here or Inherited. Hidden in single-tenant mode.",
+          "rank": 4
+        },
+        {
+          "key": "createdAt",
+          "label": "Created in",
+          "format": "text",
+          "refers": "scope",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "A scope name, not a date. Sub-label Created here or Inherited. Hidden in single-tenant mode.",
+          "rank": 5
+        },
+        {
+          "key": "kind",
+          "label": "Kind",
+          "format": "badge",
+          "values": "agentKind",
+          "note": "Not shown as its own value; it decides Always on, read-only system agents and who can be deleted.",
+          "rank": 6
+        },
+        {
+          "key": "config.model",
+          "label": "Model",
+          "format": "text",
+          "refers": "model",
+          "list": "model",
+          "empty": "Default",
+          "rank": 7
+        },
+        {
+          "key": "config.reasoning",
+          "label": "Reasoning",
+          "format": "text",
+          "list": "model",
+          "empty": "Default",
+          "rank": 8
+        },
+        {
+          "key": "config.approval",
+          "label": "Approval policy",
+          "format": "text",
+          "list": "behavior",
+          "rank": 9
+        },
+        {
+          "key": "config.verbosity",
+          "label": "Verbosity",
+          "format": "text",
+          "list": "behavior",
+          "rank": 10
+        },
+        {
+          "key": "config.memory",
+          "label": "Memory",
+          "format": "text",
+          "list": "behavior",
+          "rank": 11
+        },
+        {
+          "key": "editable",
+          "label": "Read only",
+          "format": "badge",
+          "values": "readOnly",
+          "note": "Shown as a Read only badge beside the title when the agent can't be edited.",
+          "rank": 12
+        }
+      ],
+      "groups": {
+        "details": "Details",
+        "model": "Model settings",
+        "behavior": "Response and memory"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "New agent",
+          "scope": "list",
+          "note": "Needs catalog.permissions.create; hidden for viewers (accessOf(repo).manage in src/lib/agents/access.ts; restrictCatalog)."
+        },
+        {
+          "key": "setAvailability",
+          "label": "Make available / Make unavailable",
+          "scope": "one",
+          "note": "canSetAvailability and fixedAvailability in src/components/agents/AgentsTable.vue, with catalog.permissions.availability."
+        },
+        {
+          "key": "edit",
+          "label": "Edit agent",
+          "scope": "one",
+          "note": "selected.editable and not a read-only system agent; canEdit in src/components/agents/useAgentsWorkspace.ts."
+        },
+        {
+          "key": "delete",
+          "label": "Delete agent",
+          "scope": "one",
+          "note": "deletable in src/components/agents/edit/P17Delete.ts: live mode, kind specialist and editable."
+        }
+      ],
+      "defaultSort": [
+        {
+          "field": "name",
+          "direction": "asc"
+        }
+      ],
+      "related": [
+        {
+          "to": "assignedResource",
+          "cardinality": "many",
+          "display": "list",
+          "note": "Skills, artifacts, tools, knowledge bases and guardrails, one section each."
+        },
+        {
+          "to": "model",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    },
+    "assignedResource": {
+      "label": "Assigned resource",
+      "plural": "Assigned resources",
+      "source": "src/lib/agents.ts (AgentResource), src/lib/agents/resources.ts (AssignedResource, ResourceStatus); src/components/agents/edit/P12Assignments.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "subtitle": "toolType",
+          "rank": 1
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "status",
+          "label": "Availability",
+          "format": "badge",
+          "values": "assignmentAvailability",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "requiresApproval",
+          "label": "Approval",
+          "format": "badge",
+          "values": "approvalRequired",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "Tools only.",
+          "rank": 4
+        },
+        {
+          "key": "group",
+          "label": "Group",
+          "format": "text",
+          "list": "details",
+          "optional": true,
+          "rank": 5
+        },
+        {
+          "key": "source",
+          "label": "Source",
+          "format": "text",
+          "list": "details",
+          "optional": true,
+          "rank": 6
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "add",
+          "label": "Add",
+          "scope": "many",
+          "note": "props.editable in src/components/agents/edit/P12Assignments.vue."
+        },
+        {
+          "key": "remove",
+          "label": "Remove",
+          "scope": "many",
+          "note": "props.editable in P12Assignments.vue."
+        },
+        {
+          "key": "addAll",
+          "label": "Add all",
+          "scope": "list",
+          "note": "props.editable and no active filters (P12Assignments.vue)."
+        },
+        {
+          "key": "removeAll",
+          "label": "Remove all",
+          "scope": "list",
+          "note": "props.editable and no active filters; asks to confirm (P12Assignments.vue)."
+        },
+        {
+          "key": "requireApproval",
+          "label": "Require approval",
+          "scope": "one",
+          "note": "Tools only; props.editable (P12Assignments.vue)."
+        }
+      ],
+      "sortNote": "Grouped by group, ungrouped first; then name, then id.",
+      "related": [
+        {
+          "to": "agent",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    },
+    "conversation": {
+      "label": "Conversation",
+      "plural": "Conversations",
+      "source": "ChatSummary in node_modules/@es-agentflow/acorn-ui-agentflow/dist/lib/live-chat.d.ts, re-exported by src/lib/sdk-chat-repository.ts; /chat and /chat/conversations",
+      "fields": [
+        {
+          "key": "title",
+          "label": "Conversation",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "empty": "Untitled conversation",
+          "rank": 1
+        },
+        {
+          "key": "agentName",
+          "label": "Agent",
+          "format": "text",
+          "refers": "agent",
+          "table": {
+            "placement": "subtitle"
+          },
+          "list": "details",
+          "note": "Shown only in the inbox layout.",
+          "rank": 2
+        },
+        {
+          "key": "attentionStatus",
+          "label": "Attention",
+          "format": "badge",
+          "values": "conversationAttention",
+          "table": {
+            "placement": "badge"
+          },
+          "list": "details",
+          "rank": 3,
+          "note": "Needs approval is tone success in the chat UI; confirm, since approval waits on the person."
+        },
+        {
+          "key": "active",
+          "label": "Response in progress",
+          "format": "badge",
+          "values": "responseActivity",
+          "rank": 4
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "New conversation",
+          "scope": "list",
+          "note": "allowCreate on the chat workspace (acorn-ui-agentflow live chat)."
+        },
+        {
+          "key": "rename",
+          "label": "Rename conversation",
+          "scope": "one",
+          "note": "canSend (owner or editor access) and no response running; the guard is in the Conversation actions menu of acorn-ui-agentflow."
+        },
+        {
+          "key": "archive",
+          "label": "Archive conversation",
+          "scope": "one",
+          "note": "canSend, no response running and no unsent draft (same guard)."
+        },
+        {
+          "key": "delete",
+          "label": "Delete conversation",
+          "scope": "one",
+          "note": "canSend, no response running and no unsent draft; asks to confirm (same guard)."
+        }
+      ],
+      "sortNote": "No client sort: listAllConversations (scope visible, origin user_chat) returns the order.",
+      "related": [
+        {
+          "to": "agent",
+          "cardinality": "one",
+          "display": "link"
+        },
+        {
+          "to": "chatArtifact",
+          "cardinality": "many",
+          "display": "items",
+          "note": "Artifact cards in the conversation open a companion panel."
+        }
+      ],
+      "note": "The chat UI is compiled inside @es-agentflow/acorn-ui-agentflow; field labels here come from its dist output. Confirm the identity label: the list shows only the title, with no header."
+    },
+    "reviewedConversation": {
+      "label": "Conversation",
+      "plural": "Conversations",
+      "source": "src/lib/admin-explorer.ts (ExplorerRow) from ConversationInfo; src/components/lab/explorer/AdminExplorerWorkspace.vue and ExplorerReviewPanel.vue",
+      "fields": [
+        {
+          "key": "title",
+          "label": "Conversation",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "empty": "Untitled conversation",
+          "rank": 1
+        },
+        {
+          "key": "scope",
+          "label": "Source scope",
+          "format": "text",
+          "refers": "scope",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Only when the tenant has child scopes. The panel calls it Recorded scope.",
+          "rank": 2
+        },
+        {
+          "key": "owner",
+          "label": "Owner",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "empty": "Unknown owner",
+          "rank": 3
+        },
+        {
+          "key": "agent",
+          "label": "Agent",
+          "format": "text",
+          "refers": "agent",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "empty": "Unknown agent",
+          "rank": 4
+        },
+        {
+          "key": "feedback",
+          "label": "Feedback",
+          "format": "badge",
+          "values": "conversationFeedback",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 5
+        },
+        {
+          "key": "updated",
+          "label": "Updated",
+          "format": "datetime",
+          "zone": "America/New_York",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "labDateLabel shows ET, but the created-date filters are labelled UTC. Confirm one zone for the page.",
+          "rank": 6
+        },
+        {
+          "key": "topics",
+          "label": "Topics",
+          "format": "text",
+          "refers": "topic",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "optional": true,
+          "rank": 7
+        },
+        {
+          "key": "info.cost",
+          "label": "Cost",
+          "format": "money",
+          "currency": "USD",
+          "list": "usage",
+          "rank": 8
+        },
+        {
+          "key": "info.messages",
+          "label": "Messages",
+          "format": "count",
+          "list": "usage",
+          "rank": 9
+        },
+        {
+          "key": "info.toolCalls",
+          "label": "Tool calls",
+          "format": "count",
+          "list": "usage",
+          "rank": 10
+        },
+        {
+          "key": "info.artifacts",
+          "label": "Artifacts",
+          "format": "count",
+          "list": "usage",
+          "rank": 11
+        },
+        {
+          "key": "info.duration",
+          "label": "Duration",
+          "format": "duration",
+          "list": "usage",
+          "note": "Loaded when the Usage and cost disclosure opens.",
+          "rank": 12
+        }
+      ],
+      "groups": {
+        "details": "Details",
+        "usage": "Usage and cost"
+      },
+      "actions": [
+        {
+          "key": "copyResponse",
+          "label": "Copy response",
+          "scope": "one",
+          "note": "Per message; no extra guard beyond page access."
+        },
+        {
+          "key": "testInLab",
+          "label": "Test in Agent Lab",
+          "scope": "one",
+          "note": "Per message; page access is authorize() in src/lib/sdk-admin-explorer.ts (tenant admin only)."
+        }
+      ],
+      "sortNote": "Server order by default; ?sort=title|updated sorts within the loaded page only.",
+      "related": [
+        {
+          "to": "traceStep",
+          "cardinality": "many",
+          "display": "items",
+          "note": "Execution steps of a response."
+        },
+        {
+          "to": "topic",
+          "cardinality": "many",
+          "display": "items"
+        },
+        {
+          "to": "agent",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ],
+      "note": "Admin review of any conversation on /lab/explorer. Page access: authorize() in src/lib/sdk-admin-explorer.ts."
+    },
+    "traceStep": {
+      "label": "Trace step",
+      "plural": "Trace steps",
+      "source": "src/lib/experiment-responses.ts (ExperimentTraceStep); src/components/lab/ExperimentTraceDialog.vue and the Explorer trace view",
+      "fields": [
+        {
+          "key": "operation",
+          "label": "Operation",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "format": "badge",
+          "values": "traceStepStatus",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "duration",
+          "label": "Duration",
+          "format": "duration",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "startOffset",
+          "label": "Start offset",
+          "format": "duration",
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "model",
+          "label": "Model",
+          "format": "text",
+          "refers": "model",
+          "list": "details",
+          "optional": true,
+          "rank": 5
+        },
+        {
+          "key": "inputTokens",
+          "label": "Input tokens",
+          "format": "count",
+          "list": "details",
+          "optional": true,
+          "rank": 6
+        },
+        {
+          "key": "outputTokens",
+          "label": "Output tokens",
+          "format": "count",
+          "list": "details",
+          "optional": true,
+          "rank": 7
+        },
+        {
+          "key": "modelDuration",
+          "label": "Model duration",
+          "format": "duration",
+          "list": "details",
+          "optional": true,
+          "rank": 8
+        },
+        {
+          "key": "phases",
+          "label": "Recorded phases",
+          "format": "text",
+          "list": "details",
+          "optional": true,
+          "rank": 9
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "loadDebug",
+          "label": "Load debug details",
+          "scope": "one",
+          "note": "Trace dialog (ExperimentTraceDialog.vue); no extra permission check."
+        },
+        {
+          "key": "retry",
+          "label": "Retry trace",
+          "scope": "list",
+          "note": "Shown after a failed trace read."
+        }
+      ],
+      "sortNote": "Steps keep execution order.",
+      "note": "Explorer shows Started and Ended times with toLocaleTimeString in the browser zone."
+    },
+    "topic": {
+      "label": "Topic",
+      "plural": "Topics",
+      "source": "src/lib/responses/topics.ts (ConversationTopic); src/components/topics/TopicCatalog.vue, TopicEditor.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "description",
+          "label": "Definition",
+          "format": "multiline",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "format": "badge",
+          "values": "topicStatus",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "Derived: Reserved for the id other, else Active or Archived from active.",
+          "rank": 3
+        },
+        {
+          "key": "source",
+          "label": "Source",
+          "format": "text",
+          "list": "details",
+          "optional": true,
+          "note": "system, admin or model; not shown today.",
+          "rank": 4
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "Create topic",
+          "scope": "list",
+          "note": "Disabled while locked (useTopicsWorkspace.ts); page access needs tenant admin (sdk-conversation-topics.ts)."
+        },
+        {
+          "key": "edit",
+          "label": "Save topic",
+          "scope": "one",
+          "note": "Not for the reserved topic other; disabled while locked (useTopicsWorkspace.ts)."
+        },
+        {
+          "key": "archive",
+          "label": "Archive topic / Restore topic",
+          "scope": "one",
+          "note": "Same guard as edit."
+        }
+      ],
+      "sortNote": "No client sort: rows keep the order the API returns.",
+      "related": [
+        {
+          "to": "topicActivity",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    },
+    "topicActivity": {
+      "label": "Topic activity",
+      "plural": "Topic activity",
+      "source": "src/lib/topic-analytics.ts (AnalyticsTopic); src/components/lab/TopicAnalyticsPage.vue (/lab/analytics)",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Topic",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "note": "Archived topics add (archived).",
+          "rank": 1
+        },
+        {
+          "key": "conversations",
+          "label": "Conversations",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "feedback.positive",
+          "label": "Thumbs up",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "Feedback tab.",
+          "rank": 3
+        },
+        {
+          "key": "feedback.negative",
+          "label": "Thumbs down",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "Feedback tab.",
+          "rank": 4
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "openInExplorer",
+          "label": "Open in Explorer",
+          "scope": "one",
+          "note": "No button label: each count is a link to /lab/explorer with filters (analyticsExplorerPath). Page access needs tenant admin (sdk-topic-analytics.ts)."
+        }
+      ],
+      "sortNote": "Server order; the weekly trend shows the first five.",
+      "related": [
+        {
+          "to": "topic",
+          "cardinality": "one",
+          "display": "link"
+        },
+        {
+          "to": "reviewedConversation",
+          "cardinality": "many",
+          "display": "link"
+        }
+      ],
+      "note": "Weeks are UTC (createReportDateFormatter in src/lib/report-formatting.ts). Confirm the record name; the page calls the tables Conversations by topic and Feedback by topic."
+    },
+    "workspaceFile": {
+      "label": "File",
+      "plural": "Files",
+      "source": "src/lib/workspace-files.ts (WorkspaceFile) from SDK AttachmentResponse; src/components/context/FilesWorkspace.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "File",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "processing",
+          "label": "Processing",
+          "format": "badge",
+          "values": "fileProcessing",
+          "table": {
+            "placement": "badge"
+          },
+          "rank": 2
+        },
+        {
+          "key": "type",
+          "label": "Type",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "empty": "Unknown",
+          "rank": 3
+        },
+        {
+          "key": "size",
+          "label": "Size",
+          "format": "number",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "Shown as B, KB or MB (workspaceFileSize).",
+          "rank": 4
+        },
+        {
+          "key": "uploadedAt",
+          "label": "Uploaded",
+          "format": "datetime",
+          "zone": "America/New_York",
+          "list": "details",
+          "note": "The app shows this in the viewer's browser zone; the map picks America/New_York to match Lab and Explorer. Confirm the zone.",
+          "rank": 5
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "upload",
+          "label": "Upload files",
+          "scope": "list",
+          "note": "Disabled when the session has ended or mutations.busy() (src/lib/workspace-file-mutations.ts)."
+        },
+        {
+          "key": "export",
+          "label": "Export",
+          "scope": "one",
+          "note": "Downloads the original file; no permission check."
+        },
+        {
+          "key": "delete",
+          "label": "Delete file",
+          "scope": "one",
+          "note": "remove() in src/lib/workspace-file-mutations.ts; disabled while busy or the outcome is uncertain. The SDK's can_delete is not read yet."
+        }
+      ],
+      "sortNote": "No client sort: rows keep the order the API returns."
+    },
+    "knowledgeBase": {
+      "label": "Knowledge base",
+      "plural": "Knowledge bases",
+      "source": "src/lib/knowledge-bases.ts (KnowledgeBaseSummary, KnowledgeBaseRecord); src/components/knowledge-bases/KnowledgeBaseList.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "format": "badge",
+          "values": "knowledgeBaseStatus",
+          "table": {
+            "placement": "badge"
+          },
+          "rank": 2
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "format": "multiline",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "empty": "No description added",
+          "rank": 3
+        },
+        {
+          "key": "group",
+          "label": "Group",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "empty": "Uncategorized",
+          "rank": 4
+        },
+        {
+          "key": "files",
+          "label": "Files",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "statistics",
+          "rank": 5
+        },
+        {
+          "key": "chunks",
+          "label": "Chunks",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "statistics",
+          "rank": 6
+        },
+        {
+          "key": "updatedAt",
+          "label": "Updated",
+          "format": "date",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "note": "Formatted in UTC.",
+          "rank": 7
+        },
+        {
+          "key": "processingStats.averageChunkSize",
+          "label": "Average chunk size",
+          "format": "number",
+          "list": "statistics",
+          "empty": "N/A",
+          "rank": 8
+        },
+        {
+          "key": "chunkSize",
+          "label": "Chunk size",
+          "format": "number",
+          "list": "configuration",
+          "optional": true,
+          "rank": 9
+        },
+        {
+          "key": "vectorDatabase",
+          "label": "Vector database",
+          "format": "text",
+          "list": "configuration",
+          "rank": 10
+        },
+        {
+          "key": "createdAt",
+          "label": "Created",
+          "format": "date",
+          "list": "configuration",
+          "note": "Formatted in UTC.",
+          "rank": 11
+        },
+        {
+          "key": "visibility",
+          "label": "Visibility",
+          "format": "badge",
+          "values": "visibility",
+          "list": "configuration",
+          "empty": "—",
+          "rank": 12
+        }
+      ],
+      "groups": {
+        "details": "Details",
+        "statistics": "Statistics",
+        "configuration": "Configuration"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "Create knowledge base",
+          "scope": "list",
+          "note": "Shown when the repository can create (KnowledgeBasesWorkspace.vue). The code labels it Create Knowledge Base."
+        },
+        {
+          "key": "reindex",
+          "label": "Reindex",
+          "scope": "one",
+          "note": "unavailableReason() in KnowledgeBaseList.vue: canRefresh = Boolean(repository.refresh), not blocked, no row operation running."
+        },
+        {
+          "key": "delete",
+          "label": "Delete knowledge base",
+          "scope": "one",
+          "note": "unavailableReason() with canDelete = Boolean(repository.delete)."
+        },
+        {
+          "key": "preview",
+          "label": "Preview",
+          "scope": "one",
+          "note": "Opens search over the knowledge base (KnowledgeBaseDetail.vue)."
+        }
+      ],
+      "sortNote": "Server order; every column sorts on click (sortKnowledgeBases).",
+      "related": [
+        {
+          "to": "knowledgeBaseFile",
+          "cardinality": "many",
+          "display": "list"
+        },
+        {
+          "to": "agent",
+          "cardinality": "many",
+          "display": "items",
+          "note": "Used by agents, as badges."
+        }
+      ]
+    },
+    "knowledgeBaseFile": {
+      "label": "Knowledge base file",
+      "plural": "Knowledge base files",
+      "source": "src/lib/responses/knowledge-bases.ts (KnowledgeBaseFile); src/lib/knowledge-base-files.ts (KnowledgeBaseFileRow); src/components/knowledge-bases/KnowledgeBaseFiles.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "note": "display_name, then filename, then filepath.",
+          "rank": 1
+        },
+        {
+          "key": "knowledgeBase",
+          "label": "Knowledge base",
+          "format": "text",
+          "refers": "knowledgeBase",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "type",
+          "label": "Type",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "updated",
+          "label": "Updated",
+          "format": "datetime",
+          "zone": "America/New_York",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "The app shows this in the viewer's browser zone; the map picks America/New_York to match Lab and Explorer. Confirm the zone.",
+          "rank": 4
+        },
+        {
+          "key": "chunk_count",
+          "label": "Chunks",
+          "format": "count",
+          "list": "details",
+          "optional": true,
+          "note": "In the data, not shown yet.",
+          "rank": 5
+        },
+        {
+          "key": "processing_status",
+          "label": "Processing",
+          "format": "text",
+          "list": "details",
+          "optional": true,
+          "note": "In the data, not shown yet. Confirm whether the table should show it.",
+          "rank": 6
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "upload",
+          "label": "Upload",
+          "scope": "list",
+          "note": "canUpload = Boolean(repository.upload) (wired in AgentsWorkspace.vue)."
+        },
+        {
+          "key": "delete",
+          "label": "Delete",
+          "scope": "one",
+          "note": "deleteReason() in KnowledgeBaseFiles.vue: repository.removeDocument plus a documentId and generation."
+        },
+        {
+          "key": "preview",
+          "label": "Preview",
+          "scope": "one",
+          "note": "canPreview = Boolean(repository.document)."
+        }
+      ],
+      "sortNote": "Server order; headers sort on click.",
+      "related": [
+        {
+          "to": "knowledgeBase",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    },
+    "wikiPage": {
+      "label": "Wiki page",
+      "plural": "Wiki pages",
+      "source": "src/lib/wiki.ts (WikiPage, WikiRow); src/components/context/WikiWorkspace.vue",
+      "fields": [
+        {
+          "key": "path",
+          "label": "Page",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "subtitle": "snippet",
+          "rank": 1
+        },
+        {
+          "key": "updated_at",
+          "label": "Updated",
+          "format": "datetime",
+          "zone": "America/New_York",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "empty": "—",
+          "note": "The app shows this in the viewer's browser zone; the map picks America/New_York to match Lab and Explorer. Confirm the zone. Search hits have no date.",
+          "rank": 2
+        },
+        {
+          "key": "content",
+          "label": "Content",
+          "format": "multiline",
+          "list": "content",
+          "rank": 3
+        }
+      ],
+      "groups": {
+        "details": "Details",
+        "content": "Content"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "New page",
+          "scope": "list",
+          "note": "No permission check; pages are private to the signed-in user. Guarded by editor busy and phase (src/lib/wiki.ts)."
+        },
+        {
+          "key": "edit",
+          "label": "Edit page",
+          "scope": "one",
+          "note": "editor.busy and unresolved conflicts (src/lib/wiki.ts)."
+        },
+        {
+          "key": "delete",
+          "label": "Delete page",
+          "scope": "one",
+          "note": "Same editor guard; asks to confirm."
+        }
+      ],
+      "sortNote": "Server order, paged by cursor."
+    },
+    "memory": {
+      "label": "Memory",
+      "plural": "Memories",
+      "source": "src/lib/memory-catalog.ts (SavedMemory); src/components/context/MemoryWorkspace.vue, MemoryDetailsPanel.vue",
+      "fields": [
+        {
+          "key": "content",
+          "label": "Content",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "empty": "Empty content",
+          "rank": 1
+        },
+        {
+          "key": "kind",
+          "label": "Kind",
+          "format": "badge",
+          "values": "memoryKind",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "scope",
+          "label": "Memory scope",
+          "format": "badge",
+          "values": "memoryScope",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "updated_at",
+          "label": "Updated",
+          "format": "datetime",
+          "zone": "America/New_York",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "The app shows this in the viewer's browser zone; the map picks America/New_York to match Lab and Explorer. Confirm the zone.",
+          "rank": 4
+        },
+        {
+          "key": "agent_id",
+          "label": "Agent ID",
+          "format": "text",
+          "refers": "agent",
+          "list": "details",
+          "optional": true,
+          "rank": 5
+        },
+        {
+          "key": "created_at",
+          "label": "Created",
+          "format": "datetime",
+          "zone": "America/New_York",
+          "list": "details",
+          "rank": 6
+        },
+        {
+          "key": "valid_until",
+          "label": "Expires",
+          "format": "datetime",
+          "zone": "America/New_York",
+          "list": "details",
+          "empty": "No expiry",
+          "rank": 7
+        },
+        {
+          "key": "source_conversation_id",
+          "label": "Source conversation ID",
+          "format": "text",
+          "refers": "conversation",
+          "list": "details",
+          "optional": true,
+          "rank": 8
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "Add memory",
+          "scope": "list",
+          "note": "Shown when repository.create exists (MemoryWorkspace.vue); archival memories ask to confirm."
+        },
+        {
+          "key": "delete",
+          "label": "Delete memory",
+          "scope": "one",
+          "note": "deletion.canDelete in MemoryWorkspace.vue: repository.remove, idle phase, record ready."
+        }
+      ],
+      "sortNote": "Server order; search filters loaded rows only.",
+      "note": "The panel heading is the generic Memory details, not the content. Confirm the identity: content is long text."
+    },
+    "tool": {
+      "label": "Tool",
+      "plural": "Tools",
+      "source": "src/lib/tools-catalog.ts (CatalogRow with toolInfo: ToolInfo); src/components/tools/ToolsCatalogTable.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "enabled",
+          "label": "Enabled",
+          "format": "badge",
+          "values": "enabled",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "A switch when the viewer can manage and no override applies.",
+          "rank": 3
+        },
+        {
+          "key": "group",
+          "label": "Group",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "empty": "None",
+          "rank": 4
+        },
+        {
+          "key": "type",
+          "label": "Type",
+          "format": "badge",
+          "values": "toolType",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "rank": 5
+        },
+        {
+          "key": "id",
+          "label": "Tool ID",
+          "format": "text",
+          "list": "details",
+          "rank": 6
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "Create via chat / Upload tool",
+          "scope": "list",
+          "note": "creationReason in ToolsCatalogTable.vue: permissions.manage and not an override."
+        },
+        {
+          "key": "setEnabled",
+          "label": "Enable / Disable",
+          "scope": "one",
+          "note": "permissions.manage and not an override; asks to confirm (ToolsCatalogTable.vue)."
+        },
+        {
+          "key": "edit",
+          "label": "Edit tool",
+          "scope": "one",
+          "note": "canEdit in ToolDetailsPanel.vue."
+        },
+        {
+          "key": "test",
+          "label": "Configure tool test",
+          "scope": "one",
+          "note": "permissions.execute (always true in sdk-tools-repository.ts)."
+        },
+        {
+          "key": "delete",
+          "label": "Delete tool",
+          "scope": "one",
+          "note": "offersDelete and deleteDisabledReason in ToolDetailsPanel.vue."
+        }
+      ],
+      "defaultSort": [
+        {
+          "field": "name",
+          "direction": "asc"
+        }
+      ],
+      "related": [
+        {
+          "to": "agent",
+          "cardinality": "many",
+          "display": "none",
+          "note": "Assigned on each agent's Tools section."
+        }
+      ],
+      "note": "permissions.manage is true unless GET /api/v1/toolkits returns 403 (sdk-tools-repository.ts)."
+    },
+    "mcpServer": {
+      "label": "MCP server",
+      "plural": "MCP servers",
+      "source": "src/lib/tools-catalog.ts (CatalogRow with mcpInfo: McpServer); src/components/tools/ToolsRecordsCollection.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Server",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "format": "badge",
+          "values": "serverStatus",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "credentials",
+          "label": "Credentials",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "No auth required, or {Organization|User} · {Saved|Missing}; shown in a neutral badge.",
+          "rank": 4
+        },
+        {
+          "key": "connection",
+          "label": "Connection test",
+          "format": "badge",
+          "values": "connectionTest",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 5
+        },
+        {
+          "key": "tools",
+          "label": "Tools",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "rank": 6
+        },
+        {
+          "key": "id",
+          "label": "Server ID",
+          "format": "text",
+          "list": "settings",
+          "rank": 7
+        },
+        {
+          "key": "auth",
+          "label": "Auth",
+          "format": "text",
+          "list": "settings",
+          "rank": 8
+        },
+        {
+          "key": "credentialScope",
+          "label": "Credential scope",
+          "format": "text",
+          "list": "settings",
+          "rank": 9
+        }
+      ],
+      "groups": {
+        "details": "Details",
+        "settings": "Server settings"
+      },
+      "actions": [
+        {
+          "key": "addFromCatalog",
+          "label": "Add MCP: From catalog",
+          "scope": "list",
+          "note": "catalogAvailable (ToolsCatalogTable.vue)."
+        },
+        {
+          "key": "addCustom",
+          "label": "Add MCP: Custom",
+          "scope": "list",
+          "note": "customReason (ToolsRecordsCollection.vue)."
+        },
+        {
+          "key": "test",
+          "label": "Test connection",
+          "scope": "one",
+          "note": "canTest in useMcpDiscovery.ts; editable rule in useMcpSettings.ts."
+        },
+        {
+          "key": "remove",
+          "label": "Remove server",
+          "scope": "one",
+          "note": "canRemove = discovery.editable (useMcpDiscovery.ts)."
+        }
+      ],
+      "defaultSort": [
+        {
+          "field": "name",
+          "direction": "asc"
+        }
+      ],
+      "related": [
+        {
+          "to": "tool",
+          "cardinality": "many",
+          "display": "list",
+          "note": "Discovered tools."
+        }
+      ]
+    },
+    "integration": {
+      "label": "Integration",
+      "plural": "Integrations",
+      "source": "src/lib/tools-catalog.ts (CatalogRow with integrationInfo: Integration); src/components/tools/ToolsRecordsCollection.vue, IntegrationPanel.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Integration",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "installation",
+          "label": "Installation",
+          "format": "badge",
+          "values": "installation",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "credentials",
+          "label": "Credentials",
+          "format": "badge",
+          "values": "credentials",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "connection",
+          "label": "Connection test",
+          "format": "badge",
+          "values": "connectionTest",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "The table says Tested (neutral) where the panel says Passed or Failed (integrationConnectionLabel). Confirm one label set.",
+          "rank": 5
+        },
+        {
+          "key": "id",
+          "label": "Integration ID",
+          "format": "text",
+          "list": "details",
+          "optional": true,
+          "rank": 6
+        },
+        {
+          "key": "apiUrl",
+          "label": "API URL",
+          "format": "text",
+          "list": "details",
+          "optional": true,
+          "rank": 7
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "add",
+          "label": "Add integration",
+          "scope": "list",
+          "note": "canAdd (ToolsCatalogTable.vue)."
+        },
+        {
+          "key": "test",
+          "label": "Save and test / Test connection",
+          "scope": "one",
+          "note": "canTest and editable in useIntegrationSettings.ts."
+        },
+        {
+          "key": "removeKey",
+          "label": "Remove organization key",
+          "scope": "one",
+          "note": "editable in useIntegrationSettings.ts (IntegrationPanel.vue)."
+        }
+      ],
+      "defaultSort": [
+        {
+          "field": "name",
+          "direction": "asc"
+        }
+      ]
+    },
+    "skill": {
+      "label": "Skill",
+      "plural": "Skills",
+      "source": "src/lib/skills.ts (SkillsRecord, SkillsDetail) from SDK Skill; src/components/skills/SkillsWorkspace.vue via src/components/catalogs/ResourceCatalogCollection.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "source",
+          "label": "Source",
+          "format": "badge",
+          "values": "source",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "tags",
+          "label": "Tags",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "optional": true,
+          "rank": 4
+        },
+        {
+          "key": "available",
+          "label": "Available",
+          "format": "badge",
+          "values": "availability",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "A switch when the viewer can change availability. The panel calls it Status.",
+          "rank": 5
+        },
+        {
+          "key": "scope",
+          "label": "Scope",
+          "format": "badge",
+          "values": "bindingScope",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Only when scoped; labels such as Tenant default or Account override. Labels name the scope level: Product, HQ Account, Account or Department override (skills-availability.ts).",
+          "rank": 6
+        },
+        {
+          "key": "requiredTools",
+          "label": "Required tools",
+          "format": "text",
+          "refers": "tool",
+          "list": "details",
+          "optional": true,
+          "rank": 7
+        },
+        {
+          "key": "revision",
+          "label": "Version",
+          "format": "text",
+          "list": "details",
+          "note": "Shown as v{revision}.",
+          "rank": 8
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "Create via chat / Upload skill",
+          "scope": "list",
+          "note": "permissions.create; Create via chat also needs canAuthoring (SkillsWorkspace.vue, sdk-skills-repository.ts)."
+        },
+        {
+          "key": "setAvailability",
+          "label": "Make available / Make unavailable",
+          "scope": "one",
+          "note": "permissions.availability (SkillsWorkspace.vue)."
+        },
+        {
+          "key": "edit",
+          "label": "Edit",
+          "scope": "one",
+          "note": "Source User, editable !== false and permissions.update (SkillsWorkspace.vue)."
+        },
+        {
+          "key": "delete",
+          "label": "Delete skill",
+          "scope": "one",
+          "note": "permissions.delete (SkillsWorkspace.vue); asks to confirm."
+        }
+      ],
+      "defaultSort": [
+        {
+          "field": "name",
+          "direction": "asc"
+        }
+      ],
+      "related": [
+        {
+          "to": "skillFile",
+          "cardinality": "many",
+          "display": "list",
+          "note": "Files tab."
+        },
+        {
+          "to": "tool",
+          "cardinality": "many",
+          "display": "items"
+        }
+      ]
+    },
+    "guardrail": {
+      "label": "Guardrail",
+      "plural": "Guardrails",
+      "source": "src/lib/guardrails.ts (GuardrailRecord) from GuardrailDetail; src/components/guardrails/GuardrailsCatalog.vue",
+      "fields": [
+        {
+          "key": "label",
+          "label": "Guardrail",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "model",
+          "label": "Model",
+          "format": "text",
+          "refers": "model",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "enabled",
+          "label": "Enabled",
+          "format": "badge",
+          "values": "enabled",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "Labelled Available when scoped; a switch plus a scope badge.",
+          "rank": 3
+        },
+        {
+          "key": "evaluator",
+          "label": "Evaluator",
+          "format": "badge",
+          "values": "evaluator",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "appliesTo",
+          "label": "Applies to",
+          "format": "text",
+          "list": "details",
+          "note": "Prompt or Response.",
+          "rank": 5
+        },
+        {
+          "key": "executionMode",
+          "label": "Execution mode",
+          "format": "text",
+          "list": "details",
+          "note": "Blocking or Background.",
+          "rank": 6
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "Create guardrail",
+          "scope": "list",
+          "note": "Tenant view only: canManageTenant === true and host.update (GuardrailsCatalog.vue)."
+        },
+        {
+          "key": "setEnabled",
+          "label": "Enable / Disable",
+          "scope": "one",
+          "note": "Row switch (GuardrailsCatalog.vue)."
+        },
+        {
+          "key": "edit",
+          "label": "Edit configuration",
+          "scope": "one",
+          "note": "canEdit in useGuardrailsWorkspace.ts; false when path-scoped."
+        },
+        {
+          "key": "reset",
+          "label": "Reset to default",
+          "scope": "one",
+          "note": "canReset in useGuardrailsWorkspace.ts; local overrides only."
+        }
+      ],
+      "sortNote": "API order; Guardrail and Model sort on click."
+    },
+    "mentionType": {
+      "label": "Mention type",
+      "plural": "Mention types",
+      "source": "src/lib/mentions-repository.ts (MentionTypeSummary, MentionTypeDetail); src/components/mentions/MentionTypesCollection.vue",
+      "fields": [
+        {
+          "key": "label",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "trigger",
+          "label": "Trigger",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "provider",
+          "label": "Provider",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "search",
+          "rank": 4
+        },
+        {
+          "key": "enabled",
+          "label": "Enabled",
+          "format": "badge",
+          "values": "enabled",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 5
+        },
+        {
+          "key": "source",
+          "label": "Source",
+          "format": "badge",
+          "values": "source",
+          "list": "details",
+          "rank": 6
+        },
+        {
+          "key": "search",
+          "label": "Search",
+          "format": "text",
+          "list": "search",
+          "rank": 7
+        },
+        {
+          "key": "display",
+          "label": "Display",
+          "format": "text",
+          "list": "search",
+          "rank": 8
+        }
+      ],
+      "groups": {
+        "details": "Details",
+        "search": "Search and display"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "New mention",
+          "scope": "list",
+          "note": "Reason in src/lib/mentions-create.ts."
+        },
+        {
+          "key": "setEnabled",
+          "label": "Enable / Disable",
+          "scope": "one",
+          "note": "src/lib/mentions-availability.ts."
+        },
+        {
+          "key": "edit",
+          "label": "Edit",
+          "scope": "one",
+          "note": "MentionDetailsPanel.vue."
+        },
+        {
+          "key": "delete",
+          "label": "Delete mention",
+          "scope": "one",
+          "note": "eligible in src/lib/mentions-delete.ts: canManageTenant, canDelete, not locked."
+        }
+      ],
+      "defaultSort": [
+        {
+          "field": "label",
+          "direction": "asc"
+        }
+      ]
+    },
+    "artifactType": {
+      "label": "Artifact type",
+      "plural": "Artifact types",
+      "source": "src/lib/artifacts.ts (ArtifactTypeRecord) from ArtifactTypeSummary; src/components/artifacts/ArtifactTypesCollection.vue",
+      "fields": [
+        {
+          "key": "label",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "note": "label, then name.",
+          "rank": 1
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "display_mode",
+          "label": "Display mode",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "empty": "—",
+          "rank": 3
+        },
+        {
+          "key": "source",
+          "label": "Source",
+          "format": "badge",
+          "values": "source",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "available",
+          "label": "Available",
+          "format": "badge",
+          "values": "availability",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "A switch when the viewer can manage. The panel calls it Status.",
+          "rank": 5
+        },
+        {
+          "key": "name",
+          "label": "Technical id",
+          "format": "text",
+          "list": "technical",
+          "rank": 6
+        },
+        {
+          "key": "supports_streaming",
+          "label": "Supports streaming",
+          "format": "badge",
+          "values": "yesNo",
+          "list": "technical",
+          "rank": 7
+        }
+      ],
+      "groups": {
+        "details": "Details",
+        "technical": "Technical details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "New artifact",
+          "scope": "list",
+          "note": "canManage && canCreate (ArtifactsWorkspace.vue); canCreate needs an author agent (sdk-artifacts-repository.ts)."
+        },
+        {
+          "key": "setAvailability",
+          "label": "Make available / Make unavailable",
+          "scope": "one",
+          "note": "Row switch; canManage."
+        },
+        {
+          "key": "edit",
+          "label": "Edit artifact",
+          "scope": "one",
+          "note": "canEditArtifactDetails in src/lib/artifact-details.ts: source custom, editable, not archived, no owner_scope; tenant path only."
+        }
+      ],
+      "sortNote": "API order; no sortable columns. Filters: Display mode, Source, Availability."
+    },
+    "modelProvider": {
+      "label": "Provider",
+      "plural": "Providers",
+      "source": "src/lib/model-access.ts (ModelProviderRow) from LlmProviderOption; src/components/model-access/ModelAccessOverview.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "access",
+          "label": "Access",
+          "format": "badge",
+          "values": "providerAccess",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "Platform keys show Access On/Off; bring-your-own keys show Key Saved/Missing in the same column.",
+          "rank": 2
+        },
+        {
+          "key": "models",
+          "label": "Models",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "{n}/{total} enabled, or {n} enabled.",
+          "rank": 3
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "keyMode",
+          "label": "Key mode",
+          "scope": "list",
+          "note": "canEdit in ModelAccessSource.vue; Platform keys or Bring your own keys."
+        },
+        {
+          "key": "testKey",
+          "label": "Test key",
+          "scope": "one",
+          "note": "canManageTenant === true (ModelAccessWorkspace.vue)."
+        },
+        {
+          "key": "remove",
+          "label": "Remove provider",
+          "scope": "one",
+          "note": "canManageTenant === true; asks to confirm."
+        }
+      ],
+      "sortNote": "provider_options order; columns sort on click.",
+      "related": [
+        {
+          "to": "model",
+          "cardinality": "many",
+          "display": "list"
+        },
+        {
+          "to": "providerKey",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    },
+    "model": {
+      "label": "Model",
+      "plural": "Models",
+      "source": "src/lib/model-access.ts (ModelAccessModel = LlmAdminModelOption); src/components/model-access/ModelAccessModelsTable.vue",
+      "fields": [
+        {
+          "key": "label",
+          "label": "Model",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "id",
+          "label": "Model ID",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "availability",
+          "label": "Availability",
+          "format": "badge",
+          "values": "availability",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "optional": true,
+          "note": "A reason text when unavailable.",
+          "rank": 3
+        },
+        {
+          "key": "enabled",
+          "label": "Enabled",
+          "format": "badge",
+          "values": "enabled",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "A switch when the viewer can manage.",
+          "rank": 4
+        },
+        {
+          "key": "vision",
+          "label": "Vision",
+          "format": "badge",
+          "values": "vision",
+          "table": {
+            "placement": "badge"
+          },
+          "rank": 5
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "setEnabled",
+          "label": "Enable / Disable",
+          "scope": "one",
+          "note": "canManageTenant === true (ModelAccessWorkspace.vue)."
+        }
+      ],
+      "defaultSort": [
+        {
+          "field": "label",
+          "direction": "asc"
+        }
+      ],
+      "related": [
+        {
+          "to": "modelProvider",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ],
+      "note": "rate_card_* fields exist on the type but no page shows prices."
+    },
+    "providerKey": {
+      "label": "Provider key",
+      "plural": "Provider keys",
+      "source": "src/lib/model-access.ts (ExternalProviderRow); External provider keys table",
+      "fields": [
+        {
+          "key": "provider",
+          "label": "Provider",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "tenantKey",
+          "label": "Tenant key",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "Override ####, or Default.",
+          "rank": 2
+        },
+        {
+          "key": "platformKey",
+          "label": "Platform key",
+          "format": "badge",
+          "values": "keySaved",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "sortNote": "provider_options order."
+    },
+    "scope": {
+      "label": "Scope",
+      "plural": "Scopes",
+      "source": "src/lib/responses/resources/admin_scopes.ts (ScopeOption, ScopeLevel); src/components/scopes/ScopeManagementPage.vue",
+      "fields": [
+        {
+          "key": "display_name",
+          "label": "Scope",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "note": "display_name, then label.",
+          "rank": 1
+        },
+        {
+          "key": "level_id",
+          "label": "Level",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "parent_value",
+          "label": "Parent",
+          "format": "text",
+          "refers": "scope",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "optional": true,
+          "rank": 3
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "format": "text",
+          "list": "details",
+          "optional": true,
+          "rank": 4
+        },
+        {
+          "key": "disabled",
+          "label": "Disabled",
+          "format": "badge",
+          "values": "disabled",
+          "table": {
+            "placement": "badge"
+          },
+          "rank": 5
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "Add {level}",
+          "scope": "list",
+          "note": "canCreate in ScopeManagementPage.vue: level.can_create in createManagement().support (src/lib/scope-management.ts)."
+        },
+        {
+          "key": "rename",
+          "label": "Rename {level}",
+          "scope": "one",
+          "note": "canRename: the rename permission and a numeric metadata.revision."
+        },
+        {
+          "key": "checkAccess",
+          "label": "Check access",
+          "scope": "one",
+          "note": "canList (list_grants operation)."
+        },
+        {
+          "key": "grant",
+          "label": "Grant access",
+          "scope": "one",
+          "note": "canChange: level.can_grant (grant operation)."
+        },
+        {
+          "key": "revoke",
+          "label": "Revoke access",
+          "scope": "one",
+          "note": "canChange (revoke operation)."
+        }
+      ],
+      "sortNote": "Server order in cascading selects, one per level.",
+      "related": [
+        {
+          "to": "scope",
+          "cardinality": "many",
+          "display": "items",
+          "note": "Child scopes in the next level's select."
+        },
+        {
+          "to": "childScopeCost",
+          "cardinality": "one",
+          "display": "link"
+        },
+        {
+          "to": "childScopeUsage",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ],
+      "note": "The page has no table: one select per level. No member or user list exists; access is checked one Sign-in ID at a time (see supporting accessLookup)."
+    },
+    "budget": {
+      "label": "Monthly budget",
+      "plural": "Monthly budgets",
+      "source": "src/lib/cost.ts (CostBudget, CostPolicy); src/components/cost/CostBudget.vue, CostPartition.vue, CostAccountDefault.vue",
+      "fields": [
+        {
+          "key": "scope",
+          "label": "Scope",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "note": "TenantBudget has no name of its own; the page's current scope names it. Confirm the heading.",
+          "rank": 1
+        },
+        {
+          "key": "primary_budget.effective_cap_usd",
+          "label": "Effective monthly cap",
+          "format": "money",
+          "currency": "USD",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "percentUsed",
+          "label": "Monthly budget use",
+          "format": "percent",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "Derived; Recorded this month when there is no cap. Danger at 90%, warning at 60%.",
+          "rank": 3
+        },
+        {
+          "key": "primary_budget.funder",
+          "label": "Funder",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "funding",
+          "rank": 4
+        },
+        {
+          "key": "primary_budget.committed_cost_usd",
+          "label": "Spent",
+          "format": "money",
+          "currency": "USD",
+          "list": "diagnostics",
+          "rank": 5
+        },
+        {
+          "key": "primary_budget.unsettled_reserved_usd",
+          "label": "In flight",
+          "format": "money",
+          "currency": "USD",
+          "list": "diagnostics",
+          "rank": 6
+        },
+        {
+          "key": "primary_budget.outstanding_granted_usd",
+          "label": "Allocated",
+          "format": "money",
+          "currency": "USD",
+          "list": "diagnostics",
+          "rank": 7
+        },
+        {
+          "key": "primary_budget.retained_recovery_usd",
+          "label": "Held",
+          "format": "money",
+          "currency": "USD",
+          "list": "diagnostics",
+          "note": "Diagnostics show only in the scoped presentation and only when above zero.",
+          "rank": 8
+        },
+        {
+          "key": "period_resets_at",
+          "label": "Resets",
+          "format": "datetime",
+          "zone": "UTC",
+          "list": "details",
+          "optional": true,
+          "note": "In the data, not shown yet.",
+          "rank": 9
+        }
+      ],
+      "groups": {
+        "details": "Details",
+        "funding": "Funding source",
+        "diagnostics": "Diagnostics"
+      },
+      "actions": [
+        {
+          "key": "editCap",
+          "label": "Edit cap",
+          "scope": "one",
+          "note": "canEditCostCap in src/lib/cost-budget.ts."
+        },
+        {
+          "key": "partition",
+          "label": "Enable shared pool / Disable shared pool / Use own budget / Use HQ pool",
+          "scope": "one",
+          "note": "canEditCostPartition in src/lib/cost-partition.ts."
+        },
+        {
+          "key": "accountDefault",
+          "label": "Save account default",
+          "scope": "one",
+          "note": "canEditCostTemplate in src/lib/cost-template.ts."
+        }
+      ],
+      "sortNote": "One record per scope.",
+      "related": [
+        {
+          "to": "userBudget",
+          "cardinality": "many",
+          "display": "list"
+        },
+        {
+          "to": "childScopeCost",
+          "cardinality": "many",
+          "display": "list"
+        }
+      ],
+      "note": "Cost pages need canManageTenant === true (CostOwner.vue). Amounts under $0.01 show exactly with USD (costExactMoney)."
+    },
+    "userBudget": {
+      "label": "User budget",
+      "plural": "User budgets",
+      "source": "src/lib/cost.ts (CostUserBudget), src/lib/cost-breakdown.ts (CostUserRow); src/components/cost/CostUserTable.vue, CostUserBudget.vue",
+      "fields": [
+        {
+          "key": "user",
+          "label": "User",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "empty": "Unattributed",
+          "rank": 1
+        },
+        {
+          "key": "cap",
+          "label": "Cap",
+          "format": "money",
+          "currency": "USD",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "remaining",
+          "label": "Remaining",
+          "format": "money",
+          "currency": "USD",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "percent",
+          "label": "Cap used",
+          "format": "percent",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Scoped presentation only.",
+          "rank": 4
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "editCap",
+          "label": "Edit cap",
+          "scope": "one",
+          "note": "canEditCostUser in src/lib/cost-user-budget.ts: admin, canManageBudget !== false, setUserCap, row.editable and can_update."
+        }
+      ],
+      "sortNote": "No sort on open; package rows arrive by cost descending (cost-breakdown.ts).",
+      "related": [
+        {
+          "to": "userCost",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    },
+    "userCost": {
+      "label": "User cost",
+      "plural": "Cost by user",
+      "source": "src/lib/cost-breakdown.ts (CostUserRow); src/components/cost/CostBreakdown.vue, CostUserDetail.vue",
+      "fields": [
+        {
+          "key": "user",
+          "label": "User",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "empty": "Unattributed",
+          "rank": 1
+        },
+        {
+          "key": "cost",
+          "label": "Spend",
+          "format": "money",
+          "currency": "USD",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "requests",
+          "label": "Requests",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "inspect",
+          "label": "{user} usage details",
+          "scope": "one",
+          "note": "canInspect: presentation package and the userDetail capability (CostBreakdown.vue)."
+        }
+      ],
+      "defaultSort": [
+        {
+          "field": "cost",
+          "direction": "desc"
+        }
+      ],
+      "related": [
+        {
+          "to": "modelCost",
+          "cardinality": "many",
+          "display": "list",
+          "note": "The detail lists Model, Provider, Cost."
+        }
+      ],
+      "note": "Ranges: This month, Last 7, 30 or 90 days, All time; default 30 days. Report dates are UTC."
+    },
+    "modelCost": {
+      "label": "Model cost",
+      "plural": "Cost by model",
+      "source": "src/components/cost/CostUserDetail.vue; src/components/cost/CostChartValues.vue",
+      "fields": [
+        {
+          "key": "model",
+          "label": "Model",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "provider",
+          "label": "Provider",
+          "format": "text",
+          "refers": "modelProvider",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "cost",
+          "label": "Cost",
+          "format": "money",
+          "currency": "USD",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "defaultSort": [
+        {
+          "field": "cost",
+          "direction": "desc"
+        }
+      ],
+      "related": [
+        {
+          "to": "model",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ],
+      "note": "Also drawn as the By model donut (top five, the rest as Other)."
+    },
+    "accountCost": {
+      "label": "Account cost",
+      "plural": "Cost by account",
+      "source": "src/lib/cost-reporting.ts (CostAccountRow); src/components/cost/CostReporting.vue",
+      "fields": [
+        {
+          "key": "account",
+          "label": "Account",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "cost",
+          "label": "Cost",
+          "format": "money",
+          "currency": "USD",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "requests",
+          "label": "Requests",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "sortNote": "No client sort: rows keep the order the API returns."
+    },
+    "childScopeCost": {
+      "label": "Child scope cost",
+      "plural": "Cost by child scope",
+      "source": "src/lib/child-scope-reports.ts (ChildScopeReport); src/components/reports/ChildScopeReport.vue",
+      "fields": [
+        {
+          "key": "scope",
+          "label": "Child scope",
+          "format": "text",
+          "refers": "scope",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "spend",
+          "label": "Spend in range",
+          "format": "money",
+          "currency": "USD",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "empty": "Unavailable",
+          "rank": 2
+        },
+        {
+          "key": "funding.limit",
+          "label": "Monthly budget",
+          "format": "money",
+          "currency": "USD",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "empty": "—",
+          "rank": 3
+        },
+        {
+          "key": "funding.name",
+          "label": "Funding source",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Shared · {name} when pooled.",
+          "rank": 4
+        },
+        {
+          "key": "funding.recorded",
+          "label": "Month-to-date budget use",
+          "format": "percent",
+          "list": "details",
+          "note": "Or Funding source month-to-date spend when pooled.",
+          "rank": 5
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "defaultSort": [
+        {
+          "field": "scope",
+          "direction": "asc"
+        }
+      ],
+      "related": [
+        {
+          "to": "scope",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ],
+      "note": "Daily spend chart is UTC. Only hq, hq_pool and account scopes report."
+    },
+    "modelUsage": {
+      "label": "Model usage",
+      "plural": "Usage by model",
+      "source": "src/lib/usage-tables.ts (usageColumns, UsageRow); src/components/usage/UsageEntities.vue",
+      "fields": [
+        {
+          "key": "model",
+          "label": "Model",
+          "format": "text",
+          "refers": "model",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "providerLabel",
+          "label": "Provider",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Scoped presentation only.",
+          "rank": 2
+        },
+        {
+          "key": "requests",
+          "label": "Requests",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "total_tokens",
+          "label": "Tokens",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Scoped presentation only.",
+          "rank": 4
+        },
+        {
+          "key": "success_rate",
+          "label": "Success",
+          "format": "percent",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 5
+        },
+        {
+          "key": "p95_duration_ms",
+          "label": "P95 latency",
+          "format": "duration",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 6
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "sortNote": "No client sort: rows keep the order the API returns.",
+      "note": "Usage pages need canManageTenant (UsageWorkspace.vue). Dates are UTC. Range default 30 days."
+    },
+    "toolUsage": {
+      "label": "Tool usage",
+      "plural": "Usage by tool",
+      "source": "src/lib/usage-tables.ts; src/components/usage/UsageEntities.vue",
+      "fields": [
+        {
+          "key": "tool_name",
+          "label": "Tool",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "note": "Sub-agent calls use the same shape, keyed by sub_agent_name, with the header Sub-agent.",
+          "rank": 1
+        },
+        {
+          "key": "calls",
+          "label": "Calls",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "failed_calls",
+          "label": "Failed",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Scoped presentation only.",
+          "rank": 3
+        },
+        {
+          "key": "success_rate",
+          "label": "Success",
+          "format": "percent",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "avg_duration_ms",
+          "label": "Avg latency",
+          "format": "duration",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 5
+        },
+        {
+          "key": "p95_duration_ms",
+          "label": "P95",
+          "format": "duration",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "rank": 6
+        },
+        {
+          "key": "last_called_at",
+          "label": "Last called",
+          "format": "datetime",
+          "zone": "UTC",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "note": "Shown as compact relative time.",
+          "rank": 7
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "sortNote": "No client sort: rows keep the order the API returns."
+    },
+    "userUsage": {
+      "label": "User usage",
+      "plural": "Usage by user",
+      "source": "src/lib/usage-tables.ts; src/components/usage/UsagePeopleAgents.vue",
+      "fields": [
+        {
+          "key": "user_id",
+          "label": "User",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "principal_type",
+          "label": "Principal",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "note": "Scoped presentation only.",
+          "rank": 2
+        },
+        {
+          "key": "requests",
+          "label": "Requests",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "failed_requests",
+          "label": "Failed",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "conversations",
+          "label": "Chats",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 5
+        },
+        {
+          "key": "tool_calls",
+          "label": "Tool calls",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 6
+        },
+        {
+          "key": "avg_request_duration_ms",
+          "label": "Avg latency",
+          "format": "duration",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "rank": 7
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "sortNote": "No client sort: rows keep the order the API returns.",
+      "related": [
+        {
+          "to": "userCost",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    },
+    "agentUsage": {
+      "label": "Agent usage",
+      "plural": "Usage by agent",
+      "source": "src/lib/usage-tables.ts; src/components/usage/UsagePeopleAgents.vue",
+      "fields": [
+        {
+          "key": "agent_name",
+          "label": "Agent",
+          "format": "text",
+          "refers": "agent",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "requests",
+          "label": "Requests",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "conversations",
+          "label": "Chats",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "Labelled Conversations in one presentation and Chats in the other. Confirm one.",
+          "rank": 3
+        },
+        {
+          "key": "tool_calls",
+          "label": "Tool calls",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "failed_requests",
+          "label": "Failed",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "rank": 5
+        },
+        {
+          "key": "avg_request_duration_ms",
+          "label": "Avg latency",
+          "format": "duration",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "rank": 6
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "sortNote": "No client sort: rows keep the order the API returns.",
+      "related": [
+        {
+          "to": "agent",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    },
+    "childScopeUsage": {
+      "label": "Child scope usage",
+      "plural": "Usage by child scope",
+      "source": "src/components/reports/ChildScopeReport.vue (usage)",
+      "fields": [
+        {
+          "key": "scope",
+          "label": "Child scope",
+          "format": "text",
+          "refers": "scope",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "requests",
+          "label": "Requests",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "conversations",
+          "label": "Conversations",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "tokens",
+          "label": "Tokens",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 4
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "defaultSort": [
+        {
+          "field": "scope",
+          "direction": "asc"
+        }
+      ],
+      "related": [
+        {
+          "to": "scope",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    },
+    "questionSet": {
+      "label": "Question set",
+      "plural": "Question sets",
+      "source": "src/lib/evaluations/contracts.ts (QuestionSet); src/components/lab/evaluations/EvaluationsWorkspace.vue, EvaluationSetEditor.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "creator",
+          "label": "Creator",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "empty": "Creator unavailable",
+          "note": "Built-in, You, or the owner's display name.",
+          "rank": 2
+        },
+        {
+          "key": "questions",
+          "label": "Questions",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "eval_environment",
+          "label": "Question set environment",
+          "format": "text",
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "mocked_tools",
+          "label": "Mocked tools",
+          "format": "text",
+          "refers": "tool",
+          "list": "details",
+          "rank": 5
+        },
+        {
+          "key": "live_tools",
+          "label": "Live tools",
+          "format": "text",
+          "refers": "tool",
+          "list": "details",
+          "rank": 6
+        },
+        {
+          "key": "updated_at",
+          "label": "Updated",
+          "format": "datetime",
+          "zone": "America/New_York",
+          "list": "details",
+          "note": "In the data, not shown yet.",
+          "rank": 7
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "New question set",
+          "scope": "list",
+          "note": "Shown when the viewer is loaded (EvaluationsWorkspace.vue)."
+        },
+        {
+          "key": "runSelected",
+          "label": "Run selected",
+          "scope": "many",
+          "note": "Selection checkbox column (EvaluationsWorkspace.vue)."
+        },
+        {
+          "key": "rename",
+          "label": "Rename question set",
+          "scope": "one",
+          "note": "canEditQuestionSet in src/lib/evaluations/state.ts: source user and viewer is admin or owner."
+        },
+        {
+          "key": "export",
+          "label": "Export JSON / Export CSV",
+          "scope": "one",
+          "note": "No extra guard."
+        },
+        {
+          "key": "delete",
+          "label": "Delete question set",
+          "scope": "one",
+          "note": "canEditQuestionSet; re-checked in the evaluations sdk-repository.ts."
+        }
+      ],
+      "sortNote": "No client sort: rows keep the order the API returns.",
+      "related": [
+        {
+          "to": "question",
+          "cardinality": "many",
+          "display": "list"
+        },
+        {
+          "to": "evaluationRun",
+          "cardinality": "many",
+          "display": "none"
+        }
+      ]
+    },
+    "question": {
+      "label": "Question",
+      "plural": "Questions",
+      "source": "src/lib/evaluations/contracts.ts (CaseInput, Turn); src/components/lab/evaluations/EvaluationQuestionCollection.vue",
+      "fields": [
+        {
+          "key": "question",
+          "label": "Question",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "subtitle": "turn",
+          "note": "Turn numbers such as 1 or 1.1 show in a Turn column today.",
+          "rank": 1
+        },
+        {
+          "key": "expected_answer",
+          "label": "Expected answer",
+          "format": "multiline",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "environment",
+          "label": "Environment",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "required_tool_calls",
+          "label": "Required tools",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "forbidden_tool_calls",
+          "label": "Forbidden tools",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 5
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "add",
+          "label": "Add question / Add follow-up / Paste or import",
+          "scope": "list",
+          "note": "canEditQuestionSet in src/lib/evaluations/state.ts."
+        },
+        {
+          "key": "edit",
+          "label": "Edit",
+          "scope": "one",
+          "note": "canEditQuestionSet."
+        }
+      ],
+      "sortNote": "Turn order.",
+      "related": [
+        {
+          "to": "questionSet",
+          "cardinality": "one",
+          "display": "link"
+        },
+        {
+          "to": "questionResult",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    },
+    "evaluationRun": {
+      "label": "Evaluation run",
+      "plural": "Evaluation runs",
+      "source": "src/lib/evaluations/contracts.ts (Run, RunSummary); src/components/lab/evaluations/EvaluationsWorkspace.vue, EvaluationRunActions.vue",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Evaluation",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "note": "name, then first question, then id.",
+          "rank": 1
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "format": "badge",
+          "values": "runStatus",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2,
+          "note": "Labels come from readable(status); only completed has a tone (EvaluationsWorkspace.vue). Confirm failed should stay neutral."
+        },
+        {
+          "key": "created_at",
+          "label": "Created",
+          "format": "date",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "toLocaleDateString in the browser zone.",
+          "rank": 3
+        },
+        {
+          "key": "launchedBy",
+          "label": "Launched by",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Built-in, You, or a user id.",
+          "rank": 4
+        },
+        {
+          "key": "progress",
+          "label": "Progress",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "done / total.",
+          "rank": 5
+        },
+        {
+          "key": "cost",
+          "label": "Cost",
+          "format": "money",
+          "currency": "USD",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Shown with up to 6 decimals (metricLabel). Confirm the precision.",
+          "rank": 6
+        },
+        {
+          "key": "executionTime",
+          "label": "Execution time",
+          "format": "duration",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "rank": 7
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "New evaluation",
+          "scope": "list",
+          "note": "EvaluationsWorkspace.vue."
+        },
+        {
+          "key": "cancel",
+          "label": "Cancel run",
+          "scope": "one",
+          "note": "Queued or running only (EvaluationRunActions.vue)."
+        },
+        {
+          "key": "rerunFailed",
+          "label": "Rerun failed attempts",
+          "scope": "one",
+          "note": "Run not active and not cancelled; per-item canRetry in src/lib/evaluations/state.ts."
+        },
+        {
+          "key": "rescore",
+          "label": "Score saved answers again",
+          "scope": "one",
+          "note": "Run not active and not cancelled."
+        },
+        {
+          "key": "repeat",
+          "label": "Set up a repeat run",
+          "scope": "one",
+          "note": "EvaluationRunActions.vue."
+        },
+        {
+          "key": "validate",
+          "label": "Validate configuration",
+          "scope": "one",
+          "note": "Admin only (adminConfiguration in EvaluationRunActions.vue) and a completed run; re-checked in sdk-repository.ts."
+        },
+        {
+          "key": "createAgent",
+          "label": "Create agent from configuration",
+          "scope": "one",
+          "note": "Admin only and a completed run (same guard)."
+        }
+      ],
+      "sortNote": "No client sort: rows keep the order the API returns.",
+      "related": [
+        {
+          "to": "questionSet",
+          "cardinality": "one",
+          "display": "link"
+        },
+        {
+          "to": "candidateResult",
+          "cardinality": "many",
+          "display": "list"
+        },
+        {
+          "to": "questionResult",
+          "cardinality": "many",
+          "display": "list"
+        },
+        {
+          "to": "attempt",
+          "cardinality": "many",
+          "display": "list"
+        }
+      ]
+    },
+    "candidateResult": {
+      "label": "Candidate result",
+      "plural": "Results by model",
+      "source": "src/lib/evaluations/contracts.ts (CandidateReport); src/components/lab/evaluations/EvaluationLeaderboard.vue",
+      "fields": [
+        {
+          "key": "candidate",
+          "label": "Candidate",
+          "format": "text",
+          "refers": "model",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "note": "Model and reasoning.",
+          "rank": 1
+        },
+        {
+          "key": "marker",
+          "label": "Marker",
+          "format": "badge",
+          "values": "candidateMarker",
+          "table": {
+            "placement": "badge"
+          },
+          "rank": 2
+        },
+        {
+          "key": "rank",
+          "label": "Rank",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "accuracy",
+          "label": "Judged accuracy",
+          "format": "percent",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "costPerAttempt",
+          "label": "Cost per attempt",
+          "format": "money",
+          "currency": "USD",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 5
+        },
+        {
+          "key": "latency",
+          "label": "Latency p50 · p90",
+          "format": "duration",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 6
+        },
+        {
+          "key": "tokensPerAttempt",
+          "label": "Tokens per attempt",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "rank": 7
+        },
+        {
+          "key": "progress",
+          "label": "Progress",
+          "format": "text",
+          "table": {
+            "placement": "column",
+            "priority": "tertiary"
+          },
+          "list": "details",
+          "rank": 8
+        },
+        {
+          "key": "deltaAccuracy",
+          "label": "Change in accuracy",
+          "format": "percent",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "note": "Shown as Δ accuracy; against which baseline? Confirm the label names the direction.",
+          "rank": 9
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "defaultSort": [
+        {
+          "field": "accuracy",
+          "direction": "desc"
+        }
+      ]
+    },
+    "questionResult": {
+      "label": "Question result",
+      "plural": "Results by question",
+      "source": "src/components/lab/evaluations/EvaluationQuestionResults.vue (By question)",
+      "fields": [
+        {
+          "key": "question",
+          "label": "Question",
+          "format": "text",
+          "refers": "question",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "attempts",
+          "label": "Attempts",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "passed",
+          "label": "Passed",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "needsReview",
+          "label": "Needs review",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 4
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "sortNote": "Question order.",
+      "related": [
+        {
+          "to": "attempt",
+          "cardinality": "many",
+          "display": "list"
+        }
+      ]
+    },
+    "attempt": {
+      "label": "Attempt",
+      "plural": "Attempts",
+      "source": "src/lib/evaluations/contracts.ts (Attempt, Judge); src/components/lab/evaluations/EvaluationQuestionResults.vue (By attempt)",
+      "fields": [
+        {
+          "key": "question",
+          "label": "Question",
+          "format": "text",
+          "refers": "question",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "verdict",
+          "label": "Verdict",
+          "format": "badge",
+          "values": "attemptOutcome",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "state.ts says Pass and Fail; evaluation-format.ts says Passed and Failed. Confirm one.",
+          "rank": 2
+        },
+        {
+          "key": "candidate",
+          "label": "Candidate",
+          "format": "text",
+          "refers": "model",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "attempt",
+          "label": "Attempt",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 4
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "format": "badge",
+          "values": "runStatus",
+          "table": {
+            "placement": "column",
+            "priority": "secondary"
+          },
+          "list": "details",
+          "rank": 5
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "retry",
+          "label": "Rerun",
+          "scope": "one",
+          "note": "canRetry in src/lib/evaluations/state.ts."
+        }
+      ],
+      "sortNote": "Question order, then attempt.",
+      "related": [
+        {
+          "to": "traceStep",
+          "cardinality": "many",
+          "display": "items"
+        }
+      ]
+    },
+    "experiment": {
+      "label": "Experiment",
+      "plural": "Experiments",
+      "source": "src/lib/agent-lab.ts (Experiment), src/lib/experiments.ts (ExperimentSession); src/components/lab/AgentLabWorkspace.vue",
+      "fields": [
+        {
+          "key": "title",
+          "label": "Name",
+          "format": "text",
+          "table": {
+            "placement": "identity"
+          },
+          "list": "header",
+          "rank": 1
+        },
+        {
+          "key": "type",
+          "label": "Comparison",
+          "format": "badge",
+          "values": "experimentType",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 2
+        },
+        {
+          "key": "candidates",
+          "label": "Candidates",
+          "format": "count",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "rank": 3
+        },
+        {
+          "key": "updated",
+          "label": "Updated",
+          "format": "datetime",
+          "zone": "America/New_York",
+          "table": {
+            "placement": "column",
+            "priority": "primary"
+          },
+          "list": "details",
+          "note": "labDateLabel uses a fixed America/New_York zone without naming it.",
+          "rank": 4
+        },
+        {
+          "key": "access",
+          "label": "Access",
+          "format": "badge",
+          "values": "experimentAccess",
+          "list": "details",
+          "optional": true,
+          "rank": 5
+        }
+      ],
+      "groups": {
+        "details": "Details"
+      },
+      "actions": [
+        {
+          "key": "create",
+          "label": "Create experiment",
+          "scope": "list",
+          "note": "Disabled with no repository or executionUnavailable (AgentLabWorkspace.vue)."
+        },
+        {
+          "key": "edit",
+          "label": "Compare settings",
+          "scope": "one",
+          "note": "canEditExperiment in src/lib/experiments.ts: not readOnly and access owner or editor; evaluation experiments are read-only."
+        },
+        {
+          "key": "feedback",
+          "label": "Positive feedback / Negative feedback",
+          "scope": "one",
+          "note": "Per response."
+        },
+        {
+          "key": "viewTrace",
+          "label": "View execution trace",
+          "scope": "one",
+          "note": "Per response."
+        },
+        {
+          "key": "prepareEvaluation",
+          "label": "Validate configuration / Generate variants",
+          "scope": "one",
+          "note": "canPrepareEvaluation: owner or editor plus evaluation admin."
+        }
+      ],
+      "defaultSort": [
+        {
+          "field": "updated",
+          "direction": "desc"
+        }
+      ],
+      "related": [
+        {
+          "to": "traceStep",
+          "cardinality": "many",
+          "display": "items"
+        },
+        {
+          "to": "evaluationRun",
+          "cardinality": "one",
+          "display": "link"
+        }
+      ]
+    }
+  }
+}
