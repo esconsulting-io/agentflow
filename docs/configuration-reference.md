@@ -283,8 +283,6 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED` | bool | `True` | operational | run the MCP tool projection refresh worker in this process |
 | `MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS` | positive int | `"60"` |  |  |
 | `MCP_TOOL_PROJECTION_TTL_SECONDS` | positive int | `"900"` |  | Per-user MCP tool projections are refreshed independently from OAuth tokens. Worker replicas refresh stored snapshots; conversation startup performs no remote I/O. |
-| `RETRIEVAL_QUERY_CAPTION_MAX_CHARS` | int (>= 1) | `600` |  |  |
-| `RETRIEVAL_QUERY_CAPTION_MAX_IMAGES` | int (>= 0) | `4` |  | Caption-first retrieval: when a chat turn carries image attachments, the KB search query text is enriched with a short vision-model caption of each image (instead of dropping the image). These bound the per-turn captioning cost. |
 | `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE` | positive int (capped) (<= 5000) | `"1000"` |  | Cap each scheduled runtime-policy cleanup transaction so retention cannot produce an unbounded delete or long-running lock footprint. |
 | `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT` | positive int (capped) (<= 50000) | `"10000"` |  | A run may use several independently committed batches to catch up after an outage, but cannot monopolize the worker indefinitely. |
 | `S3_EXECUTOR_MAX_WORKERS` | positive int | `"16"` |  | The dedicated pool for blocking S3 SDK calls, so long transfers can't starve the default executor. |

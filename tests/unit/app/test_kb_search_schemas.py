@@ -3,8 +3,6 @@ import pytest
 from app.schemas.knowledge_bases import KBSearchRequest
 from framework.knowledge.kb_retrieval_options import (
     KBRetrievalOptions,
-    RetrievalOptions,
-    resolve_agent_retrieval_options,
 )
 
 pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
@@ -57,31 +55,6 @@ def test_kb_search_request_converts_to_search_params():
     assert params.conversation_history == history
 
 
-def test_retrieval_options_convert_to_search_params_over_agent_defaults():
-    options = resolve_agent_retrieval_options(
-        KBRetrievalOptions(enable_query_rewrite=True),
-        RetrievalOptions(
-            search_type="keyword",
-            limit=4,
-            metadata_filters={"region": "us"},
-            neighboring_chunks_count=2,
-            alpha=0.2,
-        ),
-    )
-
-    params = options.to_search_params(query="support", conversation_history=[{"role": "user", "content": "before"}])
-
-    assert params.query == "support"
-    assert params.top_k == 4
-    assert params.search_type.value == "keyword"
-    assert params.metadata_filters == {"region": "us"}
-    assert params.enable_query_rewrite is True
-    assert params.enable_surrounding_chunks is True
-    assert params.neighboring_chunks_count == 2
-    assert params.alpha == 0.2
-    assert params.conversation_history == [{"role": "user", "content": "before"}]
-
-
 @pytest.mark.parametrize(
     "values",
     [
@@ -102,24 +75,3 @@ def test_retrieval_options_convert_to_search_params_over_agent_defaults():
 def test_agent_retrieval_defaults_reject_invalid_options(values):
     with pytest.raises(ValueError):
         KBRetrievalOptions.model_validate(values)
-
-
-def test_explicit_run_overrides_preserve_false_and_zero_over_agent_retrieval_defaults():
-    defaults = KBRetrievalOptions(
-        limit=3, neighboring_chunks_count=2, query_count=4, enable_query_rewrite=True, search_type="keyword"
-    )
-    options = resolve_agent_retrieval_options(
-        defaults, RetrievalOptions(neighboring_chunks_count=0, query_count=1), explicit_query_rewrite=False
-    )
-    params = options.to_search_params(query="question", conversation_history=None)
-    assert params.top_k == 3
-    assert params.search_type.value == "keyword"
-    assert params.neighboring_chunks_count == 0
-    assert params.enable_surrounding_chunks is False
-    assert params.enable_query_rewrite is False
-    assert params.enable_query_expansion is False
-    legacy = resolve_agent_retrieval_options(defaults, RetrievalOptions(enable_query_expansion=False))
-    assert legacy.query_count is None
-    assert legacy.enable_query_expansion is False
-    with pytest.raises(ValueError, match="must agree"):
-        RetrievalOptions(query_count=3, enable_query_expansion=False)

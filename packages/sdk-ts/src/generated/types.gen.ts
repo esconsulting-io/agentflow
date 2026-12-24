@@ -5669,10 +5669,6 @@ export type BaseAgentRequest = {
      */
     durable_cancellation_scope_id?: string | null;
     /**
-     * Enable Query Rewrite
-     */
-    enable_query_rewrite?: boolean;
-    /**
      * Frequency Penalty
      */
     frequency_penalty?: number | null;
@@ -5756,7 +5752,6 @@ export type BaseAgentRequest = {
      * Response Variants
      */
     response_variants?: Array<ChatResponseVariant> | null;
-    retrieval_options?: RetrievalOptions | null;
     /**
      * Retry Failed Turn
      */
@@ -16003,7 +15998,7 @@ export type KbDeletionStatus = {
  *
  * An agent's retrieval defaults, used by its ``retrieval`` tool calls.
  *
- * ``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` select the query processing both run.
+ * ``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` control query processing.
  */
 export type KbRetrievalOptions = {
     /**
@@ -23951,97 +23946,6 @@ export type RetainedSourceSettings = {
 };
 
 /**
- * RetrievalOptions
- *
- * Per-run retrieval overrides for agent chat requests.
- *
- * ``resolve_agent_retrieval_options`` applies them over the executing agent's ``KBRetrievalOptions``; only a
- * resolved value is converted to search parameters.
- */
-export type RetrievalOptions = {
-    /**
-     * Alpha
-     */
-    alpha?: number | null;
-    /**
-     * Enable Hyde
-     */
-    enable_hyde?: boolean | null;
-    /**
-     * Enable Mmr
-     */
-    enable_mmr?: boolean | null;
-    /**
-     * Enable Query Expansion
-     */
-    enable_query_expansion?: boolean | null;
-    /**
-     * Enable Query Rewrite
-     */
-    enable_query_rewrite?: boolean | null;
-    /**
-     * Enable Surrounding Chunks
-     */
-    enable_surrounding_chunks?: boolean | null;
-    /**
-     * Field Alphas
-     */
-    field_alphas?: {
-        [key: string]: number;
-    } | null;
-    /**
-     * Freshness Boost
-     */
-    freshness_boost?: boolean | null;
-    /**
-     * Freshness Half Life Days
-     */
-    freshness_half_life_days?: number | null;
-    /**
-     * Limit
-     */
-    limit?: number | null;
-    /**
-     * Metadata Filters
-     */
-    metadata_filters?: {
-        [key: string]: unknown;
-    } | null;
-    /**
-     * Mmr Lambda
-     */
-    mmr_lambda?: number | null;
-    /**
-     * Neighboring Chunks Count
-     */
-    neighboring_chunks_count?: number | null;
-    /**
-     * Query Count
-     */
-    query_count?: number | null;
-    /**
-     * Rerank
-     */
-    rerank?: boolean | null;
-    /**
-     * Rrf K
-     */
-    rrf_k?: number | null;
-    /**
-     * Search Type
-     */
-    search_type?: 'semantic' | 'keyword' | 'hybrid' | null;
-    /**
-     * Similarity Threshold
-     */
-    similarity_threshold?: number | null;
-    /**
-     * Title Alpha
-     */
-    title_alpha?: number | null;
-};
-
-/**
  * ReviewedSourceConfiguration
  *
  * A retained configuration as a reviewer sees it; per-assignment provenance and tool configuration stay private.
@@ -27186,10 +27090,6 @@ export type SubAgentCallRequest = {
      */
     durable_cancellation_scope_id?: string | null;
     /**
-     * Enable Query Rewrite
-     */
-    enable_query_rewrite?: boolean;
-    /**
      * Frequency Penalty
      */
     frequency_penalty?: number | null;
@@ -27273,7 +27173,6 @@ export type SubAgentCallRequest = {
      * Response Variants
      */
     response_variants?: Array<ChatResponseVariant> | null;
-    retrieval_options?: RetrievalOptions | null;
     /**
      * Retry Failed Turn
      */

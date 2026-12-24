@@ -24,14 +24,6 @@ logger = get_logger()
 
 VISION_COMPLETION_MAX_TOKENS = 16384
 
-# Asks for a short, embedding-friendly description rather than an essay so the
-# caption can be folded into a KB-search query without diluting the text signal.
-_SEARCH_CAPTION_PROMPT = (
-    "Describe the attached image(s) for a knowledge-base search. "
-    "Write one concise sentence per image naming the key visible subjects, objects, "
-    "text, and any chart/diagram content. Be factual and terse — no preamble, no markdown."
-)
-
 
 class VisionAnalysisError(Exception):
     """The vision provider produced no description of an image."""
@@ -159,25 +151,3 @@ class VisionAnalyzer:
         if content is None:
             raise VisionAnalysisError("Vision response had no content")
         return content
-
-    async def describe_images_for_search(
-        self,
-        image_parts: list[dict[str, Any]],
-        *,
-        model: str,
-        max_chars: int,
-    ) -> str | None:
-        """Caption resolved ``image_url`` parts for a KB-search query in one vision call.
-
-        Returns the caption, or None when the response has no text; raises when the call itself fails.
-        """
-        if not image_parts or any(part.get("type") != "image_url" for part in image_parts):
-            raise ValueError("Search captions need at least one image_url part and no other parts")
-        content = await self._complete(
-            [{"type": "text", "text": _SEARCH_CAPTION_PROMPT}, *image_parts],
-            model=model,
-            context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
-        )
-        if not content:
-            return None
-        return content[:max_chars].rstrip()

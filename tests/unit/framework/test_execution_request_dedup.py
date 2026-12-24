@@ -4024,13 +4024,6 @@ async def test_chat_ignores_client_call_id_for_runtime_cancellation_id(monkeypat
     assert fake_agent.call_ids[0].startswith("agent_")
 
 
-def test_base_agent_request_rejects_unbounded_retrieval_options():
-    from app import agent_start_service as exec_mod
-
-    with pytest.raises(ValidationError):
-        _build_request(exec_mod, retrieval_options={"limit": 5000})
-
-
 @pytest.mark.asyncio
 async def test_chat_conversation_run_metadata_uses_conversation_agent_scope(monkeypatch):
     from app import agent_start_service as exec_mod

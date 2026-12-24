@@ -211,7 +211,7 @@ POST /knowledge-bases/{knowledge_base_id}/search
 Body: { query, search_type, limit, alpha, metadata_filters, ... }
 Response: { documents: [{ id, content, metadata, score? }], total_results, search_metadata }
 ```
-- `KBSearchRequest`, `MultiKBSearchRequest`, and chat `RetrievalOptions` use strict
+- `KBSearchRequest` and `MultiKBSearchRequest` use strict
   Pydantic models (`extra="forbid"`): fields outside the contract, such as per-request `reranker_model`, fail
   validation. Filters are structured `metadata_filters`.
 - Metadata filters preserve JSON scalar types: `false`, `0`, and `"0"` are distinct; `1` and `1.0` compare numerically.
