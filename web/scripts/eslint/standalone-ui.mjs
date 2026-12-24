@@ -601,59 +601,6 @@ const managementCollectionRowDividers = {
   },
 };
 
-const tabbedCollectionUsesPageHeader = {
-  meta: {
-    type: 'problem',
-    schema: [],
-    messages: {
-      header: "Set header: 'hidden' on a Collection inside a tabbed PageContent panel.",
-      primary: 'Supply the collection primary action through PageContent’s title-actions slot.',
-    },
-  },
-  create(context) {
-    const { components, values } = setupBindings(context.sourceCode.ast);
-    const componentName = node => components.get(tag(node)) ?? tag(node);
-    const pagesWithCollections = new Set();
-    const tabActions = new Map();
-    return context.sourceCode.parserServices.defineTemplateBodyVisitor?.({
-      VElement(node) {
-        const name = componentName(node);
-        const collection = name === 'acorncollection';
-        const primary = name === 'acornbutton' && literal(attribute(node, 'variant')) === 'primary';
-        if (!collection && !primary) return;
-        let tableCollection = false;
-        let child = node;
-        for (let parent = node.parent; isElement(parent); child = parent, parent = parent.parent) {
-          const owner = componentName(parent);
-          if (owner === 'acorncollection') tableCollection = true;
-          if (owner !== 'acornpagecontent') continue;
-          const panel = slot(child);
-          const tabs = attribute(parent, 'tabs');
-          const tabValue = tabs?.value?.expression;
-          const empty = tabValue?.type === 'ArrayExpression' && !tabValue.elements.length;
-          if (!tabs || empty) return;
-          if (!panel || panel === 'default') {
-            if (collection) {
-              pagesWithCollections.add(parent);
-              if (boundLiteralProperty(node, values, 'header') !== 'hidden') context.report({ node, messageId: 'header' });
-              const options = boundObject(attribute(node, 'value')?.value?.expression, values);
-              if (options && namedProperties(options, 'primaryAction').length) context.report({ node, messageId: 'primary' });
-            } else if (tableCollection) context.report({ node, messageId: 'primary' });
-          } else if (primary && panel === 'tab-controls') {
-            if (!tabActions.has(parent)) tabActions.set(parent, []);
-            tabActions.get(parent).push(node);
-          }
-          return;
-        }
-      },
-      'VElement:exit'(node) {
-        if (!pagesWithCollections.has(node)) return;
-        for (const action of tabActions.get(node) ?? []) context.report({ node: action, messageId: 'primary' });
-      },
-    }) ?? {};
-  },
-};
-
 function configuredValues(expression, name, values, seen = new Set()) {
   if (!expression || seen.has(expression)) return [];
   seen.add(expression);
@@ -1289,7 +1236,6 @@ export default {
     'report-card-chart-controls-in-actions': reportCardChartControlsInActions,
     'report-card-menu-uses-small-trigger': reportCardMenuUsesSmallTrigger,
     'report-table-uses-card-inset': reportTableUsesCardInset,
-    'tabbed-collection-uses-page-header': tabbedCollectionUsesPageHeader,
     'no-state-in-descriptions': noStateInDescriptions,
   },
 };

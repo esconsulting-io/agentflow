@@ -369,7 +369,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
   <AcornPageContent v-show="!covered" :value="pageContent" :tabs="runTabs" :active-tab="activeTab" tabs-label="Evaluation run sections"
     activation-mode="manual" class="evaluation-results-page" :data-composition-type="routedViews.evaluationRun.type"
     @tabs-change-request="changeTab($event.detail.value)">
-    <template #title-actions><div ref="actionsTarget" class="run-title-actions"></div></template>
+    <template #tab-controls><div ref="actionsTarget" class="run-tab-controls"></div></template>
     <template #controls>
       <AcornViewResult v-if="resultFeedback.state !== 'ready'" :value="resultFeedback" @view-result-action-request="$emit('reload')" />
       <EvaluationRunActions :link="link" @blind="reviewBlind" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
@@ -556,6 +556,6 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
 .evaluation-results-page { min-block-size: 0; block-size: 100%; overflow: auto; }
 .result-line { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); align-items: center; }
 @media (max-width: 600px) {
-  .run-title-actions { max-inline-size: 60vw; }
+  .run-tab-controls { max-inline-size: 60vw; }
 }
 </style>

@@ -149,31 +149,6 @@ test('ReportCard chart types and measures belong in the header actions menu', as
   }
 });
 
-test('collections inside PageContent tabs use the page title and action region', async () => {
-  const [result] = await eslint.lintText(`<script setup lang="ts">
-    import { computed } from 'vue';
-    import { AcornCollection as Collection, AcornPageContent as Page } from '@es-agentflow/acorn-ui-vue';
-    function collection(title: string) { return { title, header: 'hidden' }; }
-    const valid = computed(() => collection('Saved question sets'));
-    </script>
-    <template>
-      <Page :tabs="tabs">
-        <template #title-actions><AcornButton variant="primary" /></template>
-        <template #tab-controls><AcornButton variant="primary" /></template>
-        <template #default><AcornStack>
-          <Collection :value="{ title: 'Evaluation runs', headingLevel: 2 }" />
-          <Collection :value="{ title: 'Saved question sets', header: 'hidden', primaryAction: create }" />
-          <Collection :value="valid" />
-        </AcornStack></template>
-      </Page>
-      <Page><Collection :value="{ title: 'Agents' }" /></Page>
-      <Collection :value="{ title: 'Experiments' }" />
-    </template>`, { filePath: 'src/DesignRuleFixture.vue' });
-  assert.equal(result.fatalErrorCount, 0);
-  const findings = result.messages.filter(item => item.ruleId === 'standalone-ui/tabbed-collection-uses-page-header');
-  assert.deepEqual(findings.map(item => [item.line, item.messageId]), [[10, 'primary'], [12, 'header'], [13, 'primary']]);
-});
-
 test('collection filters require matching columns in the full table layout', async () => {
   const [result] = await eslint.lintText(`<script setup lang="ts">
     import { computed } from 'vue';

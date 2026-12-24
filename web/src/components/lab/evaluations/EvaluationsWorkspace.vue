@@ -574,7 +574,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
   <main v-show="!creatingSet" class="evaluations-workspace" :class="{ 'question-set-workspace': route.set }" :aria-labelledby="headingId">
     <AcornPageContent v-if="!route.run" v-show="!route.set && !setup" ref="page" :value="pageContent" :tabs="tabs" :active-tab="route.tab" :data-composition-type="routedViews.evaluations.type"
           tabs-label="Evaluation sections" activation-mode="manual" @tabs-change-request="selectTab($event.detail.value)">
-          <template #title-actions="{ activeTab }">
+          <template #tab-controls="{ activeTab }">
             <AcornButton v-if="activeTab === 'runs' && !runsUnavailable" variant="primary">
               <button type="button" @click="beginSetup($event.currentTarget as HTMLButtonElement)"><AppIcon name="action.add" data-acorn-button-icon="start" />New evaluation</button>
             </AcornButton>

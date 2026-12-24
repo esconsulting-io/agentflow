@@ -173,11 +173,12 @@ test("the Lab layout keeps the Evaluations SurfaceHeader across tabs and widths"
   await expect(toggle).toBeFocused();
 });
 
-test("Evaluations puts collection actions beside the page title and omits panel titles", async ({ page }) => {
+test("Evaluations puts collection actions at the end of the tabs row and omits panel titles", async ({ page }) => {
   await page.goto(entry);
   const pageTitle = page.getByRole("heading", { name: "Evaluations", level: 1, exact: true });
   const tabs = page.getByRole("tablist", { name: "Evaluation sections" });
-  const titleActions = page.locator('acorn-page-content > [slot="title-actions"]');
+  const tabControls = page.locator('acorn-page-content > acorn-tabs[slot="tabs"] > [data-acorn-tabs-controls]');
+  await expect(page.locator('acorn-page-content > [slot="title-actions"]')).toHaveCount(0);
   await expect(pageTitle).toBeVisible();
   await expect(page.getByText("Runs and question sets are shared across this tenant.", { exact: true })).toHaveCount(0);
   for (const width of [1260, 390, 320]) {
@@ -188,17 +189,24 @@ test("Evaluations puts collection actions beside the page title and omits panel 
     ]) {
       await tabs.getByRole("tab", { name: tab, exact: true }).click();
       const panel = page.getByRole("tabpanel", { name: tab, exact: true });
-      const button = titleActions.getByRole("button", { name: action, exact: true });
+      const button = tabControls.getByRole("button", { name: action, exact: true });
       await expect(pageTitle).toBeVisible();
       await expect(button).toBeVisible();
+      await expect(tabControls.getByRole("button")).toHaveCount(1);
       await expect(button.locator("..")).toHaveAttribute("data-acorn-button-size", "md");
-      expect((await button.boundingBox())!.y).toBeLessThan((await tabs.boundingBox())!.y);
-      if (width === 1260) expect((await button.boundingBox())!.x).toBeGreaterThan((await pageTitle.boundingBox())!.x);
+      const buttonBox = (await button.boundingBox())!;
+      expect(buttonBox.y).toBeGreaterThan((await pageTitle.boundingBox())!.y);
+      if (width === 1260) {
+        const tabRow = (await tabs.boundingBox())!;
+        expect(buttonBox.y).toBeLessThan(tabRow.y + tabRow.height);
+        expect(buttonBox.y + buttonBox.height).toBeGreaterThan(tabRow.y);
+        expect(buttonBox.x).toBeGreaterThan(tabRow.x + tabRow.width);
+      }
       await expect(panel.getByRole("heading", { name: title, exact: true })).toHaveCount(0);
       const searchInput = panel.getByRole("searchbox", { name: search, exact: true });
       await expect(searchInput).toBeVisible();
-      const tabsBox = (await tabs.boundingBox())!;
-      expect((await searchInput.boundingBox())!.y - (tabsBox.y + tabsBox.height)).toBeCloseTo(16, 0);
+      const rowEnd = Math.max(...[(await tabs.boundingBox())!, (await tabControls.boundingBox())!].map(box => box.y + box.height));
+      expect((await searchInput.boundingBox())!.y - rowEnd).toBeCloseTo(16, 0);
     }
   }
 });
@@ -1113,6 +1121,8 @@ test("the run page keeps its header and restores the filtered attempt table", as
   const table = runPage.getByRole("table", { name: "Question results" });
   const search = runPage.getByRole("searchbox", { name: "Search questions and answers" });
   await expect(title).toBeVisible();
+  await expect(runPage.locator(':scope > acorn-tabs[slot="tabs"] > [data-acorn-tabs-controls]').getByRole("button", { name: "Run actions", exact: true })).toBeVisible();
+  await expect(runPage.locator(':scope > [slot="title-actions"]')).toHaveCount(0);
   await expect(table.getByRole("row")).toHaveCount(3);
   const candidateChips = table.getByRole("cell").locator('acorn-model-chip[presentation="inline"]');
   await expect(candidateChips.filter({ hasText: "GPT-5.4 · Low" })).toHaveAttribute("reasoning-effort", "Low");

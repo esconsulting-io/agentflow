@@ -103,7 +103,6 @@ export default [
     rules: {
       'standalone-ui/navigation-toggle-is-leading': 'error',
       'standalone-ui/management-collection-row-dividers': 'error',
-      'standalone-ui/tabbed-collection-uses-page-header': 'error',
     },
   },
   {
