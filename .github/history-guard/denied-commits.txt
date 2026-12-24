@@ -1,0 +1,11 @@
+# Commits that must never be an ancestor of anything pushed here. Every commit of the pre-rewrite
+# histories (agentflow-legacy, its copies in other organisations, and the old
+# objects in the interim repo) descends from one of the first two. The rest are the old SHAs the first
+# swap pushed to repo 1508321288 (see docs/operations/history-guard.md).
+aacac319e979efebe811cd3ba3d284463c825fb5 pre-scrub root (real-secret lineage)
+6ebb8548191a991d4e9df3c6c22da94e3d2a60ae legacy main's first commit after the shared 16-commit prefix
+899ee905e827128147fe667c2fb6515a2e3a817f pre-rewrite main, first push to 1508321288
+84c9ed5ad42170d9ad4fc7b59ad777df88c7db43 pre-rewrite main
+54426c97f48e08942b05d181e218a608d6f7cfa3 pre-rewrite main (legacy main tip)
+cdd407583fa7e1f712887af2ff748b5a51f60511 staging-verify, first push
+e647474e7409f032d1b0dfbbf5c2385d9e8087b2 refs/pull/1/head in 1508321288

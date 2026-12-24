@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Refuse to push pre-rewrite history, denied blobs or committed secrets to AgentFlow Core.
+#
+# Install it once per clone into the shared hooks directory, so every worktree uses it, including worktrees whose
+# checked-out branch predates this file (docs/operations/history-guard.md):
+#
+#   install -m 0755 scripts/git-hooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
+#
+# The guard script and its lists are read from origin/main, not from the checked-out branch, so an old worktree is
+# checked against the current rules. Pushes to agentflow-legacy are not checked. Bypassing with --no-verify is a
+# policy violation.
+set -euo pipefail
+
+remote_url=${2:-}
+case "$remote_url" in
+  *agentflow-legacy*) exit 0 ;;
+esac
+
+zero=0000000000000000000000000000000000000000
+main=refs/remotes/origin/main
+guard_dir=$(mktemp -d)
+trap 'rm -rf "$guard_dir"' EXIT
+mkdir -p "$guard_dir/history-guard"
+
+if git cat-file -e "$main:scripts/ci/history_guard.sh" 2>/dev/null; then
+  src="$main:"
+else
+  # A clone whose origin/main predates the guard: fall back to the checked-out copy.
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || {
+    echo "history guard: $main has no guard and there is no working tree; run git fetch origin." >&2
+    exit 1
+  }
+  src="$top/"
+fi
+for f in scripts/ci/history_guard.sh .github/history-guard/anchors.txt .github/history-guard/denied-commits.txt \
+  .github/history-guard/denied-blobs.txt .gitleaks.toml; do
+  out="$guard_dir/$(basename "$f")"
+  case "$src" in
+    "$main:") git show "$src$f" > "$out" ;;
+    *) cp "$src$f" "$out" ;;
+  esac
+done
+mv "$guard_dir"/anchors.txt "$guard_dir"/denied-commits.txt "$guard_dir"/denied-blobs.txt "$guard_dir/history-guard/"
+
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue # deleting a ref
+  head=$(git rev-parse "$local_sha^{commit}" 2>/dev/null) || continue
+  if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null \
+    && git merge-base --is-ancestor "$remote_sha" "$head"; then
+    base=$remote_sha
+  else
+    base=$(git merge-base "$main" "$head" 2>/dev/null) || base=$head
+  fi
+  echo "history guard: $remote_ref ($base..$head)" >&2
+  if ! HISTORY_GUARD_LOCAL=1 HISTORY_GUARD_DIR="$guard_dir/history-guard" GITLEAKS_CONFIG="$guard_dir/.gitleaks.toml" \
+    bash "$guard_dir/history_guard.sh" "$base" "$head" >&2; then
+    echo "history guard: refusing to push $local_ref to $remote_ref." >&2
+    status=1
+  fi
+done
+
+exit "$status"

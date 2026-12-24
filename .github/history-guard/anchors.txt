@@ -1,0 +1,3 @@
+# Clean history anchors: the only root, and the first commit after the shared prefix.
+root 0972ad7c05db892bf593e8ff4bec3807cee4f359
+anchor d72d8070048d6e362b1d7d3adc8120d807d06bea

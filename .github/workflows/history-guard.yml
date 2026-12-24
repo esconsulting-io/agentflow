@@ -1,0 +1,109 @@
+name: History guard
+
+# Fails any pull request or push whose commits reach pre-rewrite history, carry a blob the history rewrites removed,
+# or contain a secret in any commit (not only the final tree). It has no path filter and no Bugspray receipt skip, so
+# it reports on docs-only and web-only changes too. `history guard` is a required check on main.
+#
+# It cannot stop the objects arriving: GitHub stores a pushed branch, and keeps a pull request's refs/pull/N/head for
+# good, before any workflow runs. The push ruleset (docs/operations/history-guard.md) blocks those pushes server-side;
+# this job is the alarm when something gets past it.
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['**']
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  history-guard:
+    name: history guard
+    # Deleting a branch or tag pushes nothing to check.
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          # The PR head, not the merge ref: refs/pull/N/head is what GitHub keeps forever.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Load the guard from main
+        # A pull request must not be able to weaken its own check, so the script, denylists and gitleaks config come
+        # from main, not from the checked-out head.
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/guard/history-guard"
+          src=origin/main
+          if ! git cat-file -e origin/main:scripts/ci/history_guard.sh 2>/dev/null; then
+            # Only the pull request that adds the guard gets here.
+            echo "::warning title=History guard::main has no guard yet; using the checked-out copy."
+            src=HEAD
+          fi
+          git show "$src:scripts/ci/history_guard.sh" > "$RUNNER_TEMP/guard/history_guard.sh"
+          for f in anchors.txt denied-commits.txt denied-blobs.txt; do
+            git show "$src:.github/history-guard/$f" > "$RUNNER_TEMP/guard/history-guard/$f"
+          done
+          git show "$src:.gitleaks.toml" > "$RUNNER_TEMP/guard/gitleaks.toml"
+
+      - name: Install gitleaks
+        # Inline rather than ./.github/actions/install-gitleaks: that action comes from the pull request's checkout.
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/guard" gitleaks
+
+      - name: Work out the range
+        id: range
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) base=$PR_BASE; head=$PR_HEAD ;;
+            merge_group) base=$MG_BASE; head=$MG_HEAD ;;
+            push)
+              head=$(git rev-parse "$PUSH_AFTER^{commit}")
+              # A new ref, a force push, a tag or any branch but main: start from where the commit leaves main. A commit
+              # unrelated to main has no merge base; the lineage check rejects it before the range matters.
+              if [ "$REF" = refs/heads/main ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ] \
+                && git merge-base --is-ancestor "$PUSH_BEFORE" "$head" 2>/dev/null; then
+                base=$PUSH_BEFORE
+              else
+                base=$(git merge-base origin/main "$head" 2>/dev/null || echo "$head")
+              fi
+              ;;
+            *) echo "unsupported event $EVENT" >&2; exit 1 ;;
+          esac
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+
+      - name: Check lineage, denied objects and secrets in every commit
+        env:
+          GITLEAKS: ${{ runner.temp }}/guard/gitleaks
+          GITLEAKS_CONFIG: ${{ runner.temp }}/guard/gitleaks.toml
+          HISTORY_GUARD_DIR: ${{ runner.temp }}/guard/history-guard
+          BASE: ${{ steps.range.outputs.base }}
+          HEAD_SHA: ${{ steps.range.outputs.head }}
+        run: bash "$RUNNER_TEMP/guard/history_guard.sh" "$BASE" "$HEAD_SHA"

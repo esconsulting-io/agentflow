@@ -403,15 +403,30 @@ name = "secrets"
 workflow = "ci.yml"
 ci_job = "security"
 ci_step = "Secret scan"
-scope = "code"
+# CI runs it for every change, receipt or not.
+scope = "always"
 services = "none"
 runner = "amd64"
 command = '''
+set -euo pipefail
 curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
   "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
 echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check --strict
 tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
-"$RUNNER_TEMP/gitleaks" dir . --no-banner --redact --exit-code 1
+if [ "${EVENT:-}" = pull_request ]; then
+  range="$PR_BASE..$PR_HEAD"
+elif [ -n "${PUSH_BEFORE:-}" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ] \
+  && git merge-base --is-ancestor "$PUSH_BEFORE" "$HEAD_SHA" 2>/dev/null; then
+  range="$PUSH_BEFORE..$HEAD_SHA"
+elif base=$(git merge-base origin/main "$HEAD_SHA"); then
+  range="$base..$HEAD_SHA"
+else
+  range=$HEAD_SHA
+fi
+echo "Scanning $(git rev-list --count "$range") commit(s) in $range"
+# -m diffs merge commits too: plain `git log -p` shows none, so a secret added while resolving a merge
+# would pass.
+"$RUNNER_TEMP/gitleaks" git --no-banner --redact --exit-code 1 --log-opts="-m $range" .
 '''
 [checks.env]
 GITLEAKS_VERSION = "8.30.1"
@@ -909,6 +924,11 @@ ci_step = "Upload the decision"
 workflow = "ci.yml"
 ci_job = "test-unit"
 ci_step = "./.github/actions/test-environment"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-unit"
+ci_step = "./.github/actions/install-gitleaks"
 
 [[setup]]
 workflow = "ci.yml"

@@ -1,5 +1,5 @@
 # Gitleaks configuration: the built-in ruleset plus repository allowlists.
-# CI (`security` job) and the pre-commit hook both run gitleaks.
+# CI (the `security` job, and the `history guard` job with the copy on main) and the pre-commit hook run gitleaks.
 [extend]
 useDefault = true
 
@@ -37,3 +37,11 @@ description = "Keyword arguments bound to an attribute path (code, not a literal
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^\w+_key=[A-Za-z_]\w*(\.\w+)+$''']
+
+[[allowlists]]
+condition = "AND"
+description = "web/ Acorn domain map field keys (snake_case identifiers such as p95 latency in ms), not credentials"
+targetRules = ["generic-api-key"]
+paths = ['''^web/src/lib/domain-map\.json$''']
+regexTarget = "line"
+regexes = ['''"key":\s*"[a-z][a-z0-9_]*"''']
