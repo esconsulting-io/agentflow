@@ -81,14 +81,6 @@ def _migration_column(
 # surfaces.  A later ORM mapping takes precedence automatically because the
 # include hook only filters reflected-only objects.
 EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
-    ExternallyOwnedObject(
-        "column",
-        "agents",
-        "retrieval_mode",
-        "retired",
-        "Rolling compatibility through 0515",
-        expected_type="character varying(16)",
-    ),
     _migration_table("admin_audit_events", "append-only audit storage is migration-defined"),
     _migration_table("agent_lab_trace_phase_blobs", "content-addressed trace blobs are raw-SQL storage"),
     _migration_table("agent_lab_trace_phase_payloads", "trace payload links are raw-SQL storage"),
@@ -251,8 +243,7 @@ def include_object(
     compare_to: SchemaItem | None,
 ) -> bool:
     """Exclude registered reflected-only objects and catalog-compared generated columns."""
-    if reflected and type_ == "check_constraint" and name == "ck_agents_retrieval_mode":
-        return not isinstance(object_, sa.CheckConstraint) or object_.table.name != "agents"
+    del name
     location = _object_location(object_, type_)
     if (reflected or compare_to is not None) and location is not None and type_ == "column":
         table_name, object_name = location
