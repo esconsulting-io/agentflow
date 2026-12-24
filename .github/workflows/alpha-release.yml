@@ -96,6 +96,7 @@ jobs:
           name: core-alpha-${{ github.sha }}
           path: dist/alpha/
           if-no-files-found: error
+          retention-days: 10
 
   publish:
     if: >-

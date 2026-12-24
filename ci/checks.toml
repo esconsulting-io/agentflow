@@ -280,7 +280,7 @@ scope = "code"
 services = "none"
 command = '''
 # Preserve the complete JSON even when Pyright reports errors; the checker fails closed.
-uv run pyright --threads 4 --outputjson > /tmp/agentflow-pyright.json || true
+uv run pyright --threads 8 --outputjson > /tmp/agentflow-pyright.json || true
 uv run python scripts/check_pyright_baseline.py /tmp/agentflow-pyright.json
 '''
 [checks.env]
