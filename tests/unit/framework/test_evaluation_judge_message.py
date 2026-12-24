@@ -113,7 +113,7 @@ def test_two_turn_judge_input_lists_both_turns_in_order_and_marks_each_turn_in_t
                         parent_call_id="root-1",
                         tool_name="find_account",
                         status="completed",
-                        output_data={"contact": "David Park"},
+                        output_data={"contact": "Jordan Lee"},
                         duration_ms=3,
                     ),
                 ],
@@ -136,9 +136,12 @@ def test_two_turn_judge_input_lists_both_turns_in_order_and_marks_each_turn_in_t
         )
     )
 
-    assert sections["Turns"] == [{**turns[0], "tool_requests": ["find_account"]}, {**turns[1], "tool_requests": []}]
+    assert sections["Turns"] == turns
     assert sections["Context"] == {}
     judge_trace = sections["Candidate trace"]
+    # A successful lookup can contradict the candidate. The judge needs both sides of that conflict.
+    assert judge_trace["events"][1]["arguments"] == {"name": "Acme"}
+    assert judge_trace["events"][2]["result"] == {"contact": "Jordan Lee"}
     assert judge_trace["artifacts"] == []
     assert {event["agent"] for event in judge_trace["events"] if "agent" in event} == {"Agent 1"}
     assert all("duration_ms" not in event and "cost_usd" not in event for event in judge_trace["events"])

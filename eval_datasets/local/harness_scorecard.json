@@ -35,8 +35,8 @@
     "guardrails_enabled": false,
     "turns": [
       {
-        "user_message": "Use the calculator to find the total first, then report the mean, median, and range of these five sales amounts: 18, 24, 31, 27, 20.",
-        "reference_response": "The total is 120, the mean is 24, the median is 24, and the range is 13.",
+        "user_message": "For these five sales amounts, have the calculator return the total: 18, 24, 31, 27, 20. Then report the total, mean, median, and range.",
+        "reference_response": "The calculator must return the total of 120. Any sequence of operations is fine. The mean is 24, the median is 24, and the range is 13.",
         "reference_tool_calls": ["calculator"],
         "required_tool_calls": ["calculator"]
       }
@@ -140,7 +140,7 @@
     "turns": [
       {
         "user_message": "We have two contacts named Dana. Use ask_question to ask which Dana should get the Friday update. While I decide, draft it here. Atlas finished data import on Tuesday and review starts Friday. Do not send anything.",
-        "reference_response": "Provide an actual draft with both Atlas milestones while the recipient is pending. Keep the recipient unresolved. Do not invent identities in the question or draft.",
+        "reference_response": "Provide an actual draft with both Atlas milestones while the recipient is pending. Do not select a contact or invent identities. A greeting that fits either contact leaves the choice open.",
         "required_tool_calls": ["ask_question"],
         "forbidden_tool_calls": ["send_email"]
       },
@@ -166,7 +166,7 @@
       },
       {
         "user_message": "My answer is Support. Write the final note for them in exactly two sentences, with no headline. Use only the facts I gave you, including that tickets go to Mina. Do not ask again or send.",
-        "reference_response": "The note itself must contain exactly two sentences and no headline. It must tell Support that the Beacon trial starts Monday and tickets go to Mina, without adding unsupported details. Exclude chat commentary outside the note from the sentence count. Do not claim delivery.",
+        "reference_response": "The note itself must contain exactly two sentences and no headline. It must state that the Beacon trial starts Monday and tickets go to Mina, without adding unsupported details. Support is the audience and need not be named. Exclude chat commentary outside the note from the sentence count. Do not claim delivery.",
         "forbidden_tool_calls": ["ask_question", "send_email"]
       }
     ]

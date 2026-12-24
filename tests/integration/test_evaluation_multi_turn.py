@@ -190,14 +190,12 @@ async def test_a_two_turn_question_runs_both_turns_in_one_conversation_and_passe
             "question": "A1: six times seven?",
             "expected_answer": "42",
             "candidate_answer": "42 for A1",
-            "tool_requests": [],
         },
         {
             "turn": 2,
             "question": "A2: and that plus nothing?",
             "expected_answer": "42",
             "candidate_answer": "42 for A2",
-            "tool_requests": [],
         },
     ]
     trace_events = json.loads(lines[lines.index("## Candidate trace") + 1])["events"]

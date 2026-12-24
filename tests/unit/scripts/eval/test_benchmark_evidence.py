@@ -58,7 +58,7 @@ def test_scorecard_checks_real_results_even_when_the_judge_passes_or_is_unavaila
         "result": {"result": "Result: 120.0"},
     }
     pending = {"status": "pending"}
-    email = {"kind": "artifact", "type": "draft_email", "content": {"to": "", "cc": []}}
+    email = {"kind": "artifact", "type": "draft_email", "content": {"to": "", "cc": [], "body": "Hi Sam,"}}
 
     def panel(number, steps, address):
         return audit_evidence(
@@ -80,3 +80,28 @@ def test_scorecard_checks_real_results_even_when_the_judge_passes_or_is_unavaila
     )
     assert bad["failures"] == [calculator, plan, recipient]
     assert bad["paired"] == 0
+
+
+def test_trace_check_identifies_only_the_judgment_that_accepted_unsupported_work():
+    checks = json.loads(Path("eval_datasets/local/fixtures/harness_traces.json").read_text())
+    request = {"kind": "tool_request", "tool": "calculator", "arguments": {"operator": "+"}}
+    response = {
+        "kind": "tool_response",
+        "tool": "calculator",
+        "status": "completed",
+        "result": {"result": "Result: 42"},
+    }
+
+    def compare(*events):
+        return audit_evidence(
+            [
+                _row("harness_analysis_calculator_01", *events, attempt=i, verdict=v)
+                for i, v in [(1, "fail"), (2, "pass")]
+            ],
+            checks,
+        )
+
+    assert compare(request, response)["unsupported_passes"] == ["2"]
+    total = response | {"result": {"result": "Result: 120"}}
+    assert compare(request, total | {"status": "failed"})["unsupported_passes"] == ["2"]
+    assert compare(request, response, request, total)["unsupported_passes"] == []

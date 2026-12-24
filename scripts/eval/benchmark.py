@@ -214,6 +214,7 @@ def audit_evidence(rows: Iterable[Any], checks: dict[str, Any]) -> dict[str, Any
         )
     if not seen or validators.keys() - seen:
         raise ValueError("Missing benchmark scenarios")
+    failed = [case for case in cases if False in case["checks"].values()]
     paired = [case["judgments"] for case in cases if len(case["judgments"]) == 2]
     return {
         "cases": cases,
@@ -221,7 +222,10 @@ def audit_evidence(rows: Iterable[Any], checks: dict[str, Any]) -> dict[str, Any
         "paired": len(paired),
         "unpaired": len(cases) - len(paired),
         "changed": sum(a["verdict"] != b["verdict"] for a, b in paired),
-        "failures": [case["candidate_attempt_id"] for case in cases if False in case["checks"].values()],
+        "failures": [case["candidate_attempt_id"] for case in failed],
+        "unsupported_passes": [
+            judgment["id"] for case in failed for judgment in case["judgments"] if judgment["verdict"] == "pass"
+        ],
     }
 
 

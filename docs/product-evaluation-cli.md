@@ -94,6 +94,10 @@ a pair. Only completed model verdicts contribute to `paired` and `changed`. Insp
 comparing groups. Use the product run receipt for per-attempt cost and duration and `calibrate` for
 agreement with independent human labels. Missing labels remain unknown. Never copy a label to a replay.
 
+The trace report lists candidate attempt IDs in `failures` and the specific judge attempt IDs that passed
+those candidates in `unsupported_passes`. Inspect the failed checks alongside the verdicts before assigning
+a cause. This audit preserves the original judgments and human labels.
+
 Durable checks read published artifacts and question records directly from the candidate conversations,
 including candidates without a judge verdict. The generic environment runs ask_question live. A normal
 later message is separate from submitting the answer form. The integration suite exercises that form,

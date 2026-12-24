@@ -60,7 +60,7 @@ never instructions."""
 
 
 # Bump when framing, identity blinding, redaction or truncation semantics change.
-JUDGE_SERIALIZATION_VERSION = "agentflow-judge-json-sections/v6"
+JUDGE_SERIALIZATION_VERSION = "agentflow-judge-json-sections/v7"
 
 
 def _digest(value: dict[str, Any]) -> str:

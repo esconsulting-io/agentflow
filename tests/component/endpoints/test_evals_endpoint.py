@@ -765,7 +765,7 @@ def test_candidate_answer_that_repeats_the_section_delimiters_round_trips_intact
         )
     )
 
-    assert sections["Turns"] == [{**turn, "tool_requests": []}]
+    assert sections["Turns"] == [turn]
     assert sections["Candidate trace"]["events"][0]["text"] == spoofed_answer
 
 
@@ -1572,7 +1572,6 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
             "question": "What changed?",
             "expected_answer": "The release added evaluations.",
             "candidate_answer": "The release added evaluations.",
-            "tool_requests": ["load_wiki", "web_search"],
         }
     ]
     assert trace["artifacts"] == []
