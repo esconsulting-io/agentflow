@@ -341,21 +341,34 @@ def test_failed_source_keeps_published_content_and_retries_from_the_retained_ori
 
 
 # --------------------------------------------------------------------------- WF:knowledge/kb-catalog-visibility
-def test_catalog_availability_needs_admin_and_agent_counts_match(api: httpx.Client, two_doc_kb: str) -> None:
-    """Fails if a regular user may toggle availability, sees a disabled KB, or agent counts disagree with the KB."""
-    regular = api.get("/knowledge-bases", headers=regular_user())
+def test_catalog_availability_needs_admin_and_agent_counts_match(
+    api: httpx.Client, two_doc_kb: str, knowledge_bases: list[str]
+) -> None:
+    """A peer can read only the explicitly public KB and cannot change its availability."""
+    shared = ready_kb(api, unique("Shared bakery"), [("bakery.md", BAKERY, "text/markdown")], visibility="public")
+    knowledge_bases.append(shared)
+    peer = regular_user()
+    regular = api.get("/knowledge-bases", headers=peer)
     assert regular.status_code == 200, regular.text
-    assert two_doc_kb in {kb["id"] for kb in regular.json()}, "regular user can't see a public KB"
+    visible = {kb["id"] for kb in regular.json()}
+    assert shared in visible
+    assert two_doc_kb not in visible
+    for kb_id, expected in ((shared, 200), (two_doc_kb, 404)):
+        result = api.post(f"/knowledge-bases/{kb_id}/search", json={"query": "rye flour"}, headers=peer)
+        assert result.status_code == expected, result.text
+        if expected == 200:
+            assert "rye flour" in result.json()["documents"][0]["content"]
 
-    denied = api.patch(f"/knowledge-bases/{two_doc_kb}", json={"available": False}, headers=regular_user())
+    denied = api.patch(f"/knowledge-bases/{shared}", json={"available": False}, headers=peer)
     assert denied.status_code == 403, denied.text
-    disabled = api.patch(f"/knowledge-bases/{two_doc_kb}", json={"available": False})
+    disabled = api.patch(f"/knowledge-bases/{shared}", json={"available": False})
     assert disabled.status_code == 200, disabled.text
     try:
-        regular = api.get("/knowledge-bases", headers=regular_user())
-        assert two_doc_kb not in {kb["id"] for kb in regular.json()}, "regular user sees a disabled KB"
+        regular = api.get("/knowledge-bases", headers=peer)
+        assert regular.status_code == 200, regular.text
+        assert shared not in {kb["id"] for kb in regular.json()}, "regular user sees a disabled KB"
     finally:
-        enabled = api.patch(f"/knowledge-bases/{two_doc_kb}", json={"available": True})
+        enabled = api.patch(f"/knowledge-bases/{shared}", json={"available": True})
         assert enabled.status_code == 200, enabled.text
 
     api.delete(f"/agents/{MAIN_AGENT_ID}/knowledge-bases/{two_doc_kb}")
