@@ -1,10 +1,8 @@
 // Stylelint: Acorn product-design rules for app CSS (src/**/*.css and .vue <style> blocks).
 // Only design rules are enabled; formatting presets are out of scope for the design gate.
-// Shared recommended rules come from the pinned package. App policies cite the local rule manifest.
 import recommended from '@es-agentflow/acorn-ui-lint/stylelint/recommended';
 
-const SKILL = '.agents/skills/acorn-ui-product-design-extension/SKILL.md';
-const cite = (id, source = `${SKILL}#native-acorn-styling`) => ` [${id} · ${source}]`;
+const cite = id => ` [${id}]`;
 
 export default {
   ...recommended,
@@ -15,7 +13,6 @@ export default {
   reportNeedlessDisables: true,
   rules: {
     ...recommended.rules,
-    // standalone/app-css-geometry-only — presentation properties belong to Acorn components.
     'property-disallowed-list': [
       [
         'color', 'opacity', 'filter', 'backdrop-filter', 'mix-blend-mode', 'box-shadow', 'text-shadow',
@@ -27,11 +24,9 @@ export default {
         message: (property) =>
           `"${property}" is presentation, and app CSS is limited to geometry (region widths, scrolling, wrapping, responsive visibility, arrangement). ` +
           `Remove it and use the Acorn component's variant/size or a semantic token owned by Acorn; if no variant fits, raise a design-system request.` +
-          cite('standalone/app-css-geometry-only'),
+          cite('visual-design/app-css-layout-only'),
       },
     ],
-    // standalone/app-css-geometry-only — the `border` shorthand may only RESET a native box
-    // (fieldset, .sr-only); drawing a border is presentation.
     'declaration-property-value-allowed-list': [
       {
         border: ['0', 'none'],
@@ -39,10 +34,9 @@ export default {
       {
         message: (property, value) =>
           `border: ${value} draws a border, which is presentation; app CSS may only reset a native box with border: 0. Use the Acorn component that owns the surface (Panel, Table, ContentSection) or its separator.` +
-          cite('standalone/app-css-geometry-only'),
+          cite('visual-design/app-css-layout-only'),
       },
     ],
-    // standalone/no-app-interaction-states — hover/focus/selected treatment is owned by Acorn.
     'selector-pseudo-class-disallowed-list': [
       // :focus-within stays allowed: it reveals skip links/regions (accessibility positioning).
       ['hover', 'focus', 'focus-visible', 'active', 'checked'],
@@ -50,10 +44,9 @@ export default {
         message: (pseudo) =>
           `App CSS styles the ${pseudo} state. Acorn owns hover, focus outlines and selected states for its components, so app overrides drift from the shared treatment. ` +
           `Delete the rule; if the state is missing, the component (not the app) needs the fix.` +
-          cite('standalone/no-app-interaction-states'),
+          cite('visual-design/no-app-interaction-states'),
       },
     ],
-    // standalone/no-control-restyling — selectors that reach into Acorn-enhanced controls/internals.
     'selector-disallowed-list': [
       // data-acorn-* hooks are NOT listed: geometry on them (dialog width, active tab panel as a
       // flex column) is supported; presentation on them is caught by property-disallowed-list.
@@ -63,7 +56,7 @@ export default {
         message: (selector) =>
           `"${selector}" targets a native control, a shadow part or ARIA state. Acorn owns control sizing and state styling. ` +
           `Size the surrounding region (a wrapper class or the acorn-* host element) instead, and leave the control's own box to Acorn.` +
-          cite('standalone/no-control-restyling'),
+          cite('visual-design/no-component-internal-overrides'),
       },
     ],
   },

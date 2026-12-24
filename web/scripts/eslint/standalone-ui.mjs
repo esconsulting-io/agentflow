@@ -345,7 +345,7 @@ const reportCardMenuUsesSmallTrigger = {
     type: 'problem',
     schema: [],
     messages: {
-      size: 'Use AcornButton size="icon-sm" for an icon trigger or size="sm" for a text trigger beside the Chart/Table switch. [standalone/report-card-header-controls-match-height · SKILL.md#reportcard-header-controls]',
+      size: 'Use AcornButton size="icon-sm" for an icon trigger or size="sm" for a text trigger beside the Chart/Table switch.',
     },
   },
   create(context) {

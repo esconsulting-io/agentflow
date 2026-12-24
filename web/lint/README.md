@@ -12,7 +12,7 @@ Install the lint package using the [app setup steps](../README.md#run-locally). 
 | `pnpm lint:js` / `pnpm lint:css` | Run one tool. |
 | `pnpm lint:rules:test` | Exercise the installed package through the actual app configs: reject invalid Vue/CSS and accept the supported patterns. |
 
-The existing frontend CI runs consumer checks and lint before building. Temporary shared-rule copies and their duplicate fixtures are removed. Rule messages cite the shared catalog or the app's [rule manifest](../.agents/skills/acorn-ui-product-design-extension/rules.json).
+The existing frontend CI runs consumer checks and lint before building. Temporary shared-rule copies and their duplicate fixtures are removed. Rule messages cite Acorn's product-design rule ids.
 
 ESLint records existing loading feedback ownership violations in `eslint-suppressions.json` and rejects new violations above the recorded count for each file.
 

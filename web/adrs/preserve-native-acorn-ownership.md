@@ -27,4 +27,4 @@ Each one relies on current Acorn behavior. Check it when the Acorn version chang
 
 The app can move and reproject controls without duplicating Acorn or browser interaction logic. Focus tests need to follow the actual native target, including targets projected through slots and located inside an open shadow tree.
 
-[App design guidance](../.agents/skills/acorn-ui-product-design-extension/SKILL.md) · [Focus helper](../src/lib/tools-focus.ts) · Acorn lint follow-up: ES-993
+[Acorn product-design rules](https://github.com/esconsulting-io/agentflow-ui-neutral/tree/main/context/product-design) · [Focus helper](../src/lib/tools-focus.ts) · Acorn lint follow-up: ES-993

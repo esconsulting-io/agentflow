@@ -1,5 +1,4 @@
 // Acorn's recommended design rules plus standalone policies. Shared messages cite the package's
-// catalog; app policies cite .agents/skills/acorn-ui-product-design-extension/rules.json.
 // General code-quality presets (vue/recommended, typescript-eslint/recommended) are intentionally
 // not enabled yet; adding them is a separate decision from the design gate.
 import pluginVue from 'eslint-plugin-vue';
@@ -10,8 +9,6 @@ import standaloneUi from './scripts/eslint/standalone-ui.mjs';
 import routedViewChecks from './scripts/eslint/routed-views.mjs';
 import { agentLabLayoutViews, sectionNavigationHostFiles, sectionNavigationLayoutFile } from './scripts/ui-compositions.mjs';
 import { routedViews } from './src/lib/routed-views.ts';
-
-const SKILL = '.agents/skills/acorn-ui-product-design-extension/SKILL.md';
 
 const migratedViews = [
   { file: routedViews.analytics.file, tabs: true, header: 'omitted', recovery: ['viewResult'] },
@@ -65,15 +62,13 @@ export default [
       'standalone-ui/report-card-chart-controls-in-actions': 'error',
       'standalone-ui/report-table-uses-card-inset': 'error',
 
-      // standalone/icons-through-appicon (built-in rule)
       'vue/no-restricted-html-elements': ['error', {
         element: ['svg'],
-        message: `Inline <svg> duplicates icon artwork the app already maps. Render icons with <AppIcon name="…"/> and add a role in src/lib/icons.ts. [standalone/icons-through-appicon · ${SKILL}#icons]`,
+        message: `Inline <svg> duplicates icon artwork the app already maps. Render icons with <AppIcon name="…"/> and add a role in src/lib/icons.ts. [src/lib/icons.ts]`,
       }],
-      // standalone/no-inline-presentation-style (built-in rule)
       'vue/no-restricted-static-attribute': ['error', {
         key: 'style',
-        message: `A static style="" attribute bypasses the CSS design gate (stylelint never sees it). Move geometry into the component's <style scoped> block; presentation belongs to Acorn. [standalone/no-inline-presentation-style · ${SKILL}#native-acorn-styling]`,
+        message: `A static style="" attribute bypasses the CSS design gate (stylelint never sees it). Move geometry into the component's <style scoped> block; presentation belongs to Acorn. [visual-design/no-inline-presentation-style]`,
       }],
     },
   },
@@ -85,14 +80,13 @@ export default [
     plugins: { 'standalone-ui': standaloneUi },
     languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, sourceType: 'module' } },
     rules: {
-      // standalone/icons-through-appicon (built-in rule)
       'no-restricted-imports': ['error', {
         patterns: [{
           group: ['@useagentflow/sdk', '@useagentflow/sdk/*'],
           message: 'Use the public Core SDK for AgentFlow requests.',
         }, {
           group: ['@tabler/*', 'lucide*', '@heroicons/*', '@mdi/*', '@iconify/*', 'vue-feather*', '@fortawesome/*'],
-          message: `Views must not import an icon library directly; that creates a second place to change icon selection. Use <AppIcon name="…"/> and map the role in src/lib/icons.ts. [standalone/icons-through-appicon · ${SKILL}#icons]`,
+          message: `Views must not import an icon library directly; that creates a second place to change icon selection. Use <AppIcon name="…"/> and map the role in src/lib/icons.ts. [src/lib/icons.ts]`,
         }],
       }],
     },
