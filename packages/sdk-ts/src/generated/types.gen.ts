@@ -5960,6 +5960,12 @@ export type BodyCreateKbFromFilesApiV1KnowledgeBasesPost = {
      */
     icon_color?: string | null;
     /**
+     * Image Text Model
+     *
+     * PDF vision model ID, native-only for text alone, or omit to use vision when available.
+     */
+    image_text_model?: string | null;
+    /**
      * Kb Metadata
      */
     kb_metadata?: string | null;
@@ -16918,6 +16924,10 @@ export type KnowledgeBaseProcessingStats = {
      * Avg Chunk Size
      */
     avg_chunk_size: number;
+    /**
+     * Pdf Images Skipped
+     */
+    pdf_images_skipped?: boolean;
     /**
      * Total Characters
      */

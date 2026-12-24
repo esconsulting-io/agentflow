@@ -11228,6 +11228,19 @@
             ],
             "title": "Icon Color"
           },
+          "image_text_model": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "PDF vision model ID, native-only for text alone, or omit to use vision when available.",
+            "title": "Image Text Model"
+          },
           "kb_metadata": {
             "anyOf": [
               {
@@ -31895,6 +31908,11 @@
           "avg_chunk_size": {
             "title": "Avg Chunk Size",
             "type": "number"
+          },
+          "pdf_images_skipped": {
+            "default": false,
+            "title": "Pdf Images Skipped",
+            "type": "boolean"
           },
           "total_characters": {
             "title": "Total Characters",

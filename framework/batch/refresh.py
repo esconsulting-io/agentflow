@@ -685,7 +685,9 @@ async def _publish_created_files(
             applied = await mark_completed_in_session(scoped, ownership)
         else:
             applied = await mark_failed_in_session(
-                scoped, ownership, "No uploaded file produced searchable content. Check each file's error."
+                scoped,
+                ownership,
+                "No searchable text. Check file errors. For scans, use a searchable PDF or choose a vision model.",
             )
         if not applied:
             raise BatchJobClaimLost(f"Batch job {ownership.job_id!r} lost its claim before creation could finish")
