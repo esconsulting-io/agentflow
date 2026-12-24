@@ -86,7 +86,7 @@ test('tool edit starts without a footer and Clear keeps editing the saved values
  await description.fill('Discard this tool edit');
  await expect(footer).toContainText('There are unsaved changes');
  await chooseDrawerAction(panel, 'Delete tool');
- const confirmation=page.getByRole('dialog',{name:'Delete tool',exact:true});
+ const confirmation=page.getByRole('alertdialog',{name:'Delete tool',exact:true});
  await expect(confirmation).toContainText('Fetch customer');
  await expect(confirmation).toContainText('Unsaved changes will also be discarded.');
  await page.keyboard.press('Escape');

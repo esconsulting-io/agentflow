@@ -743,7 +743,7 @@ test("local/lab.evals.question-sets.manage creator independently reopens edits a
   await page.getByRole("link", { name: "Updated support questions" }).click();
   await expect(setHeading(page, "Updated support questions")).toBeVisible();
   await chooseSetAction(setActionsHost(page), "Delete question set");
-  await page.getByRole("dialog", { name: "Delete this question set?" }).getByRole("button", { name: "Delete question set" }).click();
+  await page.getByRole("alertdialog", { name: "Delete this question set?" }).getByRole("button", { name: "Delete question set" }).click();
   const questionSets = page.getByRole("tabpanel", { name: "Question sets", exact: true });
   await expect(questionSets.getByText("Question set deleted.")).toBeVisible();
   await expect(page.getByRole("link", { name: "Updated support questions" })).toHaveCount(0);
@@ -938,7 +938,7 @@ test("local/lab.evals.question-sets.manage returning from detail consumes its ca
   const detail = setPage(page, creator.name);
   await renameSet(page, "Uncommitted support changes");
   await page.goBack();
-  await expect(page.getByRole("dialog", { name: "Discard the changes?" })).toBeVisible();
+  await expect(page.getByRole("alertdialog", { name: "Discard the changes?" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(setHeading(page, "Uncommitted support changes")).toBeVisible();
   await backToSets(page).click();
@@ -1342,7 +1342,7 @@ test("a lost delete response blocks another mutation until a read confirms delet
     await route.abort("connectionreset");
   });
   await chooseSetAction(setActionsHost(page), "Delete question set");
-  await page.getByRole("dialog", { name: "Delete this question set?" }).getByRole("button", { name: "Delete question set" }).click();
+  await page.getByRole("alertdialog", { name: "Delete this question set?" }).getByRole("button", { name: "Delete question set" }).click();
   const check = page.getByRole("button", { name: "Check deletion", exact: true });
   await expect(check).toBeFocused();
   await expectSetActionDisabled(setActionsHost(page), "Delete question set");

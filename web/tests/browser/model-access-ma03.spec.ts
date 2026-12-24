@@ -62,7 +62,7 @@ test('local/model.provider.close',async({page})=>{const api=await setup(page);aw
 test('local/model.provider.draft-discard',async({page})=>{
  const api=await setup(page);await open(page);
  const close=panel(page).getByRole('button',{name:'Close provider details',exact:true});
- const dialog=page.getByRole('dialog',{name:'Unsaved provider changes',exact:true});
+ const dialog=page.getByRole('alertdialog',{name:'Unsaved provider changes',exact:true});
  await password(page).fill('fixture-only-secret');await clickSettledClose(close);
  await dialog.getByRole('button',{name:'Keep editing',exact:true}).click();
  await expect(password(page)).toHaveValue('fixture-only-secret');await expect(close).toBeFocused();

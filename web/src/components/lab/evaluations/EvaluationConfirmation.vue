@@ -1,20 +1,19 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { AcornBox, AcornButton, AcornDialog, AcornSurfaceHeader } from "@es-agentflow/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornConfirmationDialog } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 defineProps<{ open: boolean; title: string; message: string; confirm: string; cancel: string; source: HTMLElement | null }>();
-defineEmits<{ accept: []; dismiss: [] }>();
-const dismiss = ref<HTMLButtonElement | null>(null);
+const emit = defineEmits<{ accept: []; dismiss: [] }>();
 </script>
 <template>
-  <AcornDialog :open="open" controlled :initial-focus-element="dismiss" :final-focus-element="source" @dialog-open-change="!$event.detail.open && $emit('dismiss')">
-    <section data-acorn-dialog-content>
-      <header><AcornSurfaceHeader><AcornHeading slot="heading" size="sm"><h2 data-acorn-dialog-title>{{ title }}</h2></AcornHeading></AcornSurfaceHeader></header>
-      <div data-acorn-dialog-body><AcornBox><AcornText size="sm"><p>{{ message }}</p></AcornText></AcornBox></div>
-      <footer data-acorn-dialog-footer>
-        <AcornButton variant="secondary" size="sm"><button ref="dismiss" type="button" data-acorn-dialog-close @click="$emit('dismiss')">{{ cancel }}</button></AcornButton>
-        <AcornButton variant="destructive" size="sm"><button type="button" @click="$emit('accept')">{{ confirm }}</button></AcornButton>
+  <AcornConfirmationDialog :open="open" :final-focus-element="source" hide-header-close
+    @confirmation-action="$event.detail.action === 'confirm' ? emit('accept') : emit('dismiss')">
+    <section data-acorn-confirmation-dialog-content>
+      <header><AcornHeading size="sm"><h2 data-acorn-confirmation-dialog-title>{{ title }}</h2></AcornHeading></header>
+      <div data-acorn-confirmation-dialog-body><AcornBox><AcornText size="sm"><p data-acorn-confirmation-dialog-message>{{ message }}</p></AcornText></AcornBox></div>
+      <footer>
+        <AcornButton variant="secondary" size="sm"><button type="button" data-acorn-confirmation-dialog-cancel>{{ cancel }}</button></AcornButton>
+        <AcornButton variant="destructive" size="sm"><button type="button" data-acorn-confirmation-dialog-confirm>{{ confirm }}</button></AcornButton>
       </footer>
     </section>
-  </AcornDialog>
+  </AcornConfirmationDialog>
 </template>

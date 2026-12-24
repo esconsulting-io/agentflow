@@ -17,7 +17,7 @@ test('tool rows open from any ordinary cell and compact switches keep their own 
  const toggle=row.getByRole('switch',{name:'Fetch customer availability',exact:true});await expect(toggle).toBeChecked();
  await row.getByRole('cell').first().click();await expect(page.locator('#tool-details-panel')).toBeVisible();
  await clickSettledClose(page.getByRole('button',{name:'Close tool details',exact:true}));await toggle.click();
- const confirmation=page.getByRole('dialog',{name:'Disable Fetch customer?',exact:true});await expect(confirmation).toBeVisible();await expect(page.locator('#tool-details-panel')).toHaveCount(0);
+ const confirmation=page.getByRole('alertdialog',{name:'Disable Fetch customer?',exact:true});await expect(confirmation).toBeVisible();await expect(page.locator('#tool-details-panel')).toHaveCount(0);
  await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();await expect(toggle).toBeChecked();await expect(toggle).toBeFocused();
 });
 

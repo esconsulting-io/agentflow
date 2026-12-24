@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, useId } from "vue";
 import { AcornBox, AcornButton, AcornCheckbox, AcornDialog, AcornForm, AcornFormField, AcornInput, AcornRadio, AcornRadioGroup, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
+import AppIcon from "../AppIcon.vue";
 import { WriteUnconfirmedError } from "../../lib/agents/write-outcome";
 import { validEvaluationCap } from "../../lib/experiment-evaluation-wire";
 import type { ExperimentEvaluation, ExperimentRecommendationChange, ExperimentSession, ExperimentValidationDraft, ExperimentsRepository } from "../../lib/experiments";
@@ -107,7 +108,14 @@ onBeforeUnmount(() => lifetime.abort());
     <AcornDialog :open="open" controlled :initial-focus-element="title" :final-focus-element="opener"
       @dialog-open-change="!$event.detail.open && !busy && (open = false)">
       <section data-acorn-dialog-content>
-        <header><AcornHeading size="sm"><h2 ref="title" data-acorn-dialog-title tabindex="-1">Validate configuration</h2></AcornHeading></header>
+        <header>
+          <AcornHeading size="sm"><h2 ref="title" data-acorn-dialog-title tabindex="-1">Validate configuration</h2></AcornHeading>
+          <AcornButton data-acorn-modal-header-close variant="ghost" size="icon-sm">
+            <button type="button" data-acorn-dialog-close :disabled="busy" aria-label="Close dialog">
+              <AppIcon name="action.close" data-acorn-button-icon="start" />
+            </button>
+          </AcornButton>
+        </header>
         <div data-acorn-dialog-body>
           <AcornBox><AcornStack>
             <AcornText v-if="error" size="sm" role="alert"><p>{{ error }}</p></AcornText>
@@ -136,9 +144,8 @@ onBeforeUnmount(() => lifetime.abort());
             </AcornStack></form></AcornForm>
           </AcornStack></AcornBox>
         </div>
-        <footer class="experiment-dialog-actions">
-          <AcornButton variant="secondary" size="sm"><button type="button" data-acorn-dialog-close :disabled="busy">{{ unavailable ? 'Close' : 'Cancel' }}</button></AcornButton>
-          <AcornButton v-if="!unavailable" variant="primary" size="sm"><button type="submit" :form="formId" :disabled="busy || !candidates.length">{{ retryKey ? 'Retry validation' : 'Queue validation' }}</button></AcornButton>
+        <footer v-if="!unavailable" class="experiment-dialog-actions">
+          <AcornButton variant="primary" size="sm"><button type="submit" :form="formId" :disabled="busy || !candidates.length">{{ retryKey ? 'Retry validation' : 'Queue validation' }}</button></AcornButton>
         </footer>
       </section>
     </AcornDialog>

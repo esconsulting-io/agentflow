@@ -643,7 +643,7 @@ test("sdk/config.agents.create.confirmation-error", async ({ page, context }) =>
   const notice = page.getByRole("dialog", { name: "Agents list not refreshed", exact: true });
   await expect(notice.getByText("Agent created. The agents list couldn’t be refreshed.", { exact: true })).toBeVisible();
   expect(writeSequence(api, since)).toEqual([createCall, bindingPut, bindingPut]);
-  await notice.getByRole("button", { name: "Close", exact: true }).click();
+  await notice.getByRole("button", { name: "Close dialog", exact: true }).click();
   // The kept row is in the list, as the agent now is: available at, and created at, this scope.
   await backToAgents(page).click();
   await expect(agentLink(page)).toBeVisible();
@@ -747,7 +747,7 @@ test("sdk/config.agents.create.context-change", async ({ page, context, browser 
   await failed.getByRole("button", { name: "Change workspace", exact: true }).click();
   // Changing workspace ends Retry: the same dialog, which says what the agent is then left as.
   await expect(leaveDialog(failed).getByText(leaveText(unavailableForNow), { exact: true })).toBeVisible();
-  await leaveDialog(failed).getByRole("button", { name: "Keep editing", exact: true }).click();
+  await leaveDialog(failed).getByRole("button", { name: "Close dialog", exact: true }).click();
   expect(failed.url()).toContain("scopeId=division-support");
   await onList(failed);
   expect(writeSequence(failedApi, since)).toEqual([]);
@@ -757,7 +757,7 @@ test("sdk/config.agents.create.context-change", async ({ page, context, browser 
   // From the list, leaving the workspace is still asked about.
   await failed.getByRole("button", { name: "Change workspace", exact: true }).click();
   await expect(leaveDialog(failed)).toBeVisible();
-  await leaveDialog(failed).getByRole("button", { name: "Keep editing", exact: true }).click();
+  await leaveDialog(failed).getByRole("button", { name: "Close dialog", exact: true }).click();
   // Moving on from the list is not asked about again, and New agent returns to the unfinished setup.
   await agentLink(failed, "SDK Specialist").click();
   await onDetail(failed, specialistId);await expect(leaveDialog(failed)).toBeHidden();

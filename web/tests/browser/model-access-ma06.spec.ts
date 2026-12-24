@@ -6,7 +6,7 @@ import { clickSettledClose } from './drawer-actions';
 const panel=providerDrawer;
 type Api=Awaited<ReturnType<typeof installModelAccess>>;
 const remove=(p:Page)=>panel(p).getByRole('button',{name:'Remove Provider',exact:true});
-const dialog=(p:Page)=>p.getByRole('dialog',{name:/Remove .+ provider\?/,exact:false});
+const dialog=(p:Page)=>p.getByRole('alertdialog',{name:/Remove .+ provider\?/,exact:false});
 const confirm=(p:Page)=>dialog(p).getByRole('button',{name:'Remove provider',exact:true});
 const calls=(api:Api)=>api.calls.filter(c=>c.view==='provider-remove');
 function anthropic(api:Api){api.config.configurations.push({uuid:'fixture-anthropic-a',provider:'anthropic',provider_type:'llm',has_custom_key:true,allowed_models:['anthropic/chat-b'],key_last_four:'BETA',auth_mode:'api_key',aws_region:null,is_active:true});api.config.allowed_models.push('anthropic/chat-b');}

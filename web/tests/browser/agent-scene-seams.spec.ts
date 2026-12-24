@@ -753,7 +753,7 @@ test("foundation/seams an uncertain leave guard with its own leave text: said on
   await expect(dialog.getByRole("button", { name: /Discard|Save/ })).toHaveCount(0);
   await expect(dialog.locator('acorn-button[data-acorn-button-variant="primary"]')).toHaveText("Leave");
   // Keep editing stays; Leave leaves. The work is kept either way: discard() never runs.
-  await dialog.getByRole("button", { name: "Keep editing", exact: true }).click();
+  await dialog.getByRole("button", { name: "Close dialog", exact: true }).click();
   await expect(dialog).toBeHidden();await expect(page).toHaveURL(/\/config(\?|$)/);
   await page.getByRole("link", { name: "Back to agents", exact: true }).click();
   await dialog.getByRole("button", { name: "Leave", exact: true }).click();

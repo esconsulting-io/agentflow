@@ -253,7 +253,7 @@ test('assistant question set drafts save once, recover the link and reopen', asy
     await expect(page.getByText('How often is it reviewed?', { exact: true })).toHaveCount(0);
     await setName.fill('Support handover checklist');
     await openPanel.click();
-    const discard = page.getByRole('dialog', { name: 'Discard the changes?' });
+    const discard = page.getByRole('alertdialog', { name: 'Discard the changes?' });
     await expect(discard).toBeVisible();
     await page.screenshot({ path: info.outputPath('question-set-discard.png') });
     await discard.getByRole('button', { name: 'Keep editing' }).click();

@@ -600,7 +600,7 @@ test("local/lab.evals.run.setup", async ({ page }) => {
   await expectModelValuesInsideTrigger(judgePicker);
   await page.setViewportSize({ width: 1280, height: 900 });
   await cancel.click();
-  const confirmation = page.getByRole("dialog", { name: "Discard this evaluation setup?" });
+  const confirmation = page.getByRole("alertdialog", { name: "Discard this evaluation setup?" });
   await confirmation.getByRole("button", { name: "Keep editing" }).click();
   await expect(cancel).toBeFocused();
   await expect(set).toBeVisible();
@@ -719,7 +719,7 @@ test("Run selected returns to the same question sets and discards wizard edits",
   await expect(wizard.getByRole("button", { name: /^Model and reasoning.*Use configured judge/ })).toBeVisible();
   await selectQuestionSet(page, "Shared policies");
   await page.getByRole("link", { name: "Experiments", exact: true }).click();
-  const discard = page.getByRole("dialog", { name: "Discard this evaluation setup?" });
+  const discard = page.getByRole("alertdialog", { name: "Discard this evaluation setup?" });
   await discard.getByRole("button", { name: "Keep editing", exact: true }).click();
   await wizard.getByRole("button", { name: "+1 more selected option", exact: true }).click();
   await expect(page.getByRole("option", { name: "Shared policies", exact: true })).toHaveAttribute("aria-selected", "true");
@@ -746,7 +746,7 @@ test("local/lab.evals.run.lifecycle", async ({ page }) => {
   await page.getByRole("button", { name: "Keep running" }).click();
   await expect(page.getByRole("button", { name: "Cancel run", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Cancel run", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Cancel run" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel run" }).click();
   await expect(page.getByRole("button", { name: "Cancel run", exact: true })).toHaveCount(0);
   await page.goto(entry + "?run=demo-onboarding");
   const runActions = page.getByRole("button", { name: "Run actions", exact: true });

@@ -1695,7 +1695,7 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
           <header>
             <AcornSurfaceHeader>
               <AcornHeading size="sm" slot="heading"><h2 data-acorn-dialog-title>{{ workspace.leaveChoice.value.title }}</h2></AcornHeading>
-              <AcornButton v-if="workspace.leaveChoice.value.kind !== 'leave'" slot="dismiss" variant="ghost" size="icon-sm">
+              <AcornButton slot="dismiss" variant="ghost" size="icon-sm">
                 <button ref="leaveCloseButton" type="button" data-acorn-dialog-close aria-label="Close dialog" :disabled="busy">
                   <AppIcon name="action.close" data-acorn-button-icon="start" />
                 </button>
@@ -1711,7 +1711,6 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
             </AcornBox>
           </div>
           <footer v-if="workspace.leaveChoice.value.kind === 'leave'" class="agents-dialog-actions">
-            <AcornButton variant="secondary" size="sm"><button type="button" data-acorn-dialog-close :disabled="busy" @click="keepEditing">Keep editing</button></AcornButton>
             <AcornButton variant="primary" size="sm"><button type="button" :disabled="busy" @click="workspace.leaveKeepingWork">Leave</button></AcornButton>
           </footer>
           <footer v-else class="agents-dialog-actions">
