@@ -1,12 +1,14 @@
 """NEUT-1/customer-names: Core never names a hosted customer (rulebook NEUT-1, roadmap A7).
 
-Not in runtime code, wire keys, defaults, migration machinery, tests or CI. Customer-specific code belongs in that
-customer's AgentFlowExtension.
+Not in any tracked file: runtime code, wire keys, defaults, migration machinery, tests, CI, docs, package metadata or
+the changelog. Customer-specific code belongs in that customer's AgentFlowExtension, and customer-specific notes in a
+private repository.
 
 The denylist is ``verification/customer_name_denylist.txt``: one SHA-256 of a lowercase name per line (``<sha256>
 <length>``), so the open-source tree does not itself disclose who the customers are. A name matches at the start of
-any letter run, case ignored: for a customer "acme" it catches ``ACME_TOKEN``, ``acme_persisted`` and ``AcmeUS``, but
-not a name inside a longer word. Immutable migration revisions (``agentflow_core/migrations/versions/``) are exempt.
+any letter run or camelCase word, case ignored: for a customer "acme" it catches ``ACME_TOKEN``, ``acme_persisted``,
+``AcmeUS`` and ``searchAcmeEmails``, but not a name inside a longer lowercase word. Only the immutable migration
+revisions (``agentflow_core/migrations/versions/``) are exempt.
 
 Existing hits are ratcheted per file in verification/rules_baseline.json; each baselined file has its reviewed
 reason in ``REASONS`` below. Add a name to the denylist with ``python scripts/check_customer_names.py --hash NAME``.
@@ -25,42 +27,24 @@ from rules.engine.repo import Repo
 
 _ID = "NEUT-1/customer-names"
 DENYLIST = "verification/customer_name_denylist.txt"
-# Rulebook NEUT-1 scope, plus the top-level entrypoint, examples and package metadata; any file type.
-SCOPE = (
-    ".env.sample",
-    ".github",
-    "agentflow_core",
-    "agents",
-    "app",
-    "config",
-    "connection_providers",
-    "content_packs",
-    "examples",
-    "framework",
-    "main.py",
-    "migrations",
-    "prompts",
-    "pyproject.toml",
-    "scripts",
-    "tests",
-    "tools",
-    "web",
-)
+# Every tracked file, any file type.
+SCOPE = ("**",)
 EXEMPT_PREFIXES = (
     "agentflow_core/migrations/versions/",  # Hash-locked history: bytes never change.
 )
 _WORD = re.compile(r"[A-Za-z]+")
+# Where a camelCase word starts inside a letter run: an uppercase letter after a lowercase one.
+_CAMEL = re.compile(r"(?<=[a-z])[A-Z]")
 
-_RELEASE = (
-    "Release machinery: stable promotion reads the reference deployment's soak evidence. Neutralise with a "
-    "configurable reference deployment (out of scope for the code-quality campaign: release files are frozen)."
+_SECRET = (
+    "Repository secret name read by the release machinery. Renaming it means creating the new secret in the "
+    "repository settings first, then changing this reference."
 )
 # Why each baselined file still names a customer. Reviewed by a Core owner; a file leaves when its count reaches 0.
 REASONS: dict[str, str] = {
-    ".github/workflows/auto-promote.yml": _RELEASE,
-    ".github/workflows/release-cut.yml": _RELEASE,
-    "scripts/release/evidence.py": _RELEASE,
-    "tests/release/test_evidence.py": "Fixture for the release machinery above; moves with it.",
+    ".github/workflows/auto-promote.yml": _SECRET,
+    ".github/workflows/release-cut.yml": _SECRET,
+    "CHANGELOG.md": "A past release's generated notes quote a merged PR title; kept as written (owner decision).",
 }
 
 
@@ -87,17 +71,28 @@ def _names_a_customer(word: str, hashes: frozenset[str], lengths: tuple[int, ...
     return any(len(word) >= length and name_hash(word[:length]) in hashes for length in lengths)
 
 
+def _word_starts(run: str) -> list[int]:
+    return [0, *(match.start() for match in _CAMEL.finditer(run))]
+
+
+def _run_names_a_customer(run: str, hashes: frozenset[str], lengths: tuple[int, ...]) -> bool:
+    return any(_names_a_customer(run[start:].lower(), hashes, lengths) for start in _word_starts(run))
+
+
 def find_hits(text: str, hashes: frozenset[str], lengths: tuple[int, ...]) -> list[tuple[int, str]]:
+    # Check each distinct letter run once (fast on large generated files); walk lines only when one names a customer.
+    if not any(_run_names_a_customer(run, hashes, lengths) for run in set(_WORD.findall(text))):
+        return []
     return [
         (number, match.group())
         for number, line in enumerate(text.splitlines(), start=1)
         for match in _WORD.finditer(line)
-        if _names_a_customer(match.group().lower(), hashes, lengths)
+        if _run_names_a_customer(match.group(), hashes, lengths)
     ]
 
 
 def scoped_files(repo: Repo) -> list[str]:
-    listed = repo.git("ls-files", "-z", "--", *SCOPE).split("\0")
+    listed = repo.git("ls-files", "-z").split("\0")
     return sorted(path for path in listed if path and not path.startswith(EXEMPT_PREFIXES))
 
 
@@ -118,7 +113,7 @@ RULE = Rule(
     detector=Script(run),
     mode="ratchet",
     waivers="none",
-    scope=Scope(include=SCOPE, suffixes=()),
+    scope=Scope(include=SCOPE, exclude=tuple(f"{prefix}**" for prefix in EXEMPT_PREFIXES), suffixes=()),
     fix=(
         "Move customer-specific code, defaults and fixtures into that customer's AgentFlowExtension and use a "
         "neutral name here (see examples/hello_extension)."

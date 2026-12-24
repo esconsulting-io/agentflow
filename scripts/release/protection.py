@@ -9,7 +9,7 @@ The rulesets below are the whole policy (docs/releasing.md, section 2.5):
   two existing PR bypasses kept. This matches the live "main" ruleset and is listed here so drift shows up in the plan.
 
 By default this prints a plan (what would change) and changes nothing. `--apply` makes the changes and needs a
-repository admin's `gh` login. Apply only after the preview build workflow has merged (docs/releasing.md, 1.7),
+repository admin's `gh` login. Apply only with the preview build workflow in place (docs/releasing.md, section 2.1),
 so nobody loses a way to build an experiment when hand tags stop working.
 
     python scripts/release/protection.py --release-app-id <id>            # plan

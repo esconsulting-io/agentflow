@@ -7,7 +7,8 @@ run-name: Release cut ${{ inputs.channel || 'rc' }}${{ inputs.rc_tag && format('
 #   alpha  (default) on-demand build from main: 0.3.0aN until 0.3.0rc1, then X.Y.Z.devN.
 #   rc     release candidate from main (daily, Monday to Friday) or from a release/X.Y patch branch: X.Y.ZrcN.
 #   stable promotion of an existing rc's exact commit (input rc_tag), after it passed rehearsal and the full e2e
-#          suite and ran one working day on Syncly dev-next (input soak_evidence links where it ran).
+#          suite and ran one working day on the reference deployment's dev-next (input soak_evidence links where
+#          it ran).
 #
 # plan picks the version and refuses what the policy forbids; candidate builds and smoke-tests that exact commit and,
 # for rc and stable, rehearses migration upgrades of a tenant populated through each supported prior version's own API
@@ -19,10 +20,11 @@ run-name: Release cut ${{ inputs.channel || 'rc' }}${{ inputs.rc_tag && format('
 # The daily rc runs only while the repository variable DAILY_RC_ENABLED is `true`; set it to anything else to pause.
 #
 # Needs, in the `release` environment: variable RELEASE_APP_CLIENT_ID and secret RELEASE_APP_PRIVATE_KEY for the
-# agentflow-release GitHub App. Without them the cut fails before anything is created. Optional:
-# SYNCLY_PIN_READ_TOKEN (contents: read on SynclyUS/agentflow-extensions) adds Syncly's pin to the rehearsal
-# baselines; without it the rehearsal still covers the last stable, the previous rc and the latest five published
-# alphas/dev builds, which include any pin Syncly's auto-pin bot keeps near the head.
+# agentflow-release GitHub App. Without them the cut fails before anything is created. Optional: the pin read token
+# below (contents: read on the repository variable REFERENCE_ROLLOUT_REPOSITORY) adds the reference deployment's pin
+# (its agentflow-package.lock) to the rehearsal baselines; without it the rehearsal still covers the last stable, the
+# previous rc and the latest five published alphas/dev builds, which include any pin a consumer's auto-pin bot keeps
+# near the head (docs/releasing.md, 2.4).
 
 on:
   workflow_dispatch:
@@ -37,7 +39,7 @@ on:
         type: string
         default: ''
       soak_evidence:
-        description: 'stable only: link to the latest Syncly dev-next rollout that ran the rc or a later build containing it'
+        description: 'stable only: link to the latest reference deployment dev-next rollout that ran the rc or a later build containing it'
         type: string
         default: ''
       dry_run:
@@ -167,7 +169,7 @@ jobs:
             echo "## Plan: $TAG ($CHANNEL)$([ "$DRY_RUN" = true ] && echo ' — dry run, nothing will be created')"
             echo
             echo "- Commit: \`$SHA\` on \`$GITHUB_REF\`"
-            if [ "$CHANNEL" != alpha ]; then echo "- Rehearsal baselines: ${BASELINES:-none} (plus Syncly's pin when readable)"; fi
+            if [ "$CHANNEL" != alpha ]; then echo "- Rehearsal baselines: ${BASELINES:-none} (plus the reference deployment's pin when readable)"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   candidate:
@@ -263,17 +265,22 @@ jobs:
           git -C "$GITHUB_WORKSPACE" show "$SHA:tests/package_runtime.py" > package_runtime.py
           "$RUNNER_TEMP/release-env/bin/python" -I package_runtime.py
 
-      - name: Read Syncly's pin
+      - name: Read the reference deployment's pin
         id: pins
         if: needs.plan.outputs.channel != 'alpha'
         env:
+          # Secret name kept for compatibility with the repository settings; it reads REFERENCE_ROLLOUT_REPOSITORY.
           GH_TOKEN: ${{ secrets.SYNCLY_PIN_READ_TOKEN }}
+          REFERENCE_ROLLOUT_REPOSITORY: ${{ vars.REFERENCE_ROLLOUT_REPOSITORY }}
         run: |
           set -euo pipefail
-          if [ -z "$GH_TOKEN" ]; then echo "- Syncly's pin: not read (no SYNCLY_PIN_READ_TOKEN; optional)" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
-          pin="$(gh api repos/SynclyUS/agentflow-extensions/contents/agentflow-package.lock --jq .content | base64 -d | tr -d '[:space:]')"
-          echo "syncly=$pin" >> "$GITHUB_OUTPUT"
-          echo "- Syncly pins \`$pin\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$GH_TOKEN" ] || [ -z "$REFERENCE_ROLLOUT_REPOSITORY" ]; then
+            echo "- Reference pin: not read (no pin read token or REFERENCE_ROLLOUT_REPOSITORY; optional)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          pin="$(gh api "repos/$REFERENCE_ROLLOUT_REPOSITORY/contents/agentflow-package.lock" --jq .content | base64 -d | tr -d '[:space:]')"
+          echo "reference=$pin" >> "$GITHUB_OUTPUT"
+          echo "- The reference deployment pins \`$pin\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Start object storage for the rehearsal
         # LocalStack S3, so the seeded tenant gets a file-backed knowledge base and an attachment, as stack e2e does.
@@ -307,11 +314,11 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.baseline-token.outputs.token }}
           BASELINES: ${{ needs.plan.outputs.baselines }}
-          SYNCLY_PIN: ${{ steps.pins.outputs.syncly }}
+          REFERENCE_PIN: ${{ steps.pins.outputs.reference }}
         run: |
           set -euo pipefail
           args=()
-          for version in $BASELINES $SYNCLY_PIN; do
+          for version in $BASELINES $REFERENCE_PIN; do
             # A pin can equal the candidate (a promotion after the rc soaked on dev-next): nothing to upgrade from.
             # rehearse.py drops duplicates (the pin is usually one of the recent alphas).
             if [ "$version" != "${TAG#v}" ]; then args+=(--baseline "$version"); fi

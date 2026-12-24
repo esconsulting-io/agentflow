@@ -46,7 +46,7 @@ def _check(evidence: bytes, *, now: str = "2026-12-08T13:00:00Z", **overrides) -
         "manifest": manifest,
         "evidence_bytes": evidence,
         "tag_commit": RC_COMMIT,
-        "soak_evidence": "https://github.com/SynclyUS/infrastructure/actions/runs/123",
+        "soak_evidence": "https://github.com/example-org/reference-deployment/actions/runs/123",
         "approved_by": "Ghvstcode",
         "now": datetime.fromisoformat(now.replace("Z", "+00:00")),
     }

@@ -3,9 +3,8 @@
   "rules": {
     "NEUT-1/customer-names": {
       ".github/workflows/auto-promote.yml": 1,
-      ".github/workflows/release-cut.yml": 17,
-      "scripts/release/evidence.py": 3,
-      "tests/release/test_evidence.py": 1
+      ".github/workflows/release-cut.yml": 1,
+      "CHANGELOG.md": 1
     }
   }
 }

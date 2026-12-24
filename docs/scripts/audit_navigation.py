@@ -12,6 +12,7 @@ from public_operation_policy import EXCLUDED_OPERATIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Customer names are not listed here: rule NEUT-1 (rules/neut_1_customer_names.py) rejects them in every tracked file.
 CORE_ONLY_FORBIDDEN_TERMS = (
     "concepts/activity",
     "api-reference/resources/activity/",
@@ -19,8 +20,6 @@ CORE_ONLY_FORBIDDEN_TERMS = (
     "api-reference/resources/tasks/",
     "api-reference/resources/recommendations/",
     "activity timeline",
-    "Syncly",
-    "searchSynclyEmails",
     "CRM",
     "crm_context",
     "crm_field_mappings",

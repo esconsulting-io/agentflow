@@ -17,12 +17,19 @@ def test_name_matches_at_the_start_of_any_letter_run() -> None:
             "repo = AcmecorpUS/extensions",
             "Acme Corp and acmecorporation",
             "notacmecorp stays clean",
+            "tool = searchAcmecorpEmails",
         ]
     )
 
     hits = rule.find_hits(text, HASHES, LENGTHS)
 
-    assert hits == [(1, "ACMECORP"), (2, "acmecorp"), (3, "AcmecorpUS"), (4, "acmecorporation")]
+    assert hits == [
+        (1, "ACMECORP"),
+        (2, "acmecorp"),
+        (3, "AcmecorpUS"),
+        (4, "acmecorporation"),
+        (6, "searchAcmecorpEmails"),
+    ]
 
 
 def test_every_baselined_file_has_a_reviewed_reason_and_no_reason_is_stale() -> None:
@@ -34,7 +41,7 @@ def test_every_baselined_file_has_a_reviewed_reason_and_no_reason_is_stale() -> 
 
 def test_only_migration_history_is_exempt() -> None:
     repo = Repo(ROOT)
-    listed = {path for path in repo.git("ls-files", "-z", "--", *rule.SCOPE).split("\0") if path}
+    listed = {path for path in repo.git("ls-files", "-z").split("\0") if path}
 
     exempt = listed - set(rule.scoped_files(repo))
 

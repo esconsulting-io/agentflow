@@ -111,7 +111,6 @@ REPLACEMENTS = {
     "warehouse_query_result_csv": "data_csv",
     "warehouse_query_result_xlsx": "data_xlsx",
     "email\nbodies": "message\nbodies",
-    "a Syncly data object": "a provider data object",
 }
 
 

@@ -1,4 +1,4 @@
-"""Migration rehearsal staging, release bytes, verdicts and summaries (docs/releasing.md, stage 3)."""
+"""Migration rehearsal staging, release bytes, verdicts and summaries (docs/releasing.md, section 2.4)."""
 
 from argparse import Namespace
 import hashlib

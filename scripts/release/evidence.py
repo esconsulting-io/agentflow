@@ -4,10 +4,10 @@ Release cut writes `release-evidence.json` and puts it in the annotated tag's me
 create (tag ruleset). The publisher copies it into the release (manifest v2, `evidence`), so a release carries proof
 bound to its exact bytes (docs/releasing.md, 2.4).
 
-A stable release is a promotion of an rc (2.1, section 4). `promote` refuses unless the rc's own published evidence
-says rehearsal and the full e2e suite passed, and the rc has had one working day since publication, with a link to
-where it ran (Syncly dev-next: the rc itself or a later build that contains its commit). The promotion record goes
-into the stable's evidence.
+A stable release is a promotion of an rc (docs/releasing.md 2.1, section 4). `promote` refuses unless the rc's own
+published evidence says rehearsal and the full e2e suite passed, and the rc has had one working day since publication,
+with a link to where it ran (the reference deployment's dev-next: the rc itself or a later build that contains its
+commit). The promotion record goes into the stable's evidence.
 
     python scripts/release/evidence.py assemble --tag v0.3.0rc1 --commit <sha> --channel rc \
         [--rehearsal rehearsal.json] [--e2e passed|failed|not-wired] [--e2e-run URL] [--promotion promotion.json] \
@@ -125,13 +125,15 @@ def check_promotion(
     if e2e != "passed":
         raise PromotionRefused(f"{rc_tag} did not pass the full e2e suite (e2e: {e2e})")
     if not SOAK_URL.fullmatch(soak_evidence):
-        raise PromotionRefused("soak evidence must link the GitHub run or deployment that ran the rc (Syncly dev-next)")
+        raise PromotionRefused(
+            "soak evidence must link the GitHub run or deployment that ran the rc (reference deployment dev-next)"
+        )
     published = datetime.fromisoformat(release["published_at"].replace("Z", "+00:00"))
     soaked = working_days(published, now)
     if soaked < SOAK_WORKING_DAYS:
         raise PromotionRefused(
             f"{rc_tag} was published {soaked:.1f} working days ago; "
-            f"stable needs {SOAK_WORKING_DAYS:g} on Syncly dev-next"
+            f"stable needs {SOAK_WORKING_DAYS:g} on the reference deployment's dev-next"
         )
     return {
         "rc_tag": rc_tag,

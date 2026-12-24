@@ -4,7 +4,7 @@
   "description": "TypeScript client for the AgentFlow tenant API.",
   "license": "Apache-2.0",
   "author": {
-    "name": "Syncly",
+    "name": "AgentFlow",
     "email": "engineering@useagentflow.co"
   },
   "homepage": "https://docs.useagentflow.co",

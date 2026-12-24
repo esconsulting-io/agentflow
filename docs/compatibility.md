@@ -1,7 +1,7 @@
 # AgentFlow Core compatibility policy
 
-Status: **in force from `0.3.0rc1`**. This is the policy `docs/releasing.md` section 2.2 promised to publish with the
-first release candidate. Release cut enforces the parts that a machine can check; the rest is review discipline.
+Status: **in force from `0.3.0rc1`**. It was published with the
+first release candidate and is summarised in `docs/releasing.md` section 2.2. Release cut enforces the parts that a machine can check; the rest is review discipline.
 
 ## What a version number tells you
 
