@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { checkWebDevApi } from '../scripts/ci/web-dev-api.mjs';
 
 test('web-dev rejects an older agent catalog or incompatible detail response before publication', () => {
-  const api = JSON.parse(readFileSync('../contracts/openapi/agentflow.openapi.json', 'utf8'));
+  const api = JSON.parse(readFileSync(new URL('../../contracts/openapi/agentflow.openapi.json', import.meta.url), 'utf8'));
   for (const path of ['access/tenants', 'access/scope-grants', 'products', 'scopes']) {
     api.paths[`/api/v1/standalone/${path}`] = { get: {} };
   }
