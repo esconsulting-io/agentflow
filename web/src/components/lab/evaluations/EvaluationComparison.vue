@@ -102,7 +102,7 @@ watch([configurationPosition, configurationWarning], ([position, qualityWarning]
                 </button>
               </AcornButton>
               <div data-acorn-popover-content aria-label="Chart options" hidden>
-                <AcornStack gap="xs">
+                <AcornStack>
                   <AcornCheckbox variant="compact"><label><input v-model="log" type="checkbox">Log scale</label></AcornCheckbox>
                   <AcornCheckbox variant="compact"><label><input v-model="showLabels" type="checkbox">Show labels</label></AcornCheckbox>
                 </AcornStack>

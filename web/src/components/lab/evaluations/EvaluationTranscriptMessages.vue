@@ -51,7 +51,7 @@ const tone = (verdict: string) => verdict === "pass" ? "success" : verdict === "
 <template>
   <ol class="evaluation-transcript">
     <li v-for="(message, messageIndex) in items" :key="messageIndex">
-      <AcornStack gap="sm">
+      <AcornStack>
         <AcornText size="sm"><strong>{{ message.role }}</strong></AcornText>
         <template v-if="message.verdict">
           <div class="evaluation-transcript-line">
@@ -62,7 +62,7 @@ const tone = (verdict: string) => verdict === "pass" ? "success" : verdict === "
             <p class="evaluation-transcript-text">Turn {{ turn.turn }} ({{ readable(turn.verdict) }})<br>{{ turn.reason }}</p>
           </AcornText>
         </template>
-        <AcornStack v-for="(section, sectionIndex) in message.sections" :key="sectionIndex" gap="xs">
+        <AcornStack v-for="(section, sectionIndex) in message.sections" :key="sectionIndex">
           <AcornText v-if="section.title" size="sm" tone="secondary"><span>{{ section.title }}</span></AcornText>
           <template v-for="(item, partIndex) in section.parts" :key="partIndex">
             <EvaluationAnswerBlock v-if="item.kind === 'json'" :content="item.text" :label="section.title ?? message.role" tone="neutral" />

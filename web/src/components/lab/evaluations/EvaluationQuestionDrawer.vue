@@ -176,7 +176,7 @@ async function decideConfirmation(accepted: boolean) {
           <AcornContentSection v-else-if="editable" body-surface="plain">
             <AcornForm layout="vertical" control-size="md">
               <form @submit.prevent>
-                <AcornStack gap="--acorn-space-lg">
+                <AcornStack>
                   <SettingsSection title="Question and answer" variant="form" :heading-level="3">
                     <AcornTextArea><AcornFormField label="Question"
                       :error-message="individualSave && dirty && !selected.question.trim() ? 'Enter a question.' : undefined">

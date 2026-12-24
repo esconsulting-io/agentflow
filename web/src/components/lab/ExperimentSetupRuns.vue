@@ -141,9 +141,9 @@ watch(() => {
 </script>
 
 <template>
-  <AcornStack gap="--acorn-space-xl">
+  <AcornStack>
     <section :aria-labelledby="baselineHeading">
-      <AcornStack gap="--acorn-space-md">
+      <AcornStack>
         <AcornHeading size="lg"><h3 :id="baselineHeading">Agent configuration</h3></AcornHeading>
         <ExperimentAgentField :label="kind === 'agents' ? 'Baseline agent' : 'Agent'" :choices="kind === 'agents' ? baselineChoices : candidates"
           :model-value="baselineId" :disabled="disabled || !!edit" @update:model-value="chooseBaseline">

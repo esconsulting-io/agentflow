@@ -262,7 +262,7 @@ async function retrySettings(button: HTMLButtonElement) {
   <AcornText v-else-if="state==='gated'" size="sm" role="status"><p>{{host?.state==='target-selection'?'Choose a workspace before loading model settings.':'Couldn’t verify model access workspace.'}}</p></AcornText>
   </AcornStack>
   </template>
-    <AcornStack v-if="state==='ready'&&catalog&&preview" :key="contextKey()" gap="--acorn-space-2xl" role="region" aria-label="Model Access settings">
+    <AcornStack v-if="state==='ready'&&catalog&&preview" :key="contextKey()" role="region" aria-label="Model Access settings">
      <ModelAccessSource ref="sourceSection" :mode="source.mode.value" :can-manage="host?.canManageTenant===true" :dirty="source.dirty.value" :saving="source.busy.value" :busy="settingsSaving||sourceBusy" :uncertain="source.uncertain.value" :readiness="source.readiness.value" :error="source.error.value" :status="source.status.value" :available="sourceAvailable" @clear="cancelSource" :request-mode="chooseSource" @reconcile="source.reconcile"/>
      <template v-if="host?.canManageTenant===true">
       <ModelAccessEmbedding ref="embeddingSection" :state="embeddingEditor" :repository="repository" :revision="catalog" @choose="embedding.choose" @reconcile="embedding.reconcile"/>

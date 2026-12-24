@@ -151,7 +151,7 @@ defineExpose({ focusHeading });
           <div v-drawer-scroll-fade data-acorn-tabs-panels>
             <section data-acorn-tabs-panel="overview">
               <DrawerRegion rail-label="Skill details">
-                <AcornStack gap="--acorn-space-md">
+                <AcornStack>
                   <SkillDetailsNotice v-if="notice" :view="view" :editing="editing" />
                   <template v-if="editor"><AcornForm layout="vertical" control-size="md">
                     <form aria-label="Skill description" @submit.prevent>

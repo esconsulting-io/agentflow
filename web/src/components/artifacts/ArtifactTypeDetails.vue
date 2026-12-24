@@ -86,7 +86,7 @@ const editRows = computed<ItemDetailRow[]>(() => [
 
     <DrawerSaveViewport v-else-if="edit" class="artifact-detail-editor">
       <DrawerRegion>
-        <AcornStack gap="--acorn-space-md">
+        <AcornStack>
           <AcornHeading size="sm"><h3>Details</h3></AcornHeading>
           <AcornInlineAlert v-if="edit.error" :tone="edit.unconfirmed ? 'warning' : 'critical'" announcement="assertive">
             <div data-acorn-inline-alert-message>{{ edit.error }}</div>

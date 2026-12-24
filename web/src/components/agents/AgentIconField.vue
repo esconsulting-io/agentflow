@@ -130,7 +130,7 @@ function setBusy(value: boolean) {
       <RecordIcon :record="preview" />
       <AcornText size="sm"><span>{{ value.icon ? label : 'Default icon' }}</span></AcornText>
     </div>
-    <AcornStack v-else class="icon-fields" gap="--acorn-space-sm">
+    <AcornStack v-else class="icon-fields">
       <div hidden>
         <AppIcon v-for="[key, icon] in symbols" :key="key" name="page.agents" :icon="icon" :symbol-id="key" />
       </div>

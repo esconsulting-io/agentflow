@@ -151,7 +151,7 @@ watch([() => props.winner.id, () => coincident.value.map(point => point.id).join
         </AcornButton>
         <div data-acorn-popover-content :aria-label="coincident.length ? groupName : 'Best at target'" hidden
           @pointerenter="reveal" @pointerleave="leave">
-          <AcornStack gap="xs">
+          <AcornStack>
             <AcornText size="sm" tone="secondary"><span>{{ coincident.length ? "Models at this point" : "Best at target" }}</span></AcornText>
             <ul class="award-models">
               <li v-for="entry in entries" :key="entry.id" class="award-model">

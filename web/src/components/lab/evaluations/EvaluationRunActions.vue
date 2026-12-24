@@ -291,7 +291,7 @@ function saveConfiguration() {
     submit-label="Create agent" :busy="busy" :submit-disabled="!name.trim() || Boolean(qualityWarning && !acceptQuality)"
     :initial-focus="adoptName" :return-focus="configurationMenu" @close="configMode = null">
     <AcornForm v-if="configMode === 'adopt'" layout="vertical"><form :id="adoptFormId" @submit.prevent="saveConfiguration">
-      <AcornStack gap="--acorn-space-md">
+      <AcornStack>
         <AcornInput><AcornFormField label="New agent name"><input ref="adoptName" v-model="name" required :disabled="busy"></AcornFormField></AcornInput>
         <AcornStack v-if="qualityWarning">
           <AcornText size="sm" role="status"><p>{{ qualityWarning }}</p></AcornText>

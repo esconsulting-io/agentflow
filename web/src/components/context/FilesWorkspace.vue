@@ -273,7 +273,7 @@ holdStartupWhile(() => catalog.value === "loading" || (Boolean(selected.value) &
        <AcornText v-else role="alert"><p>{{detailMessage||'This file is unavailable.'}}</p></AcornText>
       </main>
       <aside v-if="detail" class="file-preview-rail" aria-label="File information">
-       <AcornStack gap="--acorn-space-md">
+       <AcornStack>
         <AcornHeading size="sm"><h3>Details</h3></AcornHeading>
         <AcornInformationList layout="stacked" separators="none" value-width="full"><dl>
          <div><dt><AcornText size="sm" tone="secondary"><span>Type</span></AcornText></dt><dd><AcornText size="md"><span>{{detail.file.type||'Unknown'}}</span></AcornText></dd></div>

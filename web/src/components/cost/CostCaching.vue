@@ -61,17 +61,17 @@ const readResult = computed<ViewResultValue>(() => {
 
 <template>
   <section ref="report" class="cost-caching" aria-labelledby="cost-caching-heading" data-composition-type="report">
-    <AcornStack gap="lg">
+    <AcornStack>
       <AcornHeading size="lg">
         <h2 id="cost-caching-heading" ref="heading" tabindex="-1">Prompt cache efficiency<template v-if="scopeLabel"> for {{ scopeLabel }}</template></h2>
       </AcornHeading>
       <AcornViewResult :value="readResult" @view-result-action-request="emit('retry')">
-        <AcornStack v-if="result" gap="lg">
+        <AcornStack v-if="result">
           <ReportEmptyState v-if="result.empty" variant="panel" role="status"
             :value="{ heading: coverageStart ? `0 LLM requests from ${coverageStart} (UTC).` : props.summary?.coverage ? '0 LLM requests for this range.' : 'No LLM usage recorded for this range.', headingLevel: 3 }" />
           <template v-else>
             <AcornCard role="region" aria-label="Cache hit rate" :aria-busy="loading">
-              <AcornStack gap="sm">
+              <AcornStack>
                 <AcornMetric label="Cache hit rate" :formatted-value="result.hitRate === null ? '—' : `${(result.hitRate * 100).toFixed(1)}%`" />
                 <AcornText size="sm" tone="secondary"><p>Share of LLM input tokens read from the prompt cache. Embeddings are excluded.</p></AcornText>
                 <AcornBadge v-if="coverageStart" size="sm" tone="neutral" variant="outline" role="status">Coverage starts {{ coverageStart }} (UTC)</AcornBadge>

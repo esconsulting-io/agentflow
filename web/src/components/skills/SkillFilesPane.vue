@@ -212,7 +212,7 @@ defineExpose({ reset, focusEditor });
       <AcornFileBrowser ref="fileBrowser" :preview-locked="adding">
         <template #files>
           <div class="skill-file-navigation" @focusin="revealFileControl">
-            <AcornStack gap="--acorn-space-sm">
+            <AcornStack>
               <AcornMenu v-if="editor" label="Add file" placement="bottom-start" @menu-select="beginFileEntry">
                 <AcornTooltip>
                   <AcornButton variant="secondary" size="sm">

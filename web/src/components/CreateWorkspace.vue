@@ -30,7 +30,7 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
       <AcornMainContent :variant="$slots.preview ? 'full-width' : 'narrow'">
         <div :class="{ 'create-workspace-split': $slots.preview }">
           <div :class="{ 'create-workspace-pane': $slots.preview }">
-            <AcornStack class="create-workspace-column" gap="--acorn-space-md">
+            <AcornStack class="create-workspace-column">
               <AcornHeading v-if="titleInContent" size="xl">
                 <component :is="as === 'section' ? 'h2' : 'h1'" :id="headingId" ref="heading" tabindex="-1">{{ title }}</component>
               </AcornHeading>

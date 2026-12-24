@@ -553,7 +553,7 @@ onBeforeUnmount(() => { lifetime.abort(); statusPoller.stop(); });
     :repository="repository" :skills-repository="skillsRepository" :return-focus="compareButton" @close="!busy && (comparing = false, picker = null)">
     <template v-if="canManageRuns" #run-management>
       <AcornDisclosure label="Manage runs" size="sm" content-alignment="edge">
-        <AcornStack gap="--acorn-space-sm">
+        <AcornStack>
           <AcornText v-if="error && !configure" role="alert"><p>{{ error }}</p></AcornText>
           <ExperimentRunItems :baseline="managedRuns.slice(0, 1)" :items="comparisons" :editable="canChangeRuns"
             :disabled="editable && !writeAvailable" :editing-id="picker?.id" :apply-disabled="!picked"

@@ -58,7 +58,7 @@ async function submit() {
     <AcornStack>
       <AcornForm layout="vertical" control-size="md">
         <form :id="formId" novalidate @submit.prevent="submit">
-          <AcornStack gap="--acorn-space-md">
+          <AcornStack>
             <AcornInput><AcornFormField label="Name" :error-message="nameError">
               <input ref="nameInput" name="name" placeholder="e.g. Weekly planner" required :value="name" :disabled="!editable" @input="change('name', $event)">
             </AcornFormField></AcornInput>

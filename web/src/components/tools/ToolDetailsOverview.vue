@@ -14,13 +14,13 @@ defineProps<{
 
 <template>
   <DrawerRegion rail-label="Tool details" data-resource-detail="tools">
-    <AcornStack gap="--acorn-space-lg">
+    <AcornStack>
       <slot name="status" />
       <AcornText v-if="description" size="md"><p class="agent-resource-full-description">{{ description }}</p></AcornText>
       <slot />
     </AcornStack>
     <template #rail>
-      <AcornStack gap="--acorn-space-md">
+      <AcornStack>
         <AcornHeading size="sm"><h3>Tool details</h3></AcornHeading>
         <AcornInformationList layout="stacked" separators="none" value-width="full">
           <dl>

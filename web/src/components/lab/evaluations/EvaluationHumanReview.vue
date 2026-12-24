@@ -47,7 +47,7 @@ async function save() {
   <div>
     <dt>{{ blind ? "Verdict" : "Human review" }}</dt>
     <dd>
-      <AcornStack gap="sm">
+      <AcornStack>
         <AcornText v-if="error" role="alert"><p>{{ error }}</p></AcornText>
         <template v-if="editing">
           <AcornRadioGroup orientation="horizontal">

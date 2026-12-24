@@ -246,7 +246,7 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
           <AcornForm layout="horizontal" control-size="md">
             <form data-acorn-settings-widths id="tool-settings-form" ref="settingsForm" @submit.prevent="save">
               <fieldset class="agent-form-fields" :disabled="busy || readOnly || renamePartial"><legend class="sr-only">Tool settings</legend>
-                <AcornStack gap="--acorn-space-lg">
+                <AcornStack>
                   <SettingsSection title="Workspace settings" variant="card" :heading-level="3">
                     <AcornConfigurationForm v-if="workspaceConfiguration?.fields.length" :configuration="workspaceConfiguration" mode="edit" layout="sectioned" @configuration-change="change" />
                   </SettingsSection>

@@ -207,14 +207,14 @@ function save() {
       <AcornHeading v-if="name !== title" size="lg"><h3>{{ name }}</h3></AcornHeading>
       <AcornText v-if="definition.description" tone="secondary"><p>{{ definition.description }}</p></AcornText>
       <template v-if="knowledgeBase">
-        <AcornStack v-if="source?.type === 'website'" gap="--acorn-space-sm">
+        <AcornStack v-if="source?.type === 'website'">
           <AcornHeading size="md"><h3>Website</h3></AcornHeading>
           <AcornButton v-if="validWebsite(source.url)" variant="link" size="sm">
             <a :href="source.url" target="_blank" rel="noopener noreferrer">{{ source.url.replace(/^https:\/\//i, '') }}</a>
           </AcornButton>
           <AcornText v-else><p>Edit the draft to add a valid HTTP or HTTPS address without credentials.</p></AcornText>
         </AcornStack>
-        <AcornStack v-else gap="--acorn-space-sm">
+        <AcornStack v-else>
           <AcornHeading size="md"><h3>Source files</h3></AcornHeading>
           <AcornLoadingIndicator v-if="!sourceFiles.length" aria-label="Loading source files" />
           <AcornText v-for="(file, index) in sourceFiles" :key="index"><p>{{ file ?? 'File unavailable. Reopen the draft to retry.' }}</p></AcornText>
@@ -225,7 +225,7 @@ function save() {
               <div><dt>Page limit</dt><dd>{{ source.max_crawl_pages }}</dd></div>
               <div><dt>Crawl depth</dt><dd>{{ source.max_crawl_depth }}</dd></div>
             </template>
-            <div v-if="knowledgeBase.tags.length"><dt>Tags</dt><dd><AcornStack direction="inline" gap="--acorn-space-xs">
+            <div v-if="knowledgeBase.tags.length"><dt>Tags</dt><dd><AcornStack direction="inline">
               <AcornBadge v-for="(tag, i) in knowledgeBase.tags" :key="i" size="sm" overflow="wrap">{{ tag }}</AcornBadge>
             </AcornStack></dd></div>
           </dl>

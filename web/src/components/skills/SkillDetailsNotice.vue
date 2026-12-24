@@ -9,7 +9,7 @@ const editor = computed(() => props.view.editor);
 </script>
 
 <template>
-  <AcornStack gap="--acorn-space-sm">
+  <AcornStack>
     <AcornInlineAlert v-if="editor?.error || view.edit?.error" :tone="editor?.recovery ? 'warning' : 'critical'" announcement="assertive">
       <div data-acorn-inline-alert-message>{{ editor?.error || view.edit?.error }}</div>
     </AcornInlineAlert>

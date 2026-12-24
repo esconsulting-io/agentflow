@@ -82,7 +82,7 @@ async function save() {
     </AcornStack>
     <AcornForm v-else layout="vertical" control-size="sm">
       <form @submit.prevent="save">
-        <AcornStack gap="sm">
+        <AcornStack>
           <header>
             <AcornBadge size="sm" tone="neutral">Draft</AcornBadge>
             <AcornButton variant="ghost" size="sm"><button type="button" :disabled="busy" @click="close">Cancel</button></AcornButton>
