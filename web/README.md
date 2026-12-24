@@ -280,7 +280,7 @@ Run hierarchy administration from the extensions checkout using its operator ins
 
 `https://standalone-dev.useagentflow.co` and the Worker `agentflow-standalone-app-es-dev` belong to the old [agentflow-standalone-app](https://github.com/esconsulting-io/agentflow-standalone-app) repository. Never deploy to them, rename them or detach their domain from here.
 
-After an ES dev API outage, check that `/openapi.json` on the configured API returns HTTP 200 and lists the tenant access, scope grants, products, and scopes endpoints before merging the next release revision. The deployment runs this check before publishing the Worker.
+After an ES dev API outage, check that `/openapi.json` on the configured API returns HTTP 200 and lists the tenant access, scope grants, products, and scopes endpoints before merging the next release revision. Before publishing, the workflow also checks the agent list and detail response fields against the web parsers and required Core fields. An older API returning `retrieval_mode` once made the entire Agents table fail despite HTTP 200. Run `curl -fsS "$AGENTFLOW_API_URL/openapi.json" | node scripts/ci/web-dev-api.mjs` from `web/` to diagnose a blocked release. Coordinate breaking changes with the backend rollout and verify the Agents table and a detail page in a signed-in workspace. This check covers top-level fields, not nested values or authorization.
 
 The `web-dev` GitHub environment deploys from `main` only. `scripts/ci/deploy-config.mjs` adds these environment variables to the generic build, and the deployment stops when one is missing:
 
