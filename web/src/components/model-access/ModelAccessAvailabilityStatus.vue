@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadingStatus from '../LoadingStatus.vue';
 import {AcornButton,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import type {ModelAvailabilityView} from '../../lib/model-access-availability.ts';
@@ -7,7 +8,7 @@ defineEmits<{retry:[];reconcile:[]}>();
 </script>
 <template>
  <AcornStack>
-  <AcornText v-if="state.busy" size="sm" role="status"><p>Saving availability…</p></AcornText>
+  <LoadingStatus v-if="state.busy" message="Saving availability…" />
   <template v-if="state.dirty"><AcornText size="sm"><p>Unsaved availability changes.</p></AcornText><AcornText size="sm"><p>Saved model selections: {{state.savedCount}}. Pending model selections: {{state.pendingCount}}.</p></AcornText></template>
   <AcornText v-if="state.error" size="sm" role="alert"><p>{{state.error}}</p></AcornText>
   <AcornText v-if="state.status" size="sm" role="status"><p>{{state.status}}</p></AcornText>

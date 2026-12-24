@@ -4,6 +4,7 @@ import {AcornBox,AcornButton,AcornConfirmationDialog,AcornForm,AcornFormField,Ac
 import type {SelectChangeRequestDetail,SelectElement} from '@es-agentflow/acorn-ui-vue';
 import type {MemoryCreationView} from '../../lib/memory-creation';
 import CreateWorkspace from '../CreateWorkspace.vue';
+import LoadingStatus from '../LoadingStatus.vue';
 const props=defineProps<{view:MemoryCreationView;externalBusy:boolean}>(),emit=defineEmits<{close:[];edit:[field:'kind'|'content',value:string];save:[];confirm:[accepted:boolean];check:[];review:[]}>();
 const workspace=ref<InstanceType<typeof CreateWorkspace>|null>(null);
 const content=ref<HTMLTextAreaElement|null>(null),saveButton=ref<HTMLButtonElement|null>(null),checkButton=ref<HTMLButtonElement|null>(null),reviewButton=ref<HTMLButtonElement|null>(null),id=useId();
@@ -18,7 +19,7 @@ onMounted(()=>workspace.value?.focusHeading());
   dismiss-label="Close new memory" @close="$emit('close')">
   <AcornStack>
    <AcornText size="sm" tone="secondary"><p>Manual memories are saved for you in the current workspace scope.</p></AcornText>
-   <AcornText v-if="view.phase==='saving'||view.phase==='checking'" role="status"><p>{{view.phase==='saving'?'Saving memory…':'Checking the returned memory…'}}</p></AcornText>
+   <LoadingStatus v-if="view.phase==='saving'||view.phase==='checking'" :message="view.phase==='saving'?'Saving memory…':'Checking the returned memory…'" />
    <AcornText v-if="view.message" role="alert"><p>{{view.message}}</p></AcornText>
    <AcornForm layout="vertical"><form :id="id" novalidate @submit.prevent="$emit('save')"><AcornStack>
     <AcornFormField label="Memory kind" layout="vertical"><AcornSelect :value="view.draft.kind" controlled @select-change-request="kind"><select data-acorn-select-control :disabled="readonly"><option value="core">Core</option><option value="archival">Archival</option></select></AcornSelect></AcornFormField>

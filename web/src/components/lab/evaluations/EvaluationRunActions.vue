@@ -6,6 +6,7 @@ import { AcornModelChip, AcornButton, AcornCheckbox, AcornForm, AcornFormField, 
 import type { MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
+import LoadingStatus from "../../LoadingStatus.vue";
 import EvaluationConfirmation from "./EvaluationConfirmation.vue";
 import ModelReasoningPicker from "../../ModelReasoningPicker.vue";
 import CreateDialog from "../../CreateDialog.vue";
@@ -255,7 +256,7 @@ function saveConfiguration() {
           :disabled="busy" :choices="judgeChoices" :reasoning-choices="judgeEfforts" default-reasoning="default" />
       </template>
       <AcornCheckbox v-else><label><input v-model="includeUnknown" type="checkbox" :disabled="busy">Include attempts with unknown outcomes</label></AcornCheckbox>
-      <AcornText v-if="loading" size="sm" role="status"><p>Checking retry eligibility…</p></AcornText>
+      <LoadingStatus v-if="loading" message="Checking retry eligibility…" />
       <AcornText v-if="preflight" size="sm"><p>{{ eligibleCount }} eligible<br>Judge <AcornModelChip :model="preflight.judge.model_id" :label="formatModelName(preflight.judge.model_id)" presentation="inline" /><span v-if="preflight.projected_cost_usd"><br>Projected cost {{ formatUsd(Number(preflight.projected_cost_usd)) }}</span></p></AcornText>
       <AcornText v-if="preflight?.budget_status === 'unavailable'" size="sm" role="alert"><p>{{ preflight.budget_unavailable_reason || "Budget is unavailable." }}</p></AcornText>
       <div class="run-actions">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadingStatus from "../LoadingStatus.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { useLazyComponents } from "../../composables/lazy-component";
 import { createSdkExperimentsRepository } from "../../lib/sdk-experiments-repository";
@@ -477,7 +478,7 @@ holdStartupWhile(() => loading.value && !managingScopes.value);
       <!-- A refusal for access is the page's whole message: the invitation to choose a workspace would promise what the user cannot do. -->
       <AcornText v-if="!denied" size="sm"><p>{{ legacy ? legacyCopy.entry : standalone && !tenant ? 'Choose a tenant, then a scope.' : 'Choose a scope to open the workspace.' }}</p></AcornText>
       <AcornText v-if="tenant" size="sm"><p>Tenant: {{ tenant.tenant }}</p></AcornText>
-      <AcornText v-if="loading" size="sm" role="status"><p>Loading workspace options…</p></AcornText>
+      <LoadingStatus v-if="loading" message="Loading workspace options…" />
       <AcornInlineAlert v-if="denied" tone="warning" announcement="assertive"><div data-acorn-inline-alert-message><p>{{ error }}</p></div><div v-if="canChoose" data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="leaveWorkspace">Choose another workspace</button></AcornButton></div></AcornInlineAlert>
       <AcornText v-else-if="error" size="sm" role="alert"><p>{{ error }}</p></AcornText>
       <AcornButton v-if="error && !denied" variant="secondary" size="sm"><button type="button" @click="restore">Retry workspaces</button></AcornButton>

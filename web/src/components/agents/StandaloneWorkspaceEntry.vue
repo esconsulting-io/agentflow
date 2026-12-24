@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadingStatus from "../LoadingStatus.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { useLazyComponents } from "../../composables/lazy-component";
 import {retireSdkKbAvailabilitySession} from '../../lib/sdk-kb-availability';
@@ -298,7 +299,7 @@ holdStartupWhile(() => loading.value);
     </AcornSurfaceHeader>
     <AcornBox :class="{ 'standalone-workspace-inset': !memberChat }">
       <AcornStack>
-        <AcornText v-if="loading" size="sm" role="status"><p>Loading workspace access…</p></AcornText>
+        <LoadingStatus v-if="loading" message="Loading workspace access…" />
         <AcornText v-if="error" size="sm" role="alert"><p>{{ error }}</p></AcornText>
         <AcornButton v-if="error" variant="secondary" size="sm"><button type="button" :disabled="waiting" @click="loadTenants(true)">{{ fixed ? "Choose again" : "Choose a tenant again" }}</button></AcornButton>
         <template v-if="!activeTenant && !fixed && !loading && !error">

@@ -12,6 +12,7 @@ import { ManagementFailure, matchesRef, type GrantLookup, type Permissions } fro
 import type { ScopeDirectory } from "../../lib/workspace-scope";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import CreateDialog from "../CreateDialog.vue";
+import LoadingStatus from "../LoadingStatus.vue";
 
 const props = defineProps<{ admin: ScopeAdmin; directory: ScopeDirectory; tenantLabel?: string; canChangeTenant: boolean }>();
 const emit = defineEmits<{ back: []; changeTenant: []; signOut: [] }>();
@@ -43,7 +44,9 @@ const scopeName = ref<HTMLInputElement | null>(null);
 const subject = ref("");
 const checkedSubject = ref<string | null>(null);
 const grants = shallowRef<ScopeGrant[]>([]);
-const busy = ref(false);
+type PendingAction = "scopes" | "children" | "lookup" | "grant" | "revoke" | "write";
+const pending = ref<PendingAction | null>(null);
+const busy = computed(() => pending.value !== null);
 const error = ref("");
 const status = ref("");
 const target = computed(() => fields.value[selected.value.length - 1]?.grant ? selected.value.at(-1) : undefined);
@@ -77,10 +80,10 @@ const inheritedFrom = computed(() => {
 });
 let request: AbortController | undefined;
 
-async function run(operation: (signal: AbortSignal) => Promise<void>, failure: string | ((cause: unknown) => string)) {
+async function run(action: PendingAction, operation: (signal: AbortSignal) => Promise<void>, failure: string | ((cause: unknown) => string)) {
   if (busy.value) return;
   const controller = request = new AbortController();
-  busy.value = true;
+  pending.value = action;
   error.value = "";
   status.value = "";
   try {
@@ -88,7 +91,7 @@ async function run(operation: (signal: AbortSignal) => Promise<void>, failure: s
   } catch (cause) {
     if (!controller.signal.aborted) error.value = typeof failure === "string" ? failure : failure(cause);
   } finally {
-    if (request === controller) busy.value = false;
+    if (request === controller) pending.value = null;
   }
 }
 
@@ -98,7 +101,7 @@ async function loadScopes() {
   branches.value = [];
   selected.value = [];
   clearLookup();
-  await run(async signal => {
+  await run("scopes", async signal => {
     const providers = await props.directory.providers(signal);
     signal.throwIfAborted();
     const configured = providers[0];
@@ -132,9 +135,10 @@ function choose(index: number, event: CustomEvent<SelectChangeRequestDetail>) {
   branches.value = branches.value.slice(0, index + 1);
   const user = legacy.value ? checkedSubject.value : null;
   if (!legacy.value) clearLookup();
-  void run(async signal => {
+  const loadsChildren = Boolean(choice && index + 1 < fields.value.length);
+  void run(loadsChildren || !user ? "children" : "lookup", async signal => {
     const [children, nextGrants] = await Promise.all([
-      choice && index + 1 < fields.value.length ? props.directory.options(current, index + 1, selected.value, signal) : Promise.resolve(null),
+      loadsChildren ? props.directory.options(current, index + 1, selected.value, signal) : Promise.resolve(null),
       user ? props.admin.grants(user, signal) : Promise.resolve(null),
     ]);
     signal.throwIfAborted();
@@ -238,7 +242,7 @@ async function addScope() {
 
   scopeCreateMessage.value = "";
   let saved = false;
-  await run(async signal => {
+  await run("write", async signal => {
     try {
       const path = parents.map(item => item.ref);
       if (creation.rename) {
@@ -285,7 +289,7 @@ async function checkSavedScopes() {
   const pending = pendingScope.value;
   if (!creation || !current || !pending || busy.value) return;
   let saved = false;
-  await run(async signal => {
+  await run("write", async signal => {
     props.directory.invalidate?.();
     saved = await verifyScopeWrite(creation, current, selected.value.slice(0, creation.index), pending, signal);
   }, "Couldn’t finish checking saved scopes.");
@@ -296,7 +300,7 @@ function lookupUser() {
   if (!subjectValid.value || busy.value || !canList.value || !target.value) return;
   const user = subject.value.trim();
   clearLookup();
-  void run(async signal => {
+  void run("lookup", async signal => {
     if (legacy.value) grants.value = await props.admin.grants(user, signal);
     else {
       const saved = await props.admin.management.lookup(selected.value.map(item => item.ref), user, signal);
@@ -321,7 +325,7 @@ function changeManagedAccess(enabled: boolean) {
   const path = selected.value.map(item => item.ref);
   const user = subject.value.trim();
   const key = accessKey.value;
-  void run(async signal => {
+  void run(enabled ? "grant" : "revoke", async signal => {
     try {
       await props.admin.management.change(path, user, enabled, signal);
       signal.throwIfAborted();
@@ -346,7 +350,7 @@ function changeAccess(enabled: boolean) {
   const user = subject.value.trim();
   if (!scope || !user || checkedSubject.value !== user || busy.value) return;
   const grant = { subject: user, scope_type: scope.ref.scope_type as AssignableScope, scope_id: scope.ref.scope_id };
-  void run(async signal => {
+  void run(enabled ? "grant" : "revoke", async signal => {
     try {
       await props.admin.changeGrant(grant, enabled, signal);
     } catch (cause) {
@@ -385,7 +389,7 @@ holdStartupWhile(() => busy.value);
       <template #main-content>
         <AcornMainContent variant="constrained">
           <AcornStack>
-            <AcornText v-if="busy" size="sm" role="status"><p>Working…</p></AcornText>
+            <LoadingStatus v-if="pending === 'scopes'" view message="Loading scopes…" />
             <AcornText v-if="status" size="sm" role="status"><p>{{ status }}</p></AcornText>
             <AcornText v-if="error" size="sm" role="alert"><p>{{ error }}</p></AcornText>
             <AcornButton v-if="error" size="sm" variant="secondary"><button type="button" :disabled="busy" @click="loadScopes">Reload scopes</button></AcornButton>
@@ -412,6 +416,7 @@ holdStartupWhile(() => busy.value);
                   </AcornStack>
                 </section>
               </div>
+              <LoadingStatus v-if="pending === 'children'" message="Loading child scopes…" />
 
               <section v-if="target" :aria-labelledby="`${id}-access`">
                 <AcornStack>
@@ -420,11 +425,11 @@ holdStartupWhile(() => busy.value);
                     <label :for="`${id}-subject`">{{ legacy ? 'Auth0 user ID' : 'Sign-in ID' }}</label>
                     <AcornInput size="sm"><input :id="`${id}-subject`" v-model="subject" :aria-describedby="`${id}-subject-help`" maxlength="255" required :disabled="busy" autocomplete="off" @input="clearLookup"></AcornInput>
                     <AcornText size="sm" tone="secondary"><p :id="`${id}-subject-help`">{{ legacy ? 'Use the Auth0 user ID of an existing member of this tenant.' : 'Copy the user ID from the member’s profile in your identity provider.' }}</p></AcornText>
-                    <AcornButton v-if="canList" size="sm" variant="secondary"><button type="submit" :disabled="busy || !subjectValid">Check access</button></AcornButton>
+                    <AcornButton v-if="canList" size="sm" variant="secondary" :loading="pending === 'lookup'"><button type="submit" :disabled="busy || !subjectValid">Check access</button></AcornButton>
                   </form>
                   <div v-if="legacy && checkedSubject" class="scope-field">
                     <AcornText size="sm"><p>{{ currentGrant ? 'Direct access granted.' : 'No direct assignment.' }}<template v-if="inheritedFrom"> Access is inherited from {{ inheritedFrom }}.</template></p></AcornText>
-                    <AcornButton size="sm" variant="primary"><button type="button" :disabled="busy" @click="changeAccess(!currentGrant)">{{ currentGrant ? 'Revoke access' : 'Grant access' }}</button></AcornButton>
+                    <AcornButton size="sm" variant="primary" :loading="pending === 'grant' || pending === 'revoke'"><button type="button" :disabled="busy" @click="changeAccess(!currentGrant)">{{ currentGrant ? 'Revoke access' : 'Grant access' }}</button></AcornButton>
                   </div>
                   <template v-if="!legacy">
                     <AcornText v-if="pendingAccess.has(accessKey)" role="alert" size="sm"><p>{{ pendingAccess.get(accessKey) }}</p></AcornText>
@@ -435,8 +440,8 @@ holdStartupWhile(() => busy.value);
                       <p v-if="lookup.truncated">Only some inherited assignments are shown.</p>
                     </AcornText>
                     <div class="scope-actions">
-                      <AcornButton v-if="canChange(false)" size="sm" variant="secondary"><button type="button" :disabled="busy" @click="changeManagedAccess(false)">Revoke access</button></AcornButton>
-                      <AcornButton v-if="canChange(true)" size="sm" variant="primary"><button type="button" :disabled="busy" @click="changeManagedAccess(true)">Grant access</button></AcornButton>
+                      <AcornButton v-if="canChange(false)" size="sm" variant="secondary" :loading="pending === 'revoke'"><button type="button" :disabled="busy" @click="changeManagedAccess(false)">Revoke access</button></AcornButton>
+                      <AcornButton v-if="canChange(true)" size="sm" variant="primary" :loading="pending === 'grant'"><button type="button" :disabled="busy" @click="changeManagedAccess(true)">Grant access</button></AcornButton>
                     </div>
                   </template>
                 </AcornStack>

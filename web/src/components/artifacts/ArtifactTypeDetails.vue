@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DrawerRegion from "../DrawerRegion.vue";
+import LoadingStatus from "../LoadingStatus.vue";
 import { computed, nextTick, ref, useId, watch } from 'vue';
 import {
   AcornButton, AcornForm, AcornFormField, AcornInlineAlert,
@@ -73,7 +74,7 @@ const editRows = computed<ItemDetailRow[]>(() => [
 
     <slot v-if="!view.type" name="fallback"><DrawerRegion>
       <AcornStack>
-        <AcornText v-if="view.state === 'loading'" role="status" size="sm"><p>Loading artifact type…</p></AcornText>
+        <LoadingStatus v-if="view.state === 'loading'" view message="Loading artifact type…" />
         <AcornInlineAlert v-else tone="critical" announcement="assertive">
           <div data-acorn-inline-alert-message><p>Couldn’t load artifact type.</p></div>
           <div data-acorn-inline-alert-actions>

@@ -32,7 +32,7 @@ const description=computed(()=>{
    <AcornText v-if="mutation.phase.value==='rejected'" size="sm" role="alert"><p>{{mutation.error.value}}</p></AcornText>
    <template v-if="mutation.phase.value==='conflict'"><AcornText size="sm" role="alert"><p>Budget sharing changed. Reload the saved settings before editing again.</p></AcornText><AcornButton variant="secondary" size="sm"><button type="button" @click="emit('reconcile')">Reload budget sharing</button></AcornButton></template>
    <template v-if="mutation.phase.value==='unknown'"><AcornText size="sm" role="alert"><p>We couldn’t confirm which budget this account uses. Check the saved setup before editing again.</p></AcornText><AcornButton variant="secondary" size="sm"><button type="button" @click="emit('check')">Check budget sharing</button></AcornButton></template>
-   <AcornText v-if="busy" size="sm" role="status"><p>{{mutation.phase.value==='writing'?'Updating budget sharing…':'Checking budget sharing…'}}</p></AcornText>
+   <span v-if="busy" class="sr-only" role="status">{{mutation.phase.value==='writing'?'Updating budget sharing…':'Checking budget sharing…'}}</span>
    <AcornText v-if="message" size="sm" role="status"><p>{{message}}</p></AcornText>
    <AcornText v-if="mutation.phase.value==='confirmed'&&reportingStatus==='error'" size="sm" role="alert"><p>Cost reporting is unavailable.</p></AcornText>
    <AcornButton variant="secondary" size="sm" :loading="busy"><button type="button" :disabled="!canEdit||busy||unresolved" @click="emit('update',action.fields)">{{action.label}}</button></AcornButton>

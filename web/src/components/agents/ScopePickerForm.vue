@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadingStatus from "../LoadingStatus.vue";
 import { legacyHierarchy, legacyCopy } from "../../lib/standalone-access";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { computed, onBeforeUnmount, onMounted, ref, useId } from "vue";
@@ -111,7 +112,7 @@ holdStartupWhile(() => loading.value);
     <form @submit.prevent="apply"><AcornStack>
       <AcornFormField v-if="allowProviderSelection" label="Hierarchy provider"><AcornSelect :value="providerId || null" controlled size="sm" @select-change-request="select($event)"><select :id="`${id}-provider`" data-acorn-select-control :disabled="applying"><option value="" disabled>Choose a provider</option><option v-for="source in providers" :key="source.provider_id" :value="source.provider_id">{{ source.display_name || source.label }}</option></select></AcornSelect></AcornFormField>
       <div v-for="{ items, index } in fields" :key="index" class="workspace-scope-field"><label :for="`${id}-level-${index}`">{{ provider?.levels[index].label }}</label><AcornSelect :value="choices[index] ? JSON.stringify(choices[index].value) : parentChoice" controlled size="sm" @select-change-request="select($event, index)"><select :id="`${id}-level-${index}`" data-acorn-select-control :disabled="applying"><option :value="parentChoice">{{ index === 0 ? 'Tenant level' : `${provider?.levels[index - 1].label} level` }}</option><option v-for="item in items" :key="item.value" :value="JSON.stringify(item.value)" :disabled="item.disabled">{{ item.display_name || item.label }}</option></select></AcornSelect></div>
-      <AcornText v-if="loading" size="sm" role="status"><p>Loading authorized scopes…</p></AcornText>
+      <LoadingStatus v-if="loading" message="Loading authorized scopes…" />
       <AcornText v-if="!loading && !error && provider && !fields.length" size="sm"><p>No scopes are available below the tenant level.</p></AcornText>
       <AcornInlineAlert v-if="denied" tone="warning" announcement="assertive"><div data-acorn-inline-alert-message><p>{{ error }}</p></div></AcornInlineAlert>
       <AcornText v-else-if="error" size="sm" role="alert"><p>{{ error }}</p></AcornText>

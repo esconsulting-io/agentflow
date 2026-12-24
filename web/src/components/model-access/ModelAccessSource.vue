@@ -4,6 +4,7 @@ import { AcornButton, AcornForm, AcornFormField, AcornInlineAlert, AcornSelect, 
 import type { SelectChangeRequestDetail, SelectElement } from '@es-agentflow/acorn-ui-vue';
 import { AcornText } from '../AcornTypography';
 import SettingsSection from '../settings/SettingsSection.vue';
+import LoadingStatus from '../LoadingStatus.vue';
 import type { ModelSourceMode } from '../../lib/model-access-source';
 
 const props = defineProps<{
@@ -80,7 +81,7 @@ defineExpose({ formElement });
               </AcornButton>
             </div>
           </AcornInlineAlert>
-          <AcornText v-if="saving" size="sm" role="status"><p>Saving source…</p></AcornText>
+          <LoadingStatus v-if="saving" message="Saving source…" />
           <span v-else-if="status" class="sr-only" role="status" aria-atomic="true">{{ status }}</span>
         </AcornStack>
       </form>

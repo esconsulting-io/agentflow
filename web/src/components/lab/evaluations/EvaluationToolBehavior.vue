@@ -4,6 +4,7 @@ import { AcornButton, AcornFormField, AcornInlineAlert, AcornStack, AcornTextAre
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import ItemDetailInformation from "../../item-detail/ItemDetailInformation.vue";
 import SettingsSection from "../../settings/SettingsSection.vue";
+import LoadingStatus from "../../LoadingStatus.vue";
 import EvaluationSelect from "./EvaluationSelect.vue";
 import type { CaseInput, QuestionSetRepository, MockTool, ToolMock, Turn } from "../../../lib/evaluations/contracts";
 
@@ -132,7 +133,7 @@ function apply() {
         </div>
       </AcornStack>
     </Teleport>
-    <AcornText v-if="loading" size="sm" role="status"><p>Loading tool templates…</p></AcornText>
+    <LoadingStatus v-if="loading" message="Loading tool templates…" />
     <template v-if="error && !(splitMocks && draft)">
       <AcornInlineAlert v-if="splitMocks" tone="critical" announcement="polite">
         <div data-acorn-inline-alert-message><p>{{ error }}</p></div>

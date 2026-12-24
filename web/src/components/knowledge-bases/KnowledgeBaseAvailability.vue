@@ -2,6 +2,7 @@
 import {computed,nextTick,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
 import {AcornBox,AcornButton,AcornConfirmationDialog,AcornInformationList,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
+import LoadingStatus from '../LoadingStatus.vue';
 import {KbAvailabilitySessionError,type KbAvailabilityRepository,type KbAvailabilitySnapshot} from '../../lib/kb-availability';
 import type {KbAvailabilityActivity} from '../../lib/kb-availability-activity';
 const props=defineProps<{id:string;repository:KbAvailabilityRepository;activity:KbAvailabilityActivity;contextKey:string;targetLabel:string;busy?:boolean}>();
@@ -29,7 +30,7 @@ onBeforeUnmount(()=>{alive=false;request?.abort();selection.value=null;returnFoc
   <AcornHeading size="sm"><h3 ref="heading" tabindex="-1">Catalog availability</h3></AcornHeading>
   <AcornText size="sm"><p>Availability controls assignment and use in runs. Content and existing assignments are retained; availability does not confirm indexed content.</p></AcornText>
   <AcornText v-if="activity.retired.value"><p>Reopen the workspace to load availability.</p></AcornText>
-  <AcornText v-else-if="phase==='loading'" role="status"><p>Loading availability…</p></AcornText>
+  <LoadingStatus v-else-if="phase==='loading'" message="Loading availability…" />
   <AcornText v-else-if="phase==='error'" role="alert"><p>Couldn’t load current availability and authority. {{record?'Previously observed state is retained.':'Refresh availability to try again.'}}</p></AcornText>
   <template v-if="record&&!activity.retired.value">
    <AcornInformationList><dl><div><dt>Last checked availability</dt><dd>{{record.available?'Available':'Unavailable'}}</dd></div><div v-if="record.agents.length"><dt>Visible assigned agents</dt><dd><span v-for="(agent,index) in record.agents" :key="agent.id">{{index?', ':''}}{{agent.name}}</span></dd></div></dl></AcornInformationList>
@@ -39,7 +40,7 @@ onBeforeUnmount(()=>{alive=false;request?.abort();selection.value=null;returnFoc
   <div v-if="!activity.retired.value" class="kb-availability-actions">
    <AcornButton variant="secondary" size="sm"><button type="button" :disabled="phase==='loading'||entry?.phase==='pending'||entry?.checking" @click="load()">Refresh availability</button></AcornButton>
    <AcornButton v-if="record?.canChange" :variant="record.available?'destructive':'secondary'" size="sm"><button type="button" :disabled="busy||phase!=='ready'||activity.blocked(contextKey,id)" @click="ask">{{record.available?'Make unavailable':'Make available'}}</button></AcornButton>
-   <AcornButton v-if="entry&&entry.phase!=='pending'" variant="secondary" size="sm"><button type="button" :disabled="entry.checking" @click="check">{{entry.checking?'Checking…':'Check current state'}}</button></AcornButton>
+   <AcornButton v-if="entry&&entry.phase!=='pending'" variant="secondary" size="sm" :loading="entry.checking"><button type="button" :disabled="entry.checking" @click="check">Check current state</button></AcornButton>
    <AcornButton v-if="entry?.current&&['uncertain','conflict','forbidden'].includes(entry.phase)" variant="secondary" size="sm"><button type="button" :disabled="entry.checking" @click="adopt">Use current state</button></AcornButton>
   </div>
  </AcornStack></section>

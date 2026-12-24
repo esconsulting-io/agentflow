@@ -2,6 +2,7 @@
 import DrawerCompanionPanel from '../DrawerCompanionPanel.vue';
 import DrawerRegion from '../DrawerRegion.vue';
 import IntegrationConnectionResult from './IntegrationConnectionResult.vue';
+import LoadingStatus from '../LoadingStatus.vue';
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
 import {AcornBox,AcornButton,AcornContentSection,AcornConfirmationDialog,AcornForm,AcornFormField,AcornInlineAlert,AcornLoadingIndicator,AcornMainContent,AcornStack,AcornSurfaceHeader,AcornTextArea} from '@es-agentflow/acorn-ui-vue';
@@ -87,7 +88,8 @@ holdStartupWhile(() => (!host.value && !hostError.value) || authoring.selected.v
     <div data-acorn-inline-alert-message><p>{{hostError}}</p></div>
     <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="loadHost">Retry authoring workspace</button></AcornButton></div>
    </AcornInlineAlert>
-   <AcornText v-else-if="host?.state!=='ready'" size="sm" role="status"><p>{{host?.state==='target-selection'?'Choose a workspace to author a tool.':'Checking the tool-authoring workspace…'}}</p></AcornText>
+   <AcornText v-else-if="host?.state==='target-selection'" size="sm" role="status"><p>Choose a workspace to author a tool.</p></AcornText>
+   <LoadingStatus v-else-if="host?.state!=='ready'" view message="Checking the tool-authoring workspace…" />
    <template v-else>
     <AcornInlineAlert v-if="authoring.chatError.value" tone="critical" announcement="assertive">
      <div data-acorn-inline-alert-message><p>{{authoring.chatError.value}}</p></div>
@@ -97,7 +99,7 @@ holdStartupWhile(() => (!host.value && !hostError.value) || authoring.selected.v
     <AcornText v-if="authoring.chatNotice.value" size="sm"><p>{{authoring.chatNotice.value}}</p></AcornText>
     <article v-for="entry in authoring.conversation.value?.messages??[]" :key="entry.id" :aria-label="entry.role==='user'?'Your message':'Assistant message'"><AcornStack><AcornText size="sm"><p><strong>{{entry.role==='user'?'You':'Assistant'}}</strong></p></AcornText><AcornText size="sm"><p>{{entry.text}}</p></AcornText></AcornStack></article>
     <template v-if="authoring.chatBusy.value"><AcornLoadingIndicator aria-hidden="true"/><AcornText size="sm" role="status"><p>{{waitingForConversation?'Loading the authoring conversation…':'Generating a tool-authoring response…'}}</p></AcornText></template>
-    <article v-for="artifact in authoring.conversation.value?.artifacts??[]" :key="artifact.id"><AcornContentSection><AcornHeading slot="heading" size="sm"><h2>{{artifact.title}}</h2></AcornHeading><AcornStack><AcornText v-if="!artifact.complete" size="sm"><p>Generating draft…</p></AcornText><AcornButton variant="secondary" size="sm"><button :id="'authoring-draft-'+artifact.id" type="button" :disabled="!artifact.complete" :aria-label="'Open draft '+artifact.title" :aria-expanded="authoring.selected.value?.ref.id===artifact.id" @click="authoring.openArtifact(artifact,$event.currentTarget as HTMLElement)">Open draft</button></AcornButton></AcornStack></AcornContentSection></article>
+    <article v-for="artifact in authoring.conversation.value?.artifacts??[]" :key="artifact.id"><AcornContentSection><AcornHeading slot="heading" size="sm"><h2>{{artifact.title}}</h2></AcornHeading><AcornStack><template v-if="!artifact.complete"><AcornLoadingIndicator aria-hidden="true"/><AcornText size="sm"><p>Generating draft…</p></AcornText></template><AcornButton variant="secondary" size="sm"><button :id="'authoring-draft-'+artifact.id" type="button" :disabled="!artifact.complete" :aria-label="'Open draft '+artifact.title" :aria-expanded="authoring.selected.value?.ref.id===artifact.id" @click="authoring.openArtifact(artifact,$event.currentTarget as HTMLElement)">Open draft</button></AcornButton></AcornStack></AcornContentSection></article>
    </template>
   </AcornStack></AcornBox></AcornMainContent>
   <AcornBox v-if="host?.state==='ready'&&!waitingForConversation"><AcornForm layout="vertical" control-size="sm"><form @submit.prevent="send"><AcornStack><AcornTextArea><AcornFormField label="Message"><textarea v-model="message" name="message" rows="3" :disabled="!canSendMessage"></textarea></AcornFormField></AcornTextArea><div class="tool-settings-actions"><AcornButton variant="primary" size="sm" :loading="authoring.chatBusy.value"><button type="submit" :disabled="!message.trim()||!canSendMessage">Send message</button></AcornButton></div></AcornStack></form></AcornForm></AcornBox>

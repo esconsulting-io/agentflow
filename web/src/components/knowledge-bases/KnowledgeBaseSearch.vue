@@ -4,6 +4,7 @@ import {computed,ref,shallowRef} from 'vue';
 import {AcornBadge,AcornButton,AcornConfigurationForm,AcornDisclosure,AcornEmptyState,AcornForm,AcornFormField,AcornInlineAlert,AcornInput,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import type {ConfigurationChangeDetail,ConfigurationFormConfiguration,DisclosureToggleDetail} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
+import LoadingStatus from '../LoadingStatus.vue';
 import {knowledgeBaseSearchCustom,knowledgeBaseSearchGroups,knowledgeBaseSearchNumber} from '../../lib/knowledge-base-search';
 import type {KnowledgeBaseSearch,KnowledgeBaseSearchOptions} from '../../lib/knowledge-base-search';
 const props=defineProps<{state:KnowledgeBaseSearch;available:boolean}>();
@@ -61,7 +62,7 @@ const failureMessage = computed(() => {
    <AcornText v-if="!available" size="sm"><p>Retrieval requires a connected SDK resource.</p></AcornText>
    <AcornButton variant="primary" size="sm"><button type="submit" :disabled="busy||!state.query.value.trim()||!available">Search</button></AcornButton>
   </AcornStack></form></AcornForm>
-  <AcornText v-if="busy" size="sm" role="status"><p>Searching for “{{ attemptedQuery }}”…</p></AcornText>
+  <LoadingStatus v-if="busy" :message="`Searching for “${attemptedQuery}”…`" />
   <ReadFailureAlert v-else-if="state.error.value" :message="failureMessage" :hide-action="state.phase.value !== 'error' || !available" @retry="emit('retry')" />
   <section v-if="!busy&&state.response.value&&state.submitted.value" aria-label="Search results"><AcornStack>
    <AcornHeading size="sm"><h3>{{ partial?'Partial results': 'Results' }} for “{{ state.submitted.value.payload.query }}”</h3></AcornHeading>

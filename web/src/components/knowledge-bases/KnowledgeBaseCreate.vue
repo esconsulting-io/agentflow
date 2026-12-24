@@ -293,8 +293,8 @@ watch(()=>props.validationAttempt,async()=>{
     <p>{{ error }}</p>
    </div>
    <div v-if="canCheck" data-acorn-inline-alert-actions>
-    <AcornButton variant="secondary" size="sm">
-     <button type="button" :disabled="checking" @click="emit('check')">{{ checking?'Checking…':'Check creation status' }}</button>
+    <AcornButton variant="secondary" size="sm" :loading="checking">
+     <button type="button" :disabled="checking" @click="emit('check')">Check creation status</button>
     </AcornButton>
    </div>
   </AcornInlineAlert></AcornStack>

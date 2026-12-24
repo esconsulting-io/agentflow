@@ -28,7 +28,7 @@ const phaseLabels = {
         <p v-else>No knowledge base ID has been returned yet.</p>
       </AcornText>
       <AcornText v-if="entry.error" size="sm"><p>{{ entry.error }}</p></AcornText>
-      <AcornButton v-if="(entry.operation && entry.indexingOutcome!=='Ready') || entry.phase==='uncertain'" variant="secondary" size="sm"><button type="button" :disabled="entry.checking||entry.phase==='submitting'" @click="store.check(entry.submissionId)">{{ entry.checking?'Checking…':'Check creation status' }}</button></AcornButton>
+      <AcornButton v-if="(entry.operation && entry.indexingOutcome!=='Ready') || entry.phase==='uncertain'" variant="secondary" size="sm" :loading="entry.checking"><button type="button" :disabled="entry.checking||entry.phase==='submitting'" @click="store.check(entry.submissionId)">Check creation status</button></AcornButton>
     </article>
   </AcornStack></section></AcornBox>
 </template>

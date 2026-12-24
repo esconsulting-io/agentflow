@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ExperimentRunScope from "./ExperimentRunScope.vue";
+import LoadingStatus from "../LoadingStatus.vue";
 import { formatModelName } from "../../lib/model-display";
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { AcornModelChip, AcornBox, AcornButton, AcornCodeViewer, AcornDialog, AcornInformationList, AcornStack } from "@es-agentflow/acorn-ui-vue";
@@ -76,7 +77,7 @@ onBeforeUnmount(() => operation?.abort());
         <header><AcornHeading size="sm"><h2 ref="heading" data-acorn-dialog-title tabindex="-1">Execution trace</h2></AcornHeading></header>
         <div data-acorn-dialog-body>
           <AcornBox><AcornStack>
-            <AcornText v-if="loading" role="status"><p>Loading saved trace…</p></AcornText>
+            <LoadingStatus v-if="loading" message="Loading saved trace…" />
             <template v-else-if="error">
               <AcornText role="alert"><p>{{ error }}</p></AcornText>
               <AcornButton variant="secondary" size="sm"><button type="button" @click="load">Retry trace</button></AcornButton>
@@ -120,8 +121,8 @@ onBeforeUnmount(() => operation?.abort());
                   </template>
                 </AcornStack>
               </div>
-              <AcornButton v-if="repository.getResponseDebug && !debug" variant="secondary" size="sm">
-                <button type="button" :disabled="debugLoading" @click="loadDebug">{{ debugLoading ? 'Loading debug details…' : 'Load debug details' }}</button>
+              <AcornButton v-if="repository.getResponseDebug && !debug" variant="secondary" size="sm" :loading="debugLoading">
+                <button type="button" :disabled="debugLoading" @click="loadDebug">Load debug details</button>
               </AcornButton>
               <AcornText v-if="debugError" role="status" size="sm"><p>{{ debugError }}</p></AcornText>
               <AcornText v-else-if="debug && !debug.length" role="status" size="sm"><p>No debug details were recorded for this response.</p></AcornText>
