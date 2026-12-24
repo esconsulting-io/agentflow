@@ -70,8 +70,21 @@ test('local/knowledge-base.create.name-required',async({page})=>{const api=await
 for(const [id,label,value] of [['description','Description','Rich saved description'],['group','Group','Customer success'],['tags','Tags',' one,  two,, three '],['icon','Icon','book-open'],['icon-color','Icon color','purple']] as const){
  test(`local/knowledge-base.create.${id}`,async({page})=>{const api=await installKnowledgeBases(page);await open(page);await choose(page,'Source','Website URL');if(id==='icon'||id==='icon-color')await openSettingsSection(panel(page),'Appearance settings');const field=panel(page).getByRole('textbox',{name:label,exact:true});await field.fill(value);await expect(field).toHaveValue(value);expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
 }
-test('local/knowledge-base.create.visibility',async({page})=>{await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());for(const value of ['Team','Organization','Private']){await choose(page,'Visibility',value);await expect(panel(page).getByRole('combobox',{name:'Visibility',exact:true})).toHaveText(value);}});
-test('local/knowledge-base.create.visibility-contract',async({page})=>{await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());await choose(page,'Visibility','Team');await expect(panel(page).getByText('Team and Organization visibility cannot be saved by this API. Creation uses the server’s default visibility.',{exact:true})).toBeVisible();});
+test('local/knowledge-base.create.visibility',async({page})=>{
+ await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());
+ const visibility=panel(page).getByRole('combobox',{name:'Visibility',exact:true});
+ await expect(visibility).toHaveText('Private');
+ await visibility.click();
+ await expect(page.getByRole('option')).toHaveText(['Private','Public']);
+ await page.getByRole('option',{name:'Public',exact:true}).click();
+ await expect(visibility).toHaveText('Public');
+});
+test('local/knowledge-base.create.visibility-contract',async({page})=>{
+ await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());
+ await choose(page,'Visibility','Public');
+ await cancel(page);await create(page).click();await input(page).setInputFiles(file('new.txt'));
+ await expect(panel(page).getByRole('combobox',{name:'Visibility',exact:true})).toHaveText('Private');
+});
 test('local/knowledge-base.list.icon-color',async({page})=>{const api=await installKnowledgeBases(page);Object.assign(api.records[0],{icon:'database',iconColor:'blue'});await page.goto(path);const icon=page.getByRole('button',{name:'Open Alpha handbook',exact:true}).locator('[data-record-icon]');await expect(icon).toHaveAttribute('data-record-icon','database');expect(await icon.evaluate(e=>(e as HTMLElement).style.color)).toContain('--acorn-avatar-palette-light-blue-foreground');});
 
 test('KP03 creation opens a modal drawer and retains the catalog at desktop and phone widths',async({page},info)=>{
