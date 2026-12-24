@@ -179,7 +179,9 @@ class KnowledgeBasesResource:
     def create_kb_from_files_api_v1_knowledge_bases_post(
         self,
         *,
-        body: MultipartBody[str | int | float | bool | JSONValue | None],
+        body: MultipartBody[
+            str | int | float | bool | models.Visibility | JSONValue | None
+        ],
         media_type: Literal['multipart/form-data'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
@@ -732,7 +734,9 @@ class KnowledgeBasesWithResponse:
     def create_kb_from_files_api_v1_knowledge_bases_post(
         self,
         *,
-        body: MultipartBody[str | int | float | bool | JSONValue | None],
+        body: MultipartBody[
+            str | int | float | bool | models.Visibility | JSONValue | None
+        ],
         media_type: Literal['multipart/form-data'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
@@ -1307,7 +1311,9 @@ class KnowledgeBasesWithRawResponse:
     def create_kb_from_files_api_v1_knowledge_bases_post(
         self,
         *,
-        body: MultipartBody[str | int | float | bool | JSONValue | None],
+        body: MultipartBody[
+            str | int | float | bool | models.Visibility | JSONValue | None
+        ],
         media_type: Literal['multipart/form-data'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
@@ -1829,7 +1835,9 @@ class KnowledgeBasesWithStreamingResponse:
     def create_kb_from_files_api_v1_knowledge_bases_post(
         self,
         *,
-        body: MultipartBody[str | int | float | bool | JSONValue | None],
+        body: MultipartBody[
+            str | int | float | bool | models.Visibility | JSONValue | None
+        ],
         media_type: Literal['multipart/form-data'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,

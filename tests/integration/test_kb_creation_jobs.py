@@ -167,6 +167,58 @@ async def _create_website(kb_admin_api, name: str):
     return payload
 
 
+@pytest.mark.parametrize("source", ["files", "website"])
+@pytest.mark.parametrize("visibility", [None, "private", "public"])
+async def test_visibility_survives_publication_and_controls_peer_reads(
+    cleanup, app_dependency_overrides, monkeypatch, source, visibility
+):
+    """A peer in the same tenant can discover and read only an explicitly shared KB."""
+    _serve_website(monkeypatch)
+    root = "/api/v1/knowledge-bases"
+    name = f"visibility-{uuid4()}"
+    data = {"name": name, "enable_llm_enrichment": "false"}
+    if visibility is not None:
+        data["visibility"] = visibility
+    if source == "website":
+        response = await _post(root + "/from-url", data={**data, "website_url": SEED, "max_crawl_depth": "0"})
+    else:
+        response = await _post(
+            root, data=data, files={"files": ("policy.txt", b"Course policies for guests.", "text/plain")}
+        )
+    assert response.status_code == 202, response.text
+    payload = response.json()
+    kb_id = payload["knowledge_base_id"]
+    cleanup.created.append(kb_id)
+    await run_creation_job(payload["job_id"])
+    detail_path = f"{root}/{kb_id}"
+    public = visibility == "public"
+
+    async def read_as(identity):
+        principal = authenticated_principal_fixture(
+            user_id=canonical_test_user_id(identity), tenant_name=cleanup.tenant, token_scopes=()
+        )
+        app_dependency_overrides[get_current_user] = lambda: principal
+        return await _get(detail_path)
+
+    owner = await read_as("auth0|kb-creator")
+    assert owner.status_code == 200, owner.text
+    assert owner.json()["is_public"] is public
+    peer = await read_as("auth0|kb-peer")
+    assert peer.status_code == (200 if public else 404), peer.text
+    catalog = await _get(root, params={"search": name})
+    assert catalog.status_code == 200, catalog.text
+    assert [row["id"] for row in catalog.json()] == ([kb_id] if public else [])
+    if not public:
+        assert (await _get(detail_path + "/sources")).status_code == 404
+        denied = await _post(detail_path + "/search", json={"query": "course policies"})
+        assert denied.status_code == 404, denied.text
+        if source == "files":
+            (original,) = (await read_source_file_page(kb_id=UUID(kb_id))).sources
+            params = {"source": "knowledge_base", "kb_id": kb_id, "document_id": original.document_id}
+            for path in ("viewer", "download"):
+                assert (await _get(f"/api/v1/documents/{path}", params=params)).status_code == 404
+
+
 async def test_file_creation_returns_job_and_publishes_without_any_agent_assignment(cleanup, main_agent):
     """202 + job; the worker activates the KB; MainAgent's existing assignments are untouched."""
     # The KB form omits the model when the user accepts the tenant's saved selection.

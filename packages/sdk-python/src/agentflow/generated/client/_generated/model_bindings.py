@@ -14514,87 +14514,90 @@ codec_2692: Final[PydanticCodec[str]] = PydanticCodec(str)
 codec_2693: Final[PydanticCodec[str]] = PydanticCodec(str)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request vector_db_type multipart/form-data)."""
 
-codec_2694: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
-"""Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request chunk_overlap multipart/form-data)."""
+codec_2694: Final[PydanticCodec[models.Visibility]] = PydanticCodec(models.Visibility)
+"""Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request visibility multipart/form-data)."""
 
 codec_2695: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
+"""Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request chunk_overlap multipart/form-data)."""
+
+codec_2696: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request chunk_size multipart/form-data)."""
 
-codec_2696: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2697: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request chunking_strategy multipart/form-data)."""
 
-codec_2697: Final[PydanticCodec[bool]] = PydanticCodec(bool)
+codec_2698: Final[PydanticCodec[bool]] = PydanticCodec(bool)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request enable_llm_enrichment multipart/form-data)."""
 
-codec_2698: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2699: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request kb_metadata multipart/form-data)."""
 
-codec_2699: Final[PydanticCodec[int]] = PydanticCodec(int)
+codec_2700: Final[PydanticCodec[int]] = PydanticCodec(int)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request max_chunks_per_file multipart/form-data)."""
 
-codec_2700: Final[PydanticCodec[int]] = PydanticCodec(int)
+codec_2701: Final[PydanticCodec[int]] = PydanticCodec(int)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request max_files multipart/form-data)."""
 
-codec_2701: Final[PydanticCodec[float]] = PydanticCodec(float)
+codec_2702: Final[PydanticCodec[float]] = PydanticCodec(float)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request overlap_percentage multipart/form-data)."""
 
-codec_2702: Final[PydanticCodec[bool]] = PydanticCodec(bool)
+codec_2703: Final[PydanticCodec[bool]] = PydanticCodec(bool)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request stream multipart/form-data)."""
 
-codec_2703: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2704: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1{knowledge_base_id}~1documents/post request_body (request replacement multipart/form-data)."""
-
-codec_2704: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
-    models.RunStreamEvent
-)
-"""Codec of /paths/~1api~1v1~1agents~1{agent_id}~1chat/post response_body (response 200 text/event-stream)."""
 
 codec_2705: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
-"""Codec of /paths/~1api~1v1~1agents~1{agent_id}~1sub-agents~1{sub_agent_id}~1run/post response_body (response 200 text/event-stream)."""
+"""Codec of /paths/~1api~1v1~1agents~1{agent_id}~1chat/post response_body (response 200 text/event-stream)."""
 
 codec_2706: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
-"""Codec of /paths/~1api~1v1~1agents~1{agent_id}~1tools~1{tool_id}~1run/post response_body (response 200 text/event-stream)."""
+"""Codec of /paths/~1api~1v1~1agents~1{agent_id}~1sub-agents~1{sub_agent_id}~1run/post response_body (response 200 text/event-stream)."""
 
 codec_2707: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
+"""Codec of /paths/~1api~1v1~1agents~1{agent_id}~1tools~1{tool_id}~1run/post response_body (response 200 text/event-stream)."""
+
+codec_2708: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+    models.RunStreamEvent
+)
 """Codec of /paths/~1api~1v1~1conversations~1{conversation_id}~1runs~1{run_id}~1events/get response_body (response 200 text/event-stream)."""
 
-codec_2708: Final[PydanticCodec[models.ConversationStreamEvent]] = PydanticCodec(
+codec_2709: Final[PydanticCodec[models.ConversationStreamEvent]] = PydanticCodec(
     models.ConversationStreamEvent
 )
 """Codec of /paths/~1api~1v1~1conversations~1{conversation_id}~1stream/get response_body (response 200 text/event-stream)."""
 
-codec_2709: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2710: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1conversations~1{conversation_id}~1turns/post response_body (response 200 text/event-stream)."""
 
-codec_2710: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2711: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1conversations~1{conversation_id}~1turns~1{message_id}~1regenerate/post response_body (response 200 text/event-stream)."""
 
-codec_2711: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2712: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1conversations~1{conversation_id}~1turns~1{message_id}~1retry/post response_body (response 200 text/event-stream)."""
 
-codec_2712: Final[PydanticCodec[models.KnowledgeBasePreviewEvent]] = PydanticCodec(
+codec_2713: Final[PydanticCodec[models.KnowledgeBasePreviewEvent]] = PydanticCodec(
     models.KnowledgeBasePreviewEvent
 )
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post response_body (response 200 text/event-stream)."""
 
-codec_2713: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2714: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1llm~1chat/post response_body (response 200 text/event-stream)."""
 
-codec_2714: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2715: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}~1events/get response_body (response 200 text/event-stream)."""

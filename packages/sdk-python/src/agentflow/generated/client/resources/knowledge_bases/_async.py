@@ -195,7 +195,9 @@ class AsyncKnowledgeBasesResource:
     async def create_kb_from_files_api_v1_knowledge_bases_post(
         self,
         *,
-        body: AsyncMultipartBody[str | int | float | bool | JSONValue | None],
+        body: AsyncMultipartBody[
+            str | int | float | bool | models.Visibility | JSONValue | None
+        ],
         media_type: Literal['multipart/form-data'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
@@ -794,7 +796,9 @@ class AsyncKnowledgeBasesWithResponse:
     async def create_kb_from_files_api_v1_knowledge_bases_post(
         self,
         *,
-        body: AsyncMultipartBody[str | int | float | bool | JSONValue | None],
+        body: AsyncMultipartBody[
+            str | int | float | bool | models.Visibility | JSONValue | None
+        ],
         media_type: Literal['multipart/form-data'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
@@ -1369,7 +1373,9 @@ class AsyncKnowledgeBasesWithRawResponse:
     async def create_kb_from_files_api_v1_knowledge_bases_post(
         self,
         *,
-        body: AsyncMultipartBody[str | int | float | bool | JSONValue | None],
+        body: AsyncMultipartBody[
+            str | int | float | bool | models.Visibility | JSONValue | None
+        ],
         media_type: Literal['multipart/form-data'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
@@ -1891,7 +1897,9 @@ class AsyncKnowledgeBasesWithStreamingResponse:
     def create_kb_from_files_api_v1_knowledge_bases_post(
         self,
         *,
-        body: AsyncMultipartBody[str | int | float | bool | JSONValue | None],
+        body: AsyncMultipartBody[
+            str | int | float | bool | models.Visibility | JSONValue | None
+        ],
         media_type: Literal['multipart/form-data'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,

@@ -13667,6 +13667,7 @@ OPERATION_370: Final[
                         PartPlan('reranker_model', codec=model_bindings.codec_2691),
                         PartPlan('tags', codec=model_bindings.codec_2692),
                         PartPlan('vector_db_type', codec=model_bindings.codec_2693),
+                        PartPlan('visibility', codec=model_bindings.codec_2694),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -13784,6 +13785,7 @@ OPERATION_373: Final[
                     FieldPlan('reranker_model', 'string'),
                     FieldPlan('tags', 'string'),
                     FieldPlan('vector_db_type', 'string'),
+                    FieldPlan('visibility', 'string'),
                     FieldPlan('website_url', 'string'),
                 ),
             ),
@@ -13846,20 +13848,20 @@ OPERATION_375: Final[
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('chunk_overlap', codec=model_bindings.codec_2694),
-                        PartPlan('chunk_size', codec=model_bindings.codec_2695),
-                        PartPlan('chunking_strategy', codec=model_bindings.codec_2696),
+                        PartPlan('chunk_overlap', codec=model_bindings.codec_2695),
+                        PartPlan('chunk_size', codec=model_bindings.codec_2696),
+                        PartPlan('chunking_strategy', codec=model_bindings.codec_2697),
                         PartPlan(
-                            'enable_llm_enrichment', codec=model_bindings.codec_2697
+                            'enable_llm_enrichment', codec=model_bindings.codec_2698
                         ),
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('kb_metadata', codec=model_bindings.codec_2698),
+                        PartPlan('kb_metadata', codec=model_bindings.codec_2699),
                         PartPlan(
-                            'max_chunks_per_file', codec=model_bindings.codec_2699
+                            'max_chunks_per_file', codec=model_bindings.codec_2700
                         ),
-                        PartPlan('max_files', codec=model_bindings.codec_2700),
-                        PartPlan('overlap_percentage', codec=model_bindings.codec_2701),
-                        PartPlan('stream', codec=model_bindings.codec_2702),
+                        PartPlan('max_files', codec=model_bindings.codec_2701),
+                        PartPlan('overlap_percentage', codec=model_bindings.codec_2702),
+                        PartPlan('stream', codec=model_bindings.codec_2703),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -14234,7 +14236,7 @@ OPERATION_385: Final[
                 form=MultipartForm(
                     parts=(
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('replacement', codec=model_bindings.codec_2703),
+                        PartPlan('replacement', codec=model_bindings.codec_2704),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
