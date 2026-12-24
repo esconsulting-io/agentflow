@@ -37,8 +37,8 @@ _WORD = re.compile(r"[A-Za-z]+")
 _CAMEL = re.compile(r"(?<=[a-z])[A-Z]")
 
 _SECRET = (
-    "Repository secret name read by the release machinery. Renaming it means creating the new secret in the "
-    "repository settings first, then changing this reference."
+    "Fallback to the old repository secret name next to its neutral replacement, until the repository swap: the "
+    "current repository holds only the old secret. Remove the fallback (and this entry) after the swap."
 )
 # Why each baselined file still names a customer. Reviewed by a Core owner; a file leaves when its count reaches 0.
 REASONS: dict[str, str] = {

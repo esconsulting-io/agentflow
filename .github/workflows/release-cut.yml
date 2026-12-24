@@ -20,11 +20,11 @@ run-name: Release cut ${{ inputs.channel || 'rc' }}${{ inputs.rc_tag && format('
 # The daily rc runs only while the repository variable DAILY_RC_ENABLED is `true`; set it to anything else to pause.
 #
 # Needs, in the `release` environment: variable RELEASE_APP_CLIENT_ID and secret RELEASE_APP_PRIVATE_KEY for the
-# agentflow-release GitHub App. Without them the cut fails before anything is created. Optional: the pin read token
-# below (contents: read on the repository variable REFERENCE_ROLLOUT_REPOSITORY) adds the reference deployment's pin
-# (its agentflow-package.lock) to the rehearsal baselines; without it the rehearsal still covers the last stable, the
-# previous rc and the latest five published alphas/dev builds, which include any pin a consumer's auto-pin bot keeps
-# near the head (docs/releasing.md, 2.4).
+# agentflow-release GitHub App. Without them the cut fails before anything is created. Optional: secret
+# REFERENCE_PIN_READ_TOKEN (contents: read on the repository variable REFERENCE_ROLLOUT_REPOSITORY) adds the
+# reference deployment's pin (its agentflow-package.lock) to the rehearsal baselines; without it the rehearsal still
+# covers the last stable, the previous rc and the latest five published alphas/dev builds, which include any pin a
+# consumer's auto-pin bot keeps near the head (docs/releasing.md, 2.4).
 
 on:
   workflow_dispatch:
@@ -269,13 +269,14 @@ jobs:
         id: pins
         if: needs.plan.outputs.channel != 'alpha'
         env:
-          # Secret name kept for compatibility with the repository settings; it reads REFERENCE_ROLLOUT_REPOSITORY.
-          GH_TOKEN: ${{ secrets.SYNCLY_PIN_READ_TOKEN }}
+          # Reads REFERENCE_ROLLOUT_REPOSITORY. The fallback to the old secret name goes away after the repository
+          # swap (the new repository has only REFERENCE_PIN_READ_TOKEN).
+          GH_TOKEN: ${{ secrets.REFERENCE_PIN_READ_TOKEN || secrets.SYNCLY_PIN_READ_TOKEN }}
           REFERENCE_ROLLOUT_REPOSITORY: ${{ vars.REFERENCE_ROLLOUT_REPOSITORY }}
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ] || [ -z "$REFERENCE_ROLLOUT_REPOSITORY" ]; then
-            echo "- Reference pin: not read (no pin read token or REFERENCE_ROLLOUT_REPOSITORY; optional)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Reference pin: not read (no REFERENCE_PIN_READ_TOKEN or REFERENCE_ROLLOUT_REPOSITORY; optional)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           pin="$(gh api "repos/$REFERENCE_ROLLOUT_REPOSITORY/contents/agentflow-package.lock" --jq .content | base64 -d | tr -d '[:space:]')"

@@ -54,7 +54,9 @@ jobs:
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-          REFERENCE_TOKEN: ${{ secrets.SYNCLY_DEV_NEXT_READ_TOKEN }}
+          # The fallback to the old secret name goes away after the repository swap (the new repository has only
+          # REFERENCE_DEPLOYMENT_READ_TOKEN).
+          REFERENCE_TOKEN: ${{ secrets.REFERENCE_DEPLOYMENT_READ_TOKEN || secrets.SYNCLY_DEV_NEXT_READ_TOKEN }}
           REFERENCE_ROLLOUT_REPOSITORY: ${{ vars.REFERENCE_ROLLOUT_REPOSITORY }}
           REFERENCE_SUITE_REPOSITORY: ${{ vars.REFERENCE_SUITE_REPOSITORY }}
         run: python -m scripts.release.auto_promote --github-output "$GITHUB_OUTPUT"

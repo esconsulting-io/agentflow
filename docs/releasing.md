@@ -106,8 +106,8 @@ Published as [`docs/compatibility.md`](compatibility.md). In short:
   previous version's `agentflow-serve` still reaches `/ready` on the new schema. A cut is **migration-risky** when that
   last check fails, an applied migration declares `backward_compatible = False`, or a table has fewer rows after the
   upgrade. Baselines are derived by Core itself: the last stable, the previous rc and the latest five published
-  alphas/dev builds, plus the reference deployment's actual pin when the optional pin read token is configured (see
-  the header of `release-cut.yml`). The rehearsal downloads every baseline's assets before any database work and
+  alphas/dev builds, plus the reference deployment's actual pin when the optional `REFERENCE_PIN_READ_TOKEN` secret
+  is configured (see the header of `release-cut.yml`). The rehearsal downloads every baseline's assets before any database work and
   verifies each against its manifest hashes.
 - **Full e2e suite:** Release cut calls `stack-e2e-full.yml` on the installed candidate wheel for rc and stable, and
   tags only if it passed (evidence `e2e: passed` with its summary link). Its `web smoke` job is advisory.
@@ -183,7 +183,7 @@ promotion before doing it.
 
 Pause or resume the daily rc with the repository variable `DAILY_RC_ENABLED`, and automatic promotion with
 `AUTO_PROMOTE_ENABLED` (`true` runs it; anything else pauses). Auto promote reads the reference deployment's rollouts
-with the read token named in `auto-promote.yml` (Actions and Contents read on `REFERENCE_ROLLOUT_REPOSITORY`, Actions
+with the secret `REFERENCE_DEPLOYMENT_READ_TOKEN` (Actions and Contents read on `REFERENCE_ROLLOUT_REPOSITORY`, Actions
 read on `REFERENCE_SUITE_REPOSITORY`). Dispatch it with `dry_run: true` (the default) to see what it would promote.
 
 Admin prerequisites: the release App and its `RELEASE_APP_CLIENT_ID` / `RELEASE_APP_PRIVATE_KEY` in the `release`
