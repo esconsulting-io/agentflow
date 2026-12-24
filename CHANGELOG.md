@@ -20,6 +20,26 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.21.0rc1] - 2026-12-24
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: leaves fewer rows in `agent_tools`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.21.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Offer optional PDF vision when creating a knowledge base in Acorn by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3
+* Release 0.20.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/4
+* Honor knowledge base visibility and default new file and website imports to private by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/5
+* Check private search denial alongside public catalog availability by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/7
+
+### New Contributors
+* @agentflow-release[bot] made their first contribution in https://github.com/esconsulting-io/agentflow/pull/4
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.20.0rc1...v0.21.0rc1
+
 ## [0.20.0rc1] - 2026-12-24
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
