@@ -20,6 +20,31 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.19.0rc2] - 2026-12-24
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: leaves fewer rows in `agent_tools`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.19.0rc2 -->
+
+### What's Changed
+#### Other changes
+* Separate the Model performance marker key from the candidate list by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/15
+* Keep evaluation results steady when opening candidate details by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/16
+* Adopt Acorn UI 0.87.129 and clarify plain Markdown skill uploads by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/13
+* Update browser tests for Acorn 0.87.129 and Core SDK 3.0.0-rc.4165 by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/17
+* Show standalone KB creation status when file counts are null by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/18
+* Keep AgentFlow split panels steady with shared Acorn 0.87.142 by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/19
+* Show only the clipped title or description on hover and focus by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/22
+* Cover saved chat search beyond the first page in Acorn 0.87.142 by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/21
+* Give mock web searches real citation handles and clarify scorecard criteria by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/23
+* Use an available embedding for new KBs and verify current index details by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/25
+* Judge required work against tool results and flag unsupported passes by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/24
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.19.0rc1...v0.19.0rc2
+
 ## [0.19.0rc1] - 2026-12-23
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
