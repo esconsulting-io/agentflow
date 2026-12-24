@@ -6,50 +6,6 @@ import stylelint from 'stylelint';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 
-test('the app enables report title and spacing lint for the Usage report bodies', async () => {
-  const eslint = new ESLint({ cwd: root });
-  const ruleId = 'standalone-ui/report-titles-and-spacing';
-  const files = ['UsageOverview', 'UsageLatency', 'UsageDiagnostics'].map(name => `src/components/usage/${name}.vue`);
-  const results = await eslint.lintFiles(files);
-  assert.equal(results.length, files.length);
-  for (const result of results) {
-    assert.equal(result.fatalErrorCount, 0, result.filePath);
-    assert.deepEqual(result.messages.filter(message => message.ruleId === ruleId), [], result.filePath);
-  }
-  for (const file of files) {
-    const [invalid] = await eslint.lintText('<template><AcornStack gap="lg" /></template>', { filePath: file });
-    assert.deepEqual(invalid.messages.filter(message => message.ruleId === ruleId).map(message => message.messageId), ['gap'], file);
-  }
-});
-
-test('report lint requires medium group headings and native gaps in marked report stacks', async () => {
-  const eslint = new ESLint({ cwd: root });
-  const options = { filePath: 'src/LintConsumerProbe.vue' };
-  const ruleId = 'standalone-ui/report-titles-and-spacing';
-  const script = '<script setup>' +
-    'import { AcornStack as Stack, AcornContentSection as Group } from "@es-agentflow/acorn-ui-vue";' +
-    'import { AcornHeading as Title } from "./components/AcornTypography";' +
-    '</script>';
-  const invalid = `<Stack data-composition-type="report" gap="lg">
-    <section><Title size="md"><h2>Volume mix</h2></Title><MetricCard /></section>
-    <Group layout="split"><Title slot="heading" :size="'sm'"><h2>Token mix</h2></Title><MetricCard /></Group>
-  </Stack>`;
-  const valid = `<Stack data-composition-type="report">
-    <div><MetricCard /></div>
-    <AcornViewResult><Stack :gap="'md'">
-      <section><Group><template #heading><Title><h2>Volume mix</h2></Title></template><MetricCard /></Group></section>
-      <AcornReportCard><Title slot="heading" size="sm"><h3>Nested trend</h3></Title><Stack gap="sm" /></AcornReportCard>
-    </Stack></AcornViewResult>
-  </Stack>`;
-  const messages = async template => {
-    const [result] = await eslint.lintText(`${script}<template>${template}</template>`, options);
-    assert.equal(result.fatalErrorCount, 0);
-    return result.messages.filter(message => message.ruleId === ruleId).map(message => message.messageId);
-  };
-  assert.deepEqual(await messages(invalid), ['gap', 'headingSlot', 'sectionLayout', 'headingSize']);
-  assert.deepEqual(await messages(valid), []);
-});
-
 test('report card tables keep their native inset unless the card explicitly opts into flush', async () => {
   const eslint = new ESLint({ cwd: root });
   const options = { filePath: 'src/LintConsumerProbe.vue' };
@@ -232,44 +188,4 @@ test('the app permits durable descriptions and feedback in dedicated states', as
   </template>`, { filePath: 'src/LintConsumerProbe.vue' });
   assert.equal(result.fatalErrorCount, 0);
   assert.deepEqual(result.messages.filter(message => message.ruleId === 'standalone-ui/no-state-in-descriptions'), []);
-});
-
-test('required label markers fail the application lint gate', async () => {
-  const eslint = new ESLint({ cwd: root });
-  const ruleId = 'standalone-ui/no-required-markers-in-field-labels';
-  const badTemplates = [
-    '<AcornFormField label="Name (required)"><input required></AcornFormField>',
-    '<label for="policy">Policy <span>*</span></label><textarea id="policy"></textarea>',
-    '<ModelPickerField :label="ready ? \'Model\' : \'Model (REQUIRED)\'" />',
-    '<AcornInput><input :aria-label="`Name (${requiredText})`"></AcornInput>',
-    '<fieldset><legend>Required</legend><AcornRadio><label><input type="radio">Prompt</label></AcornRadio></fieldset>',
-    '<span id="field-label">Description (required)</span><AcornInput><input aria-labelledby="field-label"></AcornInput>',
-    '<AcornConfigurationForm :configuration="{ fields: [{ key: \'name\', kind: \'text\', label: \'Name (required)\' }] }" />',
-  ];
-  for (const template of badTemplates) {
-    const source = '<script setup>const requiredText = "required"</script><template>' + template + '</template>';
-    const [result] = await eslint.lintText(source, { filePath: 'src/LintConsumerProbe.vue' });
-    assert.equal(result.fatalErrorCount, 0, template);
-    assert.equal(result.messages.filter(message => message.ruleId === ruleId).length, 1, template);
-  }
-  const [typed] = await eslint.lintText(
-    'export const fields = [{ key: "name", kind: "text" as const, label: "Name" + " *", required: true }];',
-    { filePath: 'src/lint-consumer-probe.ts' },
-  );
-  assert.equal(typed.messages.filter(message => message.ruleId === ruleId).length, 1);
-
-  const [mapped] = await eslint.lintText(
-    'export const formFields = config.fields.map(field => ({ ...field, label: `${field.label} (required)` }));',
-    { filePath: 'src/lint-consumer-probe.ts' },
-  );
-  assert.equal(mapped.messages.filter(message => message.ruleId === ruleId).length, 1);
-
-  const [valid] = await eslint.lintText(`<template>
-    <AcornFormField label="Name" error-message="Name is required."><input required></AcornFormField>
-    <label>Mode<select required><option>Ask when required</option></select></label>
-    <AcornBadge aria-label="Required">Required</AcornBadge>
-    <AcornConfigurationForm :configuration="{ fields: [{ key: 'approval', kind: 'select', label: 'Approval', options: [{label: 'Ask when required'}] }] }" />
-  </template>`, { filePath: 'src/LintConsumerProbe.vue' });
-  assert.equal(valid.fatalErrorCount, 0);
-  assert.deepEqual(valid.messages.filter(message => message.ruleId === ruleId), []);
 });

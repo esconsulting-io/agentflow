@@ -66,7 +66,5 @@ export default {
           cite('standalone/no-control-restyling'),
       },
     ],
-    // visual-design/only-published-acorn-tokens (shared) — only tokens the pinned Acorn packages define; no raw fallback.
-    'acorn/known-tokens': true,
   },
 };

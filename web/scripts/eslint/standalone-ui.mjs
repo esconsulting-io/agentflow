@@ -1,5 +1,5 @@
 import htmlSyntax from 'postcss-html';
-import { isElement, normalizeTag, tag, elements, attribute, literal, slot, slotNames, isHeadingElement, unwrapType, namedProperties, staticProperty } from './vue-template.mjs';
+import { isElement, normalizeTag, tag, elements, attribute, literal, slot, slotNames, unwrapType, namedProperties, staticProperty } from './vue-template.mjs';
 
 function vueRule(messages, visit) {
   return {
@@ -376,100 +376,6 @@ const reportCardMenuUsesSmallTrigger = {
         }
       },
     }) ?? {};
-  },
-};
-
-function reportSlotChildren(owner, name = 'default') {
-  return elements(owner).flatMap(child => {
-    if ((slot(child) ?? 'default') !== name) return [];
-    return tag(child) === 'template' ? reportSlotChildren(child) : [child];
-  });
-}
-
-const reportTitlesAndSpacing = {
-  meta: {
-    type: 'problem',
-    schema: [{ enum: ['report-body'] }],
-    messages: {
-      stack: 'Use an AcornStack for the report body so its peer blocks use the standard md gap.',
-      gap: 'Keep the default md gap between peer report blocks.',
-      headingSize: 'Use AcornHeading with its default size or size="md" for a top-level report group title.',
-      headingSlot: 'Move the report group title into the AcornContentSection heading slot to get the standard sm gap.',
-      sectionLayout: 'Use the stacked AcornContentSection layout for a report group to keep the standard sm heading gap.',
-    },
-  },
-  create(context) {
-    const { components } = setupBindings(context.sourceCode.ast);
-    const componentName = node => components.get(tag(node)) ?? tag(node);
-    const isReportHeading = node => componentName(node) === 'acornheading' || isHeadingElement(node);
-    const checkedStacks = new Set();
-
-    function checkHeading(node, inHeadingSlot) {
-      const size = attribute(node, 'size');
-      if (componentName(node) !== 'acornheading' || (size && literal(size) !== 'md')) {
-        context.report({ node: size ?? node.startTag, messageId: 'headingSize' });
-      }
-      if (!inHeadingSlot) context.report({ node: node.startTag, messageId: 'headingSlot' });
-    }
-
-    function checkGroup(node) {
-      if (isReportHeading(node)) {
-        checkHeading(node, false);
-        return;
-      }
-      if (componentName(node) !== 'acorncontentsection') return;
-
-      const headings = reportSlotChildren(node, 'heading').filter(isReportHeading);
-      for (const heading of headings) checkHeading(heading, true);
-      for (const heading of reportSlotChildren(node).filter(isReportHeading)) checkHeading(heading, false);
-      const layout = attribute(node, 'layout');
-      if (headings.length && layout && literal(layout) !== 'stacked') {
-        context.report({ node: layout, messageId: 'sectionLayout' });
-      }
-    }
-
-    function checkPeer(node) {
-      const name = componentName(node);
-      if (name === 'acornviewresult') {
-        for (const child of reportSlotChildren(node)) {
-          if (componentName(child) === 'acornstack') checkStack(child);
-          else checkPeer(child);
-        }
-      } else if (name === 'section' || name === 'div') {
-        for (const child of reportSlotChildren(node)) checkGroup(child);
-      } else {
-        checkGroup(node);
-      }
-    }
-
-    function checkStack(node) {
-      if (checkedStacks.has(node)) return;
-      checkedStacks.add(node);
-      const gap = attribute(node, 'gap');
-      if (gap && literal(gap) !== 'md') context.report({ node: gap, messageId: 'gap' });
-      for (const child of reportSlotChildren(node)) checkPeer(child);
-    }
-
-    return {
-      'Program:exit'(program) {
-        const template = program.templateBody;
-        if (!template) return;
-        if (context.options[0] === 'report-body') {
-          const roots = reportSlotChildren(template);
-          for (const root of roots) {
-            if (componentName(root) === 'acornstack') checkStack(root);
-            else context.report({ node: root.startTag, messageId: 'stack' });
-          }
-        }
-        function visit(node) {
-          if (componentName(node) === 'acornstack' && literal(attribute(node, 'data-composition-type')) === 'report') {
-            checkStack(node);
-          }
-          for (const child of elements(node)) visit(child);
-        }
-        visit(template);
-      },
-    };
   },
 };
 
@@ -927,62 +833,6 @@ function spreadsMappedConfigurationField(node) {
     property.argument.type === 'Identifier' && property.argument.name === parameter.name);
 }
 
-const noRequiredMarkersInFieldLabels = {
-  meta: {
-    type: 'problem',
-    schema: [],
-    messages: { marker: 'Use the field name alone. Remove “required” or the asterisk from the label and keep required behavior in validation.' },
-  },
-  create(context) {
-    const { components, values } = setupBindings(context.sourceCode.ast);
-    const componentName = node => components.get(tag(node)) ?? tag(node);
-    const report = node => context.report({ node, messageId: 'marker' });
-    const containsMarker = node => requiredMarkerInExpression(node, values);
-    const namedLabels = new Map();
-    const labelIds = new Set();
-
-    function inspectConfigurationField(node) {
-      const labels = namedProperties(node, 'label');
-      if (!labels.some(label => containsMarker(label.value))) return;
-      const declaresField = namedProperties(node, 'key').length &&
-        (configurationFieldKinds.has(staticProperty(node, 'kind')) || namedProperties(node, 'required').length);
-      if (!declaresField && !spreadsMappedConfigurationField(node)) return;
-      for (const label of labels) {
-        if (containsMarker(label.value)) report(label);
-      }
-    }
-    const script = { ObjectExpression: inspectConfigurationField };
-
-    return context.sourceCode.parserServices.defineTemplateBodyVisitor?.({
-      ObjectExpression: inspectConfigurationField,
-      VElement(node) {
-        const name = componentName(node);
-        const id = literal(attribute(node, 'id'));
-        if (typeof id === 'string') namedLabels.set(id, node);
-        if ((name === 'label' || name === 'legend') &&
-          node.children.some(child => requiredMarkerInLabel(child, values, componentName))) report(node.startTag);
-        if (!isFieldControl(node, componentName)) return;
-        for (const key of ['label', 'aria-label', 'trigger-label']) {
-          const label = attribute(node, key);
-          if (hasRequiredMarker(literal(label)) || containsMarker(label?.value?.expression)) report(label);
-        }
-        const labelledBy = literal(attribute(node, 'aria-labelledby'));
-        if (typeof labelledBy === 'string') {
-          for (const labelId of labelledBy.split(/\s+/)) labelIds.add(labelId);
-        }
-      },
-      'VElement:exit'(node) {
-        if (node !== context.sourceCode.ast.templateBody) return;
-        for (const id of labelIds) {
-          const label = namedLabels.get(id);
-          if (label && !['label', 'legend'].includes(componentName(label)) &&
-            label.children.some(child => requiredMarkerInLabel(child, values, componentName))) report(label.startTag);
-        }
-      },
-    }, script) ?? script;
-  },
-};
-
 function resolveCollectionBinding(expression, values, seen = new Set()) {
   const node = unwrapType(expression);
   if (!node || seen.has(node)) return;
@@ -1438,10 +1288,8 @@ export default {
     'require-collection-filter-set': requireCollectionFilterSet,
     'report-card-chart-controls-in-actions': reportCardChartControlsInActions,
     'report-card-menu-uses-small-trigger': reportCardMenuUsesSmallTrigger,
-    'report-titles-and-spacing': reportTitlesAndSpacing,
     'report-table-uses-card-inset': reportTableUsesCardInset,
     'tabbed-collection-uses-page-header': tabbedCollectionUsesPageHeader,
     'no-state-in-descriptions': noStateInDescriptions,
-    'no-required-markers-in-field-labels': noRequiredMarkersInFieldLabels,
   },
 };

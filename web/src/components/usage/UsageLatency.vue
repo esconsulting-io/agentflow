@@ -67,14 +67,12 @@ const trendChart = computed<ChartValue>(() => {
 </script>
 <template>
   <AcornStack>
-    <section v-for="group in groups" :key="group.label" role="region" :aria-label="group.label">
-      <AcornContentSection>
-        <AcornHeading slot="heading" size="md"><h2>{{ group.label }}</h2></AcornHeading>
-        <div class="usage-latency-metrics">
-          <MetricCard v-for="metric in group.values" :key="metric.label" :label="metric.label" :value="metric.value" :tile="true" :chart="metric.series && hasSeries(metric.series) ? tileCharts[metric.series] : undefined" :chart-summary="`${metric.label} by day`" delta-description="vs prior" :delta-badge="usageDelta(comparison, metric.deltaKey)" />
-        </div>
-      </AcornContentSection>
-    </section>
+    <AcornContentSection v-for="group in groups" :key="group.label" role="region" :aria-label="group.label">
+      <AcornHeading slot="heading" size="md"><h2>{{ group.label }}</h2></AcornHeading>
+      <div class="usage-latency-metrics">
+        <MetricCard v-for="metric in group.values" :key="metric.label" :label="metric.label" :value="metric.value" :tile="true" :chart="metric.series && hasSeries(metric.series) ? tileCharts[metric.series] : undefined" :chart-summary="`${metric.label} by day`" delta-description="vs prior" :delta-badge="usageDelta(comparison, metric.deltaKey)" />
+      </div>
+    </AcornContentSection>
     <ChartReportCard
       title="Latency over time" description="Daily average and P95 request latency in milliseconds."
       :value="hasTiming ? trendChart : undefined" kind="line"

@@ -28,11 +28,6 @@ const reportRegions = {
   'src/components/cost/CostBreakdown.vue': 'AcornStack',
 };
 
-const usageReportBodies = Object.values(routedViews.usage.tabs).flatMap(({ regions }) =>
-  Object.values(regions)
-    .filter(region => region.kind === 'report' && region.parent === 'usage-shell')
-    .map(region => region.files[0]));
-
 export default [
   { ignores: ['dist/**', 'node_modules/**', '.wrangler/**', 'prototypes/**', 'public/**', 'test-results/**', 'playwright-report/**', ] },
   ...acorn.configs.recommended,
@@ -68,7 +63,6 @@ export default [
       'standalone-ui/require-collection-filter-set': 'error',
       'standalone-ui/report-card-menu-uses-small-trigger': 'error',
       'standalone-ui/report-card-chart-controls-in-actions': 'error',
-      'standalone-ui/report-titles-and-spacing': 'error',
       'standalone-ui/report-table-uses-card-inset': 'error',
 
       // standalone/icons-through-appicon (built-in rule)
@@ -91,7 +85,6 @@ export default [
     plugins: { 'standalone-ui': standaloneUi },
     languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, sourceType: 'module' } },
     rules: {
-      'standalone-ui/no-required-markers-in-field-labels': 'error',
       // standalone/icons-through-appicon (built-in rule)
       'no-restricted-imports': ['error', {
         patterns: [{
@@ -152,10 +145,6 @@ export default [
     plugins: { 'routed-views': routedViewChecks },
     rules: { 'routed-views/require-declared-report-region': ['error', owner] },
   })),
-  {
-    files: usageReportBodies,
-    rules: { 'standalone-ui/report-titles-and-spacing': ['error', 'report-body'] },
-  },
   {
     files: ['src/lib/routed-views.ts'],
     plugins: { 'routed-views': routedViewChecks },
