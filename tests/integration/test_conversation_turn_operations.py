@@ -213,7 +213,6 @@ async def test_new_turn_rejects_creation_control_and_invalid_delivery_before_adm
         {**body, "delivery": {"mode": "callback", "url": "https://callback.test"}},
         {**body, "delivery": {"mode": "complete", "verbose": "true"}},
         {**body, "agent_id": " padded "},
-        {**body, "overrides": {"retrieval_mode": None}},
     ]
     for payload in invalid:
         response = await client.post(f"/api/v1/conversations/{conversation}/turns", json=payload)

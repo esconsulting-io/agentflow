@@ -31,7 +31,6 @@ test("SDK repository combines real SDK root/specialist responses and does not co
 });
 test("SDK all-agent listing merges specialists by permanent identity and reserves Always on for MainAgent", async () => {
   const { repository, api } = setup();
-  Object.assign(api.sub, { retrieval_mode: "both" });
   api.roots.unshift({ ...api.roots[0], id: specialistId, name: api.sub.name, display_name: api.sub.display_name });
   const catalog = await repository.list(signal());assert.equal(catalog.agents.length, 2);assert.equal(catalog.agents.filter(agent => agent.kind === "main").length, 1);assert.equal(catalog.agents.find(agent => agent.id === specialistId)?.kind, "specialist");
   const detail = await repository.detail(specialistId, signal());assert.deepEqual(detail.parents, ["SDK Coordinator"]);assert.deepEqual(await repository.readChildAgents(specialistId, signal()), []);

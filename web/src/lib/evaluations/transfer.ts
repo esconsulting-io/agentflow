@@ -46,7 +46,9 @@ function readJson(text: string): CaseInput[] {
       const item = value as Record<string, unknown>;
       if (!Array.isArray(item.turns) || !item.turns.length) throw new Error("A question needs at least one turn.");
       if (Object.hasOwn(item,"scenario_id") && Object.hasOwn(item,"id") && item.scenario_id !== item.id) throw new Error("Scenario IDs disagree.");
-      return { scenario_id: optionalId(item.scenario_id ?? item.id), eval_environment: optionalId(item.eval_environment),
+      const mode = item.tool_effects_mode;
+      if (mode != null && mode !== "isolated" && mode !== "live") throw new Error("Invalid tool effects mode.");
+      return { ...(mode != null ? { tool_effects_mode: mode } : {}), scenario_id: optionalId(item.scenario_id ?? item.id), eval_environment: optionalId(item.eval_environment),
         turns: item.turns.map(readTurn), ...(Object.hasOwn(item, "tool_mocks") ? { tool_mocks: readMocks(item.tool_mocks) } : {}) };
     } catch (error) { throw new Error(`Question ${index + 1}. ${(error as Error).message}`); }
   });
@@ -94,7 +96,7 @@ export function importQuestions(source: string): CaseInput[] {
   return questions;
 }
 export function canExportCsv(set: SetInput) {
-  return set.eval_environment == null && set.questions.every(item => item.turns.length === 1 && !item.scenario_id && !item.eval_environment &&
+  return set.eval_environment == null && set.questions.every(item => item.tool_effects_mode == null && item.turns.length === 1 && !item.scenario_id && !item.eval_environment &&
     !item.tool_mocks?.length && item.turns.every(turn => !turn.turn_id && !turn.required_tool_calls?.length && !turn.forbidden_tool_calls?.length));
 }
 export function exportQuestions(set: SetInput, format: "json" | "csv") {

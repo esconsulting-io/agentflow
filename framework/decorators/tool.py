@@ -116,6 +116,7 @@ def tool(
     concurrency: ToolConcurrencyMode = "bounded",
     parallel_safe: bool = False,
     side_effects: ToolSideEffects = "unclassified",
+    conversation_local: bool = False,
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
     required_artifacts: tuple[str, ...] = (),
@@ -163,6 +164,7 @@ def tool(
         concurrency: Bounded operations share root and tenant capacity. Coordination is reserved for tools
             waiting on or controlling user/parent/child/event work; they must not occupy their children's capacity.
         parallel_safe: The implementation may overlap other explicitly safe operations in the same root.
+        conversation_local: All effects are confined to the current conversation, including in isolated runs.
         side_effects: Replay policy; idempotent implementations own external-operation deduplication.
             Undeclared operations run exclusively. This is code-owned, not a model or tenant override.
         requires_sub_agents: Whether the tool only acts on sub-agents the calling agent delegates to, so an agent
@@ -273,6 +275,7 @@ def tool(
                 concurrency=concurrency,
                 parallel_safe=parallel_safe,
                 side_effects=side_effects,
+                conversation_local=conversation_local,
                 runtime_visibility=runtime_visibility,
                 requires_sub_agents=requires_sub_agents,
                 required_artifacts=required_artifacts,

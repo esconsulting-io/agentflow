@@ -49,7 +49,6 @@ _PROMPT_BLOCK_RE = re.compile(
 )
 
 _KNOWLEDGE_TAGS = {
-    "retrieved_knowledge",
     "attached_document",
     "resolved_mention",
     "archival_memory",

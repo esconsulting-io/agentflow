@@ -29,12 +29,9 @@ from app.endpoints.agent_assignment_routes import (
 )
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.chat_preparation import (
-    KnowledgeSearchOutcome,
     auto_recall_warnings,
     context_loading_warning_block,
-    search_knowledge_bases_best_effort,
 )
-from app.endpoints.context_loading_warnings import ContextLoadingWarning
 from app.endpoints.knowledge_base_scope import (
     bind_knowledge_base_scope_authority,
     resolve_requested_agent_knowledge_base_scope,
@@ -57,7 +54,6 @@ from app.endpoints.shared import (
     RenderedPromptBlock,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
-    UnavailablePromptSection,
     _add_memory_recall_to_turn,
     _resolve_agent_db_id,
     get_agent_by_id,
@@ -111,7 +107,6 @@ from framework.file_inputs.user_content import build_user_content
 from framework.identity.authorization import principal_can_see_tool, principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.catalog import list_knowledge_bases
-from framework.knowledge.kb_retrieval_options import resolve_agent_retrieval_options
 from framework.knowledge.runtime_scope import runtime_principal_can_read_owner
 from framework.llm.litellm_service import LLMRateLimitExceeded, get_llm_service
 from framework.llm.providers.chat import InputTokenCounter
@@ -170,7 +165,6 @@ from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_errors import PromptBlockContractError
 from framework.utils.prompt_validation import validate_prompt_block_ids
-from framework.utils.retrieval_mode import RetrievalMode, resolve_retrieval_mode
 from framework.vision.file_status import is_ready_vision_file
 
 router = APIRouter(tags=["prompt-blocks"])
@@ -612,9 +606,6 @@ async def _build_draft_preview_agent(
         voice=definition.voice,
         style=definition.style,
         verbosity=definition.verbosity,
-        retrieval_mode=definition.retrieval_mode
-        if saved_agent is None or "retrieval_mode" in definition.model_fields_set
-        else saved_agent.config.retrieval_mode,
         kb_retrieval_options=definition.kb_retrieval_options,
         memory_policy=definition.memory_policy,
     )
@@ -690,7 +681,6 @@ class RenderedAgentRequest:
     tools: list[dict[str, Any]]
     model: str | None
     file_contents: list[dict[str, Any]]
-    kb_warnings: list[ContextLoadingWarning]
     knowledge_base_ids: list[str] | None
     effective_block_ids: list[str]
     catalog: list[PromptBlockCatalogItem]
@@ -836,7 +826,6 @@ class _PromptPreview:
             ),
             model=self.model,
             file_contents=self.file_contents,
-            kb_warnings=self.kb_search.warnings,
             knowledge_base_ids=self.allowed_kb_ids,
             effective_block_ids=self.effective_block_ids,
             catalog=self.preview_catalog,
@@ -891,7 +880,6 @@ class _PromptPreview:
         if self.agent._db_agent_id:
             set_agent_id(self.agent._db_agent_id)
         set_agent_name(self.agent.name)
-        self.retrieval_mode: RetrievalMode = resolve_retrieval_mode(self.agent.config.retrieval_mode, None)
         self.agent_db_id = _resolve_agent_db_id(self.agent, self.id)
 
     async def _resolve_tools(self) -> None:
@@ -926,7 +914,6 @@ class _PromptPreview:
                 requested_kb_ids=self.request.knowledge_bases,
                 current_user=self.current_user,
                 http_request=self.http_request,
-                resolve_default_catalog=self.retrieval_mode != "tool_calls",
             )
 
             if self.request.skills is not None:
@@ -946,7 +933,6 @@ class _PromptPreview:
                     memory_enabled=self.memory_enabled,
                     chat_search_enabled=self.chat_search_enabled,
                 ),
-                retrieval_mode=self.retrieval_mode,
             )
 
     async def _gather_context(self) -> None:
@@ -963,20 +949,6 @@ class _PromptPreview:
                     exc_info=True,
                 )
                 return ContextRefResolution([], [])
-
-        self.retrieval_options = resolve_agent_retrieval_options(self.agent.config.kb_retrieval_options, None)
-
-        async def _search_kb() -> KnowledgeSearchOutcome:
-            if self.retrieval_mode == "tool_calls" or not self.request.message:
-                return KnowledgeSearchOutcome(None, [])
-            return await search_knowledge_bases_best_effort(
-                self.allowed_kb_ids,
-                message=self.request.message,
-                model=self.request.model,
-                retrieval_options=self.retrieval_options,
-                conversation_history_for_rewrite=None,
-                failure_label="Knowledge base search for preview",
-            )
 
         self.prompt_configs = (
             {} if self.request.prompt_config is not None else await load_prompt_configs(self.current_user.user_id)
@@ -1014,7 +986,6 @@ class _PromptPreview:
             gather_authorized_attachment_contents(self.request.attachment_ids, self.current_user)
         )
         context_refs_task = asyncio.create_task(_resolve_context_refs())
-        kb_results_task = asyncio.create_task(_search_kb())
         # Disabled recall types are not scheduled.
         self.archival_recall_task = (
             asyncio.create_task(
@@ -1072,12 +1043,11 @@ class _PromptPreview:
                 )
                 raise _saved_prompt_configuration_invalid(exc) from exc
 
-        preview_tasks = [file_contents_task, context_refs_task, kb_results_task, user_profile_task, *recall_tasks]
+        preview_tasks = [file_contents_task, context_refs_task, user_profile_task, *recall_tasks]
         try:
             self.preview_results = await asyncio.gather(
                 cast(Awaitable[Any], file_contents_task),
                 cast(Awaitable[Any], context_refs_task),
-                cast(Awaitable[Any], kb_results_task),
                 cast(Awaitable[Any], _build_preview_prompt_blocks()),
                 cast(Awaitable[Any], user_profile_task),
                 *(cast(Awaitable[Any], task) for task in recall_tasks),
@@ -1091,11 +1061,9 @@ class _PromptPreview:
         self.file_contents = cast(list[dict[str, Any]], self.preview_results[0])
         self.context_resolution = cast(ContextRefResolution, self.preview_results[1])
         self.all_entities = self.context_resolution.entities
-        self.kb_search = cast(KnowledgeSearchOutcome, self.preview_results[2])
-        self.kb_results = self.kb_search.results
         self.context_blocks_snapshot, self.db_prompt_blocks = cast(
             tuple[dict[str, str], list[PromptBlockDefinition]],
-            self.preview_results[3],
+            self.preview_results[2],
         )
         if self.prospective_context_blocks is not None:
             for name in _RESOURCE_CATALOG_BLOCK_NAMES:
@@ -1121,7 +1089,7 @@ class _PromptPreview:
                 )
                 raise _saved_prompt_configuration_invalid(exc) from exc
             raise _composition_invalid("Invalid prompt composition.", exc) from exc
-        self.user_profile = cast(RequestUserProfile | None, self.preview_results[4])
+        self.user_profile = cast(RequestUserProfile | None, self.preview_results[3])
         self.archival_recall = (
             cast(AutoRecallOutcome[MemoryRecallMatch], self.archival_recall_task.result())
             if self.archival_recall_task is not None
@@ -1145,12 +1113,9 @@ class _PromptPreview:
             self.model = await resolve_vision_model(self.current_user.tenant_name, self.model)
 
         llm_input = message_text
-        if self.kb_results or self.file_contents or self.all_entities or self.context_resolution.unavailable:
+        if self.file_contents or self.all_entities or self.context_resolution.unavailable:
             packed = build_llm_input_with_context_tags(
                 message=llm_input,
-                model=self.model,
-                kb_results=self.kb_results,
-                max_kb_results_per_kb=self.retrieval_options.context_chunk_limit,
                 attachments=[attached_document(content) for content in self.file_contents],
                 entities=self.all_entities,
                 unavailable=self.context_resolution.unavailable,
@@ -1179,7 +1144,6 @@ class _PromptPreview:
         )
         warning_block = context_loading_warning_block(
             [
-                *self.kb_search.warnings,
                 *auto_recall_warnings("Saved memories", self.archival_recall),
                 *auto_recall_warnings("Past conversations", self.conversation_recall),
             ]
@@ -1208,7 +1172,6 @@ class _PromptPreview:
             session_context=self.request.session_context,
         )
         self.request_context.agent_invocation_mode = self.request.invocation_mode
-        self.request_context.retrieval_mode = self.retrieval_mode
         self.request_context.set_memory_policy(self.memory_policy)
         self.prompt_block_overrides = render_prompt_block_templates(
             registered_prompt_block_overrides(self.db_prompt_blocks),
@@ -1347,8 +1310,5 @@ async def _preview_response(
         ],
         rendered_blocks=rendered_blocks,
         invocation_mode=request.invocation_mode,
-        unavailable_sections=[
-            UnavailablePromptSection(section="knowledge_bases", reason=warning.message)
-            for warning in rendered.kb_warnings
-        ],
+        unavailable_sections=[],
     )

@@ -68,7 +68,6 @@ from framework.stored_tool_results import tool_result_from_storage
 from framework.streaming.event_json import error_frame
 from framework.utils.display_name import resolve_tool_display_name
 from framework.utils.json_types import JsonObject
-from framework.utils.retrieval_mode import RETRIEVAL_MODES
 
 logger = get_logger()
 
@@ -1057,9 +1056,6 @@ class TimelineBuilder:
             "seq": user_part.seq,
             "metadata": {},
         }
-        retrieval_mode = user_extra.get("retrieval_mode")
-        if retrieval_mode in RETRIEVAL_MODES:
-            msg["metadata"]["retrieval_mode"] = retrieval_mode
         if run is not None:
             guardrail_review = guardrail_review_from_run_metadata(run.metadata)
             if guardrail_review is not None:

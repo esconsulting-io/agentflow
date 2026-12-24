@@ -247,7 +247,6 @@ async def _fork_agent(
             llm_config=llm_config,
             memory_policy=memory_policy,
             kb_retrieval_options=source_agent.kb_retrieval_options,
-            retrieval_mode=effective_runtime.get("retrieval_mode", source_agent.retrieval_mode),
             **(
                 {
                     key: effective_runtime[key]
@@ -416,7 +415,6 @@ async def create_improved_agent(
                 settings=RetainedSourceSettings(
                     llm_config=llm_config,
                     memory_policy=memory_policy,
-                    retrieval_mode=effective_runtime.get("retrieval_mode", source_agent.retrieval_mode),
                     **{
                         key: effective_runtime.get(key, getattr(source_agent, key))
                         for key in ("max_turns", "voice", "style", "verbosity")

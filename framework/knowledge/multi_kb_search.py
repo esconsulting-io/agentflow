@@ -1,7 +1,7 @@
 """
 Knowledge-base search: one ranked result set over any number of knowledge bases.
 
-``search_knowledge_bases`` is the single search path. The retrieval tool, automatic retrieval and both search
+``search_knowledge_bases`` is the single search path. The retrieval tool and both search
 endpoints use it, through ``search_multiple_kbs`` for the formatted multi-KB response.
 """
 

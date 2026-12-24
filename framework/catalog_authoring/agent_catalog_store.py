@@ -113,7 +113,6 @@ class AgentCatalogStore(ResourceAssignments):
             sub_agent_count=agent.sub_agent_count,
             llm_config=agent.llm_config,
             memory_policy=agent.memory_policy.model_dump(),
-            retrieval_mode=agent.retrieval_mode,
             additional_context=agent.additional_context,
             max_turns=agent.max_turns,
             voice=agent.voice,

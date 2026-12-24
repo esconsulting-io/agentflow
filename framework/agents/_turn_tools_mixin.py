@@ -8,9 +8,9 @@ from typing import Any
 
 from framework.context.tool_context import get_runtime_resources, get_user_id, set_runtime_resources, set_tools
 from framework.execution.runtime_context import RuntimeContext
+from framework.knowledge.tool_access import validate_retrieval_tool_access
 from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES
 from framework.tools.mcp_runtime import McpTool
-from framework.utils.retrieval_mode import RetrievalMode, validate_retrieval_tool_access
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,7 +30,6 @@ class TurnToolsMixin:
         selected_tools: list[str] | None,
         *,
         request_context: RuntimeContext,
-        retrieval_mode: RetrievalMode,
     ) -> TurnTools:
         """Resolve the turn's tool definitions and bind its runtime resources and tool names.
 
@@ -40,7 +39,6 @@ class TurnToolsMixin:
         set_runtime_resources(None)
         definitions = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
         validate_retrieval_tool_access(
-            retrieval_mode,
             request_context.knowledge_bases,
             self._tool_names_from_definitions(definitions),
         )

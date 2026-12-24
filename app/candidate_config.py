@@ -13,11 +13,13 @@ from typing import Any
 
 from pydantic import ValidationError
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 
 from app.api_errors import ApiError
 from app.candidate_setup import AddedToolEffects, added_tool_effects, resolve_candidate_setup
 from app.endpoints.eval_request_models import EvaluationRerunRequest
 from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
+from app.evaluation_tool_behavior import available_mock_tools
 from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_available_resource_ids
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
@@ -25,14 +27,17 @@ from framework.database.connection import get_database
 from framework.database.migration_models import (
     EvaluationCandidateAttempt,
     EvaluationQuestion,
+    EvaluationQuestionSet,
     EvaluationQuestionSetItem,
 )
 from framework.database.proposed_assignments import proposed_setup_scope
 from framework.error_codes import ErrorCode
 from framework.evals.datasets import EvaluationQuestionInput
+from framework.evals.dispatcher import eval_environment_available_tools, eval_environment_mocked_tools
 from framework.evals.question_sets import find_packaged_question_set
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
+from framework.evals.tool_behavior import blocks_live_tool
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
@@ -438,7 +443,7 @@ async def preflight_tool_effects(
     """
     effects = await added_tool_effects(agent_id, [c.request_overrides for c in configurations])
     named = _named_tool_effects(effects)
-    acknowledge = named if named and await _asks_live_questions(*questions) else []
+    acknowledge = named if await _validate_question_tools(*questions) else []
     return {**effects, "tool_effects_to_acknowledge": acknowledge}
 
 
@@ -446,35 +451,85 @@ def _named_tool_effects(effects: AddedToolEffects) -> list[str]:
     return sorted({*effects["added_tools_with_effects"], *effects["added_tools_with_undeclared_effects"]})
 
 
-async def _asks_live_questions(
+async def saved_question_tool_policies(question_set_ids: Sequence[str]) -> Sequence[sa.Row[Any]]:
+    """Load distinct policy inputs across all saved sets without fetching prompts or mock results."""
+    item = EvaluationQuestionSetItem
+    statement = (
+        sa.select(
+            item.tool_effects_mode,
+            sa.func.coalesce(item.eval_environment, EvaluationQuestionSet.eval_environment),
+            sa.func.jsonb_path_query_array(item.turns, sa.cast("$[*].required_tool_calls[*]", JSONPATH), type_=JSONB),
+            sa.func.jsonb_path_query_array(item.tool_mocks, sa.cast("$[*].tool_name", JSONPATH), type_=JSONB),
+        )
+        .join(EvaluationQuestionSet, item.question_set_id == EvaluationQuestionSet.id)
+        .where(item.question_set_id.in_(question_set_ids))
+        .distinct()
+    )
+    async with session_scope(await get_database(), None) as scoped:
+        return (await scoped.execute(statement)).all()
+
+
+async def _validate_question_tools(
     question_set_ids: Sequence[str], snapshot_questions: Sequence[EvaluationQuestionInput] | None
 ) -> bool:
-    """Whether a question of the run runs tools live; one without a tool effects mode does."""
-    if snapshot_questions is not None:
-        return any(question.tool_effects_mode != "isolated" for question in snapshot_questions)
-    saved = []
-    for question_set_id in question_set_ids:
-        packaged = find_packaged_question_set(question_set_id)
-        if packaged is None:
-            saved.append(question_set_id)
-        elif any(question.tool_effects_mode != "isolated" for question in packaged.questions):
-            return True
-    if not saved:
-        return False
-    async with session_scope(await get_database(), None) as scoped:
-        return bool(
-            await scoped.scalar(
-                sa.select(
-                    sa.exists().where(
-                        EvaluationQuestionSetItem.question_set_id.in_(saved),
-                        sa.or_(
-                            EvaluationQuestionSetItem.tool_effects_mode.is_(None),
-                            EvaluationQuestionSetItem.tool_effects_mode != "isolated",
-                        ),
-                    )
+    """Reject required calls excluded by the environment or isolation, and report whether any question is live."""
+    isolated: set[str] = set()
+    live = False
+
+    def check(mode, environment, required, mocked):
+        nonlocal live
+        live |= mode != "isolated"
+        if not required:
+            return
+        names = set(required)
+        if environment is not None:
+            permitted = eval_environment_available_tools(environment)
+            if permitted is not None and not names <= permitted:
+                raise ApiError(
+                    422,
+                    ErrorCode.EVAL_CANDIDATE_SETTINGS_INVALID,
+                    f"Required tools unavailable in {environment}: {sorted(names - permitted)}",
                 )
-            )
+            names.difference_update(eval_environment_mocked_tools(environment))
+        if mode == "isolated":
+            isolated.update(names.difference(mocked))
+
+    def inspect_question(question: EvaluationQuestionInput, default_environment: str | None) -> None:
+        check(
+            question.tool_effects_mode,
+            question.eval_environment or default_environment,
+            [name for turn in question.turns for name in turn.required_tool_calls],
+            [mock.tool_name for mock in question.tool_mocks],
         )
+
+    saved = []
+    if snapshot_questions is not None:
+        for question in snapshot_questions:
+            inspect_question(question, None)
+    else:
+        for question_set_id in question_set_ids:
+            packaged = find_packaged_question_set(question_set_id)
+            if packaged is None:
+                saved.append(question_set_id)
+            else:
+                for question in packaged.questions:
+                    inspect_question(question, packaged.eval_environment)
+    if saved:
+        for row in await saved_question_tool_policies(saved):
+            check(*row)
+    if isolated:
+        blocked = sorted(
+            tool.name
+            for tool in await available_mock_tools()
+            if tool.name in isolated and blocks_live_tool("isolated", tool)
+        )
+        if blocked:
+            raise ApiError(
+                422,
+                ErrorCode.EVAL_CANDIDATE_SETTINGS_INVALID,
+                f"Required tools need a saved response in isolated mode: {blocked}",
+            )
+    return live
 
 
 async def _with_current_setup(

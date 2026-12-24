@@ -70,7 +70,6 @@ assignments and explicit tool choices remain durable.
 | Run KB scope omitted | Uses the agent's authorized assigned KBs. |
 | Run KB scope `[]` | Disables both model-callable KB tools for this run; saved assignments remain unchanged. |
 | `tool_calls` / `both` mode | Exposes the search/reader pair when available in the selected catalog. |
-| `automatic` mode | Keeps automatic context retrieval; excludes the model-callable search/reader pair from both required run grants and exposed tools. |
 
 The bundled KB manifest is an excluded `_template` recipe, not a concrete default KB. No bundled core skill declares
 a particular KB requirement. Report preparation and extension email-drafting guidance describe KB research as
@@ -84,11 +83,7 @@ restores them. Independent tool choices and other resource owners survive either
 is separate from availability and does not change saved capability ownership. Signed runtime scope still limits
 reads. This audit adds no name/tag inference, no customer KB in core, and no schema migration.
 
-Regression coverage exercises assigned KBs in all three retrieval modes (inherited settings and explicit overrides),
-explicit empty run scopes, shared reader
-ownership, independent search choices, last-KB removal, new-agent defaults, and unchanged durable registrations.
-The automatic-mode regression fails before the fix because attachment required the reader after automatic-mode
-filtering hid it. Runtime resolution adds no database reads; dependency convergence remains one set-based graph.
+Regression coverage exercises assigned KBs, empty run scopes, shared reader ownership and last-KB removal.
 
 ## Catalog lifecycle and concurrency
 

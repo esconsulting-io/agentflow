@@ -405,12 +405,6 @@ export type AgentContextModel = {
      */
     max_turns: number;
     /**
-     * Retrieval Mode
-     *
-     * How knowledge bases reach the model: searched per turn, tools or both.
-     */
-    retrieval_mode: string;
-    /**
      * Stored Llm Config
      *
      * The agent's stored settings; absent keys resolve.
@@ -850,10 +844,6 @@ export type AgentCreateRequest = {
      */
     require_approval?: boolean;
     /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
-    /**
      * Skill Ids
      */
     skill_ids?: Array<string>;
@@ -1071,10 +1061,6 @@ export type AgentDetail = {
      */
     require_approval: boolean;
     resolved_llm_config: ResolvedLlmConfig;
-    /**
-     * Retrieval Mode
-     */
-    retrieval_mode: 'automatic' | 'tool_calls' | 'both';
     /**
      * Revision
      */
@@ -2890,10 +2876,6 @@ export type AgentPromptPreviewDefinition = {
      */
     name: string;
     /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
-    /**
      * Skill Ids
      */
     skill_ids?: Array<string>;
@@ -3040,10 +3022,6 @@ export type AgentRuntimeOverrides = {
         type: 'json_schema';
     } & JsonSchemaResponseFormat) | null;
     /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
-    /**
      * Temperature
      */
     temperature?: number | null;
@@ -3182,10 +3160,6 @@ export type AgentSummary = {
      */
     prompt_chips_source: 'default' | 'agent_override';
     resolved_llm_config: ResolvedLlmConfig;
-    /**
-     * Retrieval Mode
-     */
-    retrieval_mode: 'automatic' | 'tool_calls' | 'both';
     /**
      * Role
      */
@@ -3506,10 +3480,6 @@ export type AgentUpdateRequest = {
      * Require Approval
      */
     require_approval?: boolean;
-    /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
     /**
      * Style
      */
@@ -5699,10 +5669,6 @@ export type BaseAgentRequest = {
      */
     durable_cancellation_scope_id?: string | null;
     /**
-     * Enable Query Rewrite
-     */
-    enable_query_rewrite?: boolean;
-    /**
      * Frequency Penalty
      */
     frequency_penalty?: number | null;
@@ -5786,11 +5752,6 @@ export type BaseAgentRequest = {
      * Response Variants
      */
     response_variants?: Array<ChatResponseVariant> | null;
-    /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
-    retrieval_options?: RetrievalOptions | null;
     /**
      * Retry Failed Turn
      */
@@ -7635,10 +7596,6 @@ export type CandidateRuntimeOverrides = {
     } & JsonObjectResponseFormat) | ({
         type: 'json_schema';
     } & JsonSchemaResponseFormat) | null;
-    /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
     /**
      * Temperature
      */
@@ -13642,10 +13599,6 @@ export type EvaluationRuntimeOverrides = {
         type: 'json_schema';
     } & JsonSchemaResponseFormat) | null;
     /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
-    /**
      * Temperature
      */
     temperature?: number | null;
@@ -16043,9 +15996,9 @@ export type KbDeletionStatus = {
 /**
  * KBRetrievalOptions
  *
- * An agent's retrieval defaults, used by its automatic retrieval and by its ``retrieval`` tool calls.
+ * An agent's retrieval defaults, used by its ``retrieval`` tool calls.
  *
- * ``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` select the query processing both run.
+ * ``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` control query processing.
  */
 export type KbRetrievalOptions = {
     /**
@@ -21192,10 +21145,6 @@ export type PortableAgentConfigurationInput = {
      */
     required_tool_ids: Array<string>;
     /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
-    /**
      * Skill Ids
      */
     skill_ids: Array<string>;
@@ -21337,10 +21286,6 @@ export type PortableAgentConfigurationOutput = {
      * Tools derived by the destination's resource requirements.
      */
     required_tool_ids: Array<string>;
-    /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
     /**
      * Skill Ids
      */
@@ -22982,10 +22927,6 @@ export type ProspectiveSystemPromptPreviewRequest = {
     name: string;
     prompt_config: PromptConfigurationDraft;
     /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
-    /**
      * Skill Ids
      */
     skill_ids?: Array<string>;
@@ -23304,10 +23245,6 @@ export type RecordedAgentRuntimeOverrides = {
     } & JsonObjectResponseFormat) | ({
         type: 'json_schema';
     } & JsonSchemaResponseFormat) | null;
-    /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
     /**
      * Temperature
      */
@@ -23995,10 +23932,6 @@ export type RetainedSourceSettings = {
     max_turns: number;
     memory_policy: MemoryPolicy;
     /**
-     * Retrieval Mode
-     */
-    retrieval_mode: 'automatic' | 'tool_calls' | 'both';
-    /**
      * Style
      */
     style: string;
@@ -24010,97 +23943,6 @@ export type RetainedSourceSettings = {
      * Voice
      */
     voice: string;
-};
-
-/**
- * RetrievalOptions
- *
- * Per-run retrieval overrides for agent chat requests.
- *
- * ``resolve_agent_retrieval_options`` applies them over the executing agent's ``KBRetrievalOptions``; only a
- * resolved value is converted to search parameters.
- */
-export type RetrievalOptions = {
-    /**
-     * Alpha
-     */
-    alpha?: number | null;
-    /**
-     * Enable Hyde
-     */
-    enable_hyde?: boolean | null;
-    /**
-     * Enable Mmr
-     */
-    enable_mmr?: boolean | null;
-    /**
-     * Enable Query Expansion
-     */
-    enable_query_expansion?: boolean | null;
-    /**
-     * Enable Query Rewrite
-     */
-    enable_query_rewrite?: boolean | null;
-    /**
-     * Enable Surrounding Chunks
-     */
-    enable_surrounding_chunks?: boolean | null;
-    /**
-     * Field Alphas
-     */
-    field_alphas?: {
-        [key: string]: number;
-    } | null;
-    /**
-     * Freshness Boost
-     */
-    freshness_boost?: boolean | null;
-    /**
-     * Freshness Half Life Days
-     */
-    freshness_half_life_days?: number | null;
-    /**
-     * Limit
-     */
-    limit?: number | null;
-    /**
-     * Metadata Filters
-     */
-    metadata_filters?: {
-        [key: string]: unknown;
-    } | null;
-    /**
-     * Mmr Lambda
-     */
-    mmr_lambda?: number | null;
-    /**
-     * Neighboring Chunks Count
-     */
-    neighboring_chunks_count?: number | null;
-    /**
-     * Query Count
-     */
-    query_count?: number | null;
-    /**
-     * Rerank
-     */
-    rerank?: boolean | null;
-    /**
-     * Rrf K
-     */
-    rrf_k?: number | null;
-    /**
-     * Search Type
-     */
-    search_type?: 'semantic' | 'keyword' | 'hybrid' | null;
-    /**
-     * Similarity Threshold
-     */
-    similarity_threshold?: number | null;
-    /**
-     * Title Alpha
-     */
-    title_alpha?: number | null;
 };
 
 /**
@@ -27248,10 +27090,6 @@ export type SubAgentCallRequest = {
      */
     durable_cancellation_scope_id?: string | null;
     /**
-     * Enable Query Rewrite
-     */
-    enable_query_rewrite?: boolean;
-    /**
      * Frequency Penalty
      */
     frequency_penalty?: number | null;
@@ -27335,11 +27173,6 @@ export type SubAgentCallRequest = {
      * Response Variants
      */
     response_variants?: Array<ChatResponseVariant> | null;
-    /**
-     * Retrieval Mode
-     */
-    retrieval_mode?: 'automatic' | 'tool_calls' | 'both';
-    retrieval_options?: RetrievalOptions | null;
     /**
      * Retry Failed Turn
      */

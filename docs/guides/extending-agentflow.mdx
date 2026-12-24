@@ -30,7 +30,7 @@ flowchart LR
 | **Tenant runtime** | Tenant admins and SDK/API clients | Per-agent tool/skill/artifact/KB assignments, custom SugarBun JavaScript/TypeScript tools and toolkits, Prompt Builder composition, MCP servers, guardrail policies, tenant settings overrides |
 
 <Note>
-A code-defined agent is a system agent. `PATCH /api/v1/agents/{agent_id}` lets tenant administrators override editable configuration fields (`additional_context`, `available`, `description`, `icon`, `kb_retrieval_options`, `llm_config`, `max_turns`, `memory_policy`, `prompt_chips`, `retrieval_mode`, `style`, `verbosity`, `voice`) and editable metadata (`label`, `require_approval`, `icon_color`, `animation_type`). Overrides are tracked in `system_agent_overridden_fields` and preserved across deploys. Editing `name` or other system-owned fields returns HTTP `409` (`AGENT_SYSTEM_READONLY`).
+A code-defined agent is a system agent. `PATCH /api/v1/agents/{agent_id}` lets tenant administrators override editable configuration fields (`additional_context`, `available`, `description`, `icon`, `kb_retrieval_options`, `llm_config`, `max_turns`, `memory_policy`, `prompt_chips`, `style`, `verbosity`, `voice`) and editable metadata (`label`, `require_approval`, `icon_color`, `animation_type`). Overrides are tracked in `system_agent_overridden_fields` and preserved across deploys. Editing `name` or other system-owned fields returns HTTP `409` (`AGENT_SYSTEM_READONLY`).
 </Note>
 
 ## The `AgentFlowExtension` descriptor
@@ -41,7 +41,7 @@ Each configured module exports a single `extension` object of type `AgentFlowExt
 
 - `id`: stable lowercase kebab-case identifier (duplicate IDs fail startup)
 - `version`: semantic version string
-- `api_version`: literal `1` declaring the Extension API v1 contract (omitted defaults to `1`; unsupported versions fail before registration)
+- `api_version`: literal `2` declaring the Extension API v2 contract (omitted defaults to `2`; unsupported versions fail before registration)
 - `requires_core`: optional version constraint (for example `">=0.17"`)
 - `setup` (recommended) or `register`: a synchronous callback invoked once at startup (supplying both raises `InvalidExtensionError`; content-only extensions can omit both)
 - `content_root`: optional `Path` to packaged prompts, artifacts, skills, knowledge bases, mentions, entity resolvers, and evaluation question sets
@@ -87,7 +87,7 @@ def setup(af: AgentFlowAPI) -> None:
 extension = AgentFlowExtension(
     id="welcome",
     version="0.1.0",
-    api_version=1,
+    api_version=2,
     setup=setup,
     content_root=Path(__file__).resolve().parent / "content",
 )
@@ -285,7 +285,7 @@ assert result.artifact_view("welcome_card").example_data["message"] == "Hello, S
   </Step>
 </Steps>
 
-## Public Extension API v1 compatibility guarantees
+## Public Extension API v2 compatibility guarantees
 
 All extension Python code should import exclusively from the public roots below. Core snapshots every exported symbol and signature in `verification/extension_api_v1.json` and fails CI on accidental breaking drift.
 
@@ -311,7 +311,7 @@ All extension Python code should import exclusively from the public roots below.
 | `app.extension_artifacts` | Artifact HTTP responses, reviewed action execution, claim release, and outcome handling |
 
 <Info>
-Additive exports ship within `api_version=1`. Breaking renames or removals require a new major API version and a documented migration path. Always pin a Core release that includes the additive symbols your extension uses, and optionally declare `requires_core=">=0.17"` on your descriptor.
+Additive exports ship within `api_version=2`. Breaking renames or removals require a new major API version and a documented migration path. Always pin a Core release that includes the additive symbols your extension uses, and optionally declare `requires_core=">=0.17"` on your descriptor.
 </Info>
 
 ## Next steps

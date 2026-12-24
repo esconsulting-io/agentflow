@@ -800,8 +800,7 @@ async def _assigned_knowledge_base(conversation: _Conversation, name: str) -> st
 async def test_each_request_scope_has_its_own_prompt_and_a_wake_sends_the_newest(
     conversation: _Conversation,
 ) -> None:
-    """Fails when a turn that selects different knowledge bases, or a different retrieval mode (which decides the KB
-    retrieval tools), keeps the previous turn's prompt; when returning to an earlier selection renders again instead
+    """A distinct KB selection gets its own prompt. Returning to a selection reuses its stored prompt
     of reusing its stored prompt, also after a memory was saved; or when an unattended wake sends a prompt of its own
     (without the user's identity) instead of the newest stored one, or stores a row."""
     llm = conversation.llm
@@ -813,7 +812,7 @@ async def test_each_request_scope_has_its_own_prompt_and_a_wake_sends_the_newest
             conversation_id, RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
         )
 
-    conversation_id = await conversation.send("Turn one.", knowledge_bases=[alpha], retrieval_mode="both")
+    conversation_id = await conversation.send("Turn one.", knowledge_bases=[alpha])
     alpha_system = _system(llm.root_calls[0])
     assert "Alpha handbook" in alpha_system and "Beta handbook" not in alpha_system
     assert "<current_user>" in alpha_system and "Ada Lovelace" in alpha_system
@@ -821,7 +820,7 @@ async def test_each_request_scope_has_its_own_prompt_and_a_wake_sends_the_newest
     assert _system(llm.root_calls[1]) == alpha_system
 
     await conversation.remember("Prefers metric units.")
-    await conversation.send("Turn two.", conversation_id, knowledge_bases=[beta], retrieval_mode="both")
+    await conversation.send("Turn two.", conversation_id, knowledge_bases=[beta])
     beta_system = _system(llm.root_calls[2])
     assert "Beta handbook" in beta_system and "Alpha handbook" not in beta_system
     stored = await _stored_prompts(conversation_id)
@@ -829,13 +828,9 @@ async def test_each_request_scope_has_its_own_prompt_and_a_wake_sends_the_newest
     assert _system(llm.root_calls[3]) == beta_system
     assert await _stored_prompts(conversation_id) == stored
 
-    await conversation.send("Turn three.", conversation_id, knowledge_bases=[alpha], retrieval_mode="automatic")
-    stored_with_automatic = await _stored_prompts(conversation_id)
-    assert len(stored_with_automatic) > len(stored)
-
-    await conversation.send("Turn four.", conversation_id, knowledge_bases=[alpha], retrieval_mode="both")
-    assert _system(llm.root_calls[5]) == alpha_system
-    assert await _stored_prompts(conversation_id) == stored_with_automatic
+    await conversation.send("Turn three.", conversation_id, knowledge_bases=[alpha])
+    assert _system(llm.root_calls[4]) == alpha_system
+    assert await _stored_prompts(conversation_id) == stored
     assert sorted(content for content in stored.values() if "handbook" in content) == sorted(
         [alpha_system, beta_system]
     )
@@ -1069,7 +1064,7 @@ async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_cha
             agent_ids=[conversation.agent_id],
         )
         skill_ids[baseline_skill] = UUID(row["id"])
-        conversation_id = await conversation.send("First catalog snapshot.", retrieval_mode="tool_calls")
+        conversation_id = await conversation.send("First catalog snapshot.")
         root_prefix, child_prefix = _system(conversation.llm.root_calls[0]), _system(conversation.llm.child_calls[0])
         root_use = next(
             use
@@ -1147,7 +1142,7 @@ async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_cha
 
         monkeypatch.setattr(prompt_module, "append_frozen_catalog_updates", measure_updates)
         sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record_query)
-        await conversation.send("Use today's authorized catalogs.", conversation_id, retrieval_mode="tool_calls")
+        await conversation.send("Use today's authorized catalogs.", conversation_id)
         assert len(conversation.llm.root_calls) == 4
         root_turn, child_turn = conversation.llm.root_calls[-1], conversation.llm.child_calls[-1]
         assert _system(root_turn) == root_prefix and _system(child_turn) == child_prefix
@@ -1165,7 +1160,7 @@ async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_cha
         assert 'name="available_skills" complete="false"' in root_text
         assert len(reads) == 2
         assert len(reads[0]) == 1 and "FROM knowledge_bases" in reads[0][0]
-        assert reads[1] == []  # Child's empty KB ceiling needs no read; neither run rereads12bound skill rows.
+        assert len(reads[1]) == 1 and "FROM knowledge_bases" in reads[1][0]
         # Removing a previously frozen/advertised capability must also reach the current turn.
         async with db.async_session_factory() as session:
             await session.execute(
@@ -1173,7 +1168,7 @@ async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_cha
             )
             await session.commit()
         conversation.llm.delegates = False
-        await conversation.send("Check those catalogs again.", conversation_id, retrieval_mode="tool_calls")
+        await conversation.send("Check those catalogs again.", conversation_id)
         assert _system(conversation.llm.root_calls[-1]) == root_prefix
         assert root_skill not in _newest_user_text(conversation.llm.root_calls[-1])
         assert artifact_name in _newest_user_text(conversation.llm.root_calls[-1])

@@ -29,7 +29,6 @@ from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.llm.reasoning import ReasoningConfig
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
@@ -518,7 +517,6 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
 async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="direct sub-agent memory policy")
     sub = InputCapturingSubAgent()
-    sub.config.retrieval_mode = "tool_calls"
     sub._db_agent_id = "db-sub-agent-memory"
     master.register_sub_agent(sub)
 
@@ -663,15 +661,12 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("automatic", [False, True])
 async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
     test_registry,
     monkeypatch,
-    automatic,
 ):
     master = Agent(name="MainAgent", description="direct sub-agent context parity")
     sub = InputCapturingSubAgent()
-    sub.config.retrieval_mode = "both" if automatic else "tool_calls"
     from tools.internal.retrieval import retrieval
 
     sub.register_tool(retrieval.get())
@@ -725,23 +720,6 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
             system="crm", type="account", ref_id="acct-1", id="acct-1", name="Acme", content="CRM context body"
         )
     ]
-    kb_payload = {
-        "total_results": 1,
-        "results": [
-            {
-                "kb_id": "kb-1",
-                "kb_name": "Sales KB",
-                "chunk": {
-                    "id": "chunk-1",
-                    "source_file": "kb.txt",
-                    "chunk_index": 0,
-                    "content": "Knowledge base body",
-                    "metadata": {"file_name": "kb.txt"},
-                },
-            }
-        ],
-        "search_metadata": {},
-    }
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
@@ -772,11 +750,6 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
         "resolve_entities",
         AsyncMock(return_value=ContextRefResolution(entities=entity_payload, unavailable=[])),
     )
-    monkeypatch.setattr(
-        chat_preparation_endpoints,
-        "automatic_knowledge_search",
-        AsyncMock(return_value=AutomaticKnowledgeSearch(kb_payload, ())),
-    )
 
     InputCapturingSubAgent.captured_input = None
     InputCapturingSubAgent.captured_request_context = None
@@ -804,10 +777,9 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
     assert InputCapturingSubAgent.captured_input is not None
     assert "Summarize this" in InputCapturingSubAgent.captured_input
     assert "<resolved_mention" in InputCapturingSubAgent.captured_input
-    assert ("<retrieved_knowledge" in InputCapturingSubAgent.captured_input) is automatic
     assert "<attached_document" in InputCapturingSubAgent.captured_input
     assert "CRM context body" in InputCapturingSubAgent.captured_input
-    assert ("Knowledge base body" in InputCapturingSubAgent.captured_input) is automatic
+    assert ("Knowledge base body" in InputCapturingSubAgent.captured_input) is False
     assert "Attachment body" in InputCapturingSubAgent.captured_input
 
     # Seq rides on the history dict under ``_seq``; there is no separate map.
@@ -822,11 +794,9 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
         "regenerated": False,
         "attachments": [{"file_id": TEST_ATTACHMENT_ID, "filename": "brief.txt", "file_type": "text/plain"}],
         "entities": [{"system": "crm", "type": "account", "id": "acct-1", "name": "Acme"}],
-        **({"kb_results": {"kb_ids": ["kb-1"], "total": 1, "included": 1}} if automatic else {}),
     }
     persisted_turn_input = user_parts[0]["turn_input"]["content"]
     assert "<resolved_mention" in persisted_turn_input
-    assert ("<retrieved_knowledge" in persisted_turn_input) is automatic
     assert "<attached_document" in persisted_turn_input
 
 
@@ -834,7 +804,6 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
 async def test_subagent_run_direct_image_attachment_overrides_text_only_model(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="direct sub-agent image model parity")
     sub = InputCapturingSubAgent()
-    sub.config.retrieval_mode = "tool_calls"
     sub._db_agent_id = "db-sub-agent-image"
     master.register_sub_agent(sub)
 
@@ -1083,7 +1052,6 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
     master = Agent(name="MainAgent", description="direct sub-agent ownership")
     master._db_agent_id = "db-parent-main"
     sub = SeqCapturingSubAgent()
-    sub.config.retrieval_mode = "tool_calls"
     sub._db_agent_id = "db-sub-seqmini"
     master.register_sub_agent(sub)
 
@@ -2328,11 +2296,6 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
         execution_endpoints.ConversationService,
         "add_user_message_part",
         AsyncMock(return_value=None),
-    )
-    monkeypatch.setattr(
-        chat_preparation_endpoints,
-        "automatic_knowledge_search",
-        AsyncMock(return_value=AutomaticKnowledgeSearch(None, ())),
     )
     monkeypatch.setattr(
         sub_agent_start_service, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None)

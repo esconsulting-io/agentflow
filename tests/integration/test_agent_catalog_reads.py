@@ -49,7 +49,6 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
                     id=agent_id,
                     name="MainAgent" if index == 0 else f"CatalogAgent{index}",
                     is_system_agent=index == 0,
-                    retrieval_mode=("automatic", "tool_calls", "both")[index % 3],
                     description=f"Catalog description {index}",
                     extra_metadata={
                         "label": f"Catalog Label {index}",
@@ -127,9 +126,6 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
             payload = await _list_agents(principal)
             assert bootstraps == [1]
             assert {agent["id"] for agent in payload} == set(agent_ids[:count])
-            assert {agent["id"]: agent["retrieval_mode"] for agent in payload} == {
-                ident: ("automatic", "tool_calls", "both")[index % 3] for index, ident in enumerate(agent_ids[:count])
-            }
             assert len(statements) == 3
             assert all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
             assert len(checkouts) == 2
@@ -462,7 +458,7 @@ async def test_catalog_uses_one_committed_snapshot_and_next_request_sees_updates
     main_id = str(uuid4())
     async with db.async_session_factory() as session:
         await session.execute(text("UPDATE agents SET archived_at = now()"))
-        session.add(Agent(id=main_id, name="MainAgent", is_system_agent=True, retrieval_mode="automatic"))
+        session.add(Agent(id=main_id, name="MainAgent", is_system_agent=True))
         await session.commit()
     await set_agent_display_name_override("MainAgent", "Before snapshot", updated_by="catalog-snapshot-fixture")
     original = agent_catalog_service.get_agent_display_name_overrides
@@ -470,9 +466,6 @@ async def test_catalog_uses_one_committed_snapshot_and_next_request_sees_updates
 
     async def write_after_snapshot() -> None:
         async with db.async_session_factory() as writer:
-            await writer.execute(
-                text("UPDATE agents SET retrieval_mode = 'tool_calls' WHERE id = :id"), {"id": main_id}
-            )
             await writer.execute(
                 text("UPDATE tenant_config SET agent_display_names = jsonb_build_object('MainAgent', 'After snapshot')")
             )
@@ -492,9 +485,9 @@ async def test_catalog_uses_one_committed_snapshot_and_next_request_sees_updates
     principal = authenticated_principal_fixture(user_id=f"catalog-{uuid4()}", tenant_name=processing_tenant)
     try:
         (before,) = await _list_agents(principal)
-        assert (before["retrieval_mode"], before["display_name"]) == ("automatic", "Before snapshot")
+        assert before["display_name"] == "Before snapshot"
         (after,) = await _list_agents(principal)
-        assert (after["retrieval_mode"], after["display_name"]) == ("tool_calls", "After snapshot")
+        assert after["display_name"] == "After snapshot"
         assert db.engine.sync_engine.pool.checkedout() == 0
     finally:
         await set_agent_display_name_override("MainAgent", None, updated_by="catalog-snapshot-fixture")

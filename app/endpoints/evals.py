@@ -53,7 +53,7 @@ from app.endpoints.eval_run_responses import (
     _evaluation_run_list_item_response,
     evaluation_run_response,
 )
-from app.endpoints.evaluation_chat_wait import await_evaluation_chat_response
+from app.endpoints.evaluation_chat_wait import await_evaluation_chat_response, evaluation_attempt_error
 from app.endpoints.evaluation_conversations import EvaluationConversationListResponse, list_evaluation_conversations
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
@@ -1277,7 +1277,7 @@ def _build_candidate_executor(
                         attempt_id=attempt.id,
                         status=await failure_status(exc, armed, chat_running=chat_running),
                         conversation_id=conversation_id,
-                        error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
+                        error=evaluation_attempt_error(exc, attempt.id),
                         error_category=_evaluation_error_category(exc),
                         failed_turn=turn,
                     ),

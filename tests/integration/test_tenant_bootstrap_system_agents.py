@@ -41,8 +41,7 @@ async def _agent_row(db, name: str) -> sa.Row:
         return (
             await session.execute(
                 sa.text(
-                    "SELECT id, description, is_system_agent, extra_metadata AS metadata, retrieval_mode "
-                    "FROM agents WHERE name = :name"
+                    "SELECT id, description, is_system_agent, extra_metadata AS metadata FROM agents WHERE name = :name"
                 ),
                 {"name": name},
             )
@@ -91,7 +90,7 @@ async def test_bootstrap_converges_code_owned_fields_and_keeps_tenant_owned_ones
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text(
-                "UPDATE agents SET description = 'stale', retrieval_mode = 'tool_calls', "
+                "UPDATE agents SET description = 'stale', "
                 "extra_metadata = CAST(:metadata AS json) WHERE name = 'ResearchAgent'"
             ),
             {"metadata": json.dumps({"require_approval": True, "label": "Stale label"})},
@@ -103,7 +102,6 @@ async def test_bootstrap_converges_code_owned_fields_and_keeps_tenant_owned_ones
     config = AgentFactory.list_implementations()["ResearchAgent"]._agent_config
     row = await _agent_row(db, "ResearchAgent")
     assert row.description == config.description
-    assert row.retrieval_mode == "tool_calls"
     assert row.metadata["require_approval"] is True
     assert row.metadata["label"] == config.label
 

@@ -21,7 +21,6 @@ from framework.models.skill_preview import SkillPreviewDefinition
 from framework.models.system_prompt_provenance import SystemPromptProvenance, prompt_sha256
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
-from framework.utils.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.utils.validation import is_unpadded_str
 from framework.vision.slide_context import AutomaticSlideContext
 
@@ -106,7 +105,6 @@ class RuntimeContext:
     prompt_configs: dict[str, Any] = field(default_factory=dict)
     # The run's resolved memory policy; None until the run resolves it (``Agent._prepare_run`` at the latest).
     memory_policy: MemoryPolicy | None = None
-    retrieval_mode: RetrievalMode | None = None
     # Whether memory is on for the run, resolved from the user's settings by the run's entry point.
     memory_enabled: bool = field(kw_only=True)
     structured_preview: bool = field(default=False, kw_only=True)
@@ -188,8 +186,6 @@ class RuntimeContext:
         self.replace_runtime_prompt_blocks(self.runtime_prompt_blocks)
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
         self.memory_policy = _optional_memory_policy(self.memory_policy)
-        if self.retrieval_mode is not None:
-            self.retrieval_mode = validate_retrieval_mode(self.retrieval_mode)
         self.memory_enabled = _required_bool(self.memory_enabled, "memory_enabled")
         self.structured_preview = _required_bool(self.structured_preview, "structured_preview")
         self.chat_search_enabled = _required_bool(self.chat_search_enabled, "chat_search_enabled")
@@ -328,7 +324,6 @@ class RuntimeContext:
         for key in (
             "runtime_prompt_blocks",
             "prompt_configs",
-            "retrieval_mode",
             "archival_recall_items",
             "artifact_viewer_id",
             "context_snapshots",
@@ -487,7 +482,6 @@ class RuntimeContext:
         """Copy context while removing state that belongs only to the parent agent."""
         child = self.copy()
         child.agent_invocation_mode = AgentInvocationMode.DELEGATED
-        child.retrieval_mode = None
         child.slide_context = None
         child.user_prompt_prefix_blocks = _exclude_prompt_blocks_by_opening_tag(
             child.user_prompt_prefix_blocks, {"<delegated_knowledge>"}

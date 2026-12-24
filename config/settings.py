@@ -535,14 +535,7 @@ HISTORY_SUMMARY_TIMEOUT_SECONDS = _float_env("HISTORY_SUMMARY_TIMEOUT_SECONDS", 
 
 # ============ RETRIEVAL DEFAULTS ============
 DEFAULT_RETRIEVAL_TOP_K = 10
-DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.1
 DEFAULT_RETRIEVAL_SEARCH_TYPE = "hybrid"
-
-# Caption-first retrieval: when a chat turn carries image attachments, the KB
-# search query text is enriched with a short vision-model caption of each image
-# (instead of dropping the image). These bound the per-turn captioning cost.
-RETRIEVAL_QUERY_CAPTION_MAX_IMAGES = _int_env("RETRIEVAL_QUERY_CAPTION_MAX_IMAGES", 4, ge=0)
-RETRIEVAL_QUERY_CAPTION_MAX_CHARS = _int_env("RETRIEVAL_QUERY_CAPTION_MAX_CHARS", 600, ge=1)
 
 # ============ RECOMMENDER DEFAULTS ============
 DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (

@@ -1,7 +1,6 @@
 import asyncio
 import contextlib
 from datetime import datetime, timedelta
-import json
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -43,7 +42,6 @@ from framework.execution.request_lock import RequestLockLease, RequestLockUnavai
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import ExecutionType, build_execution_part_id
 from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.llm.reasoning import (
     ReasoningBudgetTooLargeError,
@@ -64,18 +62,6 @@ from tests.fixtures.request_lock import (
 )
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
-
-
-def _patch_kb_search(monkeypatch: pytest.MonkeyPatch, search: Any) -> None:
-    """Route chat's automatic KB search to ``search(kb_ids=, params=, limit=)``, which returns the fused result."""
-
-    async def automatic(*, kb_ids, query, options, conversation_history):  # noqa: ANN001
-        params = options.to_search_params(query=query, conversation_history=conversation_history)
-        result = await search(kb_ids=kb_ids, params=params, limit=params.top_k)
-        return AutomaticKnowledgeSearch({**result, "search_metadata": {}} if result["results"] else None, ())
-
-    monkeypatch.setattr(prep_mod, "automatic_knowledge_search", automatic)
-
 
 TEST_USER = authenticated_principal_fixture(
     user_id="test-user",
@@ -149,7 +135,6 @@ class _FakeAgent:
         self.config = AgentConfig(
             name=self.name,
             memory_policy=MemoryPolicy(),
-            retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
             llm_config={"model": "openai/gpt-5.5"},
         )
@@ -533,13 +518,6 @@ def _patch_common_chat_dependencies(
 ):
     fake_agent = fake_agent or _FakeAgent()
 
-    # This fixture owns replay/retrieval orchestration, with KB content access
-    # supplied by each test. Owner projection has separate boundary coverage.
-    monkeypatch.setattr(
-        "app.endpoints.knowledge_base_scope.visible_knowledge_base_ids",
-        AsyncMock(side_effect=lambda _request, _principal, ids: ids),
-    )
-
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), fake_agent
 
@@ -730,7 +708,6 @@ def _patch_direct_subagent_lock_dependencies(
         config = SimpleNamespace(
             available=True,
             memory_policy=MemoryPolicy(),
-            retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -1547,12 +1524,11 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
             available=True,
             max_turns=25,
             memory_policy=MemoryPolicy(),
-            retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
-            return set(selected_tools or [])
+            return {"retrieval"} if selected_tools is None else set(selected_tools)
 
         async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:  # noqa: ARG002
             return frozenset()
@@ -1682,7 +1658,7 @@ async def test_direct_subagent_cancels_started_profile_read_when_prompt_configs_
     from framework.agents.sub_agent import SubAgent
 
     parent = Agent(name="ParentAgent")
-    child = SubAgent(name="TestSubAgent", retrieval_mode="tool_calls")
+    child = SubAgent(name="TestSubAgent")
     child._db_agent_id = "sub-agent-db-id"
     profile_started, profile_cancelled = asyncio.Event(), asyncio.Event()
 
@@ -3056,7 +3032,6 @@ async def test_chat_keeps_sub_agent_prompt_block_work_off_the_response_path(monk
     from app import agent_start_service as exec_mod
 
     fake_agent = _FakeAgent()
-    fake_agent.config.retrieval_mode = "tool_calls"
     fake_agent._db_agent_id = "root-agent-db-id"
     child_agent = SimpleNamespace(
         name="ChildAgent",
@@ -3792,12 +3767,10 @@ async def test_chat_stream_emits_run_started_event_with_run_id_after_accepted(mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("automatic", [False, True])
-async def test_chat_stream_emits_preparation_progress_after_run_started(monkeypatch, automatic):
+async def test_chat_stream_emits_preparation_progress_after_run_started(monkeypatch):
     from app import agent_start_service as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
-    _patch_common_chat_dependencies.last_agent.config.retrieval_mode = "both" if automatic else "tool_calls"
     _patch_common_chat_dependencies.last_agent.available_tool_names.add("retrieval")
     _patch_common_chat_dependencies.last_agent.config.kb_retrieval_options = KBRetrievalOptions(
         limit=3, neighboring_chunks_count=2, query_count=4, search_type="keyword"
@@ -3805,8 +3778,6 @@ async def test_chat_stream_emits_preparation_progress_after_run_started(monkeypa
     monkeypatch.setattr(
         "app.agent_chat_execution.resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=["allowed-kb"])
     )
-    search = AsyncMock(return_value={"results": [], "total_results": 0})
-    _patch_kb_search(monkeypatch, search)
     captured: dict[str, Any] = {}
 
     def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
@@ -3853,17 +3824,6 @@ async def test_chat_stream_emits_preparation_progress_after_run_started(monkeypa
         if event["type"] == "delta" and event["content"].get("type") == "tool_progress"
     ]
 
-    if automatic:
-        search.assert_awaited_once()
-        params = search.await_args.kwargs["params"]
-        assert params.top_k == 3
-        assert params.neighboring_chunks_count == 2
-        assert params.search_type.value == "keyword"
-        assert params.query_variant_count == 3
-    else:
-        search.assert_not_awaited()
-    assert any(event["content"]["phase"] == "prep_kb_search" for event in progress_events) is automatic
-    assert any(event["content"]["status"] == "Searching knowledge bases..." for event in progress_events) is automatic
     assert all(event["metadata"]["live_output"] is True for event in progress_events)
     assert all(event["metadata"]["show_in_timeline"] is False for event in progress_events)
 
@@ -4064,19 +4024,11 @@ async def test_chat_ignores_client_call_id_for_runtime_cancellation_id(monkeypat
     assert fake_agent.call_ids[0].startswith("agent_")
 
 
-def test_base_agent_request_rejects_unbounded_retrieval_options():
-    from app import agent_start_service as exec_mod
-
-    with pytest.raises(ValidationError):
-        _build_request(exec_mod, retrieval_options={"limit": 5000})
-
-
 @pytest.mark.asyncio
 async def test_chat_conversation_run_metadata_uses_conversation_agent_scope(monkeypatch):
     from app import agent_start_service as exec_mod
 
     fake_agent = _FakeAgent()
-    fake_agent.config.retrieval_mode = "tool_calls"
     fake_agent._db_agent_id = "agent-db-id"
     _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
 
@@ -4092,116 +4044,6 @@ async def test_chat_conversation_run_metadata_uses_conversation_agent_scope(monk
     start_run = exec_mod.agent_chat_runtime.start_conversation_run
     start_run.assert_awaited_once()
     assert start_run.await_args.kwargs["agent_id"] == "agent-db-id"
-
-
-@pytest.mark.asyncio
-async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypatch):
-    from app import agent_start_service as exec_mod
-
-    class _CapturingAgent(_FakeAgent):
-        def __init__(self) -> None:
-            super().__init__()
-            self._db_agent_id = "agent-db-id"
-            self.inputs: list[str] = []
-
-        async def run(
-            self,
-            input: str,
-            stream: bool,
-            verbose: bool,
-            call_id: str,
-            conversation_id: str,
-            message_id: str,
-            conversation_history: list[dict],
-            **kwargs,
-        ):
-            self.inputs.append(input)
-            async for event in super().run(
-                input=input,
-                stream=stream,
-                verbose=verbose,
-                call_id=call_id,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history,
-                **kwargs,
-            ):
-                yield event
-
-    class _FakeDb:
-        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
-            assert agent_id == "agent-db-id"
-            return ["allowed-kb"]
-
-    fake_agent = _CapturingAgent()
-    fake_agent.config.retrieval_mode = "both"
-    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True, fake_agent=fake_agent)
-
-    async def _fake_get_database():
-        return _FakeDb()
-
-    search_calls: list[dict] = []
-
-    async def _fake_search_knowledge_bases_by_ids(*, kb_ids, params, limit):
-        search_calls.append({"kb_ids": kb_ids, "params": params, "limit": limit})
-        return {
-            "results": [
-                {
-                    "kb_id": "allowed-kb",
-                    "kb_name": "Allowed KB",
-                    "chunk": {
-                        "id": "chunk-1",
-                        "source_file": "allowed.txt",
-                        "chunk_index": 0,
-                        "content": "Allowed KB context",
-                        "metadata": {"file_name": "allowed.txt"},
-                    },
-                }
-            ],
-            "total_results": 1,
-        }
-
-    monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
-    _patch_kb_search(monkeypatch, _fake_search_knowledge_bases_by_ids)
-    monkeypatch.setattr(
-        "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
-        AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
-    )
-
-    response = await agent_chat_execution.start_agent_chat(
-        _build_request(
-            exec_mod,
-            knowledge_bases=["allowed-kb"],
-            retrieval_options={
-                "search_type": "keyword",
-                "limit": 3,
-                "metadata_filters": {"category": "support"},
-                "neighboring_chunks_count": 2,
-                "alpha": 0.2,
-            },
-        ),
-        delivery=det_mod.agent_turn_http_response,
-        id="AnyAgent",
-        current_user=TEST_USER,
-        credentials=None,
-    )
-
-    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    assert len(search_calls) == 1
-    assert fake_agent.run_kwargs[0]["request_context"].for_child_agent().knowledge_bases == ["allowed-kb"]
-    search_call = search_calls[0]
-    assert search_call["kb_ids"] == ["allowed-kb"]
-    assert search_call["limit"] == 3
-
-    params = search_call["params"]
-    assert params.query == "Need earlier context"
-    assert params.top_k == 3
-    assert params.search_type.value == "keyword"
-    assert params.metadata_filters == {"category": "support"}
-    assert params.enable_surrounding_chunks is True
-    assert params.neighboring_chunks_count == 2
-    assert params.alpha == pytest.approx(0.2)
-    assert fake_agent.inputs and '<retrieved_knowledge name="Allowed KB"' in fake_agent.inputs[0]
 
 
 @pytest.mark.asyncio
@@ -4274,10 +4116,8 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
     async def _fake_get_database():
         return _FakeDb()
 
-    search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.AgentAssignmentStore", lambda database: database)
-    _patch_kb_search(monkeypatch, search_knowledge_bases)
     with pytest.raises(ApiError) as exc_info:
         await agent_chat_execution.start_agent_chat(
             _build_request(exec_mod, knowledge_bases=["allowed-kb", "denied-kb"]),
@@ -4291,64 +4131,11 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
     assert exc_info.value.message == (
         "One or more requested knowledge bases are not assigned to this agent. Denied knowledge base IDs: denied-kb"
     )
-    search_knowledge_bases.assert_not_awaited()
+
     assert fake_agent.run_kwargs == []
     release_lock_mock.assert_awaited_once_with(
         "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
     )
-
-
-@pytest.mark.asyncio
-async def test_chat_query_rewrite_does_not_read_history_before_conversation_access(monkeypatch):
-    from app import agent_start_service as exec_mod
-
-    class _FakeDb:
-        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
-            assert agent_id == "agent-db-id"
-            return ["allowed-kb"]
-
-    fake_agent = _FakeAgent()
-    fake_agent._db_agent_id = "agent-db-id"
-    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
-
-    async def _fake_get_database():
-        return _FakeDb()
-
-    access_error = HTTPException(status_code=404, detail="Conversation not found")
-    observed_steps: list[str] = []
-
-    async def _deny_conversation_access(*_args, **_kwargs):
-        observed_steps.append("conversation_access")
-        raise access_error
-
-    async def _recent_history(_conversation_id: str | None):
-        observed_steps.append("rewrite_history")
-        return []
-
-    async def _search_knowledge_bases(**_kwargs):
-        observed_steps.append("kb_search")
-        return {"results": [], "total_results": 0}
-
-    monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
-    monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _deny_conversation_access)
-    monkeypatch.setattr(exec_mod.ConversationService, "recent_history_for_rewrite", _recent_history)
-    _patch_kb_search(monkeypatch, _search_knowledge_bases)
-    monkeypatch.setattr(
-        "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
-        AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        await agent_chat_execution.start_agent_chat(
-            _build_request(exec_mod, knowledge_bases=["allowed-kb"], enable_query_rewrite=True),
-            delivery=det_mod.agent_turn_http_response,
-            id="AnyAgent",
-            current_user=TEST_USER,
-            credentials=None,
-        )
-
-    assert exc_info.value.status_code == 404
-    assert observed_steps == ["conversation_access"]
 
 
 @pytest.mark.asyncio
@@ -4406,125 +4193,6 @@ async def test_chat_overlaps_kb_scope_with_conversation_resolution(monkeypatch):
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     assert observed_steps == ["kb_scope_start", "resolve_conversation", "kb_scope_done"]
     assert fake_agent.run_kwargs[0]["request_context"].for_child_agent().knowledge_bases == []
-
-
-@pytest.mark.asyncio
-async def test_chat_query_rewrite_kb_search_starts_when_authorized_history_is_ready(monkeypatch):
-    from app import agent_start_service as exec_mod
-
-    class _FakeDb:
-        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
-            assert agent_id == "agent-db-id"
-            return ["allowed-kb"]
-
-    fake_agent = _FakeAgent()
-    fake_agent.config.retrieval_mode = "both"
-    fake_agent._db_agent_id = "agent-db-id"
-    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
-
-    async def _fake_get_database():
-        return _FakeDb()
-
-    search_started = asyncio.Event()
-    order: list[str] = []
-
-    async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
-        order.append("blocks_started")
-        await asyncio.wait_for(search_started.wait(), timeout=1)
-        order.append("blocks_finished")
-        return {}, []
-
-    async def _search_knowledge_bases(**kwargs):
-        params = kwargs["params"]
-        assert params.enable_query_rewrite is True
-        assert params.conversation_history == []
-        order.append("kb_search")
-        search_started.set()
-        return {"results": [], "total_results": 0}
-
-    monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
-    monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
-    _patch_kb_search(monkeypatch, _search_knowledge_bases)
-    monkeypatch.setattr(
-        "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
-        AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
-    )
-
-    response = await agent_chat_execution.start_agent_chat(
-        _build_request(exec_mod, knowledge_bases=["allowed-kb"], enable_query_rewrite=True),
-        delivery=det_mod.agent_turn_http_response,
-        id="AnyAgent",
-        current_user=TEST_USER,
-        credentials=None,
-    )
-
-    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    assert order.index("kb_search") < order.index("blocks_finished")
-
-
-@pytest.mark.asyncio
-async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabled(monkeypatch):
-    from app import agent_start_service as exec_mod
-
-    class _CapturingAgent(_FakeAgent):
-        def __init__(self) -> None:
-            super().__init__()
-            self._db_agent_id = "agent-db-id"
-
-    class _FakeDb:
-        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
-            assert agent_id == "agent-db-id"
-            return ["allowed-kb"]
-
-    build_runtime_kwargs = exec_mod.build_runtime_kwargs
-    fake_agent = _CapturingAgent()
-    fake_agent.config.retrieval_mode = "both"
-    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True, fake_agent=fake_agent)
-
-    async def _fake_get_database():
-        return _FakeDb()
-
-    search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
-    monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
-    monkeypatch.setattr("app.endpoints.knowledge_base_scope.AgentAssignmentStore", lambda database: database)
-    _patch_kb_search(monkeypatch, search_knowledge_bases)
-    monkeypatch.setattr("app.agent_chat_execution.build_runtime_kwargs", build_runtime_kwargs)
-    monkeypatch.setattr(
-        "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
-        AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
-    )
-
-    response = await agent_chat_execution.start_agent_chat(
-        _build_request(
-            exec_mod,
-            knowledge_bases=["allowed-kb"],
-            retrieval_options={
-                "search_type": "keyword",
-                "limit": 3,
-                "metadata_filters": {"category": "support"},
-                "neighboring_chunks_count": 2,
-                "alpha": 0.2,
-            },
-        ),
-        delivery=det_mod.agent_turn_http_response,
-        id="AnyAgent",
-        current_user=TEST_USER,
-        credentials=None,
-    )
-
-    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    search_knowledge_bases.assert_awaited_once()
-    assert "retrieval_options" not in fake_agent.run_kwargs[0]
-
-    search_kwargs = search_knowledge_bases.await_args.kwargs
-    assert search_kwargs["kb_ids"] == ["allowed-kb"]
-    assert search_kwargs["limit"] == 3
-    params = search_kwargs["params"]
-    assert params.search_type.value == "keyword"
-    assert params.metadata_filters == {"category": "support"}
-    assert params.enable_surrounding_chunks is True
-    assert params.neighboring_chunks_count == 2
-    assert params.alpha == pytest.approx(0.2)
 
 
 @pytest.mark.asyncio
@@ -5459,61 +5127,6 @@ async def test_chat_first_message_without_conversation_id_locks_on_message_id(mo
     assert resolve_calls == resolve_calls_before_retry  # No second conversation created.
 
 
-@pytest.mark.asyncio
-async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch):
-    """An agent-default KB search timeout (no explicit ``knowledge_bases``) must
-    inject a ``<context_loading_warnings>`` block for the model AND record a
-    ``context_warnings`` payload for the client, while excluding the current-turn
-    reminder from persisted replay input."""
-    from app import agent_start_service as exec_mod
-
-    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
-    _patch_common_chat_dependencies.last_agent.config.retrieval_mode = "both"
-
-    # Agent has a default KB, but the search hangs past the timeout.
-    monkeypatch.setattr(
-        "app.agent_chat_execution.resolve_requested_agent_knowledge_base_scope",
-        AsyncMock(return_value=["kb-agent-default"]),
-    )
-
-    async def _hanging_kb_search(**kwargs):  # noqa: ANN003, ARG001
-        await asyncio.Event().wait()
-
-    _patch_kb_search(monkeypatch, _hanging_kb_search)
-    monkeypatch.setattr(prep_mod, "GATHER_TIMEOUT_KB_SEARCH", 0.01)
-
-    captured: dict[str, Any] = {}
-
-    async def _capture_reserve(**kwargs):
-        captured.update(kwargs)
-        return 0, None
-
-    monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _capture_reserve)
-
-    response = await agent_chat_execution.start_agent_chat(
-        # No ``knowledge_bases`` on the request — the KBs are the agent's defaults.
-        _build_request(exec_mod, stream=False),
-        delivery=det_mod.agent_turn_http_response,
-        id="AnyAgent",
-        current_user=TEST_USER,
-        credentials=None,
-    )
-
-    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-
-    assert captured["message_id"] == "msg-lock"
-    turn_metadata = _patch_common_chat_dependencies.last_persist_kwargs["user_turn_metadata"]
-    assert turn_metadata is not None
-    codes = {warning["code"] for warning in turn_metadata["context_warnings"]}
-    assert "search_timeout" in codes
-    assert any(w["source"] == "knowledge_bases" for w in turn_metadata["context_warnings"])
-
-    turn_input = captured["turn_input"]
-    rendered = json.dumps(turn_input)
-    assert "<context_loading_warnings>" not in rendered
-    assert "knowledge_bases (search_timeout)" not in rendered
-
-
 SECOND_TENANT_USER = authenticated_principal_fixture(
     user_id="other-user",
     email="other.tester@example.com",
@@ -5613,7 +5226,6 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         config = SimpleNamespace(
             available=True,
             memory_policy=MemoryPolicy(),
-            retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -5688,7 +5300,6 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         config = SimpleNamespace(
             available=True,
             memory_policy=MemoryPolicy(),
-            retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -5787,7 +5398,6 @@ def _patch_direct_subagent_execution_deps(
         config = SimpleNamespace(
             available=True,
             memory_policy=MemoryPolicy(),
-            retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
         )
 
@@ -5853,7 +5463,6 @@ def _patch_direct_subagent_execution_deps(
             user_seq=-1,
             started_at=None,
             file_contents=[],
-            retrieval_mode=request.retrieval_mode or "both",
         )
 
     release_lock_mock = AsyncMock(return_value=None)

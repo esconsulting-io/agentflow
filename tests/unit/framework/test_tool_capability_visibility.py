@@ -99,13 +99,12 @@ def test_a_background_child_runs_without_user_prompting_tools() -> None:
     assert "ask_question" not in _agent(with_sub_agent=True)._tool_names_from_definitions(definitions)
 
 
-def test_prefetch_preserves_assigned_tools_without_widening_explicit_selection() -> None:
+def test_assigned_knowledge_tools_respect_explicit_selection() -> None:
     agent = _agent(with_sub_agent=False)
     for name in ("retrieval", "read_kb_document", "view_file"):
         agent.register_tool(tool_registry.get_tool(name))
-    agent.config.retrieval_mode = "automatic"
     assert agent.resolve_selected_tool_names(None) == {"ask_question", "view_file", "retrieval", "read_kb_document"}
-    context = RuntimeContext(memory_enabled=True, retrieval_mode="tool_calls")
+    context = RuntimeContext(memory_enabled=True)
     assert agent.resolve_selected_tool_names(None, request_context=context) == {
         "ask_question",
         "retrieval",
@@ -116,12 +115,11 @@ def test_prefetch_preserves_assigned_tools_without_widening_explicit_selection()
     assert agent.resolve_selected_tool_names(["ask_question"], request_context=context) == {"ask_question"}
 
 
-@pytest.mark.parametrize("mode,kb_ids", [("both", []), ("automatic", []), ("tool_calls", [])])
-def test_attachment_view_remains_callable_when_kb_search_is_disabled(mode, kb_ids):
+def test_attachment_view_remains_callable_when_kb_search_is_disabled():
     agent = _agent(with_sub_agent=False)
     agent.register_tool(tool_registry.get_tool("view_file"))
     agent.register_tool(tool_registry.get_tool("retrieval"))
-    context = RuntimeContext(memory_enabled=True, retrieval_mode=mode, knowledge_bases=kb_ids)
+    context = RuntimeContext(memory_enabled=True, knowledge_bases=[])
     offered = agent.resolve_selected_tool_names(None, request_context=context)
     assert offered == {"ask_question", "view_file"}
     executor = ToolExecutor(
@@ -133,3 +131,13 @@ def test_attachment_view_remains_callable_when_kb_search_is_disabled(mode, kb_id
     executor._resolve_tool_call_for_execution(tool_name="view_file")
     with pytest.raises(ValueError, match="Tool 'retrieval' is not available"):
         executor._resolve_tool_call_for_execution(tool_name="retrieval")
+
+
+def test_isolated_catalog_only_advertises_executable_tools(monkeypatch):
+    agent = _agent(with_sub_agent=False)
+    agent.register_tool(tool_registry.get_tool("view_file"))
+    monkeypatch.setattr(agent.tool_manager.get_tool("view_file"), "side_effects", "once")
+    context = RuntimeContext(memory_enabled=True, tool_effects_mode="isolated")
+    assert agent.resolve_selected_tool_names(None, request_context=context) == {"ask_question"}
+    context.tool_effects_mode = "live"
+    assert "view_file" in agent.resolve_selected_tool_names(None, request_context=context)

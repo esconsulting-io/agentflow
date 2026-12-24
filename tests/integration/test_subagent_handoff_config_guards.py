@@ -128,7 +128,6 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
                 agent_id,
                 {
                     "memory_policy": policy.model_dump(),
-                    "retrieval_mode": "both" if enabled else "tool_calls",
                     "kb_retrieval_options": kb_options.model_dump(),
                 },
             )
@@ -140,7 +139,6 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
             assert saved is not None
             assert saved.memory_policy == policy
             assert saved.kb_retrieval_options == kb_options
-            assert saved.retrieval_mode == ("both" if enabled else "tool_calls")
             assert saved.description == description
 
     finally:

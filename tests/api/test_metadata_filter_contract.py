@@ -14,7 +14,7 @@ pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 KB_ID = "013e600a-97c5-423b-9b1f-a39b697170ad"
 
 
-@pytest.mark.parametrize("entry", ["single", "multi", "chat"])
+@pytest.mark.parametrize("entry", ["single", "multi"])
 async def test_malformed_metadata_filter_returns_422_before_resource_work(app_dependency_overrides, entry, monkeypatch):
     principal = authenticated_principal_fixture(user_id="auth0|filter-validation", tenant_name="test-tenant")
 
@@ -24,7 +24,7 @@ async def test_malformed_metadata_filter_returns_422_before_resource_work(app_de
     work = AsyncMock(side_effect=AssertionError("Malformed filters reached resource work"))
     monkeypatch.setattr(search, "get_authorized_kb_from_database", work)
     monkeypatch.setattr(search, "knowledge_base_catalog_access", work)
-    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", work)
+
     filters = {"value": {"$in": "wrong-type"}}
     payload = {"query": "support", "metadata_filters": filters}
     path = f"/api/v1/knowledge-bases/{KB_ID}/search"
@@ -34,17 +34,6 @@ async def test_malformed_metadata_filter_returns_422_before_resource_work(app_de
     if entry == "multi":
         path = "/api/v1/knowledge-bases/search"
         payload["kb_ids"] = [KB_ID, "dd3cd8c1-1406-4dff-bc02-0fa8549bbf8c"]
-    elif entry == "chat":
-        path = "/api/v1/agents/filter-agent/chat"
-        payload = {
-            "message": "Find supporting evidence",
-            "conversation_id": "conv-filter-validation",
-            "message_id": "msg-filter-validation",
-            "stream": False,
-            "retrieval_options": {"metadata_filters": filters},
-        }
-        location = ["body", "retrieval_options"]
-
     app_dependency_overrides[get_current_user] = user
     app_dependency_overrides[get_current_principal] = user
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

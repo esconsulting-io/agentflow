@@ -81,7 +81,7 @@ class ToolBehavior(BaseModel):
 def blocks_live_tool(mode: str, tool: Any) -> bool:
     if mode not in {"live", "isolated"}:
         raise ValueError("Invalid tool effects mode")
-    return mode == "isolated" and tool.side_effects != "none"
+    return mode == "isolated" and tool.side_effects != "none" and getattr(tool, "conversation_local", False) is not True
 
 
 def tool_output_schema(tool: Any) -> dict[str, Any] | None:

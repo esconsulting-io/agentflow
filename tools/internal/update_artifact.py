@@ -36,6 +36,7 @@ from framework.tools.draft import ToolDraftValidationUnavailableError
 
 @tool(
     side_effects="once",
+    conversation_local=True,
     label="Update Artifact",
     description=(
         "Edit an existing authored artifact in this conversation, preserving its ID and open panel. "

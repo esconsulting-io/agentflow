@@ -448,23 +448,18 @@ async def test_kb_delete_locks_owner_before_junction_writes_during_unassignment(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["automatic", "tool_calls", "both"])
-@pytest.mark.parametrize("use_override", [False, True])
-async def test_kb_runtime_tools_follow_explicit_scope_with_or_without_prefetch(lifecycle_state, mode, use_override):
+async def test_kb_runtime_tools_follow_explicit_scope(lifecycle_state):
     from framework.execution.runtime_context import RuntimeContext
 
     db, state = lifecycle_state
     await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
     registry = DatabaseBackedRegistry(cache_enabled=False)
     agent = await registry.get_agent_by_name(state.agent_name, use_cache=False)
-    agent.config.retrieval_mode = ("both" if mode == "automatic" else "automatic") if use_override else mode
     prepared = await agent.with_runtime_tool_catalog()
     for scope in ([state.kb_id], []):
         names = prepared.resolve_selected_tool_names(
             None,
-            request_context=RuntimeContext(
-                memory_enabled=True, knowledge_bases=scope, retrieval_mode=mode if use_override else None
-            ),
+            request_context=RuntimeContext(memory_enabled=True, knowledge_bases=scope),
         )
         expected = set(KB_CAPABILITY_TOOL_NAMES) if scope else {"view_file"}
         assert set(KB_CAPABILITY_TOOL_NAMES).intersection(names) == expected

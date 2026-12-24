@@ -8,7 +8,7 @@ from fastapi import Request
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
-from app.endpoints.knowledge_bases.authorization import resolve_knowledge_base_scope, visible_knowledge_base_ids
+from app.endpoints.knowledge_bases.authorization import resolve_knowledge_base_scope
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.shared import logger
 from framework.context.tool_context import set_knowledge_base_scope
@@ -18,7 +18,6 @@ from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.access_policy import can_read_knowledge_base
-from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.kb_catalog_reads import active_kb_scope_rows
 from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
 from framework.plugins.knowledge_scope import owner_scope_from_columns
@@ -38,43 +37,19 @@ async def resolve_requested_agent_knowledge_base_scope(
     requested_kb_ids: list[str] | None,
     current_user: AuthenticatedPrincipal,
     http_request: Request | None = None,
-    resolve_default_catalog: bool = False,
 ) -> list[str] | None:
     """Resolve a request KB scope while preserving allowlist semantics.
 
     ``None`` means "use each executing agent's assigned KBs". Selected/runtime
     owner authority is carried separately so delegated agents project their own
     assignments instead of inheriting the root agent's list. ``[]`` disables
-    KBs for the run. ``resolve_default_catalog`` turns an omitted selection into
-    the agent's assigned readable catalog for automatic recall enrichment only.
+    KBs for the run.
     """
     requested = requested_kb_ids
     if http_request is not None:
         await bind_knowledge_base_scope_authority(http_request, current_user)
     if requested is None:
-        if not resolve_default_catalog:
-            return None
-        if not agent_db_id:
-            return []
-        scoped_db = db or await get_database()
-        assigned_kbs = await list_knowledge_bases(
-            db=scoped_db,
-            agent_id=agent_db_id,
-            user_id=current_user.user_id,
-            include_private=await is_tenant_admin_user_principal(current_user, detail=_PRIVATE_KB_ADMIN_DETAIL),
-            enforce_read_policy=True,
-        )
-        enabled_kb_ids = [
-            kb.id
-            for kb in assigned_kbs
-            if runtime_resource_is_enabled(
-                current_user,
-                resource_type="knowledge_base",
-                resource_name=kb.name,
-                resource_id=kb.id,
-            )
-        ]
-        return await visible_knowledge_base_ids(http_request, current_user, enabled_kb_ids)
+        return None
     if not requested:
         return []
     return await resolve_agent_knowledge_base_scope(

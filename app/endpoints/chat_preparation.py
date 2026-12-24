@@ -8,8 +8,6 @@ from datetime import datetime
 import time
 from typing import Any, Literal, NamedTuple
 
-from fastapi import HTTPException
-
 from app.api_errors import ApiError
 from app.conversations import root_turn
 from app.conversations.failed_turn_retry import admit_failed_turn_retry
@@ -90,10 +88,7 @@ from framework.goals.turn_context import (
     add_goal_prompt_blocks,
 )
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.automatic_search import automatic_knowledge_search
-from framework.knowledge.kb_retrieval_options import RetrievalOptions, resolve_agent_retrieval_options
-from framework.knowledge.query_media import build_retrieval_query_text
-from framework.knowledge.search_models import ConversationHistoryMessage
+from framework.knowledge.tool_access import validate_retrieval_tool_access
 from framework.llm.tenant_resolution import resolve_vision_model
 from framework.memory.auto_recall import (
     AutoRecallOutcome,
@@ -131,8 +126,6 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_errors import PromptBlockContractError
-from framework.utils.retrieval_mode import RetrievalMode, resolve_retrieval_mode, validate_retrieval_tool_access
-from framework.vision.content_parts import extract_text_from_content
 from framework.vision.file_status import is_ready_vision_file
 from framework.vision.image_parts import count_attachment_images
 from framework.vision.slide_selection import build_automatic_slide_context
@@ -141,9 +134,6 @@ from framework.vision.slide_selection import build_automatic_slide_context
 # (conversation history, attachments) have no timeout; enrichment tasks
 # degrade gracefully on timeout so the request proceeds without them.
 _GATHER_TIMEOUT_CONTEXT_REFS = 8.0
-
-
-GATHER_TIMEOUT_KB_SEARCH = 10.0
 
 
 GATHER_TIMEOUT_CONTEXT_BLOCKS = CONTEXT_BLOCKS_TIMEOUT_SECONDS
@@ -430,11 +420,6 @@ class ContextResolutionOutcome(NamedTuple):
     warnings: list[ContextLoadingWarning]
 
 
-class KnowledgeSearchOutcome(NamedTuple):
-    results: dict[str, Any] | None
-    warnings: list[ContextLoadingWarning]
-
-
 def _all_context_refs_unavailable(
     context_refs: list[dict[str, Any]] | None, reason: UnavailableReason
 ) -> list[UnavailableContextRef]:
@@ -471,82 +456,6 @@ async def _resolve_context_refs(
         )
 
 
-async def search_knowledge_bases_best_effort(
-    allowed_kb_ids: list[str] | None,
-    *,
-    message: str,
-    model: str | None,
-    retrieval_options: RetrievalOptions,
-    conversation_history_for_rewrite: list[ConversationHistoryMessage] | None,
-    failure_label: str,
-    image_contents: list[JsonObject] | None = None,
-) -> KnowledgeSearchOutcome:
-    """Automatic KB search for a turn; a failed search or KB load becomes a context-loading warning."""
-    if not allowed_kb_ids:
-        return KnowledgeSearchOutcome(None, [])
-    try:
-        query = await build_retrieval_query_text(message, image_contents or [], model=model)
-        search = await automatic_knowledge_search(
-            kb_ids=allowed_kb_ids,
-            query=query.text,
-            options=retrieval_options,
-            conversation_history=conversation_history_for_rewrite,
-        )
-    except HTTPException:
-        # Surface user-facing search errors verbatim. The explicit re-raise
-        # keeps the broad `except Exception` below from swallowing them as a
-        # non-fatal warning.
-        raise
-    except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
-        # Warn whenever a search fails, regardless of how the KBs were
-        # selected. The agent's own configured KBs degrade just as silently
-        # as an explicit request.knowledge_bases selection — without the
-        # warning the model answers confidently with no retrieval.
-        runtime_events.log_chat_knowledge_search_failed(logger, failure_label, type(e).__name__, exc_info=True)
-        return KnowledgeSearchOutcome(
-            None,
-            [
-                ContextLoadingWarning(
-                    source="knowledge_bases",
-                    code="search_failed",
-                    message="Selected knowledge bases could not be searched for this turn.",
-                    requested_count=len(allowed_kb_ids),
-                )
-            ],
-        )
-    warnings: list[ContextLoadingWarning] = []
-    if query.caption_failure is not None:
-        warnings.append(
-            ContextLoadingWarning(
-                source="knowledge_bases",
-                code="image_caption_failed",
-                message=(
-                    f"The attached images could not be described for knowledge-base search ({query.caption_failure}); "
-                    "the search matched the message text only."
-                ),
-            )
-        )
-    if search.load_failures:
-        warnings.append(
-            ContextLoadingWarning(
-                source="knowledge_bases",
-                code="search_failed",
-                message="Some knowledge bases could not be loaded for this turn.",
-                requested_count=len(allowed_kb_ids),
-            )
-        )
-    if search.results is not None and search.results["search_metadata"].get("errors"):
-        warnings.append(
-            ContextLoadingWarning(
-                source="knowledge_bases",
-                code="search_failed",
-                message="Some knowledge bases could not be searched for this turn.",
-                requested_count=len(allowed_kb_ids),
-            )
-        )
-    return KnowledgeSearchOutcome(search.results, warnings)
-
-
 def _context_loading_timeout_warning(
     source: ContextLoadingWarningSource,
     *,
@@ -557,13 +466,6 @@ def _context_loading_timeout_warning(
             source="context_refs",
             code="resolution_timeout",
             message="Selected context references timed out before they could be loaded for this turn.",
-            requested_count=requested_count,
-        )
-    if source == "knowledge_bases":
-        return ContextLoadingWarning(
-            source="knowledge_bases",
-            code="search_timeout",
-            message="Selected knowledge bases timed out before they could be searched for this turn.",
             requested_count=requested_count,
         )
     raise ValueError(f"Unsupported context warning source: {source}")
@@ -602,8 +504,6 @@ def _prepare_enriched_llm_input(
     request: BaseAgentRequest,
     *,
     message: str | None = None,
-    kb_results: dict[str, Any] | None,
-    kb_chunk_limit: int | None,
     file_contents: list[dict[str, Any]],
     all_entities: list[ResolvedMention],
     unavailable: list[UnavailableContextRef],
@@ -611,14 +511,9 @@ def _prepare_enriched_llm_input(
     """Build context-tagged text; ``request.model`` already accepts images (``_use_vision_model_for_images``)."""
     llm_input = message if message is not None else request.message
     user_turn_metadata: dict[str, Any] | None = None
-    if kb_results or file_contents or all_entities or unavailable:
-        kb_context = (
-            {"kb_results": kb_results, "max_kb_results_per_kb": kb_chunk_limit} if kb_results is not None else {}
-        )
+    if file_contents or all_entities or unavailable:
         packed = build_llm_input_with_context_tags(
             message=llm_input,
-            model=request.model,
-            **kb_context,
             attachments=[attached_document(content) for content in file_contents],
             entities=all_entities,
             unavailable=unavailable,
@@ -641,25 +536,6 @@ async def _use_vision_model_for_images(
     """
     if any(is_ready_vision_file(content) for content in file_contents) or count_attachment_images(history):
         request.model = await resolve_vision_model(current_user.tenant_name, request.model)
-
-
-def _conversation_history_for_query_rewrite(
-    history: list[dict[str, Any]] | None,
-) -> list[ConversationHistoryMessage]:
-    """Use already-authorized rebuilt history as query-rewrite context."""
-    rewrite_history: list[ConversationHistoryMessage] = []
-    for message in history or []:
-        if not isinstance(message, dict):
-            continue
-        role = message.get("role")
-        if role not in {"user", "assistant"}:
-            continue
-        content = message.get("content")
-        # An image turn's content is its text parts plus image references; the rewrite reads the text.
-        text = extract_text_from_content(content) if isinstance(content, str | list) else ""
-        if text.strip():
-            rewrite_history.append({"role": role, "content": text})
-    return rewrite_history[-ConversationService.REWRITE_HISTORY_TURNS :]
 
 
 # Memory-write suppression fallback: origin types whose kickoff turn carries no
@@ -806,7 +682,6 @@ class AdmittedChatInput(NamedTuple):
     user_seq: int
     started_at: datetime | None
     file_contents: list[dict[str, Any]]
-    retrieval_mode: RetrievalMode
 
 
 async def admit_agent_chat_input(
@@ -825,7 +700,6 @@ async def admit_agent_chat_input(
 
     Preparation later enriches the same row under root-turn ownership.
     """
-    retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
     file_contents = (
         authorized_file_contents
         if authorized_file_contents is not None
@@ -838,8 +712,6 @@ async def admit_agent_chat_input(
     replay_text, user_turn_metadata = _prepare_enriched_llm_input(
         request,
         message=request.message,
-        kb_results=None,
-        kb_chunk_limit=None,
         file_contents=file_contents,
         all_entities=[],
         unavailable=[],
@@ -851,7 +723,6 @@ async def admit_agent_chat_input(
         log_label="admitted chat",
         root_call_id=root_call_id,
         user_turn_metadata=user_turn_metadata,
-        extra_metadata={"retrieval_mode": retrieval_mode},
         turn_input=build_turn_input_artifact(
             build_user_content(
                 enriched_text=replay_text,
@@ -873,7 +744,6 @@ async def admit_agent_chat_input(
         user_seq=initial_seq - 1,
         started_at=started_at,
         file_contents=file_contents,
-        retrieval_mode=retrieval_mode,
     )
 
 
@@ -912,7 +782,6 @@ async def admit_failed_chat_turn_retry(
     await on_accepted(admission.run_id)
 
     async with conversation_run_freshness(admission.run_id):
-        retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
         file_contents = await gather_authorized_attachment_contents(request.attachment_ids, current_user)
         if request.attachment_ids and not file_contents:
             raise ApiError(400, ErrorCode.CHAT_ATTACHMENTS_INVALID, "No valid attachments found")
@@ -939,7 +808,6 @@ async def admit_failed_chat_turn_retry(
             user_seq=admission.user_seq,
             started_at=admission.user_started_at,
             file_contents=file_contents,
-            retrieval_mode=retrieval_mode,
         )
         return admitted, admission.run_id
 
@@ -1119,7 +987,6 @@ async def prepare_agent_chat_run(
     root_call_id: str | None = None,
     preparation_progress_callback: Callable[[str, str], Coroutine[Any, Any, None]] | None = None,
     gather_label: str = "chat",
-    kb_failure_label: str = "Knowledge base search",
     context_refs_failure_label: str = "Context reference resolution",
     log_label: str = "agent",
     preflight_started_at: float | None = None,
@@ -1152,7 +1019,6 @@ async def prepare_agent_chat_run(
         root_call_id=root_call_id,
         preparation_progress_callback=preparation_progress_callback,
         gather_label=gather_label,
-        kb_failure_label=kb_failure_label,
         context_refs_failure_label=context_refs_failure_label,
         log_label=log_label,
         preflight_started_at=preflight_started_at,
@@ -1185,7 +1051,6 @@ class _ChatPreparation:
     root_call_id: str | None
     preparation_progress_callback: Callable[[str, str], Coroutine[Any, Any, None]] | None
     gather_label: str
-    kb_failure_label: str
     context_refs_failure_label: str
     log_label: str
     preflight_started_at: float | None
@@ -1224,15 +1089,6 @@ class _ChatPreparation:
         if self.request.retry_failed_turn and self.admitted_input is None:
             raise ValueError("A failed-turn retry is prepared only from its admitted input")
 
-        self.retrieval_options = resolve_agent_retrieval_options(
-            self.agent.config.kb_retrieval_options,
-            self.request.retrieval_options,
-            explicit_query_rewrite=(
-                self.request.enable_query_rewrite if "enable_query_rewrite" in self.request.model_fields_set else None
-            ),
-        )
-        self.request.retrieval_options = self.retrieval_options
-
         self.preparation_start = time.perf_counter()
         self.progress = PreparationProgress(
             self.gather_label, self.preparation_progress_callback, self.preflight_started_at, self.preflight_timings_ms
@@ -1263,21 +1119,13 @@ class _ChatPreparation:
         ensure_request_cache()
 
     def _start_turn_reads(self) -> None:
-        self.retrieval_mode: RetrievalMode = (
-            self.admitted_input.retrieval_mode
-            if self.admitted_input is not None
-            else resolve_retrieval_mode(self.agent.config.retrieval_mode, self.request.retrieval_mode)
-        )
-        self.request.retrieval_mode = self.retrieval_mode
-        if self.retrieval_mode == "tool_calls" and self.allowed_kb_ids:
+        if self.allowed_kb_ids:
             try:
                 validate_retrieval_tool_access(
-                    self.retrieval_mode,
                     self.allowed_kb_ids,
                     self.agent.resolve_selected_tool_names(
                         self.request.selected_tools,
                         request_context=RuntimeContext(
-                            retrieval_mode=self.retrieval_mode,
                             eval_environment=self.eval_environment,
                             memory_enabled=self.user_settings["capabilities"]["memoryEnabled"],
                             chat_search_enabled=self.user_settings["capabilities"]["chatSearchEnabled"],
@@ -1286,7 +1134,6 @@ class _ChatPreparation:
                 )
             except ValueError as exc:
                 raise ApiError(400, ErrorCode.TOOL_SELECTION_INVALID, str(exc)) from exc
-        self.defer_kb_search_until_history = bool(self.allowed_kb_ids and self.retrieval_options.enable_query_rewrite)
 
         async def _reserve_input_seq() -> int:
             if self.admitted_input is not None:
@@ -1368,66 +1215,6 @@ class _ChatPreparation:
         self.file_contents_task = self.progress.create_task("attachments", _load_file_contents())
 
     def _start_context_search(self) -> None:
-        async def _image_contents_for_kb_search() -> list[dict[str, Any]] | None:
-            """Image attachments for caption-first KB search.
-
-            Only blocks on the attachment fetch when the turn actually carries
-            attachments, so text-only turns keep their original timing and never
-            couple KB search to attachment loading.
-            """
-            if not self.request.attachment_ids:
-                return None
-            return await asyncio.shield(self.file_contents_task)
-
-        def _kb_search_timeout_outcome() -> KnowledgeSearchOutcome:
-            # A KB-search timeout degrades retrieval just like a failure. Warn
-            # whenever there were KBs to search, regardless of how they were
-            # selected, so the model never confidently answers without retrieval.
-            return KnowledgeSearchOutcome(
-                None,
-                [
-                    _context_loading_timeout_warning(
-                        "knowledge_bases",
-                        requested_count=len(self.allowed_kb_ids),
-                    )
-                ]
-                if self.allowed_kb_ids
-                else [],
-            )
-
-        async def _kb_search_with_timeout(conversation_history_for_rewrite: list[ConversationHistoryMessage] | None):
-            # Caption image attachments into the search text before embedding so a
-            # multimodal turn searches over its images, not just request.message.
-            image_contents = await _image_contents_for_kb_search()
-            return await _with_timeout(
-                search_knowledge_bases_best_effort(
-                    self.allowed_kb_ids,
-                    message=self.model_message,
-                    model=self.request.model,
-                    retrieval_options=self.retrieval_options,
-                    conversation_history_for_rewrite=conversation_history_for_rewrite,
-                    image_contents=image_contents,
-                    failure_label=self.kb_failure_label,
-                ),
-                GATHER_TIMEOUT_KB_SEARCH,
-                _kb_search_timeout_outcome(),
-                self.progress.timeout_label("kb_search"),
-            )
-
-        async def _search_kb_with_authorized_history():
-            """Start KB search as soon as access-checked history is available."""
-            self.conversation_history, *_ = await asyncio.shield(self.history_task)
-            return await _kb_search_with_timeout(_conversation_history_for_query_rewrite(self.conversation_history))
-
-        kb_search_awaitable = (
-            (
-                _search_kb_with_authorized_history()
-                if self.defer_kb_search_until_history
-                else _kb_search_with_timeout(None)
-            )
-            if self.retrieval_mode != "tool_calls"
-            else None
-        )
         self.context_refs_task = self.progress.create_task(
             "context_refs",
             _with_timeout(
@@ -1452,9 +1239,6 @@ class _ChatPreparation:
                 ),
                 self.progress.timeout_label("context_refs"),
             ),
-        )
-        self.kb_search_task = (
-            self.progress.create_task("kb_search", kb_search_awaitable) if kb_search_awaitable is not None else None
         )
 
     def _start_recall(self) -> None:
@@ -1511,7 +1295,6 @@ class _ChatPreparation:
             self.history_task,
             self.file_contents_task,
             self.context_refs_task,
-            *([self.kb_search_task] if self.kb_search_task is not None else []),
         ]
         # Gathered for cancel-drain safety, but their results are read back from the
         # task handles (below) rather than positionally — a skipped recall is absent
@@ -1566,7 +1349,6 @@ class _ChatPreparation:
                 skills=self.request.skills,
                 artifacts=self.request.artifacts,
                 bound_tools=get_tools(),
-                retrieval_mode=self.request.retrieval_mode,
                 goal_mode_active=goal_mode_active,
                 system_prompt_blocks=[block.model_dump(mode="json") for block in system_blocks],
             )
@@ -1609,7 +1391,6 @@ class _ChatPreparation:
                 goal_mode_active=goal_mode_active,
                 memory_enabled=self.user_settings["capabilities"]["memoryEnabled"],
                 chat_search_enabled=self.user_settings["capabilities"]["chatSearchEnabled"],
-                retrieval_mode=self.retrieval_mode,
                 eval_environment=self.eval_environment,
             )
 
@@ -1654,10 +1435,7 @@ class _ChatPreparation:
             (self.prompt_configs, self.all_db_prompt_blocks),
             prompt_block_sources,
             _reserved_seq,
-        ) = [result for task, result in zip(fixed_tasks, gathered, strict=False) if task is not self.kb_search_task]
-        self.kb_search = (
-            self.kb_search_task.result() if self.kb_search_task is not None else KnowledgeSearchOutcome(None, [])
-        )
+        ) = gathered[: len(fixed_tasks)]
         self.user_profile = self.user_profile_task.result() if self.user_profile_task is not None else None
         self.archival_recall = self.archival_recall_task.result() if self.archival_recall_task is not None else None
         self.archival_recall_matches = list(self.archival_recall.matches) if self.archival_recall is not None else None
@@ -1697,7 +1475,6 @@ class _ChatPreparation:
 
     async def _build_input(self) -> None:
         all_entities = self.context_resolution.entities
-        self.kb_results = self.kb_search.results
         # The root agent's registered-block snapshot is ``None`` only when the
         # build timed out or raised (a successful build always returns a dict,
         # possibly empty). Treat that — and a degraded prompt-config / db-block
@@ -1705,7 +1482,6 @@ class _ChatPreparation:
         # the model about, so it doesn't answer as if its full instructions loaded.
         context_loading_warnings = [
             *self.context_resolution.warnings,
-            *self.kb_search.warnings,
             *auto_recall_warnings("Saved memories", self.archival_recall),
             *self.conversation_recall_warnings,
         ]
@@ -1726,8 +1502,6 @@ class _ChatPreparation:
         llm_input, self.user_turn_metadata = _prepare_enriched_llm_input(
             self.request,
             message=self.model_message,
-            kb_results=self.kb_results,
-            kb_chunk_limit=self.retrieval_options.context_chunk_limit,
             file_contents=self.file_contents,
             all_entities=all_entities,
             unavailable=self.context_resolution.unavailable,
@@ -1782,18 +1556,14 @@ class _ChatPreparation:
             self.request_context.user_name = eval_actor_name()
             self.request_context.user_email = eval_actor_email()
             self.request_context.user_company = None
-        # Automatic recall resolves this agent's assignments for enrichment only.
         # Keep the run's explicit/signed ceiling separate so children use their own
         # assignments when the caller omitted a KB selection.
         self.request_context.knowledge_bases = (
             list(self.request.knowledge_bases) if self.request.knowledge_bases is not None else None
         )
         self.request_context.knowledge_base_scope = get_knowledge_base_scope()
-        self.request_context.retrieval_mode = self.retrieval_mode
 
-        self.request_context.slide_context = build_automatic_slide_context(
-            self.request.message, self.file_contents, self.kb_results
-        )
+        self.request_context.slide_context = build_automatic_slide_context(self.request.message, self.file_contents)
         self.request_context.skills = list(self.request.skills) if self.request.skills is not None else None
         self.request_context.artifacts = list(self.request.artifacts) if self.request.artifacts is not None else None
         self.request_context.automated = self.automated_turn
@@ -1941,7 +1711,6 @@ class _ChatPreparation:
                 root_call_id=self.root_call_id,
                 user_turn_metadata=self.user_turn_metadata,
                 turn_input=self.persisted_turn_input,
-                extra_metadata={"retrieval_mode": self.retrieval_mode},
                 attachment_ids=self.request.attachment_ids,
                 reserved_seq_task=self.seq_reservation_task,
                 eval_environment=self.request_context.eval_environment,

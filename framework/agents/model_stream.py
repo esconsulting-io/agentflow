@@ -92,7 +92,6 @@ from framework.security.redaction import redact_text
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.progress import ToolProgress
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.retrieval_mode import resolve_retrieval_mode
 
 if TYPE_CHECKING:
     from framework.agents.agent import Agent
@@ -582,9 +581,6 @@ class _ChatStream:
             )
         else:
             self.request_context = self.initial_request_context
-        self.request_context.retrieval_mode = resolve_retrieval_mode(
-            self.agent.config.retrieval_mode, self.request_context.retrieval_mode
-        )
         if self.tools is None:
             self.tools = self.agent._resolve_selected_tool_definitions(
                 self.selected_tools, request_context=self.request_context

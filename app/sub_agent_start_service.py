@@ -415,7 +415,6 @@ class _SubAgentRun:
             requested_kb_ids=self.requested_kb_ids,
             current_user=self.current_user,
             http_request=self.http_request,
-            resolve_default_catalog=self.request.retrieval_mode != "tool_calls",
         )
         if self.allowed_kb_ids is not None:
             set_knowledge_bases(self.allowed_kb_ids)
@@ -497,7 +496,6 @@ class _SubAgentRun:
                 origin_type=self.origin_type,
                 root_call_id=self.lifecycle.runtime_call_id,
                 gather_label="direct_sub_agent",
-                kb_failure_label="Direct sub-agent knowledge base search",
                 context_refs_failure_label="Direct sub-agent context reference resolution",
                 log_label="direct sub-agent",
                 admitted_input=admitted_input,

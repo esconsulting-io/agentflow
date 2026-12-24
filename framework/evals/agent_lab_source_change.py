@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from framework.evals.evaluation_lab import SourceChangeEvidence
 from framework.memory_policy import MemoryPolicy
-from framework.utils.retrieval_mode import RetrievalMode
 
 
 class RetainedSourceSettings(BaseModel):
@@ -16,7 +15,6 @@ class RetainedSourceSettings(BaseModel):
 
     llm_config: dict[str, JsonValue]
     memory_policy: MemoryPolicy
-    retrieval_mode: RetrievalMode
     max_turns: int = Field(ge=1)
     voice: str
     style: str

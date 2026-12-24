@@ -125,7 +125,6 @@ async def test_agent_bootstrap_preserves_saved_model_after_opt_in(monkeypatch, a
             is_system_agent=True,
             metadata={TENANT_CONFIGURABLE_LLM_METADATA_KEY: already_editable},
             llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
-            retrieval_mode="both",
         )
         for name in implementations
     ]

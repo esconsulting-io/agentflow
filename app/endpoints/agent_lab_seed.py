@@ -104,7 +104,6 @@ def agent_runtime_values(agent: AgentConfig) -> JsonObject:
         if field_name in agent.llm_config
     }
     values["memory_policy"] = agent.memory_policy
-    values["retrieval_mode"] = agent.retrieval_mode
     return values
 
 

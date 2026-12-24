@@ -624,11 +624,6 @@
             "title": "Max Turns",
             "type": "integer"
           },
-          "retrieval_mode": {
-            "description": "How knowledge bases reach the model: searched per turn, tools or both.",
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "stored_llm_config": {
             "additionalProperties": {
               "$ref": "#/components/schemas/JsonValue"
@@ -656,8 +651,7 @@
           "voice",
           "style",
           "verbosity",
-          "max_turns",
-          "retrieval_mode"
+          "max_turns"
         ],
         "title": "AgentContextModel",
         "type": "object"
@@ -1374,16 +1368,6 @@
             "title": "Require Approval",
             "type": "boolean"
           },
-          "retrieval_mode": {
-            "default": "tool_calls",
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "skill_ids": {
             "items": {
               "type": "string"
@@ -1757,15 +1741,6 @@
           "resolved_llm_config": {
             "$ref": "#/components/schemas/ResolvedLLMConfig"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "revision": {
             "title": "Revision",
             "type": "integer"
@@ -1916,7 +1891,6 @@
           "llm_config",
           "resolved_llm_config",
           "memory_policy",
-          "retrieval_mode",
           "kb_retrieval_options",
           "prompt_chips",
           "prompt_chips_source",
@@ -5401,16 +5375,6 @@
             "title": "Name",
             "type": "string"
           },
-          "retrieval_mode": {
-            "default": "tool_calls",
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "skill_ids": {
             "items": {
               "type": "string"
@@ -5781,15 +5745,6 @@
             ],
             "title": "Response Format"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "temperature": {
             "anyOf": [
               {
@@ -6009,15 +5964,6 @@
           "resolved_llm_config": {
             "$ref": "#/components/schemas/ResolvedLLMConfig"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "role": {
             "enum": [
               "agent",
@@ -6104,7 +6050,6 @@
           "llm_config",
           "resolved_llm_config",
           "memory_policy",
-          "retrieval_mode",
           "kb_retrieval_options",
           "prompt_chips",
           "prompt_chips_source",
@@ -6582,15 +6527,6 @@
           "require_approval": {
             "title": "Require Approval",
             "type": "boolean"
-          },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
           },
           "style": {
             "enum": [
@@ -10477,11 +10413,6 @@
             ],
             "title": "Durable Cancellation Scope Id"
           },
-          "enable_query_rewrite": {
-            "default": false,
-            "title": "Enable Query Rewrite",
-            "type": "boolean"
-          },
           "frequency_penalty": {
             "anyOf": [
               {
@@ -10816,25 +10747,6 @@
               }
             ],
             "title": "Response Variants"
-          },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
-          "retrieval_options": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RetrievalOptions"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "retry_failed_turn": {
             "default": false,
@@ -14465,15 +14377,6 @@
               }
             ],
             "title": "Response Format"
-          },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
           },
           "temperature": {
             "anyOf": [
@@ -25907,15 +25810,6 @@
             ],
             "title": "Response Format"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "temperature": {
             "anyOf": [
               {
@@ -30270,7 +30164,7 @@
       },
       "KBRetrievalOptions": {
         "additionalProperties": false,
-        "description": "An agent's retrieval defaults, used by its automatic retrieval and by its ``retrieval`` tool calls.\n\n``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` select the query processing both run.",
+        "description": "An agent's retrieval defaults, used by its ``retrieval`` tool calls.\n\n``enable_query_rewrite``, ``query_count`` and ``enable_hyde`` control query processing.",
         "properties": {
           "enable_hyde": {
             "default": false,
@@ -40192,16 +40086,6 @@
             "title": "Required Tool Ids",
             "type": "array"
           },
-          "retrieval_mode": {
-            "default": "tool_calls",
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "skill_ids": {
             "items": {
               "type": "string"
@@ -40502,16 +40386,6 @@
             },
             "title": "Required Tool Ids",
             "type": "array"
-          },
-          "retrieval_mode": {
-            "default": "tool_calls",
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
           },
           "skill_ids": {
             "items": {
@@ -43546,16 +43420,6 @@
           "prompt_config": {
             "$ref": "#/components/schemas/PromptConfigurationDraft"
           },
-          "retrieval_mode": {
-            "default": "tool_calls",
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "skill_ids": {
             "items": {
               "type": "string"
@@ -44174,15 +44038,6 @@
               }
             ],
             "title": "Response Format"
-          },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
           },
           "temperature": {
             "anyOf": [
@@ -45463,15 +45318,6 @@
           "memory_policy": {
             "$ref": "#/components/schemas/MemoryPolicy"
           },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
           "style": {
             "title": "Style",
             "type": "string"
@@ -45488,255 +45334,12 @@
         "required": [
           "llm_config",
           "memory_policy",
-          "retrieval_mode",
           "max_turns",
           "voice",
           "style",
           "verbosity"
         ],
         "title": "RetainedSourceSettings",
-        "type": "object"
-      },
-      "RetrievalOptions": {
-        "additionalProperties": false,
-        "description": "Per-run retrieval overrides for agent chat requests.\n\n``resolve_agent_retrieval_options`` applies them over the executing agent's ``KBRetrievalOptions``; only a\nresolved value is converted to search parameters.",
-        "properties": {
-          "alpha": {
-            "anyOf": [
-              {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Alpha"
-          },
-          "enable_hyde": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Hyde"
-          },
-          "enable_mmr": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Mmr"
-          },
-          "enable_query_expansion": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Query Expansion"
-          },
-          "enable_query_rewrite": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Query Rewrite"
-          },
-          "enable_surrounding_chunks": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Surrounding Chunks"
-          },
-          "field_alphas": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "number"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Field Alphas"
-          },
-          "freshness_boost": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Freshness Boost"
-          },
-          "freshness_half_life_days": {
-            "anyOf": [
-              {
-                "minimum": 1.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Freshness Half Life Days"
-          },
-          "limit": {
-            "anyOf": [
-              {
-                "maximum": 100.0,
-                "minimum": 1.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Limit"
-          },
-          "metadata_filters": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Metadata Filters"
-          },
-          "mmr_lambda": {
-            "anyOf": [
-              {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Mmr Lambda"
-          },
-          "neighboring_chunks_count": {
-            "anyOf": [
-              {
-                "maximum": 10.0,
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Neighboring Chunks Count"
-          },
-          "query_count": {
-            "anyOf": [
-              {
-                "maximum": 5.0,
-                "minimum": 1.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Query Count"
-          },
-          "rerank": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Rerank"
-          },
-          "rrf_k": {
-            "anyOf": [
-              {
-                "minimum": 1.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Rrf K"
-          },
-          "search_type": {
-            "anyOf": [
-              {
-                "enum": [
-                  "semantic",
-                  "keyword",
-                  "hybrid"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Search Type"
-          },
-          "similarity_threshold": {
-            "anyOf": [
-              {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Similarity Threshold"
-          },
-          "title_alpha": {
-            "anyOf": [
-              {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title Alpha"
-          }
-        },
-        "title": "RetrievalOptions",
         "type": "object"
       },
       "ReviewedSourceConfiguration": {
@@ -51454,11 +51057,6 @@
             ],
             "title": "Durable Cancellation Scope Id"
           },
-          "enable_query_rewrite": {
-            "default": false,
-            "title": "Enable Query Rewrite",
-            "type": "boolean"
-          },
           "frequency_penalty": {
             "anyOf": [
               {
@@ -51793,25 +51391,6 @@
               }
             ],
             "title": "Response Variants"
-          },
-          "retrieval_mode": {
-            "enum": [
-              "automatic",
-              "tool_calls",
-              "both"
-            ],
-            "title": "Retrieval Mode",
-            "type": "string"
-          },
-          "retrieval_options": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RetrievalOptions"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "retry_failed_turn": {
             "default": false,

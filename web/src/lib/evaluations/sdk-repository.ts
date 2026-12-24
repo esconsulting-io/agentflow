@@ -92,6 +92,7 @@ function status(value: unknown) { if (!runStatuses.some(status => status === val
 
 function verifyCase(value: unknown) {
   const item = record(value), turns = list(item.turns);
+  if (item.tool_effects_mode != null && item.tool_effects_mode !== "isolated" && item.tool_effects_mode !== "live") invalid();
   if (!turns.length) invalid();
   for (const turn of turns.map(record)) {
     text(turn.question); text(turn.expected_answer);

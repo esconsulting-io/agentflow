@@ -43,7 +43,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import ExecutionType
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory_policy import MemoryPolicy
@@ -145,7 +144,6 @@ class _StubAgent(SimpleNamespace):
         keep_messages=5,
         memory_policy=MemoryPolicy(),
         kb_retrieval_options=KBRetrievalOptions(),
-        retrieval_mode="tool_calls",
     )
     _db_agent_id = "agent-db-id"
 
@@ -240,9 +238,6 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     async def _stub_resolve_entities(_refs: list[Any], *, db: Any) -> list[Any]:  # noqa: ARG001
         return []
 
-    async def _stub_automatic_knowledge_search(*_args: Any, **_kwargs: Any) -> AutomaticKnowledgeSearch:
-        return AutomaticKnowledgeSearch(None, ())
-
     async def _stub_build_prompt_blocks(*_args: Any, **_kwargs: Any) -> tuple[None, list]:
         return None, []
 
@@ -314,7 +309,6 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     # Non-regenerate continuations run the turn-serialization guard; no run is in flight.
     monkeypatch.setattr(ConversationService, "list_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "resolve_entities", _stub_resolve_entities)
-    monkeypatch.setattr(prep_mod, "automatic_knowledge_search", _stub_automatic_knowledge_search)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _stub_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
     monkeypatch.setattr(prep_mod, "load_conversation_system_prompt", AsyncMock(return_value=None))

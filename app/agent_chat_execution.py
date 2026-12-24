@@ -559,7 +559,6 @@ class _ChatExecution:
                 requested_kb_ids=self.requested_kb_ids,
                 current_user=self.current_user,
                 http_request=self.http_request,
-                resolve_default_catalog=self.request.retrieval_mode != "tool_calls",
             )
         )
         self.artifact_types_task = asyncio.create_task(

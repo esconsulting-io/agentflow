@@ -933,7 +933,6 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         message="Return the scripted fixture result.",
         message_id=RealTestDataFactory.create_unique_id("direct-request"),
         stream=False,
-        retrieval_mode="tool_calls",
         memory_policy={
             "archival_auto_recall": False,
             "conversation_auto_recall": False,

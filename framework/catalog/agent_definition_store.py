@@ -31,7 +31,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import is_reserved_usage_agent_name
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
-from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE
 
 if TYPE_CHECKING:
     from framework.database.postgresql import PostgreSQLSessionPool
@@ -137,7 +136,6 @@ def _new_agent(agent_id: str, agent_data: dict[str, Any], now: datetime) -> Agen
         sub_agent_count=agent_data.get("sub_agent_count", 0),
         llm_config=agent_data.get("llm_config", {}),
         additional_context=agent_data.get("additional_context"),
-        retrieval_mode=agent_data.get("retrieval_mode", DEFAULT_RETRIEVAL_MODE),
         max_turns=agent_data.get("max_turns", DEFAULT_MAX_TURNS),
         voice=agent_data.get("voice", "default"),
         style=agent_data.get("style", "default"),

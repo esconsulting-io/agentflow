@@ -390,11 +390,7 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
   matching.
 
 ### Retrieval Surfaces
-KB tool access requires assignments and run scope. The canonical agent `retrieval_mode` defaults to `tool_calls`:
-`automatic` and `both` search before the turn without hiding assigned retrieval tools; `tool_calls` exposes
-assigned tools without prefetch. The two prefetch values remain accepted for saved agents and run payloads. Automatic search uses assigned, readable KBs, narrowed by any explicit
-`knowledge_bases` list; an explicit empty list disables KBs for the run. Typed `kb_retrieval_options` control
-search preferences independently of this policy. Prompt previews follow the same mode, scope, and preferences.
+KB tools search assigned, readable KBs within the run scope. An empty list disables KBs for the run.
 
 ### Batch/Background Jobs
 Background sub-agent/tool jobs and batch completions persist rows in `batch_jobs` / `batch_job_items`, move public

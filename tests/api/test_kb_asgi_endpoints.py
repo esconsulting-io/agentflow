@@ -34,7 +34,6 @@ from framework.database.base import AgentRef
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge import kb_registry
-from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import KnowledgeSearch
@@ -330,7 +329,7 @@ def _browse_pgvector_db(
 
 class FakeChatAgent:
     name = "ChatKBTestAgent"
-    config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
+    config = SimpleNamespace(memory_policy=MemoryPolicy())
 
     _db_agent_id = "agent-db-id"
 
@@ -816,7 +815,6 @@ async def _assert_downtown_owns_local_not_airport(
 def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]) -> dict[str, Any]:
     fake_agent = FakeChatAgent()
     release_lock = AsyncMock(return_value=None)
-    search_knowledge_bases = AsyncMock(return_value=AutomaticKnowledgeSearch(None, ()))
 
     init_authenticated_request = AsyncMock(return_value=(user_settings_fixture(), fake_agent))
     resolve_or_create_conversation = AsyncMock(
@@ -876,13 +874,11 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
     record_request_lock_releases(monkeypatch, release_lock)
-    monkeypatch.setattr(chat_preparation_endpoints, "automatic_knowledge_search", search_knowledge_bases)
     return {
         "agent": fake_agent,
         "resolve_or_create_conversation": resolve_or_create_conversation,
         "init_authenticated_request": init_authenticated_request,
         "release_lock": release_lock,
-        "search_knowledge_bases": search_knowledge_bases,
     }
 
 
@@ -1068,36 +1064,6 @@ async def test_knowledge_base_routes_reject_malformed_kb_id_before_database_acce
     authorize.assert_not_awaited()
 
 
-async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
-    app_dependency_overrides,
-    monkeypatch,
-    auth_user: AuthenticatedPrincipal,
-):
-    init_authenticated_request = AsyncMock(return_value=({}, FakeChatAgent()))
-
-    _set_dependency_override(app_dependency_overrides, get_current_principal, auth_user)
-    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", init_authenticated_request)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        response = await ac.post(
-            "/api/v1/agents/test-agent/chat",
-            json={
-                "message": "Need context",
-                "conversation_id": "conv-validation",
-                "message_id": "msg-validation",
-                "stream": False,
-                "knowledge_bases": ["kb-1"],
-                "retrieval_options": {"limit": 3, "reranker_model": "cohere/rerank-v3.5"},
-            },
-        )
-
-    assert response.status_code == 422, response.text
-    errors = response.json()["details"]["errors"]
-    assert any(error["loc"] == ["body", "retrieval_options", "reranker_model"] for error in errors)
-    init_authenticated_request.assert_not_awaited()
-
-
 async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
     app_dependency_overrides,
     monkeypatch,
@@ -1117,7 +1083,6 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
                 "message_id": "msg-denied-kb",
                 "stream": False,
                 "knowledge_bases": ["denied-kb"],
-                "retrieval_options": {"search_type": "keyword", "limit": 3},
             },
         )
 
@@ -1127,7 +1092,6 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
         "No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: denied-kb",
     )
     patched["resolve_or_create_conversation"].assert_not_awaited()
-    patched["search_knowledge_bases"].assert_not_awaited()
     assert patched["agent"].run_calls == 0
     patched["release_lock"].assert_awaited_once_with(
         "test-tenant",
@@ -1165,7 +1129,6 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
         "One or more requested knowledge bases are not assigned to this agent. Denied knowledge base IDs: denied-kb",
     )
     patched["resolve_or_create_conversation"].assert_not_awaited()
-    patched["search_knowledge_bases"].assert_not_awaited()
     assert patched["agent"].run_calls == 0
     patched["release_lock"].assert_awaited_once_with(
         "test-tenant",

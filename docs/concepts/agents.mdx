@@ -78,7 +78,7 @@ Every agent, root or sub-agent, is managed through `/api/v1/agents`:
 | Category | Fields | Notes |
 | --- | --- | --- |
 | Presentation | `name`, `label`, `display_name_override`, `description`, `icon`, `icon_type`, `icon_color`, `animation_type` | `name` is immutable on code-defined system agents (`409 AGENT_SYSTEM_READONLY`). Icons must be canonical keys from the UI icon contract. |
-| Model & runtime | `llm_config`, `max_turns`, `memory_policy`, `additional_context`, `retrieval_mode`, `kb_retrieval_options` | Explicit model settings are validated against the tenant model policy. When omitted, execution falls back through the tenant model waterfall. |
+| Model & runtime | `llm_config`, `max_turns`, `memory_policy`, `additional_context`, `kb_retrieval_options` | Explicit model settings are validated against the tenant model policy. When omitted, execution falls back through the tenant model waterfall. |
 | Response shaping | `voice`, `style`, `verbosity` | Rendered into the agent's `<response_preferences>` system block and overridable per chat turn. |
 | Availability & approval | `available`, `require_approval` | Unavailable agents cannot be chatted with, run, or delegated to (`MainAgent` is always available). `require_approval` gates delegation when the agent is invoked as a sub-agent. |
 | Interaction | `prompt_chips` | Send `prompt_chips: null` to reset chips to inherited or package defaults. |
@@ -175,7 +175,7 @@ Request-scoped filters let a caller narrow what the agent can see for one turn w
 | `[]` | Disable all tools and sub-agent callables for this turn |
 | Non-empty list | Expose only the named visible subset |
 
-Unknown or unassigned entries are rejected at the boundary. Per-run filters (`knowledge_bases`, `skills`, `artifacts`, `attachment_ids`, `context_refs`, `prompt_blocks`, `retrieval_options`, `memory_policy`) can narrow access or add turn context, but they never grant access to an unassigned catalog resource.
+Unknown or unassigned entries are rejected at the boundary. Per-run filters (`knowledge_bases`, `skills`, `artifacts`, `attachment_ids`, `context_refs`, `prompt_blocks`, `memory_policy`) can narrow access or add turn context, but they never grant access to an unassigned catalog resource.
 
 ## Inspecting manifests and runtime context
 

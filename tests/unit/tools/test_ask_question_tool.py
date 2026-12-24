@@ -129,3 +129,33 @@ async def test_questions_items_must_be_objects_not_strings(monkeypatch: pytest.M
     assert isinstance(content, dict)
     message = str(content.get("error_message") or content).lower()
     assert "dictionary" in message or "object" in message or "validation" in message
+
+
+async def test_isolated_question_is_persisted_before_the_card_is_visible(monkeypatch):
+    from framework.execution.runtime_context import RuntimeContext
+
+    saved = []
+
+    async def persist(request, *, root_call_id):
+        saved.append((request.conversation_id, request.id, root_call_id))
+
+    monkeypatch.setattr(ask_question_module, "create_nonblocking_question", persist)
+    runtime = build_tool_runtime_context(
+        call_id="clarify",
+        root_call_id="turn",
+        user_id="reviewer",
+        conversation_id="case",
+        request_context=RuntimeContext(memory_enabled=False, tool_effects_mode="isolated", eval_environment="generic"),
+    )
+    cards = []
+    async for event in ask_question_module.ask_question.get().run(
+        runtime=runtime,
+        input=json.dumps({"questions": [{"id": "recipient", "prompt": "Which contact?", "allow_freeform": True}]}),
+        stream=True,
+        verbose=False,
+    ):
+        assert event.type != EventType.ERROR, event.content
+        if event.type == EventType.QUESTION_REQUIRED:
+            assert saved == [("case", event.content["id"], "turn")]
+            cards.append(event.content["questions"][0]["prompt"])
+    assert cards == ["Which contact?"]

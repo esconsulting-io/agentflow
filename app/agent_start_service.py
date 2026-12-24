@@ -161,7 +161,6 @@ from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.kwargs_utils import (
     build_execution_kwargs,
 )
-from framework.utils.retrieval_mode import resolve_retrieval_mode
 
 # Create router with authentication required for all routes
 
@@ -306,7 +305,6 @@ def apply_agent_defaults(
     agent: Any,
 ) -> None:
     """Apply the executing agent's defaults, bounded by user privacy settings."""
-    request.retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
     request.memory_policy = effective_memory_policy(
         agent.config.memory_policy,
         request.memory_policy,

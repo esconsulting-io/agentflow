@@ -211,7 +211,7 @@ POST /knowledge-bases/{knowledge_base_id}/search
 Body: { query, search_type, limit, alpha, metadata_filters, ... }
 Response: { documents: [{ id, content, metadata, score? }], total_results, search_metadata }
 ```
-- `KBSearchRequest`, `MultiKBSearchRequest`, and chat `RetrievalOptions` use strict
+- `KBSearchRequest` and `MultiKBSearchRequest` use strict
   Pydantic models (`extra="forbid"`): fields outside the contract, such as per-request `reranker_model`, fail
   validation. Filters are structured `metadata_filters`.
 - Metadata filters preserve JSON scalar types: `false`, `0`, and `"0"` are distinct; `1` and `1.0` compare numerically.
@@ -229,9 +229,7 @@ Response: { documents: [{ id, content, metadata, score? }], total_results, searc
 
 - `alpha` is the semantic weight in hybrid fusion (0 = keyword only, 1 = semantic only).
 - Agent runs read KBs through `framework/knowledge/run_access.py`: `retrieval`, `read_kb_document`, `view_file`,
-  KB mentions and delegated retrieval share one read policy. Automatic retrieval (chat, prompt preview, delegated
-  runs) goes through `framework/knowledge/automatic_search.py` with the executing agent's resolved
-  `kb_retrieval_options`; the `retrieval` tool takes its omitted `limit` and `search_type` from the same setting.
+  and KB mentions share one read policy. The `retrieval` tool uses the agent’s `kb_retrieval_options` defaults.
 - KB list/get responses include an `agents` array populated from active `agent_knowledge_bases` assignments.
 - KB catalog `search` query text is escaped for literal substring matching of `%`, `_`, and `\`.
 - KB reads are visible to tenant admins, public KBs, and the creating user; unauthorized reads return `404` rather
@@ -247,5 +245,5 @@ Response: { documents: [{ id, content, metadata, score? }], total_results, searc
 - `config/chunking_defaults.yaml` — text segmentation settings
 
 ## Query Processing
-- **Query processing**: `query_processing.py` — rewrite, HyDE and multi-query expansion; one path for the retrieval tool, automatic retrieval and the search endpoints; a failing step fails the search
+- **Query processing**: `query_processing.py` — rewrite, HyDE and multi-query expansion; one path for the retrieval tool and the search endpoints; a failing step fails the search
 - **Reranking**: `rerankers/` — post-search result reranking

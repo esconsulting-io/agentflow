@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { AgentSummary, AgentDetail } from "../../packages/sdk-ts/src/generated/types.gen.ts";
 import type * as Core from "@es-agentflow/sdk";
 import { minimalCoreResponses as core, searchWithUnknownTiming } from "./fixtures/sdk-response-contracts.ts";
 import { AGENT_SUMMARY_KEYS, AGENT_DETAIL_KEYS, parseMemoryPolicySettings } from "../src/lib/responses/agents.ts";
@@ -16,8 +17,8 @@ import { parseUsageBudget, parsePrincipalDisplay, parseBudgetUsageSummary, parse
 import { parseScopedConfigOverride, parseScopedResourceBinding, parseScopeProviderList, parseScopeOptionList } from "../src/lib/responses/resources/admin_scopes.ts";
 
 type NoUnhandledSdkFields<T extends never> = T;
-export type AgentSummaryFieldsCovered = NoUnhandledSdkFields<Exclude<keyof Core.AgentSummary, typeof AGENT_SUMMARY_KEYS[number]>>;
-export type AgentDetailFieldsCovered = NoUnhandledSdkFields<Exclude<keyof Core.AgentDetail, typeof AGENT_DETAIL_KEYS[number]>>;
+export type AgentSummaryFieldsCovered = NoUnhandledSdkFields<Exclude<keyof AgentSummary, typeof AGENT_SUMMARY_KEYS[number]>>;
+export type AgentDetailFieldsCovered = NoUnhandledSdkFields<Exclude<keyof AgentDetail, typeof AGENT_DETAIL_KEYS[number]>>;
 export type McpCredentialStatesCovered = NoUnhandledSdkFields<Exclude<Core.McpCredentialSummary["status"], ReturnType<typeof parseMcpCredentialSummary>["status"]>>;
 
 test("agents with omitted memory controls use Core defaults without rejecting their details", () => {

@@ -116,7 +116,6 @@ test('Artifacts attachment preserves prior and concurrent memberships and refuse
 });
 test('Artifacts assignment reads public membership despite unrelated newer agent configuration fields',async()=>{
  const {wire,authoring,intent,occurrence,request}=await authoringSetup(),main='90000000-0000-4000-8000-000000000001';
- (wire.base.core.configs[main] as Record<string,unknown>).retrieval_mode='automatic';
  const saved=await authoring.finalize(intent,occurrence,request);assert.equal(saved.status,'saved');if(saved.status!=='saved')return;
  assert.equal((await authoring.assign(intent,saved.type,request)).status,'assigned');
  assert(wire.calls.some(call=>call.path===`/api/v1/agents/${main}/artifact-types`&&call.method==='GET'));

@@ -31,7 +31,7 @@ for stable, the promotion record.
 
 ### Scope level declarations
 
-Extension API v1 adds optional [typed levels](extending.md#scope-directory-levels). Existing providers need no
+The extension API supports optional [typed levels](extending.md#scope-directory-levels). Existing providers need no
 changes. Text, dictionary and plain object levels keep their existing fields. Even if they contain similarly named
 properties, their `can_enter`, `can_grant` and `can_create` values are unstated. Clients reading
 `GET /api/v1/admin/scopes/providers` should treat missing fields on older servers and JSON `null` alike.
@@ -39,7 +39,7 @@ Keep explicit `false` distinct. These fields never authorize a request.
 
 ## Extension contract
 
-- Use the [documented v1 exports](extension-api-v1.md) for descriptors, capabilities and HTTP adapters.
+- Use the [documented v2 exports](extension-api.md) for descriptors, capabilities and HTTP adapters.
   Private dependencies can break in any minor.
 - `AgentFlowExtension(requires_core=">=0.17", ...)` requests a warning at registration when Core falls
   outside the PEP 440 range or its version is unknown. Core first checks installed `agentflow-backend`

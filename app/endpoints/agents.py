@@ -130,7 +130,6 @@ from framework.tools.assignment import ToolAssignmentOverrides
 from framework.tools.registry import tool_registry
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_validation import validate_prompt_block_ids
-from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 router = APIRouter(tags=["agents"])
 
@@ -200,7 +199,6 @@ class AgentSummary(CatalogResourceBase):
     llm_config: dict[str, Any] = Field(description="The stored settings; an absent key is resolved per run.")
     resolved_llm_config: ResolvedLLMConfig
     memory_policy: MemoryPolicy
-    retrieval_mode: RetrievalMode
     kb_retrieval_options: KBRetrievalOptions
     prompt_chips: list[PromptChip]
     prompt_chips_source: PromptChipSource
@@ -278,7 +276,6 @@ class AgentCreateRequest(_AgentSettings):
     description: str = Field(..., min_length=1)
     llm_config: dict[str, Any] | None = None
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
-    retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE
     icon: IconSelection = "group"
     icon_type: str | None = Field(default=None, description="Accepted and ignored; it has no effect.")
     icon_color: str | None = None
@@ -404,7 +401,6 @@ class AgentUpdateRequest(_AgentSettings):
     description: str | SkipJsonSchema[None] = None
     llm_config: dict[str, Any] | SkipJsonSchema[None] = None
     memory_policy: MemoryPolicy | SkipJsonSchema[None] = None
-    retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
     icon: IconSelection | SkipJsonSchema[None] = None
     icon_type: str | SkipJsonSchema[None] = Field(default=None, description="Accepted and ignored; it has no effect.")
     icon_color: str | SkipJsonSchema[None] = None
@@ -789,7 +785,6 @@ async def _create_agent(
             label=request.label,
             llm_config=request.llm_config,
             memory_policy=request.memory_policy,
-            retrieval_mode=request.retrieval_mode,
             icon=request.icon,
             icon_color=request.icon_color,
             animation_type=request.animation_type,

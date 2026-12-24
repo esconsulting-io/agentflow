@@ -16,7 +16,6 @@ AGENT_DEFINITION_FIELDS = (
     "icon",
     "llm_config",
     "memory_policy",
-    "retrieval_mode",
     "additional_context",
     "max_turns",
     "voice",

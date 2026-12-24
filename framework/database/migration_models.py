@@ -67,7 +67,6 @@ from framework.database.goal_vocabulary import (
 )
 from framework.database.nul_characters import replace_nul_characters_in_row
 from framework.database.sql_managed_schema import declare_sql_managed_tables
-from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 Base = declarative_base()
 declare_sql_managed_tables(Base.metadata)
@@ -350,11 +349,6 @@ class Agent(Base):
         ),
     )
     additional_context: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
-    retrieval_mode: Mapped[RetrievalMode] = mapped_column(
-        String(16),
-        nullable=False,
-        server_default=DEFAULT_RETRIEVAL_MODE,
-    )
     max_turns: Mapped[int] = mapped_column(
         Integer, default=DEFAULT_MAX_TURNS, nullable=False, server_default=str(DEFAULT_MAX_TURNS)
     )
@@ -397,7 +391,6 @@ class Agent(Base):
     # Indexes
     __table_args__ = (
         CheckConstraint("revision > 0", name="ck_agents_revision"),
-        CheckConstraint("retrieval_mode IN ('automatic', 'tool_calls', 'both')", name="ck_agents_retrieval_mode"),
         CheckConstraint(f"available OR name <> '{MAIN_AGENT_NAME}'", name="ck_agents_main_agent_available"),
         CheckConstraint("jsonb_typeof(llm_config) = 'object'", name="ck_agents_llm_config_jsonb_type"),
         CheckConstraint(

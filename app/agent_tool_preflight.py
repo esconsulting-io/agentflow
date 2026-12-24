@@ -78,7 +78,6 @@ def _resolve_and_validate_tools(
     Validation and approval-policy work still short-circuit when none of those
     fields are present.
     """
-    request_context.retrieval_mode = request.retrieval_mode
     selected_tool_names = _resolve_selected_tools_for_request(
         tool_catalog,
         request,

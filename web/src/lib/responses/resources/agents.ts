@@ -1,5 +1,5 @@
 import { type KBRetrievalOptions } from "../knowledge-bases.ts";
-import { type RetrievalMode, type AgentLlmConfig, type AgentLlmConfigUpdate } from "../models.ts";
+import { type AgentLlmConfig, type AgentLlmConfigUpdate } from "../models.ts";
 import { type AgentGuardrail } from "../guardrails.ts";
 import { type MemoryPolicySettings, type Style, type Verbosity, type Voice } from "../agents.ts";
 import { type PromptChip } from "../prompts.ts";
@@ -10,7 +10,6 @@ export interface AgentCreateOptions {
   label?: string | null;
   llm_config?: AgentLlmConfig | null;
   memory_policy?: Partial<MemoryPolicySettings>;
-  retrieval_mode?: RetrievalMode;
   icon?: string;
   icon_color?: string | null;
   animation_type?: string | null;
@@ -48,7 +47,6 @@ export interface AgentPreviewOptions {
   };
   message?: string | null;
   client_timezone?: string | null;
-  retrieval_mode?: RetrievalMode;
   memory_policy?: Partial<MemoryPolicySettings>;
   kb_retrieval_options?: KBRetrievalOptions;
   tool_ids?: string[];
@@ -113,7 +111,6 @@ export interface AgentPromptPreviewDefinition {
   style: Style;
   verbosity: Verbosity;
   agent_type?: "agent" | "sub_agent";
-  retrieval_mode?: RetrievalMode;
   kb_retrieval_options?: KBRetrievalOptions;
   memory_policy?: PromptPreviewMemoryPolicy;
   tool_ids?: string[];
@@ -129,7 +126,6 @@ export interface AgentUpdateOptions {
   description?: string;
   llm_config?: AgentLlmConfigUpdate;
   memory_policy?: Partial<MemoryPolicySettings>;
-  retrieval_mode?: RetrievalMode;
   icon?: string;
   icon_color?: string;
   animation_type?: string;
