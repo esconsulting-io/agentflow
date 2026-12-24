@@ -5,11 +5,11 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@es-agentflow/acorn-ui-core': 0.87.142
-  '@es-agentflow/acorn-ui-tokens': 0.87.142
-  '@es-agentflow/acorn-ui-elements': 0.87.142
-  '@es-agentflow/acorn-ui-vue': 0.87.142
-  '@es-agentflow/acorn-ui-lint': 0.87.142
+  '@es-agentflow/acorn-ui-core': 0.87.146
+  '@es-agentflow/acorn-ui-tokens': 0.87.146
+  '@es-agentflow/acorn-ui-elements': 0.87.146
+  '@es-agentflow/acorn-ui-vue': 0.87.146
+  '@es-agentflow/acorn-ui-lint': 0.87.146
   dompurify: 3.5.1
   papaparse: 5.7.1
   cross-spawn: 7.1.2
@@ -23,20 +23,20 @@ importers:
         specifier: 2.29.0
         version: 2.29.0
       '@es-agentflow/acorn-ui-agentflow':
-        specifier: 0.87.142
-        version: 0.87.142(@es-agentflow/acorn-ui-core@0.87.142)(@es-agentflow/acorn-ui-elements@0.87.142)(@es-agentflow/sdk@3.0.0-rc.4165)
+        specifier: 0.87.146
+        version: 0.87.146(@es-agentflow/acorn-ui-core@0.87.146)(@es-agentflow/acorn-ui-elements@0.87.146)(@es-agentflow/sdk@3.0.0-rc.4165)
       '@es-agentflow/acorn-ui-core':
-        specifier: 0.87.142
-        version: 0.87.142
+        specifier: 0.87.146
+        version: 0.87.146
       '@es-agentflow/acorn-ui-elements':
-        specifier: 0.87.142
-        version: 0.87.142
+        specifier: 0.87.146
+        version: 0.87.146
       '@es-agentflow/acorn-ui-tokens':
-        specifier: 0.87.142
-        version: 0.87.142
+        specifier: 0.87.146
+        version: 0.87.146
       '@es-agentflow/acorn-ui-vue':
-        specifier: 0.87.142
-        version: 0.87.142(vue@3.5.45(typescript@6.0.3))
+        specifier: 0.87.146
+        version: 0.87.146(vue@3.5.45(typescript@6.0.3))
       '@es-agentflow/sdk':
         specifier: 3.0.0-rc.4165
         version: 3.0.0-rc.4165
@@ -63,8 +63,8 @@ importers:
         specifier: 1.66.0
         version: 1.66.0(@types/node@22.20.8)(vite@8.3.7(@types/node@22.20.8)(esbuild@0.28.2))(workerd@1.20261023.1)(wrangler@4.154.0(@types/node@22.20.8))
       '@es-agentflow/acorn-ui-lint':
-        specifier: 0.87.142
-        version: 0.87.142(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))
+        specifier: 0.87.146
+        version: 0.87.146(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))
       '@eslint/js':
         specifier: 10.0.1
         version: 10.0.1(eslint@10.14.0)
@@ -279,24 +279,24 @@ packages:
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
 
-  '@es-agentflow/acorn-ui-agentflow@0.87.142':
-    resolution: {integrity: sha512-I5gqtlwftLsqg7ZvWdwzN5CilDGw0mbg2YX0Erdpew5Ql0GBdTi5IEoXEB8lhrG+4POyLGL6WZ58TxFod5ttWw==}
+  '@es-agentflow/acorn-ui-agentflow@0.87.146':
+    resolution: {integrity: sha512-fzVbx/Ubyv0EKj1rRJao0T3GMmzkfeTL8wHnbNYQ3SNR6m1y6S4I8irFo/Aq/5+YPnGYKB3CVc7iuxpVqg07gA==}
     engines: {node: '>=22 <25'}
     peerDependencies:
-      '@es-agentflow/acorn-ui-core': 0.87.142
-      '@es-agentflow/acorn-ui-elements': 0.87.142
+      '@es-agentflow/acorn-ui-core': 0.87.146
+      '@es-agentflow/acorn-ui-elements': 0.87.146
       '@es-agentflow/sdk': '>=3.0.0-rc.4165 <4.0.0'
 
-  '@es-agentflow/acorn-ui-core@0.87.142':
-    resolution: {integrity: sha512-9KJlKSD2N4sVZuuafRvlHTptAhVzpykFN7wXpK4oylzSdw6Sl/8QS4nKWVcwihLo/JedLr/MrGXZcSs6jolDMQ==}
+  '@es-agentflow/acorn-ui-core@0.87.146':
+    resolution: {integrity: sha512-pM+blR9Sh7gMLUevN5ljfVEUgJM66LgV88Qtyv6PHR+O/4LShCImmdd46Ay0VTqrsPZu4qT/U+OPJB4LnzTzIw==}
     engines: {node: '>=20 <25'}
 
-  '@es-agentflow/acorn-ui-elements@0.87.142':
-    resolution: {integrity: sha512-PjAeXZW9zU8pW9zPNOkKauSzYfU0riZsoGqBMXf6jo+aMatCx0pQ1TqHcbXTU0vBUGF6cKVQhfwLQZZ9KkfeUA==}
+  '@es-agentflow/acorn-ui-elements@0.87.146':
+    resolution: {integrity: sha512-5XerizamyCscwTG+yMjmR7V8/VH1tMH+COlR+PFEmz6TpxBI8uZj5Va4oYCmnWzjZKDc2IYEjbDZ9vE6VILpBw==}
     engines: {node: '>=20 <25'}
 
-  '@es-agentflow/acorn-ui-lint@0.87.142':
-    resolution: {integrity: sha512-CWgx2xXzJoOzMGHRHnh6qcOYACtoSqS+Bw3UP2uhI6vNzHosiXMwsFJsPM2Av+YmghHFQgCp7a7FC0eDHbXl1A==}
+  '@es-agentflow/acorn-ui-lint@0.87.146':
+    resolution: {integrity: sha512-raRMSQ8ECdDWodnq2N/H/cNkfFxFp2gSTBzJ8tIpAhD9fDjF4I9Ow/hhsiikAPCBwnyazpWGjJDPRGzfcbyRGQ==}
     engines: {node: '>=20 <25'}
     peerDependencies:
       eslint: '>=9.22.0'
@@ -307,12 +307,12 @@ packages:
       stylelint:
         optional: true
 
-  '@es-agentflow/acorn-ui-tokens@0.87.142':
-    resolution: {integrity: sha512-DMDtlV9jnwK47+C1BuYqxdIdtYFUhbUunIxGW4WSI6WiSf4JblfBtUqiGwNcI0KyjBxq87iSAFb+TcRKlTmFow==}
+  '@es-agentflow/acorn-ui-tokens@0.87.146':
+    resolution: {integrity: sha512-XnitW58mNi8EEdeJYoFPXIRFczDpKjrXhI3aPPmsVKF5nvyMr/exfruaHhu8JgDktqHWv2D0zJ923hvvVpOEpQ==}
     engines: {node: '>=20 <25'}
 
-  '@es-agentflow/acorn-ui-vue@0.87.142':
-    resolution: {integrity: sha512-KiuFggyLLCW3P+QN6onjWpYnJQ6gNcjOppqNgAChtcQCusK/s2DKivpAlqAff8ShayQZIOIukVaTEGSbELkKJg==}
+  '@es-agentflow/acorn-ui-vue@0.87.146':
+    resolution: {integrity: sha512-nzIOWw6ybQYB4tbTnQecutAQXcvrqzA4SFilaYEvHEIGLo3ETDmtvC8pqvsYIJXzX9hJntX72/YC4rZjL93Fbw==}
     engines: {node: '>=20 <25'}
     peerDependencies:
       vue: ^3.3.13
@@ -1205,6 +1205,10 @@ packages:
   colord@2.14.0:
     resolution: {integrity: sha512-eSdMel9EBvdFxnchObp7gljRoqYQLr+zXhaxjkym7syVphw1FIhfQwgsA5Bv3jArflZPJEa1rmQtGpa7NRc7Rw==}
 
+  commander@8.3.0:
+    resolution: {integrity: sha512-OkTL9umf+He2DZkUq8f8J9of7yL6RJKI24dVITBmNfZBmri9zYZQrKkuXiKhyfPSu8tUhnVBB1iKXevvnlR4Ww==}
+    engines: {node: '>= 12'}
+
   cookie@1.1.1:
     resolution: {integrity: sha512-ei8Aos7ja0weRpFzJnEA9UHJ/7XQmqglbRwnf2ATjcB9Wq874VKH9kfjjirM6UhU2/E5fFYadylyhFldcqSidQ==}
     engines: {node: '>=18'}
@@ -1573,6 +1577,10 @@ packages:
   jszip@3.10.2:
     resolution: {integrity: sha512-3l+rb15IOWtUhU0H5MFqES/T6Kh7abYwjosBey/vD6hDt8zoEffkSC5Ws5SGtgVw3gBx2NEbhTeSW1+kWkpyTQ==}
 
+  katex@0.16.47:
+    resolution: {integrity: sha512-Eeo8Ys1doU1z+x8AZsPpQu+p/QcZBI5PeOo7QGQdy2x2m0MU/hYagBbGOmXwr5KVbEfVuWv9LpnQWeehogurjg==}
+    hasBin: true
+
   keyv@5.6.0:
     resolution: {integrity: sha512-CYDD3SOtsHtyXeEORYRx2qBtpDJFjRTGXUtmNEMGyzYOKj1TE3tycdlho7kA1Ufx9OYWZzg52QFBGALTirzDSw==}
 
@@ -1698,6 +1706,9 @@ packages:
     resolution: {integrity: sha512-2cawcYFcP7ISfXbBcL9lmVgTNWo88v/52ND1gnywHtVT/pX0//puPnf0iMPV9ZgmuvNOE+zkIhDgZ9M2c2dDDg==}
     engines: {node: '>=12.0.0'}
     hasBin: true
+
+  markdown-it-footnote@4.1.0:
+    resolution: {integrity: sha512-k8Te+gc5NZgjTJvJQ9P26gGNaGD3YBmFdfJPdvvgLW5S4yoBAOH2FkLUzXkZQRLYi+5A+NnR2fCrv0w4Ozl4kQ==}
 
   markdown-it@14.3.3:
     resolution: {integrity: sha512-L//tDAkjTjJCU6pBUSBTgs3Kg4InVaZuUZog/b6V12UKhcDQ7S78877ibbCanRExwPuYP1CZD7Gd2dxSy1GXRg==}
@@ -2400,24 +2411,24 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@es-agentflow/acorn-ui-agentflow@0.87.142(@es-agentflow/acorn-ui-core@0.87.142)(@es-agentflow/acorn-ui-elements@0.87.142)(@es-agentflow/sdk@3.0.0-rc.4165)':
+  '@es-agentflow/acorn-ui-agentflow@0.87.146(@es-agentflow/acorn-ui-core@0.87.146)(@es-agentflow/acorn-ui-elements@0.87.146)(@es-agentflow/sdk@3.0.0-rc.4165)':
     dependencies:
-      '@es-agentflow/acorn-ui-core': 0.87.142
-      '@es-agentflow/acorn-ui-elements': 0.87.142
+      '@es-agentflow/acorn-ui-core': 0.87.146
+      '@es-agentflow/acorn-ui-elements': 0.87.146
       '@es-agentflow/sdk': 3.0.0-rc.4165
       papaparse: 5.7.1
 
-  '@es-agentflow/acorn-ui-core@0.87.142': {}
+  '@es-agentflow/acorn-ui-core@0.87.146': {}
 
-  '@es-agentflow/acorn-ui-elements@0.87.142':
+  '@es-agentflow/acorn-ui-elements@0.87.146':
     dependencies:
       '@dnd-kit/abstract': 0.5.3
       '@dnd-kit/collision': 0.5.3
       '@dnd-kit/dom': 0.5.3
       '@dnd-kit/geometry': 0.5.3
       '@dnd-kit/state': 0.5.3
-      '@es-agentflow/acorn-ui-core': 0.87.142
-      '@es-agentflow/acorn-ui-tokens': 0.87.142
+      '@es-agentflow/acorn-ui-core': 0.87.146
+      '@es-agentflow/acorn-ui-tokens': 0.87.146
       '@floating-ui/core': 1.8.0
       '@floating-ui/dom': 1.8.0
       '@floating-ui/utils': 0.2.12
@@ -2439,8 +2450,10 @@ snapshots:
       dompurify: 3.5.1
       fflate: 0.8.3
       highlight.js: 11.12.0
+      katex: 0.16.47
       linkify-it: 5.0.2
       markdown-it: 14.3.3
+      markdown-it-footnote: 4.1.0
       orderedmap: 2.1.1
       prosemirror-history: 1.5.1
       prosemirror-keymap: 1.2.3
@@ -2453,7 +2466,7 @@ snapshots:
       tslib: 2.8.1
       w3c-keyname: 2.2.8
 
-  '@es-agentflow/acorn-ui-lint@0.87.142(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))':
+  '@es-agentflow/acorn-ui-lint@0.87.146(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))':
     dependencies:
       postcss-html: 2.0.0(postcss@8.5.32)
       postcss-selector-parser: 7.2.1
@@ -2465,11 +2478,11 @@ snapshots:
       - postcss
       - supports-color
 
-  '@es-agentflow/acorn-ui-tokens@0.87.142': {}
+  '@es-agentflow/acorn-ui-tokens@0.87.146': {}
 
-  '@es-agentflow/acorn-ui-vue@0.87.142(vue@3.5.45(typescript@6.0.3))':
+  '@es-agentflow/acorn-ui-vue@0.87.146(vue@3.5.45(typescript@6.0.3))':
     dependencies:
-      '@es-agentflow/acorn-ui-elements': 0.87.142
+      '@es-agentflow/acorn-ui-elements': 0.87.146
       vue: 3.5.45(typescript@6.0.3)
 
   '@es-agentflow/sdk@3.0.0-rc.4165':
@@ -3313,6 +3326,8 @@ snapshots:
 
   colord@2.14.0: {}
 
+  commander@8.3.0: {}
+
   cookie@1.1.1: {}
 
   core-util-is@1.0.3: {}
@@ -3678,6 +3693,10 @@ snapshots:
       readable-stream: 2.3.8
       setimmediate: 1.0.5
 
+  katex@0.16.47:
+    dependencies:
+      commander: 8.3.0
+
   keyv@5.6.0:
     dependencies:
       '@keyv/serialize': 1.1.1
@@ -3782,6 +3801,8 @@ snapshots:
       lop: 0.4.2
       underscore: 1.13.8
       xmlbuilder: 10.1.1
+
+  markdown-it-footnote@4.1.0: {}
 
   markdown-it@14.3.3:
     dependencies:
