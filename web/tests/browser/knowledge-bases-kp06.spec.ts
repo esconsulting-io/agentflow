@@ -60,9 +60,7 @@ test('local/knowledge-base.create.files', async ({ context, page }) => {
  await page.route('**/api/v1/llm/config/model-options',route=>route.fulfill({json:models.catalog}));
  const api = await start(context, page);
  await draft(page);
- await expect(panel(page).getByRole('button',{name:'Create knowledge base',exact:true})).toBeDisabled();
- await panel(page).getByRole('combobox',{name:'Embedding model',exact:true}).click();
- await page.getByRole('option',{name:'Text Embedding 3 Small (openrouter)',exact:true}).click();
+ await expect(panel(page).getByRole('button',{name:'Create knowledge base',exact:true})).toBeEnabled();
  await panel(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Saved source description');
  await panel(page).getByRole('textbox', { name: 'Group', exact: true }).fill('Guides');
  await panel(page).getByRole('textbox', { name: 'Tags', exact: true }).fill(' first, second ,, ');

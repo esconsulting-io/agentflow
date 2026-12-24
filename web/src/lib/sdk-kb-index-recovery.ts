@@ -6,7 +6,7 @@ import {readKbSourceInventory} from './sdk-kb-source-inventory.ts';
 import {KbAvailabilitySessionError,kbAvailabilityRecord as record,sameKbAvailabilityBinding} from './kb-availability.ts';
 import {parseKbConfiguration} from './kb-configuration.ts';
 import {KbIndexWriteError,kbIndexUuid,verifyKbIndex,type KbIndexRepository,type KbIndexSnapshot,type KbIndexReceipt,type KbIndexResult} from './kb-index-recovery.ts';
-const settingKeys=['source_type','source_paths','vector_db_type','chunk_size','overlap_percentage','chunking_strategy','embedding_model','enrichment_schema','contextual_model','contextual_mode','contextual_batch_size','context_max_chars','multi_vector_fields','default_title_alpha','default_field_alphas','reranker_model','reranker_top_n','query_processor_config'] as const;
+const settingKeys=['source_type','source_paths','vector_db_type','chunk_size','overlap_percentage','chunking_strategy','embedding_model','enrichment_schema','contextual_model','contextual_batch_size','context_max_chars','multi_vector_fields','default_title_alpha','default_field_alphas','reranker_model','reranker_top_n'] as const;
 export function createSdkKbIndexRepository(options:Parameters<typeof createSdkKbCatalogSession>[0]):KbIndexRepository{
  const session=createSdkKbCatalogSession(options),binding=JSON.stringify([options.providerId,session.scope?.path??[]]);type Operation=Parameters<Parameters<typeof session.run>[1]>[0];
  async function read(op:Operation,id:string):Promise<KbIndexSnapshot>{

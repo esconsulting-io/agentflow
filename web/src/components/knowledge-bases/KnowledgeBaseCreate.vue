@@ -53,7 +53,13 @@ watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onC
   if(snapshot.host.canManageTenant!==true||snapshot.readError)throw new Error('Model access unavailable');
   const [config,catalog]=snapshot.config&&snapshot.catalog?[snapshot.config,snapshot.catalog]:
    await Promise.all([repository.readConfigurations(signal),repository.readModelOptions(signal)]);
-  if(!signal.aborted)embedding.value={saved:savedEmbedding(config),choices:embeddingModels(config,catalog).filter(m=>m.available)};
+  if(signal.aborted)return;
+  const saved=savedEmbedding(config);
+  const choices=embeddingModels(config,catalog).filter(m=>m.available);
+  embedding.value={saved,choices};
+  if(!props.draft.embeddingModel&&choices[0]&&!choices.some(model=>model.id===saved)){
+   emit('draft',{...props.draft,embeddingModel:choices[0].id});
+  }
  }catch{
   if(!signal.aborted)modelLoadFailed.value=true;
  }finally{
