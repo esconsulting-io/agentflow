@@ -60,7 +60,7 @@ watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onC
    await Promise.all([repository.readConfigurations(signal),repository.readModelOptions(signal)]);
   if(signal.aborted)return;
   const catalogModels=config.mode==='platform'?catalog.agentflow_catalog_models:catalog.byo_credential_models;
-  visionModels.value=catalogModels.filter(m=>m.category==='chat'&&m.supports_vision&&m.available&&config.enabled_models.includes(m.id));
+  visionModels.value=catalogModels.filter(m=>m.category==='chat'&&m.supports_vision&&m.available&&config.available_chat_models.includes(m.id));
   const saved=savedEmbedding(config);
   const choices=embeddingModels(config,catalog).filter(m=>m.available);
   embedding.value={saved,choices};

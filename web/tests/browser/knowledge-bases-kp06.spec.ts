@@ -56,6 +56,9 @@ for(const [label,expected] of [['Document text only','native-only'],['Alpha chat
  test('PDF creation submits '+label,async({context,page})=>{
   const models=modelAccessApi();
   models.catalog.agentflow_catalog_models[0]!.supports_vision=true;
+  models.catalog.agentflow_catalog_models[1]!.supports_vision=true;
+  models.catalog.agentflow_catalog_models[1]!.provider_accessible=false;
+  models.config.available_chat_models=["openai/chat-a"];
   await page.route('**/api/v1/llm/config',route=>route.fulfill({json:models.config}));
   await page.route('**/api/v1/llm/config/model-options',route=>route.fulfill({json:models.catalog}));
   const api=await start(context,page);
