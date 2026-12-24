@@ -24,7 +24,7 @@ concurrency:
 jobs:
   pyodide-bytecode:
     name: Pyodide bytecode matches its source
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6

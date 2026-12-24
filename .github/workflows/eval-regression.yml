@@ -194,3 +194,4 @@ jobs:
           name: eval-safety-${{ github.sha }}${{ inputs.consumer_repository != '' && '-adopted' || '' }}
           path: receipts/
           if-no-files-found: warn
+          retention-days: 10

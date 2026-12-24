@@ -25,9 +25,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    timeout-minutes: 30
     outputs:
       npm: ${{ steps.plan.outputs.sdk == 'true' || steps.plan.outputs.cli == 'true' }}
       python: ${{ steps.plan.outputs.python }}
@@ -66,6 +71,7 @@ jobs:
             .scratch/packages/release.json
           include-hidden-files: true
           if-no-files-found: error
+          retention-days: 10
       - name: Show tested versions
         run: |
           echo '### Tested client packages' >> "$GITHUB_STEP_SUMMARY"
@@ -73,6 +79,8 @@ jobs:
 
   installed-cli:
     needs: build
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 20
     strategy:
       matrix:
         include:

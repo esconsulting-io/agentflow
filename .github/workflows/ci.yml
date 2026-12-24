@@ -389,7 +389,7 @@ jobs:
     name: install without extras
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 15
     services:
       # Redis is a required runtime service (budget admission fails closed without it), not an optional extra.
@@ -496,7 +496,7 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
           # Preserve the complete JSON even when Pyright reports errors; the checker fails closed.
-          uv run pyright --threads 4 --outputjson > /tmp/agentflow-pyright.json || true
+          uv run pyright --threads 8 --outputjson > /tmp/agentflow-pyright.json || true
           uv run python scripts/check_pyright_baseline.py /tmp/agentflow-pyright.json
 
       - name: Check extension, transport, streaming and tool type contracts
