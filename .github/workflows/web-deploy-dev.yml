@@ -170,13 +170,7 @@ jobs:
           # web-dev serves the standalone extension's tenant and scope screens, so its API must have these routes.
           # Fixed and token sites run on Core alone: do not copy this check to their deployments.
           curl --fail --silent --show-error --max-time 15 "$AGENTFLOW_API_URL/openapi.json" |
-            jq -e '
-              .paths |
-              has("/api/v1/standalone/access/tenants") and
-              has("/api/v1/standalone/access/scope-grants") and
-              has("/api/v1/standalone/products") and
-              has("/api/v1/standalone/scopes")
-            ' > /dev/null
+            node scripts/ci/web-dev-api.mjs
 
           node scripts/ci/superseded-deploy.mjs
           if ! grep -qx 'current=true' "$GITHUB_OUTPUT"; then
