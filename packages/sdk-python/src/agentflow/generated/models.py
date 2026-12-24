@@ -7740,39 +7740,6 @@ class RetainedSourceSettings(BaseModel):
     voice: str = Field(..., title='Voice')
 
 
-class RetrievalOptions(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    alpha: confloat(ge=0.0, le=1.0) | None = Field(None, title='Alpha')
-    enable_hyde: bool | None = Field(None, title='Enable Hyde')
-    enable_mmr: bool | None = Field(None, title='Enable Mmr')
-    enable_query_expansion: bool | None = Field(None, title='Enable Query Expansion')
-    enable_query_rewrite: bool | None = Field(None, title='Enable Query Rewrite')
-    enable_surrounding_chunks: bool | None = Field(
-        None, title='Enable Surrounding Chunks'
-    )
-    field_alphas: dict[str, float] | None = Field(None, title='Field Alphas')
-    freshness_boost: bool | None = Field(None, title='Freshness Boost')
-    freshness_half_life_days: confloat(ge=1.0) | None = Field(
-        None, title='Freshness Half Life Days'
-    )
-    limit: conint(ge=1, le=100) | None = Field(None, title='Limit')
-    metadata_filters: dict[str, Any] | None = Field(None, title='Metadata Filters')
-    mmr_lambda: confloat(ge=0.0, le=1.0) | None = Field(None, title='Mmr Lambda')
-    neighboring_chunks_count: conint(ge=0, le=10) | None = Field(
-        None, title='Neighboring Chunks Count'
-    )
-    query_count: conint(ge=1, le=5) | None = Field(None, title='Query Count')
-    rerank: bool | None = Field(None, title='Rerank')
-    rrf_k: conint(ge=1) | None = Field(None, title='Rrf K')
-    search_type: SearchType | None = Field(None, title='Search Type')
-    similarity_threshold: confloat(ge=0.0, le=1.0) | None = Field(
-        None, title='Similarity Threshold'
-    )
-    title_alpha: confloat(ge=0.0, le=1.0) | None = Field(None, title='Title Alpha')
-
-
 class ExecutionRole(StrEnum):
     agent = 'agent'
     sub_agent = 'sub_agent'
@@ -22856,7 +22823,6 @@ class BaseAgentRequest(BaseModel):
     durable_cancellation_scope_id: constr(pattern=r'^[0-9a-f]{64}$') | None = Field(
         None, title='Durable Cancellation Scope Id'
     )
-    enable_query_rewrite: bool | None = Field(False, title='Enable Query Rewrite')
     frequency_penalty: confloat(ge=-2.0, le=2.0) | None = Field(
         None, title='Frequency Penalty'
     )
@@ -22886,7 +22852,6 @@ class BaseAgentRequest(BaseModel):
         None, title='Response Format'
     )
     response_variants: ResponseVariants | None = Field(None, title='Response Variants')
-    retrieval_options: RetrievalOptions | None = None
     retry_failed_turn: bool | None = Field(False, title='Retry Failed Turn')
     selected_tools: list[str] | None = Field(
         None,
@@ -23471,7 +23436,6 @@ class SubAgentCallRequest(BaseModel):
     durable_cancellation_scope_id: constr(pattern=r'^[0-9a-f]{64}$') | None = Field(
         None, title='Durable Cancellation Scope Id'
     )
-    enable_query_rewrite: bool | None = Field(False, title='Enable Query Rewrite')
     frequency_penalty: confloat(ge=-2.0, le=2.0) | None = Field(
         None, title='Frequency Penalty'
     )
@@ -23501,7 +23465,6 @@ class SubAgentCallRequest(BaseModel):
         None, title='Response Format'
     )
     response_variants: ResponseVariants | None = Field(None, title='Response Variants')
-    retrieval_options: RetrievalOptions | None = None
     retry_failed_turn: bool | None = Field(False, title='Retry Failed Turn')
     selected_tools: list[str] | None = Field(
         None,

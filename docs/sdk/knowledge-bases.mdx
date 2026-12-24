@@ -271,17 +271,16 @@ await client.agents.knowledge_bases.unassign(agentId, kb.id);
 ```
 </CodeGroup>
 
-To make a KB available during an agent run, pass `knowledge_bases` and `retrieval_options` on `POST /api/v1/agents/{agent_id}/chat` (via `BaseAgentRequest` in the Core generated SDK or `RunOptions` in the wrapper SDK):
+To make a KB available during an agent run, pass `knowledge_bases` on `POST /api/v1/agents/{agent_id}/chat` (via `BaseAgentRequest` in the Core generated SDK or `RunOptions` in the wrapper SDK):
 
 ```python
-from agentflow import RetrievalOptions, RunOptions
+from agentflow import RunOptions
 
 response = await client.agents.run(
     agent_id=agent_id,
     message="How do I authenticate API requests?",
     options=RunOptions(
         knowledge_bases=[kbs[0].id],
-        retrieval_options=RetrievalOptions(search_type="hybrid", limit=5, enable_mmr=True),
     ),
 )
 ```

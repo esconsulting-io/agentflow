@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
+from framework.knowledge.kb_retrieval_options import query_processing_values
 from framework.knowledge.query_processing import search_queries
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge_errors import SearchError
@@ -78,9 +78,16 @@ async def test_a_rewrite_without_history_makes_no_call(llm) -> None:
 @pytest.mark.parametrize("rewrite", [False, True])
 async def test_the_agent_query_budget_caps_overproduced_variants(llm, query_count: int, rewrite: bool) -> None:
     llm.answers["multi_query_expansion"] = json.dumps({"queries": [f"variant {i}" for i in range(10)]})
-    params = resolve_agent_retrieval_options(
-        KBRetrievalOptions(query_count=query_count, enable_query_rewrite=rewrite), None
-    ).to_search_params(query="original", conversation_history=_HISTORY)
+    params = SearchParams(
+        query="original",
+        **query_processing_values(
+            enable_query_rewrite=rewrite,
+            query_count=query_count,
+            enable_query_expansion=False,
+            enable_hyde=False,
+            conversation_history=_HISTORY,
+        ),
+    )
 
     prepared = await search_queries(params)
 

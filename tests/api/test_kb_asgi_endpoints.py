@@ -1064,36 +1064,6 @@ async def test_knowledge_base_routes_reject_malformed_kb_id_before_database_acce
     authorize.assert_not_awaited()
 
 
-async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
-    app_dependency_overrides,
-    monkeypatch,
-    auth_user: AuthenticatedPrincipal,
-):
-    init_authenticated_request = AsyncMock(return_value=({}, FakeChatAgent()))
-
-    _set_dependency_override(app_dependency_overrides, get_current_principal, auth_user)
-    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", init_authenticated_request)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        response = await ac.post(
-            "/api/v1/agents/test-agent/chat",
-            json={
-                "message": "Need context",
-                "conversation_id": "conv-validation",
-                "message_id": "msg-validation",
-                "stream": False,
-                "knowledge_bases": ["kb-1"],
-                "retrieval_options": {"limit": 3, "reranker_model": "cohere/rerank-v3.5"},
-            },
-        )
-
-    assert response.status_code == 422, response.text
-    errors = response.json()["details"]["errors"]
-    assert any(error["loc"] == ["body", "retrieval_options", "reranker_model"] for error in errors)
-    init_authenticated_request.assert_not_awaited()
-
-
 async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
     app_dependency_overrides,
     monkeypatch,
@@ -1113,7 +1083,6 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
                 "message_id": "msg-denied-kb",
                 "stream": False,
                 "knowledge_bases": ["denied-kb"],
-                "retrieval_options": {"search_type": "keyword", "limit": 3},
             },
         )
 

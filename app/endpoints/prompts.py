@@ -107,7 +107,6 @@ from framework.file_inputs.user_content import build_user_content
 from framework.identity.authorization import principal_can_see_tool, principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.catalog import list_knowledge_bases
-from framework.knowledge.kb_retrieval_options import resolve_agent_retrieval_options
 from framework.knowledge.runtime_scope import runtime_principal_can_read_owner
 from framework.llm.litellm_service import LLMRateLimitExceeded, get_llm_service
 from framework.llm.providers.chat import InputTokenCounter
@@ -950,8 +949,6 @@ class _PromptPreview:
                     exc_info=True,
                 )
                 return ContextRefResolution([], [])
-
-        self.retrieval_options = resolve_agent_retrieval_options(self.agent.config.kb_retrieval_options, None)
 
         self.prompt_configs = (
             {} if self.request.prompt_config is not None else await load_prompt_configs(self.current_user.user_id)

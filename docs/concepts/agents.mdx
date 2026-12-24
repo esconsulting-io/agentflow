@@ -175,7 +175,7 @@ Request-scoped filters let a caller narrow what the agent can see for one turn w
 | `[]` | Disable all tools and sub-agent callables for this turn |
 | Non-empty list | Expose only the named visible subset |
 
-Unknown or unassigned entries are rejected at the boundary. Per-run filters (`knowledge_bases`, `skills`, `artifacts`, `attachment_ids`, `context_refs`, `prompt_blocks`, `retrieval_options`, `memory_policy`) can narrow access or add turn context, but they never grant access to an unassigned catalog resource.
+Unknown or unassigned entries are rejected at the boundary. Per-run filters (`knowledge_bases`, `skills`, `artifacts`, `attachment_ids`, `context_refs`, `prompt_blocks`, `memory_policy`) can narrow access or add turn context, but they never grant access to an unassigned catalog resource.
 
 ## Inspecting manifests and runtime context
 

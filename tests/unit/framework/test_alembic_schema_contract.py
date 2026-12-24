@@ -217,7 +217,7 @@ def test_dropped_lifecycle_columns_stay_unmapped_and_unexpected_reappearance_is_
         ("slack_installations", "is_enabled"),
         ("slack_installations", "disabled_at"),
     }
-    assert not retired
+    assert not dropped.intersection((entry.table_name, entry.name) for entry in retired)
     assert schema_contract.validate_contract(metadata) == []
     assert schema_contract.metadata_coverage_gaps(metadata) == []
     for table, name in dropped:

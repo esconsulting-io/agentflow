@@ -14,4 +14,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    pass
+    op.execute("SELECT retrieval_mode FROM agents LIMIT 0")

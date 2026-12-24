@@ -71,7 +71,7 @@ from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.dependency_metadata import normalize_tool_integration_dependencies
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.llm.model_registry import (
     SupportedModelId,
     is_provider_qualified_catalog_model_id,
@@ -941,7 +941,6 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     # Knowledge base integration
     knowledge_bases: list[str] | None = None  # KB scope for tools
-    retrieval_options: RetrievalOptions | None = None  # Optional per-run KB search tuning
 
     # Skills override (allowlist; narrows agent's effective skill catalog for this run)
     skills: list[str] | None = None
@@ -1008,12 +1007,6 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     # Vision options
     image_detail: Literal["low", "high", "auto"] = "auto"
-
-    # Conversation-aware KB query rewriting (off by default — costs one
-    # extra LLM call per KB search). When True and there's prior
-    # conversation history, the rewriter resolves pronouns/ellipsis
-    # against the last few turns before the vector search.
-    enable_query_rewrite: bool = False
 
     # Reasoning parameters (for GPT-5, o1, etc.)
     tool_choice: Literal["auto", "required"] | dict[str, Any] | None = None

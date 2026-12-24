@@ -88,7 +88,6 @@ from framework.goals.turn_context import (
     add_goal_prompt_blocks,
 )
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_retrieval_options import resolve_agent_retrieval_options
 from framework.knowledge.tool_access import validate_retrieval_tool_access
 from framework.llm.tenant_resolution import resolve_vision_model
 from framework.memory.auto_recall import (
@@ -1089,15 +1088,6 @@ class _ChatPreparation:
             raise ValueError("Admitted chat input does not match its preparation")
         if self.request.retry_failed_turn and self.admitted_input is None:
             raise ValueError("A failed-turn retry is prepared only from its admitted input")
-
-        self.retrieval_options = resolve_agent_retrieval_options(
-            self.agent.config.kb_retrieval_options,
-            self.request.retrieval_options,
-            explicit_query_rewrite=(
-                self.request.enable_query_rewrite if "enable_query_rewrite" in self.request.model_fields_set else None
-            ),
-        )
-        self.request.retrieval_options = self.retrieval_options
 
         self.preparation_start = time.perf_counter()
         self.progress = PreparationProgress(
