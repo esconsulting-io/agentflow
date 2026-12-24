@@ -511,7 +511,7 @@ def orm_tables(trees: Iterable[ast.Module]) -> dict[str, set[str]]:
 
 
 def contract_objects(tree: ast.Module) -> tuple[set[str], set[tuple[str, str]]]:
-    """Tables and (table, column) pairs the schema contract registers."""
+    """Active tables and columns registered outside the ORM."""
     tables: set[str] = set()
     columns: set[tuple[str, str]] = set()
     for node in ast.walk(tree):
@@ -526,6 +526,8 @@ def contract_objects(tree: ast.Module) -> tuple[set[str], set[tuple[str, str]]]:
             if isinstance(table, str) and isinstance(item, str):
                 columns.add((table, item))
         elif name == "ExternallyOwnedObject" and len(args) >= 3 and all(isinstance(a, str) for a in args[:3]):
+            if _literal(_arg(node, 3, "owner")) == "retired":
+                continue
             kind, table, item = args[0], args[1], args[2]
             assert isinstance(table, str) and isinstance(item, str)
             if kind == "table":

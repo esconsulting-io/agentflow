@@ -177,6 +177,11 @@ def test_a_drop_after_the_stable_release_unmapped_the_column_passes(tree: GitTre
 _UNMAP_LEGACY_FLAG = _MODELS_V1.replace("    legacy_flag = Column(Boolean)\n", "")
 _PARENT = f"{mig6.VERSIONS}/0499_previous.py"
 _PARENT_SOURCE = 'revision = "0499_previous"\ndown_revision = None\nbackward_compatible = True\n'
+_RETIRED_FLAG_CONTRACT = """
+EXTERNALLY_OWNED_OBJECTS = (
+    ExternallyOwnedObject("column", "widgets", "legacy_flag", "retired", "rolling compatibility"),
+)
+"""
 _DROP_LEGACY_FLAG = 'op.drop_column("widgets", "legacy_flag")'
 
 
@@ -186,6 +191,7 @@ def test_compatible_after_a_revision_merged_once_unmapped_passes_while_the_stabl
     tree.write(MODELS, _UNMAP_LEGACY_FLAG)
     tree.commit("stop mapping legacy_flag")
     tree.write(_PARENT, _PARENT_SOURCE)
+    tree.write(mig6.CONTRACT, _RETIRED_FLAG_CONTRACT)
     tree.commit("a later revision")
     tree.branch()
     tree.add_revision("0500", _DROP_LEGACY_FLAG, extra='compatible_after = "0499_previous"')
@@ -195,6 +201,7 @@ def test_compatible_after_a_revision_merged_once_unmapped_passes_while_the_stabl
 
 def test_compatible_after_a_revision_that_predates_the_unmapping_fails(tree: GitTree) -> None:
     tree.write(_PARENT, _PARENT_SOURCE)
+    tree.write(mig6.CONTRACT, _RETIRED_FLAG_CONTRACT)
     tree.commit("a revision while legacy_flag is still mapped")
     tree.write(MODELS, _UNMAP_LEGACY_FLAG)
     tree.commit("stop mapping legacy_flag")
