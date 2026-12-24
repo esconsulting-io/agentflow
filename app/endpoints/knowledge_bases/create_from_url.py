@@ -5,6 +5,7 @@ Focused endpoint for creating knowledge bases from website URLs.
 Crawls websites and extracts content for indexing.
 """
 
+from typing import Annotated, Literal
 import uuid
 
 from fastapi import Depends, Form, Request
@@ -56,6 +57,10 @@ async def create_kb_from_url(
     website_url: str = Form(...),
     tags: str = Form(""),
     group: str = Form("Knowledge Bases"),
+    visibility: Annotated[
+        Literal["private", "public"],
+        Form(description="Private limits reads to the creator and tenant admins. Public allows readers in scope."),
+    ] = "private",
     # Appearance
     icon: str | None = Form(None),
     icon_color: str | None = Form(None),
@@ -181,7 +186,7 @@ async def create_kb_from_url(
             reranker_model=reranker_model,
             default_title_alpha=default_title_alpha,
             default_field_alphas_map=default_field_alphas_map,
-            is_public=True,
+            is_public=visibility == "public",
             created_by_user_id=current_user.user_id,
             owner_scope=owner_scope,
             kb_id=str(uuid.uuid4()),

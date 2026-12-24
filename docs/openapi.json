@@ -11292,6 +11292,16 @@
             "default": "pgvector",
             "title": "Vector Db Type",
             "type": "string"
+          },
+          "visibility": {
+            "default": "private",
+            "description": "Private limits reads to the creator and tenant admins. Public allows readers in scope.",
+            "enum": [
+              "private",
+              "public"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
@@ -11527,6 +11537,16 @@
           "vector_db_type": {
             "default": "pgvector",
             "title": "Vector Db Type",
+            "type": "string"
+          },
+          "visibility": {
+            "default": "private",
+            "description": "Private limits reads to the creator and tenant admins. Public allows readers in scope.",
+            "enum": [
+              "private",
+              "public"
+            ],
+            "title": "Visibility",
             "type": "string"
           },
           "website_url": {

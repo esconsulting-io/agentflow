@@ -1456,6 +1456,11 @@ class BatchCancellationResponse(BaseModel):
     success: Literal[True] = Field(..., title='Success')
 
 
+class Visibility(StrEnum):
+    private = 'private'
+    public = 'public'
+
+
 class BodyCreateKbFromFilesApiV1KnowledgeBasesPost(BaseModel):
     animation_type: str | None = Field(None, title='Animation Type')
     archive: str | None = Field(None, title='Archive')
@@ -1486,6 +1491,11 @@ class BodyCreateKbFromFilesApiV1KnowledgeBasesPost(BaseModel):
     reranker_model: str | None = Field(None, title='Reranker Model')
     tags: str | None = Field('', title='Tags')
     vector_db_type: str | None = Field('pgvector', title='Vector Db Type')
+    visibility: Visibility | None = Field(
+        'private',
+        description='Private limits reads to the creator and tenant admins. Public allows readers in scope.',
+        title='Visibility',
+    )
 
 
 class BodyCreateKbFromUrlApiV1KnowledgeBasesFromUrlPost(BaseModel):
@@ -1515,6 +1525,11 @@ class BodyCreateKbFromUrlApiV1KnowledgeBasesFromUrlPost(BaseModel):
     reranker_model: str | None = Field(None, title='Reranker Model')
     tags: str | None = Field('', title='Tags')
     vector_db_type: str | None = Field('pgvector', title='Vector Db Type')
+    visibility: Visibility | None = Field(
+        'private',
+        description='Private limits reads to the creator and tenant admins. Public allows readers in scope.',
+        title='Visibility',
+    )
     website_url: str = Field(..., title='Website Url')
 
 
@@ -2409,7 +2424,7 @@ class ConnectionSummary(BaseModel):
     token_expires_at: AwareDatetime | None = Field(..., title='Token Expires At')
 
 
-class Visibility(StrEnum):
+class Visibility2(StrEnum):
     private = 'private'
     tenant = 'tenant'
 
@@ -9516,7 +9531,7 @@ class Source21(StrEnum):
     none = 'none'
 
 
-class Visibility1(StrEnum):
+class Visibility3(StrEnum):
     catalog = 'catalog'
     runtime = 'runtime'
 
@@ -19592,7 +19607,7 @@ class ConversationAccessPolicy(BaseModel):
         extra='forbid',
     )
     shares: list[ConversationAccessShare] | None = Field(None, title='Shares')
-    visibility: Visibility | None = Field('private', title='Visibility')
+    visibility: Visibility2 | None = Field('private', title='Visibility')
 
 
 class ConversationAttentionDismissResponse(BaseModel):
@@ -22345,7 +22360,7 @@ class ToolIntegrationDependencyAvailabilityInfo(BaseModel):
     reason_code: str | None = Field(None, title='Reason Code')
     required: bool = Field(..., title='Required')
     source: Source21 = Field(..., title='Source')
-    visibility: Visibility1 = Field(..., title='Visibility')
+    visibility: Visibility3 = Field(..., title='Visibility')
 
 
 class ToolValidation(BaseModel):

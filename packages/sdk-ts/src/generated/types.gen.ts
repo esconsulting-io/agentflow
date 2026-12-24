@@ -5993,6 +5993,12 @@ export type BodyCreateKbFromFilesApiV1KnowledgeBasesPost = {
      * Vector Db Type
      */
     vector_db_type?: string;
+    /**
+     * Visibility
+     *
+     * Private limits reads to the creator and tenant admins. Public allows readers in scope.
+     */
+    visibility?: 'private' | 'public';
 };
 
 /**
@@ -6103,6 +6109,12 @@ export type BodyCreateKbFromUrlApiV1KnowledgeBasesFromUrlPost = {
      * Vector Db Type
      */
     vector_db_type?: string;
+    /**
+     * Visibility
+     *
+     * Private limits reads to the creator and tenant admins. Public allows readers in scope.
+     */
+    visibility?: 'private' | 'public';
     /**
      * Website Url
      */
