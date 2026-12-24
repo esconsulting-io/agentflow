@@ -238,9 +238,9 @@ async def create_from_staged(kb, sources, storage, tenant: str) -> str:
     return submission.job_id
 
 
-@pytest.mark.parametrize("include_pdf", [False, True])
+@pytest.mark.parametrize("upload", ["text", "pdf-with-vision", "pdf-without-vision"])
 async def test_standard_upload_creation_retains_every_original_for_management_preview_and_download(
-    app_dependency_overrides, processing_tenant, pipeline, tmp_path, monkeypatch, include_pdf
+    app_dependency_overrides, processing_tenant, pipeline, tmp_path, monkeypatch, upload
 ):
     """The default HTTP form must not publish an index without manageable originals."""
     monkeypatch.chdir(tmp_path)
@@ -268,8 +268,18 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
         ("Supplier résumé.txt", b"Procurement records must identify the supplier risk owner.", "text/plain"),
         ("Empty notes.txt", b"  \n", "text/plain"),
     ]
-    if include_pdf:
+    if upload == "pdf-with-vision":
         inputs.append(("Unreadable tables.pdf", b"not a PDF", "application/pdf"))
+    elif upload == "pdf-without-vision":
+        from tests.fixtures.pdf_documents import Page, Text, build_pdf
+
+        # A PDF with a text layer must remain searchable without any vision provider.
+        pdf = build_pdf([Page(items=[Text((40, 80), "Procurement records must identify the supplier risk owner.")])])
+        inputs[1] = ("Supplier risk.pdf", pdf, "application/pdf")
+        monkeypatch.setattr(
+            "app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
+            AsyncMock(return_value=None),
+        )
     else:
         from framework.llm.tenant_model_policy import TenantModelPolicyError
 
@@ -307,7 +317,7 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
             )
             rows = (await read_source_file_page(kb_id=UUID(kb_id))).sources
             assert sorted(row.state for row in rows) == sorted(
-                ["empty", "indexed", "indexed"] + (["failed"] if include_pdf else [])
+                ["empty", "indexed", "indexed"] + (["failed"] if upload == "pdf-with-vision" else [])
             )
             assert len({row.document_id for row in rows}) == len(inputs)
             assert sum(row.chunk_count for row in rows) == 2
@@ -330,7 +340,7 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
             assert snapshot["is_active"] is True
             assert snapshot["config"]["source_paths"] == []
             assert snapshot["config"]["chunkless_source_paths"] == []
-            if include_pdf:
+            if upload == "pdf-with-vision":
                 assert snapshot["config"]["source_config"]["file"]["image_text"]["version"] == "pdf-region-v2"
                 assert (
                     snapshot["config"]["source_config"]["file"]["image_text"]["model"] == "anthropic/claude-sonnet-4-6"

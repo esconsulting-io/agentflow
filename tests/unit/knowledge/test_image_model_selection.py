@@ -11,7 +11,7 @@ from framework.knowledge.sources import image_text
 from framework.knowledge.sources.image_text import default_file_image_text_config
 from framework.llm import tenant_resolution
 from framework.llm.provider_model_access import ProviderModelAccess
-from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 
 OPENAI = "openai/gpt-5.4-mini"
@@ -37,6 +37,7 @@ async def test_default_pins_verified_vision_model_from_exact_tenant_scope(monkey
     monkeypatch.setattr(image_text, "get_tenant_llm_service", lambda: service)
     monkeypatch.setattr(tenant_resolution, "resolve_provider_model_access", probe)
     result = await default_file_image_text_config("tenant-without-openai")
+    assert result is not None
     assert result.model == (OPENAI if openai_access is True else ANTHROPIC)
     assert result.model_dump()["model"] == result.model
     assert probe.await_count == 1
@@ -57,8 +58,7 @@ async def test_disabled_model_is_not_probed_and_unknown_access_cannot_be_default
     probe = AsyncMock(return_value={ANTHROPIC: ProviderModelAccess(accessible=None)})
     monkeypatch.setattr(image_text, "get_tenant_llm_service", lambda: service)
     monkeypatch.setattr(tenant_resolution, "resolve_provider_model_access", probe)
-    with pytest.raises(TenantModelPolicyError, match="No available vision model could be verified"):
-        await default_file_image_text_config("tenant-a")
+    assert await default_file_image_text_config("tenant-a") is None
     assert probe.await_args.kwargs["model_ids"] == [ANTHROPIC]
 
 
@@ -86,10 +86,10 @@ async def test_bedrock_only_tenant_uses_exact_verified_inference_target(monkeypa
     monkeypatch.setattr(image_text, "get_tenant_llm_service", lambda: service)
     monkeypatch.setattr(tenant_resolution, "resolve_provider_model_access", probe)
     if accessible:
-        assert (await default_file_image_text_config("bedrock-tenant")).model == target
+        result = await default_file_image_text_config("bedrock-tenant")
+        assert result is not None and result.model == target
     else:
-        with pytest.raises(TenantModelPolicyError, match="No available vision model could be verified"):
-            await default_file_image_text_config("bedrock-tenant")
+        assert await default_file_image_text_config("bedrock-tenant") is None
     assert probe.await_count == 1
     assert probe.await_args.kwargs["model_ids"] == [target]
     assert discovery.await_count == 1
@@ -97,7 +97,7 @@ async def test_bedrock_only_tenant_uses_exact_verified_inference_target(monkeypa
     assert discovery.await_args.kwargs["credential_mode"] == "byo"
 
 
-async def test_no_enabled_vision_models_fails_without_provider_io(monkeypatch):
+async def test_no_enabled_vision_models_uses_native_text_without_provider_io(monkeypatch):
     policy = TenantModelPolicy(
         mode="platform",
         configured_providers=SUPPORTED_PROVIDER_IDS,
@@ -108,6 +108,5 @@ async def test_no_enabled_vision_models_fails_without_provider_io(monkeypatch):
     probe = AsyncMock()
     monkeypatch.setattr(image_text, "get_tenant_llm_service", lambda: service)
     monkeypatch.setattr(tenant_resolution, "resolve_provider_model_access", probe)
-    with pytest.raises(TenantModelPolicyError, match="No available vision model could be verified"):
-        await default_file_image_text_config("no-vision-tenant")
+    assert await default_file_image_text_config("no-vision-tenant") is None
     probe.assert_not_awaited()

@@ -11,7 +11,7 @@ import mimetypes
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any, cast
+from typing import Annotated, Any, cast
 import uuid
 
 from fastapi import Depends, File, Form, HTTPException, Request, UploadFile, status
@@ -43,6 +43,7 @@ from framework.agents.resource_drafts import ResourceDraftAlreadyCreated
 from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
 from framework.database._sqlstate import constraint_name
 from framework.database.errors import ConstraintViolation
+from framework.document_parsing.image_text_policy import PdfRegionImageTextConfig
 from framework.domain_errors import CatalogDraftError
 from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
@@ -72,6 +73,7 @@ from framework.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identi
 from framework.knowledge_errors import ZipExtractionError
 from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.llm.tenant_model_policy import TenantModelPolicyError
+from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.plugins.knowledge_scope import KnowledgeBaseOwnerError
@@ -225,6 +227,13 @@ async def create_kb_from_files(
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form(None),
     embedding_model: str | None = Form(None),
+    image_text_model: Annotated[
+        str | None,
+        Form(
+            min_length=1,
+            description="PDF vision model ID, native-only for text alone, or omit to use vision when available.",
+        ),
+    ] = None,
     # Vector DB configuration
     vector_db_type: str = Form("pgvector"),
     # Advanced features
@@ -312,7 +321,7 @@ async def create_kb_from_files(
         )
         await validate_uploaded_files(all_files)
 
-        file_source_config = await _file_source_config(all_files, current_user.tenant_name)
+        file_source_config = await _file_source_config(all_files, current_user, image_text_model)
 
         # Save uploaded files
         saved_files = await save_uploaded_files(
@@ -480,12 +489,24 @@ async def _collect_uploaded_files(
     return all_files
 
 
-async def _file_source_config(all_files: list[UploadFile], tenant_name: str) -> dict[str, Any]:
-    """PDF uploads get the tenant's default image-text policy; other uploads need no file source config."""
-    if not any(Path(cast(str, file_obj.filename)).suffix.lower() == ".pdf" for file_obj in all_files):
+async def _file_source_config(
+    all_files: list[UploadFile], principal: AuthenticatedPrincipal, image_text_model: str | None
+) -> dict[str, Any]:
+    """Pin verified vision for PDFs only. No policy means native text on every subsequent read."""
+    if image_text_model == "native-only" or not any(
+        Path(cast(str, file_obj.filename)).suffix.lower() == ".pdf" for file_obj in all_files
+    ):
         return {}
     try:
-        image_text_config = await default_file_image_text_config(tenant_name)
+        if image_text_model is None:
+            image_text_config = await default_file_image_text_config(principal.tenant_name)
+            if image_text_config is None:
+                return {}
+        else:
+            await resolve_tenant_model(
+                principal.tenant_name, image_text_model, principal=principal, allow_fallback=False, require_vision=True
+            )
+            image_text_config = PdfRegionImageTextConfig(model=image_text_model)
     except TenantModelPolicyError as exc:
         raise ApiError(422, ErrorCode.KNOWLEDGE_BASE_CREATE_INVALID, str(exc)) from exc
     return {"file": {"image_text": image_text_config.model_dump()}}

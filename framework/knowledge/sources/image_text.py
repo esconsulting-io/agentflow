@@ -20,7 +20,6 @@ from framework.document_parsing.native_parser import run_native_parser_bytes
 from framework.llm.litellm_service import LiteLLMService, LLMRateLimitExceeded
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.tenant_model_access import resolve_scope_provider_access
-from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.llm.tenant_resolution import chat_model_waterfall
 from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
@@ -116,7 +115,7 @@ _DETAIL_REGION_TRANSCRIPTION_PROMPT = (
 )
 
 
-async def default_file_image_text_config(tenant_id: str) -> PdfRegionImageTextConfig:
+async def default_file_image_text_config(tenant_id: str) -> PdfRegionImageTextConfig | None:
     """Choose and pin a verified tenant vision model once, before admitting ingestion.
 
     The model is the first vision-capable model of the tenant model waterfall whose
@@ -133,12 +132,10 @@ async def default_file_image_text_config(tenant_id: str) -> PdfRegionImageTextCo
         if candidates
         else {}
     )
-    available = [model for model in candidates if access[model].accessible is True]
-    if not available:
-        raise TenantModelPolicyError(
-            "No available vision model could be verified for image processing. Check model access or retry."
-        )
-    return PdfRegionImageTextConfig(model=available[0])
+    for model in candidates:
+        if access[model].accessible is True:
+            return PdfRegionImageTextConfig(model=model)
+    return None
 
 
 def file_image_text_config(source_config: dict[str, Any]) -> ImageTextConfig | None:
