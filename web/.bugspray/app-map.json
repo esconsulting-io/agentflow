@@ -11346,7 +11346,8 @@
           "name": "Create from files",
           "facts": {
             "source": "file-upload",
-            "pdfVision": "optional-model-picker"
+            "pdfVision": "optional-model-picker",
+            "knowledgeBaseVisibility": "private-or-public"
           }
         },
         {

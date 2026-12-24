@@ -99,7 +99,7 @@ test('local/knowledge-base.create.files', async ({ context, page }) => {
   chunk_size: '1200', overlap_percentage: '0.15', vector_db_type: 'pgvector', enable_llm_enrichment: 'false',
  });
  expect(call.body).not.toHaveProperty('image_text_model');
- expect(call.body).not.toHaveProperty('visibility');
+ expect(call.body.visibility).toBe('private');
  expect(api.knowledgeBases[0]!.description).toBe('Saved source description');
 
  api.knowledgeBases[0]!.description = 'Independent saved reload';
@@ -120,6 +120,8 @@ test('local/knowledge-base.create.website', async ({ context, page }) => {
   await create.getByRole('radio', { name: 'Website URL', exact: true }).press('Space');
   await create.getByRole('textbox', { name: 'Name', exact: true }).fill('Website guide');
   await create.getByRole('textbox', { name: 'Website URL', exact: true }).fill(' example.com/docs ');
+  await create.getByRole('combobox',{name:'Visibility',exact:true}).click();
+  await page.getByRole('option',{name:'Public',exact:true}).click();
   await openSettingsSection(create, 'Crawl settings');
   await create.getByRole('textbox', { name: 'Include URL patterns', exact: true }).fill(' docs/*,\n guides/* ');
   await submit(page);
@@ -130,6 +132,7 @@ test('local/knowledge-base.create.website', async ({ context, page }) => {
   await expect(saved.getByText('This knowledge base is processing.', { exact: true })).toBeVisible({ timeout: 1500 });
   expect(posts(api)[0]!.path).toBe(endpoint + '/from-url');
   expect(posts(api)[0]!.body).toMatchObject({
+    visibility:'public',
     website_url: 'https://example.com/docs',
     max_crawl_depth: '3',
     max_crawl_pages: '20',

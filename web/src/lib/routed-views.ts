@@ -5654,6 +5654,7 @@ export const routedViews = {
               facts: {
                 source: 'file-upload',
                 pdfVision: 'optional-model-picker',
+                knowledgeBaseVisibility: 'private-or-public',
               },
             },
             website: {

@@ -179,11 +179,10 @@ watch(()=>props.validationAttempt,async()=>{
         <input name="group" :value="draft.group" @input="common('group',$event)">
        </AcornFormField></AcornInput>
        <AcornFormField label="Visibility" :error-message="errors.visibility??''"
-         :help-text="draft.visibility!=='private' ? 'Team and Organization visibility cannot be saved by this API. Creation uses the server’s default visibility.' : undefined">
+         help-text="Private limits access to you and tenant admins. Public allows everyone with access to this workspace scope.">
         <AcornSelect :value="draft.visibility"><select name="visibility" data-acorn-select-control @change="common('visibility',$event)">
          <option value="private">Private</option>
-         <option value="team">Team</option>
-         <option value="organization">Organization</option>
+         <option value="public">Public</option>
         </select></AcornSelect>
        </AcornFormField>
       </div>
