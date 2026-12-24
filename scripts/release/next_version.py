@@ -14,9 +14,11 @@ Numbers are one more than the highest existing tag of the same base and channel;
 A commit is never released twice in the same channel, and a stable release is never cut twice.
 
 Releases cut before Core moved repository count too: `release-history/legacy-releases.json` (written by
-`legacy_ledger.py`) lists them with their commits, so numbering continues above the last legacy release and a commit
-a legacy release shipped is not shipped again in the same channel. Their tags live only in the legacy repository, so
-a legacy rc cannot be promoted to stable here, and release notes start from the first tag in this repository.
+`legacy_ledger.py`) lists them with their commits and the repository each lives in (`agentflow-legacy` or
+`agentflow-interim`), so numbering continues above the last recorded release and a commit a recorded release shipped
+is not shipped again in the same channel. Before a move the ledger can already list releases whose tags are still in
+this repository; counting them twice changes nothing. Once their tags live only in the earlier repository, such an rc
+cannot be promoted to stable here, and release notes start from the first tag in this repository.
 
 Usage (the release cut workflow runs this after `git fetch --tags`):
 
@@ -42,6 +44,7 @@ CHANNELS = ("alpha", "rc", "stable")
 _STAGE = {".dev": 0, "a": 1, "rc": 2, None: 3}
 LEDGER = Path("release-history") / "legacy-releases.json"
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 class ReleaseRefused(ValueError):
@@ -82,7 +85,7 @@ def releases(tags: list[str]) -> list[Release]:
 
 
 def legacy_releases(path: Path) -> dict[str, str]:
-    """Tag -> commit of every release in the legacy ledger at `path`; no ledger means no legacy releases."""
+    """Tag -> commit of every release in the ledger at `path`; no ledger means no legacy releases."""
     if not path.exists():
         return {}
     ledger = json.loads(path.read_text())
@@ -90,9 +93,11 @@ def legacy_releases(path: Path) -> dict[str, str]:
         raise ReleaseRefused(f"{path} must be an object with a releases list")
     commits: dict[str, str] = {}
     for entry in ledger["releases"]:
-        tag, commit = entry.get("tag"), entry.get("commit")
+        tag, commit, repository = entry.get("tag"), entry.get("commit"), entry.get("repository")
         if not isinstance(tag, str) or parse_release(tag) is None:
             raise ReleaseRefused(f"{path} lists {tag!r}, which is not a release tag")
+        if not isinstance(repository, str) or not _REPOSITORY.fullmatch(repository):
+            raise ReleaseRefused(f"{path} must name the repository of {tag} as owner/name, not {repository!r}")
         if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
             raise ReleaseRefused(f"{path} lists {tag} at {commit!r}, which is not a full commit SHA")
         if tag in commits:
@@ -241,7 +246,7 @@ def plan(
         if rc_tag not in tags:
             raise ReleaseRefused(
                 f"{rc_tag} is a legacy release (release-history/legacy-releases.json) whose tag is only in the "
-                "legacy repository; cut a new rc here and promote that"
+                "repository the ledger names for it; cut a new rc here and promote that"
             )
         commit = f"refs/tags/{rc_tag}"
     elif rc_tag:

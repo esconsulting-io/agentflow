@@ -1,8 +1,8 @@
 {
-  "repository": "esconsulting-io/agentflow-legacy",
   "releases": [
     {
       "tag": "v0.3.0a1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "00aca4de2cd255f48378777df569e7f8c48c6906",
       "main_commit": null,
       "published_at": "2026-10-31T22:58:03Z",
@@ -16,6 +16,7 @@
     },
     {
       "tag": "v0.3.0a2",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d5d8872c2e05f619b40c17cfc2afd0e6b543fae6",
       "main_commit": null,
       "published_at": "2026-11-01T02:16:49Z",
@@ -29,6 +30,7 @@
     },
     {
       "tag": "v0.3.0a3",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "05dc14cb8d81c3154b1f4cb4dbd0f9673781c01a",
       "main_commit": null,
       "published_at": "2026-11-01T18:27:24Z",
@@ -42,6 +44,7 @@
     },
     {
       "tag": "v0.3.0a4",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ac197ed17c1ecfab7f8c745d03e7f17dd8da89a5",
       "main_commit": null,
       "published_at": "2026-11-02T00:51:53Z",
@@ -55,6 +58,7 @@
     },
     {
       "tag": "v0.3.0a5",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "aa8012e48a9d0d5bb8c453688c8cf47d570882ed",
       "main_commit": null,
       "published_at": "2026-11-02T05:24:39Z",
@@ -68,6 +72,7 @@
     },
     {
       "tag": "v0.3.0a6",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b12e40376f1ffcf76500f56940587059e0cf629e",
       "main_commit": null,
       "published_at": "2026-11-02T13:47:45Z",
@@ -81,6 +86,7 @@
     },
     {
       "tag": "v0.3.0a7",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f63c4e1c9532c5ecced4b5821bd25a30ac29b9cf",
       "main_commit": null,
       "published_at": "2026-11-02T14:46:13Z",
@@ -94,6 +100,7 @@
     },
     {
       "tag": "v0.3.0a8",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "4e7a2d211af891e1cb6cc1343be2f6d763553790",
       "main_commit": null,
       "published_at": "2026-11-02T15:07:16Z",
@@ -107,6 +114,7 @@
     },
     {
       "tag": "v0.3.0a9",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "21b8ac4c151d120f49126aff0adf847236439e73",
       "main_commit": null,
       "published_at": "2026-11-03T03:19:06Z",
@@ -120,6 +128,7 @@
     },
     {
       "tag": "v0.3.0a10",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "34fd019358862e8c0dff54769163cb554ec855c6",
       "main_commit": null,
       "published_at": "2026-11-03T04:20:15Z",
@@ -133,6 +142,7 @@
     },
     {
       "tag": "v0.3.0a11",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "45ff8e787b9103e907159a5c628eaa5a1b25699b",
       "main_commit": null,
       "published_at": "2026-11-03T15:37:44Z",
@@ -146,6 +156,7 @@
     },
     {
       "tag": "v0.3.0a12",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2b1949353fd111c38cc875e0704ef5cdb668977f",
       "main_commit": null,
       "published_at": "2026-11-04T00:05:42Z",
@@ -159,6 +170,7 @@
     },
     {
       "tag": "v0.3.0a13",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "40de9dbba9d2af20b67f95b06ec4acc6e972a6e9",
       "main_commit": null,
       "published_at": "2026-11-05T20:08:40Z",
@@ -172,6 +184,7 @@
     },
     {
       "tag": "v0.3.0a14",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b149b7c3f91d651b630dc7ec914acfaf5abb5ab9",
       "main_commit": null,
       "published_at": "2026-11-05T21:18:04Z",
@@ -185,6 +198,7 @@
     },
     {
       "tag": "v0.3.0a15",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "cd6f9cf99d37f7ed1c79b28d021ae859dabb079d",
       "main_commit": null,
       "published_at": "2026-11-06T04:08:41Z",
@@ -198,6 +212,7 @@
     },
     {
       "tag": "v0.3.0a16",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "920a02f09300c37bcb076643d90d24da85191b65",
       "main_commit": null,
       "published_at": "2026-11-06T07:37:26Z",
@@ -211,6 +226,7 @@
     },
     {
       "tag": "v0.3.0a17",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0abc7d55c43e126517cc41bcdebc66964e7b0d27",
       "main_commit": null,
       "published_at": "2026-11-06T19:07:39Z",
@@ -224,6 +240,7 @@
     },
     {
       "tag": "v0.3.0a18",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "8147cda1aab7efbd1277c8cfbd70c648d5f7a48c",
       "main_commit": null,
       "published_at": "2026-11-06T22:08:22Z",
@@ -237,6 +254,7 @@
     },
     {
       "tag": "v0.3.0a19",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "1aa26bb9ce1fd75c5321ee981b864b8d6c785f1e",
       "main_commit": null,
       "published_at": "2026-11-07T00:40:33Z",
@@ -250,6 +268,7 @@
     },
     {
       "tag": "v0.3.0a20",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "9d723e3865b6a7b94f434c2dde2206ff6b4091a7",
       "main_commit": null,
       "published_at": "2026-11-07T02:37:56Z",
@@ -263,6 +282,7 @@
     },
     {
       "tag": "v0.3.0a22",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "7b0dcc23d55641113e175bdf799eca8fff86c803",
       "main_commit": null,
       "published_at": "2026-11-07T15:20:34Z",
@@ -276,6 +296,7 @@
     },
     {
       "tag": "v0.3.0a23",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f3560c60bc45bd6fa83083af95c590ae3439b70a",
       "main_commit": null,
       "published_at": "2026-11-07T22:17:54Z",
@@ -289,6 +310,7 @@
     },
     {
       "tag": "v0.3.0a24",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f4a238ab40902a34c7401a17686dd026d764a69e",
       "main_commit": null,
       "published_at": "2026-11-08T01:03:53Z",
@@ -302,6 +324,7 @@
     },
     {
       "tag": "v0.3.0a25",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "00b09e589a138071795e194bb89b7cfdac991aff",
       "main_commit": null,
       "published_at": "2026-11-08T05:32:25Z",
@@ -315,6 +338,7 @@
     },
     {
       "tag": "v0.3.0a26",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "e6d059a2d9b5f7e3daf4e1f27aa25070b19b6d82",
       "main_commit": null,
       "published_at": "2026-11-08T08:00:40Z",
@@ -328,6 +352,7 @@
     },
     {
       "tag": "v0.3.0a27",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2c42035ea8efa3261412d77637221b4a085ce38e",
       "main_commit": null,
       "published_at": "2026-11-08T09:13:38Z",
@@ -341,6 +366,7 @@
     },
     {
       "tag": "v0.3.0a28",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "aecdb51579a445edc5c86373107b78e89fbedf5c",
       "main_commit": null,
       "published_at": "2026-11-08T11:01:50Z",
@@ -354,6 +380,7 @@
     },
     {
       "tag": "v0.3.0a29",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "df3deb54f5aed0278c3e348e38b5893472dfdda5",
       "main_commit": null,
       "published_at": "2026-11-08T13:44:25Z",
@@ -367,6 +394,7 @@
     },
     {
       "tag": "v0.3.0a30",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "bc6e7fd563e1c32de8fc0417e2dbbcd19000dcd4",
       "main_commit": null,
       "published_at": "2026-11-08T15:34:11Z",
@@ -380,6 +408,7 @@
     },
     {
       "tag": "v0.3.0a31",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f274678d61263f0aa9eb3a04e2ea4af528d17c6b",
       "main_commit": null,
       "published_at": "2026-11-08T17:31:44Z",
@@ -393,6 +422,7 @@
     },
     {
       "tag": "v0.3.0a32",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "7ff0185190c13421e2e7cf5c76d6cd1b9cef43da",
       "main_commit": null,
       "published_at": "2026-11-08T18:18:08Z",
@@ -406,6 +436,7 @@
     },
     {
       "tag": "v0.3.0a33",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0e455d1317d3daf799d209a33eae83ddcff075a0",
       "main_commit": null,
       "published_at": "2026-11-08T19:44:58Z",
@@ -419,6 +450,7 @@
     },
     {
       "tag": "v0.3.0a34",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6eaecd0ea80c841b7c702a6cc1a6886917dfc723",
       "main_commit": null,
       "published_at": "2026-11-08T21:13:37Z",
@@ -432,6 +464,7 @@
     },
     {
       "tag": "v0.3.0a35",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "86911e8992aa7794605b5630f408d41280b4ed85",
       "main_commit": null,
       "published_at": "2026-11-08T22:33:14Z",
@@ -445,6 +478,7 @@
     },
     {
       "tag": "v0.3.0a36",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "96d0394c9bfc9dc2c753e901bf45d451a390c4d1",
       "main_commit": null,
       "published_at": "2026-11-08T22:59:06Z",
@@ -458,6 +492,7 @@
     },
     {
       "tag": "v0.3.0a37",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "cf6f47df54c0ff107e2d54d8c360b16bebf912a6",
       "main_commit": null,
       "published_at": "2026-11-08T23:58:31Z",
@@ -471,6 +506,7 @@
     },
     {
       "tag": "v0.3.0a38",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "70ab16bc470b1368fb3857c54a2ffed4b552c1e3",
       "main_commit": null,
       "published_at": "2026-11-09T00:30:30Z",
@@ -484,6 +520,7 @@
     },
     {
       "tag": "v0.3.0a39",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "aa1d8b6dc014f1ac2cdc8920cebfbace552de3c4",
       "main_commit": null,
       "published_at": "2026-11-09T01:00:08Z",
@@ -497,6 +534,7 @@
     },
     {
       "tag": "v0.3.0a40",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "db9be186cf8133a369a713760b1b440808e40233",
       "main_commit": null,
       "published_at": "2026-11-09T01:43:21Z",
@@ -510,6 +548,7 @@
     },
     {
       "tag": "v0.3.0a41",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b27cda27f70743529f1c77cabe6a8766ef6c3534",
       "main_commit": null,
       "published_at": "2026-11-09T03:22:17Z",
@@ -523,6 +562,7 @@
     },
     {
       "tag": "v0.3.0a42",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "7422beed8cd743d3f2e97856ea05a64cef3c0be3",
       "main_commit": null,
       "published_at": "2026-11-09T13:05:05Z",
@@ -536,6 +576,7 @@
     },
     {
       "tag": "v0.3.0a43",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ca89fcd6953dbe21d7204d306f9b3d93d943a872",
       "main_commit": null,
       "published_at": "2026-11-09T14:06:52Z",
@@ -549,6 +590,7 @@
     },
     {
       "tag": "v0.3.0a44",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "cb1c3510d8c412ba9d7a79f31a3648e27782ad10",
       "main_commit": null,
       "published_at": "2026-11-09T17:04:06Z",
@@ -562,6 +604,7 @@
     },
     {
       "tag": "v0.3.0a45",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "fed0a527eb7bf44c76c3792c482718e825c2efcd",
       "main_commit": null,
       "published_at": "2026-11-09T19:24:36Z",
@@ -575,6 +618,7 @@
     },
     {
       "tag": "v0.3.0a46",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "e6281e73eb4d7ba19b9b781fd9394406ced11022",
       "main_commit": null,
       "published_at": "2026-11-09T22:19:08Z",
@@ -588,6 +632,7 @@
     },
     {
       "tag": "v0.3.0a47",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "9882f226bde9e24864d52b6efc9fa9e66bad2e25",
       "main_commit": null,
       "published_at": "2026-11-09T23:17:21Z",
@@ -601,6 +646,7 @@
     },
     {
       "tag": "v0.3.0a48",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b75b89e27a593627748563b6fc48389a41ab7c5a",
       "main_commit": null,
       "published_at": "2026-11-10T01:49:00Z",
@@ -614,6 +660,7 @@
     },
     {
       "tag": "v0.3.0a49",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b2abf1c3df1a39b3d83af584a51e11fa41ec2f33",
       "main_commit": null,
       "published_at": "2026-11-10T03:23:02Z",
@@ -627,6 +674,7 @@
     },
     {
       "tag": "v0.3.0a50",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "db3cebe15eda6d96fcd3766c497cd5c819010869",
       "main_commit": null,
       "published_at": "2026-11-10T14:30:53Z",
@@ -640,6 +688,7 @@
     },
     {
       "tag": "v0.3.0a51",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "89c1ebf832e9d7c66489b1b25abae5d914863942",
       "main_commit": null,
       "published_at": "2026-11-10T15:44:15Z",
@@ -653,6 +702,7 @@
     },
     {
       "tag": "v0.3.0a52",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "21d56a8d9f244fa100e74d732c21b0bcb6f2214a",
       "main_commit": null,
       "published_at": "2026-11-10T16:12:30Z",
@@ -666,6 +716,7 @@
     },
     {
       "tag": "v0.3.0a53",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "5dbf82c97e19ffda2430cd31a1cefd9758751ea2",
       "main_commit": null,
       "published_at": "2026-11-10T17:19:32Z",
@@ -679,6 +730,7 @@
     },
     {
       "tag": "v0.3.0a55",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "1ecde06e3fe52e01f2b8a01d3df5bec136ee8524",
       "main_commit": null,
       "published_at": "2026-11-10T18:43:31Z",
@@ -692,6 +744,7 @@
     },
     {
       "tag": "v0.3.0a56",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "01824d2b4958be6df116b35350aedf768468c1e4",
       "main_commit": null,
       "published_at": "2026-11-10T18:47:07Z",
@@ -705,6 +758,7 @@
     },
     {
       "tag": "v0.3.0a57",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "9f8e0f3a89f083ba89436f24152e3bc58b4494b2",
       "main_commit": null,
       "published_at": "2026-11-10T18:52:02Z",
@@ -718,6 +772,7 @@
     },
     {
       "tag": "v0.3.0a59",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0a4bc9b46cd0ac5c134411ea7fda2581e25d210c",
       "main_commit": null,
       "published_at": "2026-11-10T18:59:29Z",
@@ -731,6 +786,7 @@
     },
     {
       "tag": "v0.3.0a60",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6e3874b0a4785722611a756672c8547182a6bc09",
       "main_commit": null,
       "published_at": "2026-11-10T19:07:52Z",
@@ -744,6 +800,7 @@
     },
     {
       "tag": "v0.3.0a61",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0b1f311e2f6bb2ba02e03d3fcfa5216829623036",
       "main_commit": null,
       "published_at": "2026-11-10T19:57:07Z",
@@ -757,6 +814,7 @@
     },
     {
       "tag": "v0.3.0a62",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "7c122417b0998cd7a76eed7ff0869d4523ad00b9",
       "main_commit": null,
       "published_at": "2026-11-10T20:26:10Z",
@@ -770,6 +828,7 @@
     },
     {
       "tag": "v0.3.0a63",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "8d46699a85fab0a4d37e4a90e6ee13dcb1482846",
       "main_commit": null,
       "published_at": "2026-11-10T20:37:04Z",
@@ -783,6 +842,7 @@
     },
     {
       "tag": "v0.3.0a64",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6702e843d2ba349a8c3c9e46cadf1d80404314d3",
       "main_commit": null,
       "published_at": "2026-11-10T21:00:27Z",
@@ -796,6 +856,7 @@
     },
     {
       "tag": "v0.3.0a65",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b2613b4aabb7f87bf974308c79e4300604f8a93a",
       "main_commit": null,
       "published_at": "2026-11-10T21:45:25Z",
@@ -809,6 +870,7 @@
     },
     {
       "tag": "v0.3.0a66",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "e5cbe5c598b76e3c54d93e6901863552f68fbfb3",
       "main_commit": null,
       "published_at": "2026-11-10T22:06:06Z",
@@ -822,6 +884,7 @@
     },
     {
       "tag": "v0.3.0a67",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "9edaad004073943fec0b6b2cc77c6ef7c827283c",
       "main_commit": null,
       "published_at": "2026-11-10T22:31:32Z",
@@ -835,6 +898,7 @@
     },
     {
       "tag": "v0.3.0a68",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "50612f43c7c2ee1a848514d845b763b6f7a591f7",
       "main_commit": null,
       "published_at": "2026-11-10T23:33:52Z",
@@ -848,6 +912,7 @@
     },
     {
       "tag": "v0.3.0a69",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "7e1723bf36cfad04e87bd4a6c38be89b2285a7e0",
       "main_commit": null,
       "published_at": "2026-11-10T23:34:48Z",
@@ -861,6 +926,7 @@
     },
     {
       "tag": "v0.3.0a70",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "9c6fb9bcea9085e4fa1957d5cd6d7f2b8dd96234",
       "main_commit": null,
       "published_at": "2026-11-10T23:52:18Z",
@@ -874,6 +940,7 @@
     },
     {
       "tag": "v0.3.0a71",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "5d29154055040df278013b20afc7915d884a774c",
       "main_commit": null,
       "published_at": "2026-11-11T00:25:05Z",
@@ -887,6 +954,7 @@
     },
     {
       "tag": "v0.3.0a72",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "af1ba3de788ef5ead1c60bc5e7afbb3dce4e3592",
       "main_commit": null,
       "published_at": "2026-11-11T02:31:18Z",
@@ -900,6 +968,7 @@
     },
     {
       "tag": "v0.3.0a73",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "cac75c67a2b5919fe4b328a3a262120ccb51ea50",
       "main_commit": null,
       "published_at": "2026-11-11T02:47:39Z",
@@ -913,6 +982,7 @@
     },
     {
       "tag": "v0.3.0a74",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "05aff09ed9c2d41af6c326e65fd5ec5d105193ff",
       "main_commit": null,
       "published_at": "2026-11-11T03:12:59Z",
@@ -926,6 +996,7 @@
     },
     {
       "tag": "v0.3.0a75",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ba441c3ef48039569ef0bfe98b82d1700804d859",
       "main_commit": null,
       "published_at": "2026-11-11T04:15:03Z",
@@ -939,6 +1010,7 @@
     },
     {
       "tag": "v0.3.0a76",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "08e0fd39b88a40b6bb5b1e950d75ecb0f3b3c544",
       "main_commit": null,
       "published_at": "2026-11-11T04:30:05Z",
@@ -952,6 +1024,7 @@
     },
     {
       "tag": "v0.3.0a77",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "90c42376d9c0245efcb9d197c18fc71be21d8b6b",
       "main_commit": null,
       "published_at": "2026-11-11T14:21:05Z",
@@ -965,6 +1038,7 @@
     },
     {
       "tag": "v0.3.0a78",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2cfba9e09c061dab50e2a92587ebac7143a53a2e",
       "main_commit": null,
       "published_at": "2026-11-11T14:21:11Z",
@@ -978,6 +1052,7 @@
     },
     {
       "tag": "v0.3.0a79",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ba6d8bd1785533a76dd67ceca8c19a6a2bb0aa8c",
       "main_commit": null,
       "published_at": "2026-11-11T14:29:12Z",
@@ -991,6 +1066,7 @@
     },
     {
       "tag": "v0.3.0a80",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d04a06c5756bf1809d71a35828000d6b9ae09064",
       "main_commit": null,
       "published_at": "2026-11-11T14:31:02Z",
@@ -1004,6 +1080,7 @@
     },
     {
       "tag": "v0.3.0a81",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "243512e8d599eb01cc42a4c6e8ada4185e95a703",
       "main_commit": null,
       "published_at": "2026-11-11T15:32:20Z",
@@ -1017,6 +1094,7 @@
     },
     {
       "tag": "v0.3.0a82",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0aab912fcdc89a1885b38be31cc5edeac036cdb2",
       "main_commit": null,
       "published_at": "2026-11-11T16:19:42Z",
@@ -1030,6 +1108,7 @@
     },
     {
       "tag": "v0.3.0a83",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2cf7d8eb6039398e49b564d39df04392f055f527",
       "main_commit": null,
       "published_at": "2026-11-11T16:31:06Z",
@@ -1043,6 +1122,7 @@
     },
     {
       "tag": "v0.3.0a84",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "416e49a24afda88efd7e2483c8c862e0547c221f",
       "main_commit": null,
       "published_at": "2026-11-11T16:31:57Z",
@@ -1056,6 +1136,7 @@
     },
     {
       "tag": "v0.3.0a85",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "bb1880634f19b621d3ead87be2e03cd933a90300",
       "main_commit": null,
       "published_at": "2026-11-11T17:15:54Z",
@@ -1069,6 +1150,7 @@
     },
     {
       "tag": "v0.3.0a86",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "acbdbf92d79663a92022fc527743d61fa1656991",
       "main_commit": null,
       "published_at": "2026-11-11T17:54:07Z",
@@ -1082,6 +1164,7 @@
     },
     {
       "tag": "v0.3.0a87",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "e76c06a24f4616fa0d09b15d4cce6ffd0badc7a7",
       "main_commit": null,
       "published_at": "2026-11-11T18:22:51Z",
@@ -1095,6 +1178,7 @@
     },
     {
       "tag": "v0.3.0a88",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "9779e95848cc1512aa68d58cd80f8b021ef20cba",
       "main_commit": null,
       "published_at": "2026-11-11T19:08:45Z",
@@ -1108,6 +1192,7 @@
     },
     {
       "tag": "v0.3.0a89",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "794f16913a76593bf51559f03a810c963fe0fd5b",
       "main_commit": null,
       "published_at": "2026-11-11T20:10:47Z",
@@ -1121,6 +1206,7 @@
     },
     {
       "tag": "v0.3.0a90",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "431ccd06589bd4f9f0a54e0b5d721156988b2f68",
       "main_commit": null,
       "published_at": "2026-11-11T20:14:53Z",
@@ -1134,6 +1220,7 @@
     },
     {
       "tag": "v0.3.0a91",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "968464d3c159ff41b017ab1e6f55fe46d1a12fb2",
       "main_commit": null,
       "published_at": "2026-11-11T20:15:39Z",
@@ -1147,6 +1234,7 @@
     },
     {
       "tag": "v0.3.0a93",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ff6c6a45e396ac78b5a5fa64556fdaeae8429158",
       "main_commit": null,
       "published_at": "2026-11-11T21:58:34Z",
@@ -1160,6 +1248,7 @@
     },
     {
       "tag": "v0.3.0a94",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "81255547271284c53de0cb5d14cb80d1f578b42e",
       "main_commit": null,
       "published_at": "2026-11-11T22:04:31Z",
@@ -1173,6 +1262,7 @@
     },
     {
       "tag": "v0.3.0a95",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "383e535c8a89aff2236efbbd91b273a56085e0da",
       "main_commit": null,
       "published_at": "2026-11-11T22:09:38Z",
@@ -1186,6 +1276,7 @@
     },
     {
       "tag": "v0.3.0a96",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "9a44eeaeed18dabd3b22efdd9f9cb1151d39362a",
       "main_commit": null,
       "published_at": "2026-11-11T23:26:38Z",
@@ -1199,6 +1290,7 @@
     },
     {
       "tag": "v0.3.0a97",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0a35bfce2f4850e8f79b432b91e9cb2791a9cd9a",
       "main_commit": null,
       "published_at": "2026-11-11T23:57:51Z",
@@ -1212,6 +1304,7 @@
     },
     {
       "tag": "v0.3.0a98",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "170ce233948340f84cb49b494f3d05eb0d016729",
       "main_commit": null,
       "published_at": "2026-11-12T00:29:03Z",
@@ -1225,6 +1318,7 @@
     },
     {
       "tag": "v0.3.0a99",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "8d53b7e8c3784c7ec1b7d37d8e96305ebfa644cc",
       "main_commit": null,
       "published_at": "2026-11-12T00:54:08Z",
@@ -1238,6 +1332,7 @@
     },
     {
       "tag": "v0.3.0a100",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0ba864632994574c7bd753e01f105f6af0bcf470",
       "main_commit": null,
       "published_at": "2026-11-12T01:49:48Z",
@@ -1251,6 +1346,7 @@
     },
     {
       "tag": "v0.3.0a101",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f04d3d53f6b3148c0bf79202e2f52e4f1bd4d861",
       "main_commit": null,
       "published_at": "2026-11-12T01:57:26Z",
@@ -1264,6 +1360,7 @@
     },
     {
       "tag": "v0.3.0a102",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6f9dc952639959faeb5f1ae7bd4b04a205354934",
       "main_commit": null,
       "published_at": "2026-11-12T02:31:45Z",
@@ -1277,6 +1374,7 @@
     },
     {
       "tag": "v0.3.0a103",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "bade48742cf731f05567d4abbaee9c08842608c2",
       "main_commit": null,
       "published_at": "2026-11-12T02:57:55Z",
@@ -1290,6 +1388,7 @@
     },
     {
       "tag": "v0.3.0a104",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "c8868e1f2692c1bdc12d69768d962b942a417abf",
       "main_commit": null,
       "published_at": "2026-11-12T03:25:50Z",
@@ -1303,6 +1402,7 @@
     },
     {
       "tag": "v0.3.0a105",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "14a2d114e6a5cb7db31d4502ea1fac714710247f",
       "main_commit": null,
       "published_at": "2026-11-12T03:42:54Z",
@@ -1316,6 +1416,7 @@
     },
     {
       "tag": "v0.3.0a106",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6b5c31ae94cc20ff665720eaa83823e7c6408419",
       "main_commit": null,
       "published_at": "2026-11-12T04:21:26Z",
@@ -1329,6 +1430,7 @@
     },
     {
       "tag": "v0.3.0a107",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "250692b6df1dd41ba80494ec54c42169a6231f4a",
       "main_commit": null,
       "published_at": "2026-11-12T05:17:53Z",
@@ -1342,6 +1444,7 @@
     },
     {
       "tag": "v0.3.0a108",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ff2fc2baa78746058ebb00eecddcd37151387c3b",
       "main_commit": null,
       "published_at": "2026-11-12T06:01:36Z",
@@ -1355,6 +1458,7 @@
     },
     {
       "tag": "v0.3.0a109",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "82233418dcd5b060fb2737a17b976ae4238d1710",
       "main_commit": null,
       "published_at": "2026-11-12T06:41:00Z",
@@ -1368,6 +1472,7 @@
     },
     {
       "tag": "v0.3.0a110",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "631043a1b0a124fff768f6f98ab5598ee0053553",
       "main_commit": null,
       "published_at": "2026-11-12T07:22:52Z",
@@ -1381,6 +1486,7 @@
     },
     {
       "tag": "v0.3.0a111",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "86b575c8e5a8ac94877a8db403043be30176d010",
       "main_commit": null,
       "published_at": "2026-11-12T13:53:40Z",
@@ -1394,6 +1500,7 @@
     },
     {
       "tag": "v0.3.0a112",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "439e309b9933cda9c43c9458d09f7659fb26dc99",
       "main_commit": null,
       "published_at": "2026-11-12T14:35:39Z",
@@ -1407,6 +1514,7 @@
     },
     {
       "tag": "v0.3.0a113",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d647bb26899ec4165706cdf1e3a6af70bf62c799",
       "main_commit": null,
       "published_at": "2026-11-12T17:39:12Z",
@@ -1420,6 +1528,7 @@
     },
     {
       "tag": "v0.3.0a114",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "a4151b4eb334f39a921bf56c9b37179139ff46a0",
       "main_commit": null,
       "published_at": "2026-11-12T20:38:50Z",
@@ -1433,6 +1542,7 @@
     },
     {
       "tag": "v0.3.0a115",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "c8452a8b2d348351a54fc793573b423901973d3b",
       "main_commit": null,
       "published_at": "2026-11-12T21:32:35Z",
@@ -1446,6 +1556,7 @@
     },
     {
       "tag": "v0.3.0a116",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "3d98565ba539d73c523a7d9d95f387d641f7ffb2",
       "main_commit": null,
       "published_at": "2026-11-12T22:52:47Z",
@@ -1459,6 +1570,7 @@
     },
     {
       "tag": "v0.3.0a117",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "323b99c383b3f7f48153cdda856369a4283242ab",
       "main_commit": null,
       "published_at": "2026-11-13T00:07:49Z",
@@ -1472,6 +1584,7 @@
     },
     {
       "tag": "v0.3.0a118",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "504f089e120c55419e6b8247b45ebfdd18570e75",
       "main_commit": null,
       "published_at": "2026-11-13T01:27:16Z",
@@ -1485,6 +1598,7 @@
     },
     {
       "tag": "v0.3.0a119",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6d6ed5062508d30cc48444711827d329c47c8fa6",
       "main_commit": null,
       "published_at": "2026-11-13T02:46:30Z",
@@ -1498,6 +1612,7 @@
     },
     {
       "tag": "v0.3.0a120",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "3b5ac51b962a10201d1348434c8917f166fd2504",
       "main_commit": null,
       "published_at": "2026-11-13T03:03:33Z",
@@ -1511,6 +1626,7 @@
     },
     {
       "tag": "v0.3.0a121",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d4ccdb181402278bea265b38ed4d2c06229e983a",
       "main_commit": null,
       "published_at": "2026-11-13T03:05:25Z",
@@ -1524,6 +1640,7 @@
     },
     {
       "tag": "v0.3.0a122",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "56a00de047da3bc62dece510b0a74ca80184b29f",
       "main_commit": null,
       "published_at": "2026-11-13T04:20:27Z",
@@ -1537,6 +1654,7 @@
     },
     {
       "tag": "v0.3.0a123",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "22838567f8c48bcab721cf3da89ddc6cb087896c",
       "main_commit": null,
       "published_at": "2026-11-13T14:19:57Z",
@@ -1550,6 +1668,7 @@
     },
     {
       "tag": "v0.3.0a124",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ccb349347686367c3c87fb4cd8327042aaaca455",
       "main_commit": null,
       "published_at": "2026-11-13T18:16:08Z",
@@ -1563,6 +1682,7 @@
     },
     {
       "tag": "v0.3.0a125",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "45a74b6300f5019e6d96bdd4059d7bd9bfb938d6",
       "main_commit": null,
       "published_at": "2026-11-13T22:54:01Z",
@@ -1576,6 +1696,7 @@
     },
     {
       "tag": "v0.3.0a126",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "7fccc7e68666f5aec3229547ca52950b5828e709",
       "main_commit": null,
       "published_at": "2026-11-13T23:26:32Z",
@@ -1589,6 +1710,7 @@
     },
     {
       "tag": "v0.3.0a127",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6738204c8a9124cda47838c17d408881b3e56f00",
       "main_commit": null,
       "published_at": "2026-11-14T01:11:46Z",
@@ -1602,6 +1724,7 @@
     },
     {
       "tag": "v0.3.0a128",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "21eb489a1ba6ea66894f0b56ebc42b7ed247bd45",
       "main_commit": null,
       "published_at": "2026-11-14T02:50:35Z",
@@ -1615,6 +1738,7 @@
     },
     {
       "tag": "v0.3.0a129",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "fdd89bd0b4ff098c31cb9681da935273f1ff0b14",
       "main_commit": null,
       "published_at": "2026-11-14T06:54:34Z",
@@ -1628,6 +1752,7 @@
     },
     {
       "tag": "v0.3.0a130",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ea8a5101555037224b18fbcb34bfae498f07d947",
       "main_commit": null,
       "published_at": "2026-11-14T13:02:13Z",
@@ -1641,6 +1766,7 @@
     },
     {
       "tag": "v0.3.0a131",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "41bb0ad684409e8d0b0b6701b2e058b4cb7b889e",
       "main_commit": null,
       "published_at": "2026-11-14T16:58:23Z",
@@ -1654,6 +1780,7 @@
     },
     {
       "tag": "v0.3.0a132",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b24f62d703c3622614494fea836be3b4bcea85c7",
       "main_commit": null,
       "published_at": "2026-11-14T20:59:42Z",
@@ -1667,6 +1794,7 @@
     },
     {
       "tag": "v0.3.0a133",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "c37ce0caa52fc3c9b7ab5873032c920388992ab1",
       "main_commit": null,
       "published_at": "2026-11-14T23:24:11Z",
@@ -1680,6 +1808,7 @@
     },
     {
       "tag": "v0.3.0a134",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b3efd39aa1b0e69dff2f2a821c9836a6b3619dee",
       "main_commit": null,
       "published_at": "2026-11-15T13:25:28Z",
@@ -1693,6 +1822,7 @@
     },
     {
       "tag": "v0.3.0a135",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "480d35d1e2b8814579d591e452e30a33cb147a5d",
       "main_commit": null,
       "published_at": "2026-11-15T13:50:32Z",
@@ -1706,6 +1836,7 @@
     },
     {
       "tag": "v0.3.0a136",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "229b460a0e19f19cdf5d02a11884c0013f46ff0d",
       "main_commit": null,
       "published_at": "2026-11-16T02:34:06Z",
@@ -1719,6 +1850,7 @@
     },
     {
       "tag": "v0.3.0a138",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6acc812692a18a988edf730d4712160c32761b8d",
       "main_commit": null,
       "published_at": "2026-11-16T03:18:54Z",
@@ -1732,6 +1864,7 @@
     },
     {
       "tag": "v0.3.0a139",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "171142f3c7698c9586f16c9e2ba8179fa1d41403",
       "main_commit": null,
       "published_at": "2026-11-16T04:16:19Z",
@@ -1745,6 +1878,7 @@
     },
     {
       "tag": "v0.3.0a137",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "257f044feeff7fabc0c6b78a6ef92b212582d38a",
       "main_commit": null,
       "published_at": "2026-11-16T04:38:41Z",
@@ -1758,6 +1892,7 @@
     },
     {
       "tag": "v0.3.0a140",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "8d18441339aa1a27eb4b07297ec669ae1867af5b",
       "main_commit": null,
       "published_at": "2026-11-16T15:34:18Z",
@@ -1771,6 +1906,7 @@
     },
     {
       "tag": "v0.3.0a141",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "78804f6089b33cff282d5e0d5c7bff670457f670",
       "main_commit": null,
       "published_at": "2026-11-17T20:37:24Z",
@@ -1784,6 +1920,7 @@
     },
     {
       "tag": "v0.3.0a142",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "1c7422ca4bf04255ecba3720dfba3aa3d945f56a",
       "main_commit": null,
       "published_at": "2026-11-18T01:38:00Z",
@@ -1797,6 +1934,7 @@
     },
     {
       "tag": "v0.3.0a143",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "034f32398a82670668b220ae1852397987ce4c5a",
       "main_commit": null,
       "published_at": "2026-11-18T05:38:40Z",
@@ -1810,6 +1948,7 @@
     },
     {
       "tag": "v0.3.0a144",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "fae73357375a65690d8fb1738f650b9c66d82b02",
       "main_commit": null,
       "published_at": "2026-11-18T17:59:52Z",
@@ -1823,6 +1962,7 @@
     },
     {
       "tag": "v0.3.0a145",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "47e8eafb2eff2e22e0df3df9d5ebee8b5b4c2e77",
       "main_commit": null,
       "published_at": "2026-11-18T18:17:01Z",
@@ -1836,6 +1976,7 @@
     },
     {
       "tag": "v0.3.0a146",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f98a7a8961d9ef114d4317344e40d257bba7ce37",
       "main_commit": null,
       "published_at": "2026-11-18T21:47:46Z",
@@ -1849,6 +1990,7 @@
     },
     {
       "tag": "v0.3.0a147",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "a1804ca5cd9c70694c7f44d2fb4b8ccb63445f97",
       "main_commit": null,
       "published_at": "2026-11-18T23:11:05Z",
@@ -1862,6 +2004,7 @@
     },
     {
       "tag": "v0.3.0a148",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "1df39ab07d549b6a0ec316be2ec602e78435ee24",
       "main_commit": null,
       "published_at": "2026-11-18T23:42:31Z",
@@ -1875,6 +2018,7 @@
     },
     {
       "tag": "v0.3.0a149",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "e660f31d79bfde4849be6c7eeffb189bbf764234",
       "main_commit": null,
       "published_at": "2026-11-21T16:58:52Z",
@@ -1888,6 +2032,7 @@
     },
     {
       "tag": "v0.3.0a150",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "621989c00c7688357be7f02ab3b778bedff326f1",
       "main_commit": null,
       "published_at": "2026-11-21T17:02:01Z",
@@ -1901,6 +2046,7 @@
     },
     {
       "tag": "v0.3.0a151",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "34e91f5bd5a88c07e2b23daecaca894318484c57",
       "main_commit": null,
       "published_at": "2026-11-21T18:16:56Z",
@@ -1914,6 +2060,7 @@
     },
     {
       "tag": "v0.3.0a152",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "8b6528bd63a33d71bf8d31ccb9e1af0fc322f558",
       "main_commit": null,
       "published_at": "2026-11-21T18:39:48Z",
@@ -1927,6 +2074,7 @@
     },
     {
       "tag": "v0.3.0a153",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "a3085b92a186d5b4417616472aa343f8465cf348",
       "main_commit": null,
       "published_at": "2026-11-21T20:24:47Z",
@@ -1940,6 +2088,7 @@
     },
     {
       "tag": "v0.3.0a154",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f78da549e4db627bb3a87b22271e4ec026bcace6",
       "main_commit": null,
       "published_at": "2026-11-21T22:43:30Z",
@@ -1953,6 +2102,7 @@
     },
     {
       "tag": "v0.3.0a155",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ad7c3e56154c96a47ad1e4ec0748ee02b3a36f36",
       "main_commit": null,
       "published_at": "2026-11-21T23:38:08Z",
@@ -1966,6 +2116,7 @@
     },
     {
       "tag": "v0.3.0a156",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "56333eb989088e043db86b1c1c636f699ce7cd05",
       "main_commit": null,
       "published_at": "2026-11-21T23:45:44Z",
@@ -1979,6 +2130,7 @@
     },
     {
       "tag": "v0.3.0a157",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "c345ed4b8bc4d84c93e4e9b771b01b229c16fd1c",
       "main_commit": null,
       "published_at": "2026-11-22T03:22:22Z",
@@ -1992,6 +2144,7 @@
     },
     {
       "tag": "v0.3.0a158",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "c6be21eeffc392224ac6b8e6b84087e03de5ac99",
       "main_commit": null,
       "published_at": "2026-11-22T04:06:49Z",
@@ -2005,6 +2158,7 @@
     },
     {
       "tag": "v0.3.0a159",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "4715034684307e9f0e0247fc2bb3cd06cb80a909",
       "main_commit": null,
       "published_at": "2026-11-22T04:18:51Z",
@@ -2018,6 +2172,7 @@
     },
     {
       "tag": "v0.3.0a160",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f6d6697e154514bf27c828986a069d1611df7315",
       "main_commit": null,
       "published_at": "2026-11-22T04:40:44Z",
@@ -2031,6 +2186,7 @@
     },
     {
       "tag": "v0.3.0a161",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "aa93e4f2a9f290181bfd73568af94d67253b639b",
       "main_commit": null,
       "published_at": "2026-11-22T16:07:48Z",
@@ -2044,6 +2200,7 @@
     },
     {
       "tag": "v0.3.0a162",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0ccc191aa410f7fc95df0c0c6bb3a03ad838ce5d",
       "main_commit": null,
       "published_at": "2026-11-22T16:10:50Z",
@@ -2057,6 +2214,7 @@
     },
     {
       "tag": "v0.3.0a163",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d5ef35d884737594eff8089def877111d67e6127",
       "main_commit": null,
       "published_at": "2026-11-22T16:28:47Z",
@@ -2070,6 +2228,7 @@
     },
     {
       "tag": "v0.3.0a164",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "8b9e5143ea94d9471d090569a8b525ec91110333",
       "main_commit": null,
       "published_at": "2026-11-22T17:08:08Z",
@@ -2083,6 +2242,7 @@
     },
     {
       "tag": "v0.3.0a165",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f0393af43669cde1f174af56c085799b1618da9a",
       "main_commit": null,
       "published_at": "2026-11-22T17:11:35Z",
@@ -2096,6 +2256,7 @@
     },
     {
       "tag": "v0.3.0a166",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f0e399327073bd61138dab42de303a975fe91528",
       "main_commit": null,
       "published_at": "2026-11-22T19:05:56Z",
@@ -2109,6 +2270,7 @@
     },
     {
       "tag": "v0.3.0a167",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "95b8cd18e8a0d26ef547fbedcfc147e0817b5d27",
       "main_commit": null,
       "published_at": "2026-11-23T14:38:49Z",
@@ -2122,6 +2284,7 @@
     },
     {
       "tag": "v0.3.0a168",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ac986f12cee2781c46b64475d74971560569d120",
       "main_commit": null,
       "published_at": "2026-11-23T16:40:10Z",
@@ -2135,6 +2298,7 @@
     },
     {
       "tag": "v0.3.0a169",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "04b6254ae77bf51d5d32a534cdd6a9fce18fe46b",
       "main_commit": null,
       "published_at": "2026-11-23T19:48:12Z",
@@ -2148,6 +2312,7 @@
     },
     {
       "tag": "v0.3.0a170",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "57808fe8ecb6944a248623bd1c718199a4852e60",
       "main_commit": null,
       "published_at": "2026-11-23T21:17:20Z",
@@ -2161,6 +2326,7 @@
     },
     {
       "tag": "v0.3.0a171",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "4732eae19c899dc1d5b255c672aa96696d778909",
       "main_commit": null,
       "published_at": "2026-11-24T00:11:16Z",
@@ -2174,6 +2340,7 @@
     },
     {
       "tag": "v0.3.0a172",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f5afb7dc39f3d87303e00677d286aefe35283feb",
       "main_commit": null,
       "published_at": "2026-11-24T02:42:43Z",
@@ -2187,6 +2354,7 @@
     },
     {
       "tag": "v0.3.0a173",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "bafa453d5cbb665cd5d5e249862eb8b8c0511f55",
       "main_commit": null,
       "published_at": "2026-11-24T21:52:31Z",
@@ -2200,6 +2368,7 @@
     },
     {
       "tag": "v0.3.0a174",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2e8ab63ae1fd48b0f9bb11decebee8fd714e8107",
       "main_commit": null,
       "published_at": "2026-11-25T16:41:56Z",
@@ -2213,6 +2382,7 @@
     },
     {
       "tag": "v0.3.0a175",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "bd802835cfdb5dfa7b870efee5aff44fa163330a",
       "main_commit": null,
       "published_at": "2026-11-25T18:03:33Z",
@@ -2226,6 +2396,7 @@
     },
     {
       "tag": "v0.3.0a176",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "760aa286f1ae85120aade8835f68d22d12602dd4",
       "main_commit": null,
       "published_at": "2026-11-25T23:38:42Z",
@@ -2239,6 +2410,7 @@
     },
     {
       "tag": "v0.3.0a177",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "08869491ac47258c3c65e063315d6b550d29816f",
       "main_commit": null,
       "published_at": "2026-11-26T14:58:22Z",
@@ -2252,6 +2424,7 @@
     },
     {
       "tag": "v0.3.0a178",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "45eeded741ea0dcb250b5cd33015a8edb5a9da16",
       "main_commit": null,
       "published_at": "2026-11-26T15:51:56Z",
@@ -2265,6 +2438,7 @@
     },
     {
       "tag": "v0.3.0a179",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "68391797a4b829bfb5d16c6319d937e7069d8bfc",
       "main_commit": null,
       "published_at": "2026-11-27T18:40:09Z",
@@ -2278,6 +2452,7 @@
     },
     {
       "tag": "v0.3.0a180",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0b3884d595c40fde7abf189aa1077de43612081a",
       "main_commit": null,
       "published_at": "2026-11-27T19:15:27Z",
@@ -2291,6 +2466,7 @@
     },
     {
       "tag": "v0.3.0a181",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ee1da11f0a6ff2f0c48d449df049f7243c25c4fe",
       "main_commit": null,
       "published_at": "2026-11-27T20:22:49Z",
@@ -2304,6 +2480,7 @@
     },
     {
       "tag": "v0.3.0a182",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2827779ac83c7106271376cda265abbc9e56f838",
       "main_commit": null,
       "published_at": "2026-11-28T01:33:21Z",
@@ -2317,6 +2494,7 @@
     },
     {
       "tag": "v0.3.0a183",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "a237a50d988664b75e2c3745677226cb89001132",
       "main_commit": null,
       "published_at": "2026-11-28T03:32:53Z",
@@ -2330,6 +2508,7 @@
     },
     {
       "tag": "v0.3.0a184",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "93837008495b29f8740d7732322590f06516b139",
       "main_commit": null,
       "published_at": "2026-11-28T04:13:47Z",
@@ -2343,6 +2522,7 @@
     },
     {
       "tag": "v0.3.0a185",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "5e0ee902615c28937ecb3f9a4a5fc75cf039f422",
       "main_commit": null,
       "published_at": "2026-11-28T05:03:07Z",
@@ -2356,6 +2536,7 @@
     },
     {
       "tag": "v0.3.0a186",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "99cda113e5b515a652d0f827fcc885b542f353ad",
       "main_commit": null,
       "published_at": "2026-11-28T18:32:37Z",
@@ -2369,6 +2550,7 @@
     },
     {
       "tag": "v0.3.0a187",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f05650504893ae322a5e6dc6d850b198d1085f42",
       "main_commit": null,
       "published_at": "2026-11-28T20:18:39Z",
@@ -2382,6 +2564,7 @@
     },
     {
       "tag": "v0.3.0a188",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d0f735cc37c2c75eb422305e031c0fdbe5493a12",
       "main_commit": null,
       "published_at": "2026-11-29T02:15:32Z",
@@ -2395,6 +2578,7 @@
     },
     {
       "tag": "v0.3.0a189",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f022d55d74a457052b045d72158f19f4553ce27d",
       "main_commit": null,
       "published_at": "2026-11-29T02:54:12Z",
@@ -2408,6 +2592,7 @@
     },
     {
       "tag": "v0.3.0a190",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0d5067493bfa1e95ccef4fb790c02cdd7400bd9e",
       "main_commit": null,
       "published_at": "2026-11-29T16:08:35Z",
@@ -2421,6 +2606,7 @@
     },
     {
       "tag": "v0.3.0a191",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2d895f7555d63b103d7682491b858818217d3149",
       "main_commit": null,
       "published_at": "2026-11-29T16:29:56Z",
@@ -2434,6 +2620,7 @@
     },
     {
       "tag": "v0.3.0a192",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "e3838db8cad40de04a34c698f658154aeca07136",
       "main_commit": null,
       "published_at": "2026-11-29T16:53:49Z",
@@ -2447,6 +2634,7 @@
     },
     {
       "tag": "v0.3.0a193",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "7dbc71a75c7867dab7147e2a8400b1112b75bd04",
       "main_commit": null,
       "published_at": "2026-11-29T17:01:55Z",
@@ -2460,6 +2648,7 @@
     },
     {
       "tag": "v0.3.0a194",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b0dfa1f92189c745019a426511f9d854f87dabb9",
       "main_commit": null,
       "published_at": "2026-11-30T01:14:16Z",
@@ -2473,6 +2662,7 @@
     },
     {
       "tag": "v0.3.0a195",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "42eeb4e2bb064fae7bde7cbd633a66bc9fa3d78d",
       "main_commit": null,
       "published_at": "2026-11-30T02:28:55Z",
@@ -2486,6 +2676,7 @@
     },
     {
       "tag": "v0.3.0a196",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "1b2e683b0b274f2393146be3643dfbc9bfb0de48",
       "main_commit": null,
       "published_at": "2026-11-30T03:08:41Z",
@@ -2499,6 +2690,7 @@
     },
     {
       "tag": "v0.3.0a197",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6800bcbf87922665b789d5628b52d997f352c7d4",
       "main_commit": null,
       "published_at": "2026-11-30T13:54:08Z",
@@ -2512,6 +2704,7 @@
     },
     {
       "tag": "v0.3.0a198",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "1afeb287c4b44873ad98e4815dbf151181ec40ab",
       "main_commit": "55f2bba2e57536de0cd596e692fdbc54b3eb293a",
       "published_at": "2026-11-30T17:49:42Z",
@@ -2525,6 +2718,7 @@
     },
     {
       "tag": "v0.3.0a199",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "9d19f277c7e21638aca3a128ae1c58842655b6ff",
       "main_commit": "45e3e347b5608e36ec8f0bb9c815d422b6f04078",
       "published_at": "2026-11-30T19:35:00Z",
@@ -2538,6 +2732,7 @@
     },
     {
       "tag": "v0.3.0a200",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d35d594bafeccc78c2560e95dd8cc554dfa44e35",
       "main_commit": "6ddc6cacce83e8ebee8fa7ec12f18ae37d31a4a4",
       "published_at": "2026-11-30T21:11:48Z",
@@ -2551,6 +2746,7 @@
     },
     {
       "tag": "v0.3.0a201",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "bc224e122071c378431f397a1ea993854a429d4a",
       "main_commit": "f40824e20f40b7487b8930a9d061175d5a55d5ca",
       "published_at": "2026-11-30T21:38:31Z",
@@ -2564,6 +2760,7 @@
     },
     {
       "tag": "v0.3.0a203",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f548ccb4fc363c516fba586ae4f5e470978cb209",
       "main_commit": "2efad1405caa816a35dd70660cd59116211b4ab7",
       "published_at": "2026-11-30T22:27:33Z",
@@ -2577,6 +2774,7 @@
     },
     {
       "tag": "v0.3.0a204",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d15342b255e2edc0b3a331258a68f2e8ff373fd1",
       "main_commit": "1ff7387f5de5dc7a40d67043f0c7011dfe798fcf",
       "published_at": "2026-12-01T00:21:00Z",
@@ -2590,6 +2788,7 @@
     },
     {
       "tag": "v0.3.0a205",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d5b8a45bdceed572537d4154d2a59fddd710271b",
       "main_commit": "331dac0151b667e63faa98a0978a7ff25c0c7167",
       "published_at": "2026-12-01T00:41:48Z",
@@ -2603,6 +2802,7 @@
     },
     {
       "tag": "v0.3.0a206",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "34bec3d60ce0288f8238755a8d18c4655c419299",
       "main_commit": "947f3d3588282d56ab7c15ea0c1e4d382fbf90c9",
       "published_at": "2026-12-01T04:44:46Z",
@@ -2616,6 +2816,7 @@
     },
     {
       "tag": "v0.3.0a207",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "840406aae5df757a638c680a1c3c072924ca9fbd",
       "main_commit": "e63b2cf3035badce1d1fe24917b5c577fbd521e6",
       "published_at": "2026-12-01T13:43:09Z",
@@ -2629,6 +2830,7 @@
     },
     {
       "tag": "v0.3.0a209",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "a36b14d2227d1f7a5bdf71d2487451b1783c6129",
       "main_commit": "a82f4090e034bcd7436b9e9758ee0def6a2b64b5",
       "published_at": "2026-12-01T15:30:44Z",
@@ -2642,6 +2844,7 @@
     },
     {
       "tag": "v0.3.0a210",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "7fc5588ed56b7017d2438d8e7b75770b455936c6",
       "main_commit": "1bd1bfe8ddc3424fe640b433c5dadcde73ab0c2c",
       "published_at": "2026-12-01T18:12:53Z",
@@ -2655,6 +2858,7 @@
     },
     {
       "tag": "v0.3.0a211",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ce2b43ce85d32f7534b9bfef316992303209f56e",
       "main_commit": "ad85b109fcdc3a67f92b8127131230295d62fcf5",
       "published_at": "2026-12-01T21:45:13Z",
@@ -2668,6 +2872,7 @@
     },
     {
       "tag": "v0.3.0a212",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2c2a6034cbcfbb6152e1de876196fbe29df6ff52",
       "main_commit": "974cf603008b3bb0eb51db54da911055210d937e",
       "published_at": "2026-12-02T03:37:17Z",
@@ -2681,6 +2886,7 @@
     },
     {
       "tag": "v0.3.0a214",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2a12267b076752d534f94ff81934e3962d401346",
       "main_commit": "638a9f46d7d422c593267021bf04d732ceb7b75d",
       "published_at": "2026-12-02T17:50:47Z",
@@ -2694,6 +2900,7 @@
     },
     {
       "tag": "v0.3.0a215",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d1f5031a3bc00d854511b425e0b940e595f3b2cd",
       "main_commit": "e1285557b66b47d8d9a54d9a4b3071b65ccd5183",
       "published_at": "2026-12-02T20:43:48Z",
@@ -2707,6 +2914,7 @@
     },
     {
       "tag": "v0.3.0a216",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "60545e9d24fc080a45e6d34d7fa9aabd0577f794",
       "main_commit": "4007467ffd03ba0a3c28e7a841360c9bebcba7be",
       "published_at": "2026-12-02T21:11:30Z",
@@ -2720,6 +2928,7 @@
     },
     {
       "tag": "v0.3.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "00de678e58b1cc3fef752eba1a48707c6ae9ed7e",
       "main_commit": "12c2b1801096e17d302b7989268021a07fe63818",
       "published_at": "2026-12-03T13:02:47Z",
@@ -2735,6 +2944,7 @@
     },
     {
       "tag": "v0.4.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "3b40bffa7e5e0c917fabcb5e798c5b360dccd5a6",
       "main_commit": "84acfde2b569795dde7a8ecba09ceb43b05ac80f",
       "published_at": "2026-12-03T20:49:11Z",
@@ -2750,6 +2960,7 @@
     },
     {
       "tag": "v0.5.0.dev1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f88dae421a87c07b1f994803d1dae1e6c1002eb8",
       "main_commit": "37ed6ba812a894dcee1aad063f820d0f5b46bdea",
       "published_at": "2026-12-03T22:50:46Z",
@@ -2765,6 +2976,7 @@
     },
     {
       "tag": "v0.5.0.dev2",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "85e0e3411cce8d428cc4b5620fae7850fd008afa",
       "main_commit": "58d0e45313e2bbbc297540dacc93394cde103ff2",
       "published_at": "2026-12-04T01:28:21Z",
@@ -2780,6 +2992,7 @@
     },
     {
       "tag": "v0.5.0.dev3",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "305e2248a5d955028dcdadc4d04fd60767bff301",
       "main_commit": "89dffa466989b413bac68703df74ab256d753cae",
       "published_at": "2026-12-04T01:43:26Z",
@@ -2795,6 +3008,7 @@
     },
     {
       "tag": "v0.5.0.dev4",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "bcea1b917fa84712a334c350d90d5535bb8d2e58",
       "main_commit": "a512bd7b75171ac6612e39b5693cc0fbfa252761",
       "published_at": "2026-12-04T02:25:18Z",
@@ -2810,6 +3024,7 @@
     },
     {
       "tag": "v0.5.0.dev5",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d2e304dbffe85d84bb350344680bb80cb7fe83b2",
       "main_commit": "aab2d41f84afb19b96a8b860be6a2126cbb6972e",
       "published_at": "2026-12-04T15:50:43Z",
@@ -2825,6 +3040,7 @@
     },
     {
       "tag": "v0.5.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "eb07251e2f23fdae85663bea57a73b2b5bd679fe",
       "main_commit": "3e8884e9b78de5136fb5f4d9b607a20d5c0c0483",
       "published_at": "2026-12-04T17:55:15Z",
@@ -2840,6 +3056,7 @@
     },
     {
       "tag": "v0.6.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "05b0494c2fa825cac87eb1006f7c36d2670be240",
       "main_commit": "6a32d8a74eb7b5885d73de936df502802ace5f8f",
       "published_at": "2026-12-04T20:37:39Z",
@@ -2855,6 +3072,7 @@
     },
     {
       "tag": "v0.4.0",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "3b40bffa7e5e0c917fabcb5e798c5b360dccd5a6",
       "main_commit": "84acfde2b569795dde7a8ecba09ceb43b05ac80f",
       "published_at": "2026-12-04T21:14:26Z",
@@ -2870,6 +3088,7 @@
     },
     {
       "tag": "v0.7.0.dev1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "cd655a7ab13d47482c9992bb7d454d772a98b738",
       "main_commit": "0165ab2f2f033ef98379b7d81e55fabed654392a",
       "published_at": "2026-12-04T21:27:02Z",
@@ -2885,6 +3104,7 @@
     },
     {
       "tag": "v0.7.0.dev2",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "e5ac2129f5a54d46a07fc5795e1e5d9ab629d348",
       "main_commit": "2e43374f3aeb48ac4e85a28f4701a01ecde45667",
       "published_at": "2026-12-04T22:03:57Z",
@@ -2900,6 +3120,7 @@
     },
     {
       "tag": "v0.7.0.dev3",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "4f9b8aba296b1bb7d3d7fe803d87973467f76369",
       "main_commit": "339fb9920d69bc12fb7071471690b6d5dd21b68d",
       "published_at": "2026-12-05T00:05:51Z",
@@ -2915,6 +3136,7 @@
     },
     {
       "tag": "v0.7.0.dev4",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "e31662757c24f5bcfd737efad039440330796dde",
       "main_commit": "53df9d7e72bcf6ad534b76918282b6b3c5bbee64",
       "published_at": "2026-12-05T01:41:36Z",
@@ -2930,6 +3152,7 @@
     },
     {
       "tag": "v0.7.0.dev5",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b2d23e760b3d277cc245d61ad80055066875a616",
       "main_commit": "ad93b20b73f89e29cb6fa3b564e87ee119b87ee3",
       "published_at": "2026-12-05T04:05:22Z",
@@ -2945,6 +3168,7 @@
     },
     {
       "tag": "v0.7.0.dev6",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "35d6312fc7ac8a2f80d49d71d953e3022515d8d4",
       "main_commit": "e0c8d108614786a0a1e37ba75964dd3b57f64250",
       "published_at": "2026-12-05T20:11:16Z",
@@ -2960,6 +3184,7 @@
     },
     {
       "tag": "v0.7.0.dev7",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "08740e8ec7b83d9fa649b104af487a7de458e64b",
       "main_commit": "19aee70774dfef745e05f79b9f42e46c4f8942cc",
       "published_at": "2026-12-05T21:10:27Z",
@@ -2975,6 +3200,7 @@
     },
     {
       "tag": "v0.7.0.dev8",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ac70ee8a10dcad39458efc261b5b650f9ebcb0a3",
       "main_commit": "1ef2272d94db6a45cb6a6430ca89161ada21d1aa",
       "published_at": "2026-12-05T23:43:16Z",
@@ -2990,6 +3216,7 @@
     },
     {
       "tag": "v0.7.0.dev9",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b7432ec3ab7f58ae0dfcabfb5c3eaca53423ed3a",
       "main_commit": "2600c7cbf3976d06841e19c30ecd971b44f7d3b6",
       "published_at": "2026-12-06T01:47:09Z",
@@ -3005,6 +3232,7 @@
     },
     {
       "tag": "v0.7.0.dev10",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0100666a24af840ffee2da89d4ed4c9cd705f329",
       "main_commit": "c1efd1679d5458a1abbd69857825425da7f2e9e5",
       "published_at": "2026-12-06T03:59:47Z",
@@ -3020,6 +3248,7 @@
     },
     {
       "tag": "v0.7.0.dev11",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6420a9a85a1c525946bc2b5e760885cc73f40a8b",
       "main_commit": "a652d582cfc6a5d5a3b6bd6c5a52ae02da414a53",
       "published_at": "2026-12-06T16:38:19Z",
@@ -3035,6 +3264,7 @@
     },
     {
       "tag": "v0.7.0.dev12",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "051bd123e3eb10079cdd07587c6236310b4d9a4d",
       "main_commit": "8b77a0ccbd3f6887e587d910e7f11ae807b89ed8",
       "published_at": "2026-12-06T21:59:52Z",
@@ -3050,6 +3280,7 @@
     },
     {
       "tag": "v0.7.0.dev13",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "dc3ed2fcad78b2e89a29b99931e0e2cd260ec002",
       "main_commit": "a4e958318d570b74c560b7b7e788e9913edb0e4e",
       "published_at": "2026-12-07T03:21:53Z",
@@ -3065,6 +3296,7 @@
     },
     {
       "tag": "v0.7.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "75c8e55ab45ac3fc90fa018989d9b7940b8fc7eb",
       "main_commit": "f96c6d9cfd310a744dc269fc8f4c04f884a20b80",
       "published_at": "2026-12-07T13:37:25Z",
@@ -3080,6 +3312,7 @@
     },
     {
       "tag": "v0.8.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "1cfd7f3c03387b200f5c61204168cb67af958bde",
       "main_commit": "3261cc48d0f94498a6b8a713f8fc1dd108a2b31a",
       "published_at": "2026-12-07T15:04:00Z",
@@ -3095,6 +3328,7 @@
     },
     {
       "tag": "v0.9.0.dev1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "64f82705b09367a2702686bd2b85d44ca2d04439",
       "main_commit": "5350b999677503c50b840d3aeb9f63159a4e0351",
       "published_at": "2026-12-07T17:02:13Z",
@@ -3110,6 +3344,7 @@
     },
     {
       "tag": "v0.9.0.dev3",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "1b0e9dbfdb6ee614f30675797a21d67a498d632e",
       "main_commit": "b9c16e726c779e43811b6dde43c1d15b6aa9cfd1",
       "published_at": "2026-12-07T19:54:26Z",
@@ -3125,6 +3360,7 @@
     },
     {
       "tag": "v0.9.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "ee875c7755fc35d8e618b34ef4d3e9c1461be862",
       "main_commit": "a3b661b16c1026d42e7f0ccb7d86919958b34e00",
       "published_at": "2026-12-08T02:04:55Z",
@@ -3140,6 +3376,7 @@
     },
     {
       "tag": "v0.10.0.dev1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "64d21310744e5e5daadba4091fc559ae8114b55a",
       "main_commit": "50d050723d6ff65ecae1a90c402b03b11403e8cc",
       "published_at": "2026-12-08T04:09:18Z",
@@ -3155,6 +3392,7 @@
     },
     {
       "tag": "v0.10.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "64593382777126449e03fd971652d0a87aac296d",
       "main_commit": "8a15abca2be904a7cd2d6625102d22b38e84ee77",
       "published_at": "2026-12-08T14:21:37Z",
@@ -3170,6 +3408,7 @@
     },
     {
       "tag": "v0.10.0rc2",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "4be7ca27000f53dcf35570616f58a591cd1605dd",
       "main_commit": "a1ff13524be01e65feebd5187ce0199c9a0d1540",
       "published_at": "2026-12-08T19:09:28Z",
@@ -3185,6 +3424,7 @@
     },
     {
       "tag": "v0.10.0rc3",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0b3a215e7d0eefed272957dae5e72974e3991c3d",
       "main_commit": "cb536ff82b9c4f9452a531e185838c55fc01e145",
       "published_at": "2026-12-09T00:38:46Z",
@@ -3200,6 +3440,7 @@
     },
     {
       "tag": "v0.8.0",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "1cfd7f3c03387b200f5c61204168cb67af958bde",
       "main_commit": "3261cc48d0f94498a6b8a713f8fc1dd108a2b31a",
       "published_at": "2026-12-09T01:13:46Z",
@@ -3215,6 +3456,7 @@
     },
     {
       "tag": "v0.10.0rc4",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "586682905f70f45b79878560dc16fec9f8d33140",
       "main_commit": "b5e3bae231a7d9133fcf8d60e5638c6cd8dd9bb0",
       "published_at": "2026-12-09T02:50:30Z",
@@ -3230,6 +3472,7 @@
     },
     {
       "tag": "v0.10.0rc5",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "918d0bd867a5f56eefe21f573dc8220a12a5e716",
       "main_commit": "261ec94e32a1db008f394c1e6d195e25c648154c",
       "published_at": "2026-12-09T13:37:43Z",
@@ -3245,6 +3488,7 @@
     },
     {
       "tag": "v0.10.0rc6",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "da8019b0e6895a02e861e69468cc0d81370ffa89",
       "main_commit": "f2bc61753895f7660df41fc4e6936f0c2eb115b3",
       "published_at": "2026-12-10T10:43:51Z",
@@ -3260,6 +3504,7 @@
     },
     {
       "tag": "v0.10.0rc7",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b941152decbd1412e0b53938cf1da058cf912376",
       "main_commit": "bbbdd6b327b3adb38955edde1c0901c502fbe991",
       "published_at": "2026-12-10T13:39:00Z",
@@ -3275,6 +3520,7 @@
     },
     {
       "tag": "v0.10.0rc8",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "a25f437554c1ce453619f00f5ef0a77414e03146",
       "main_commit": "e60258ba2038d42810840655e38034415ba6ed0c",
       "published_at": "2026-12-10T16:42:58Z",
@@ -3290,6 +3536,7 @@
     },
     {
       "tag": "v0.10.0rc9",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "52777d041a3bf1e7709e221d559f6be2d8464417",
       "main_commit": "8ffe4ade79fe5c1b718a41fd6c3c950e2399e3ce",
       "published_at": "2026-12-11T13:38:21Z",
@@ -3305,6 +3552,7 @@
     },
     {
       "tag": "v0.10.0rc10",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "d2b7e4a888baa1b326de5671d7e07708d6bdbb86",
       "main_commit": "6604b2961208aed5b3f2c10f761f542c0ba8047f",
       "published_at": "2026-12-12T04:05:02Z",
@@ -3320,6 +3568,7 @@
     },
     {
       "tag": "v0.10.0rc11",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "fc26728a8cf30a814421a6c063f36f943e387eac",
       "main_commit": "83e8bbecfacab40b5260b7886db72f2416cfe0c0",
       "published_at": "2026-12-12T17:53:16Z",
@@ -3335,6 +3584,7 @@
     },
     {
       "tag": "v0.10.0rc12",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "592bed88bb8d796dd6d6cfcb5953017486c9d35e",
       "main_commit": "c84fd660f867b3e040375a84c6c437c96dbe0e94",
       "published_at": "2026-12-12T21:20:40Z",
@@ -3350,6 +3600,7 @@
     },
     {
       "tag": "v0.10.0rc13",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2ae2efd8c4ad5c66fcf718f2364b8a4b25145ded",
       "main_commit": "86efdbf7542f5dbcf431f8e7d99610e083457072",
       "published_at": "2026-12-12T21:46:14Z",
@@ -3365,6 +3616,7 @@
     },
     {
       "tag": "v0.10.0rc14",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "43b4bcbced318c725dfb4ebc9990279a37d9645f",
       "main_commit": "935baaaf5a38eabe8b4e3ac184cdf2705afb9d21",
       "published_at": "2026-12-13T03:26:40Z",
@@ -3380,6 +3632,7 @@
     },
     {
       "tag": "v0.10.0rc15",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0b897b49ebde2006fc85834b78554dc313e09de2",
       "main_commit": "ffbceef79c16a1f7a354cb5fc9aeec9653499860",
       "published_at": "2026-12-13T03:51:20Z",
@@ -3395,6 +3648,7 @@
     },
     {
       "tag": "v0.10.0rc16",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "97a29450edd91288dabe21d6243501b1cbe672d8",
       "main_commit": "e6af52cff20dfe156e3afcfe9d9b659a227e6e60",
       "published_at": "2026-12-13T18:25:13Z",
@@ -3410,6 +3664,7 @@
     },
     {
       "tag": "v0.10.0rc17",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "85c40801135d942eab8463a7b1c95a3a5470c968",
       "main_commit": "35a4fbec9aaed34c16b4e9c8a8a1eede33b9f72c",
       "published_at": "2026-12-13T19:49:08Z",
@@ -3425,6 +3680,7 @@
     },
     {
       "tag": "v0.10.0rc18",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "f7a60578ccbfbeaa1cc61e73bd51e2e20b2d6fb7",
       "main_commit": "3bcc4c5aea693a7bbb3488126d32e5a9d2e0096e",
       "published_at": "2026-12-13T23:53:53Z",
@@ -3440,6 +3696,7 @@
     },
     {
       "tag": "v0.11.0.dev1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "7056f66cf3586c4edca329c0d3ca851fc3d72674",
       "main_commit": "e7a5f6e7ca60e519adea0ad0483e3a1f896d4e89",
       "published_at": "2026-12-14T00:40:57Z",
@@ -3455,6 +3712,7 @@
     },
     {
       "tag": "v0.11.0.dev2",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "4200535fd4afdebaddaa9647c624eebc13c14959",
       "main_commit": "d0d9d02dab291636f8e11e05e0b8b711ec7aa0f2",
       "published_at": "2026-12-14T02:43:57Z",
@@ -3470,6 +3728,7 @@
     },
     {
       "tag": "v0.11.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6929b043460fee40a1dabe9563ea4c9e5529bf51",
       "main_commit": "e90781f81b00d5c2c943c0d9e5d4380a008f3f4a",
       "published_at": "2026-12-14T13:37:17Z",
@@ -3485,6 +3744,7 @@
     },
     {
       "tag": "v0.11.0rc2",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "7aa7a3e70355025269827230c43d0f2afd5790b6",
       "main_commit": "60622d403b8f195dd542f1b9eec41cd1c123aade",
       "published_at": "2026-12-14T20:36:47Z",
@@ -3500,6 +3760,7 @@
     },
     {
       "tag": "v0.12.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "a6e840f15106870f03a33887ffd64f9732744ac8",
       "main_commit": "616672f01af845b139f50281280188e74b4f343e",
       "published_at": "2026-12-15T13:36:44Z",
@@ -3515,6 +3776,7 @@
     },
     {
       "tag": "v0.13.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b9c63b773ace72debdd809ab0c944e620a0282ff",
       "main_commit": "7622e48c2a5461b47cfdc6b051bfb9a1d6724e34",
       "published_at": "2026-12-15T17:39:28Z",
@@ -3530,6 +3792,7 @@
     },
     {
       "tag": "v0.14.0.dev1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "eb74957441adcae7c8f77c6f7f5ddab1b5ea21bd",
       "main_commit": "96f7dd3a29f978da90f7cf600123f5514b29c423",
       "published_at": "2026-12-16T00:43:39Z",
@@ -3545,6 +3808,7 @@
     },
     {
       "tag": "v0.14.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b58c9f56494e4dbf0bf8f497f0151a6ee457dec2",
       "main_commit": "494614ae03c02c124a4765c37d5278cbe410762c",
       "published_at": "2026-12-16T14:03:41Z",
@@ -3560,6 +3824,7 @@
     },
     {
       "tag": "v0.13.0",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b9c63b773ace72debdd809ab0c944e620a0282ff",
       "main_commit": "7622e48c2a5461b47cfdc6b051bfb9a1d6724e34",
       "published_at": "2026-12-16T19:02:37Z",
@@ -3575,6 +3840,7 @@
     },
     {
       "tag": "v0.15.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "eb8fc66f55629ae3e01356b87eafb2c7af011d9a",
       "main_commit": "37f6c279859dbf2db146916c1a333bce18c701d4",
       "published_at": "2026-12-17T13:30:16Z",
@@ -3590,6 +3856,7 @@
     },
     {
       "tag": "v0.14.0",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b58c9f56494e4dbf0bf8f497f0151a6ee457dec2",
       "main_commit": "494614ae03c02c124a4765c37d5278cbe410762c",
       "published_at": "2026-12-18T07:10:22Z",
@@ -3605,6 +3872,7 @@
     },
     {
       "tag": "v0.16.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "0db60b8381ccb26a0268fead9ccbbb5a138e0eec",
       "main_commit": "2e039bb6e9a3d5abb4445c21eb1c45feb4ab47e4",
       "published_at": "2026-12-18T13:35:24Z",
@@ -3620,6 +3888,7 @@
     },
     {
       "tag": "v0.15.0",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "eb8fc66f55629ae3e01356b87eafb2c7af011d9a",
       "main_commit": "37f6c279859dbf2db146916c1a333bce18c701d4",
       "published_at": "2026-12-18T15:59:06Z",
@@ -3635,6 +3904,7 @@
     },
     {
       "tag": "v0.17.0.dev1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "5e539ccab8100466ca4a61ea9e2feef33ae713a3",
       "main_commit": "89e138347fe61df8c826ecf462e7a9d7bb71577c",
       "published_at": "2026-12-18T19:50:51Z",
@@ -3650,6 +3920,7 @@
     },
     {
       "tag": "v0.17.0.dev3",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "01a4652122bc7dea9a090062442a7189bb883951",
       "main_commit": "f0a5e9f506788a68f05124a7fc0c8743867f5316",
       "published_at": "2026-12-19T19:57:08Z",
@@ -3665,6 +3936,7 @@
     },
     {
       "tag": "v0.17.0.dev4",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "9ca4ddc3109c6965cad7aaa583d3a07a5e6cfe99",
       "main_commit": "8e1665a3e6a5358bbdfb51a40269121ab5b76c1d",
       "published_at": "2026-12-19T21:56:35Z",
@@ -3680,6 +3952,7 @@
     },
     {
       "tag": "v0.17.0.dev5",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "fda901acc569d6da307515673ca4fdf9a0af4959",
       "main_commit": "76cf12de8962160eb0d51099b838f7ee3e3be9a0",
       "published_at": "2026-12-20T02:36:21Z",
@@ -3695,6 +3968,7 @@
     },
     {
       "tag": "v0.17.0.dev6",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "58da98019d19871b2cec46c68c6e1fe192db6aae",
       "main_commit": "007b92e7493862260fc4eb10be0a588efe1b58f4",
       "published_at": "2026-12-20T04:53:36Z",
@@ -3710,6 +3984,7 @@
     },
     {
       "tag": "v0.17.0.dev7",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "6a1288377c27e9a1d798824c479dac4d4cf79828",
       "main_commit": "7534fb315b77e40e891742730cfe0ee854d4447b",
       "published_at": "2026-12-21T01:05:16Z",
@@ -3725,6 +4000,7 @@
     },
     {
       "tag": "v0.17.0.dev8",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "38d76459b456ff82b5050b71b9a477bf00b0e84d",
       "main_commit": "b594d6dff1164d009dd14a66c1831178939f1344",
       "published_at": "2026-12-21T03:10:55Z",
@@ -3740,6 +4016,7 @@
     },
     {
       "tag": "v0.17.0.dev9",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "bb4f242bd6c72966f32bcd8a8d7dce86faa5c2af",
       "main_commit": "a478cdadf3430c82d819e25baf6a8c9d2554bfd4",
       "published_at": "2026-12-21T03:23:07Z",
@@ -3755,6 +4032,7 @@
     },
     {
       "tag": "v0.17.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "c7a5d431d9e08d034bb7b6bfe0659cd49960eed4",
       "main_commit": "fa20e321d602bd9e40f677ab4e9876f8f759de8a",
       "published_at": "2026-12-21T13:33:04Z",
@@ -3770,6 +4048,7 @@
     },
     {
       "tag": "v0.18.0.dev1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "da20367a603858e46d868d02f7691e02fd7ce570",
       "main_commit": "b72a56d23cf69bb09abafb67877f0beaa73b4fd4",
       "published_at": "2026-12-21T13:57:16Z",
@@ -3785,6 +4064,7 @@
     },
     {
       "tag": "v0.18.0.dev2",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2d8ac6f470460af864de4ba085b1acb6d4ac319e",
       "main_commit": "220844b7012b865f639e8b888bb50fe1b07df01f",
       "published_at": "2026-12-21T14:17:03Z",
@@ -3800,6 +4080,7 @@
     },
     {
       "tag": "v0.18.0.dev3",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "77115f7a5df133afbb71fee13e7a7d3698baece0",
       "main_commit": "fcd524db58ef2aeffa56769e4679ef332060d4ff",
       "published_at": "2026-12-21T21:32:36Z",
@@ -3815,6 +4096,7 @@
     },
     {
       "tag": "v0.18.0.dev4",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "b1553f8019bff2ce62845f0fa9b46e8d2f05df20",
       "main_commit": "402e2a288b9ddfc61b1d485fc00f08bb961f9a82",
       "published_at": "2026-12-22T02:37:41Z",
@@ -3830,6 +4112,7 @@
     },
     {
       "tag": "v0.18.0.dev5",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "2cb2ff19e7e5fe45df4d79d557cb2a8b4d45ccfa",
       "main_commit": "ea2e34710aa1cb046cab3601c9dea61c5a045175",
       "published_at": "2026-12-22T04:46:01Z",
@@ -3845,6 +4128,7 @@
     },
     {
       "tag": "v0.18.0rc1",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "54e1ed2553c4db71bdbfdb40bdaeeb6d7e566185",
       "main_commit": "47bc87166b76252f3e7f5fa9a1ab7038b5525e3d",
       "published_at": "2026-12-22T13:31:18Z",
@@ -3860,6 +4144,7 @@
     },
     {
       "tag": "v0.18.0rc2",
+      "repository": "esconsulting-io/agentflow-legacy",
       "commit": "899ee905e827128147fe667c2fb6515a2e3a817f",
       "main_commit": "a7601f8fd89a42b1d195dcca08c0476f472668f8",
       "published_at": "2026-12-23T03:34:20Z",
@@ -3871,6 +4156,118 @@
         "core-release.json": "cad9b5010cb8668755d07da044fee797554376884303b85990acd5cce367f8a8",
         "core-requirements.txt": "6ee51c16628f533cf5e2a6ffa64b9eb69453a4fd38626a6a65717b82b2b7f8b6",
         "release-evidence.json": "a2467bc356b2cb5523f6ff8758ea6eef322eeeae3585c329f9c178b5d612394a"
+      }
+    },
+    {
+      "tag": "v0.18.0rc3",
+      "repository": "esconsulting-io/agentflow-interim",
+      "commit": "3440b4772d780e00777471806cb65526b0a2777e",
+      "main_commit": "3440b4772d780e00777471806cb65526b0a2777e",
+      "published_at": "2026-12-23T13:33:20Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.18.0rc3-py3-none-any.whl": "3a6c81dc4bf6addf08881e90d985ba2ef0a526e14d73397b1ad869bd46d46b5f",
+        "agentflow_backend-0.18.0rc3.tar.gz": "141eec59d1a4e74747dce101e1c4d1607ea9ee4c421bc5ee6d0495c73477d42b",
+        "core-release.json": "a2ab11fb6fa18a90e2cb193031e9e1bafbf35b91d2f53e2d91e730f0692c0186",
+        "core-requirements.txt": "6ee51c16628f533cf5e2a6ffa64b9eb69453a4fd38626a6a65717b82b2b7f8b6",
+        "release-evidence.json": "89b3a26263d74633bbfc2dec49f5fa15591f3853fb2c4a2dca5ccd08b011fa11"
+      }
+    },
+    {
+      "tag": "v0.18.0rc4",
+      "repository": "esconsulting-io/agentflow-interim",
+      "commit": "6045efe8031a97201753397cad64fabbda4c0382",
+      "main_commit": "6045efe8031a97201753397cad64fabbda4c0382",
+      "published_at": "2026-12-23T15:25:13Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.18.0rc4-py3-none-any.whl": "ad58d13860cace0c4c1d0b2d039685ffe554ab6316e3b8892311f9e85a613834",
+        "agentflow_backend-0.18.0rc4.tar.gz": "553b5c0eaba1530c87b4ec6085633f6887d6d06b378eb30cda4c0876fd1b999d",
+        "core-release.json": "96486b75f8d78dc120b9108de4ac6e8610044b572fc4e612cf70869aab992515",
+        "core-requirements.txt": "6ee51c16628f533cf5e2a6ffa64b9eb69453a4fd38626a6a65717b82b2b7f8b6",
+        "release-evidence.json": "f7e7a360a7ca5ca30391d6870b72139d00e7e72c7cf1614613115d5816e7498b"
+      }
+    },
+    {
+      "tag": "v0.19.0.dev1",
+      "repository": "esconsulting-io/agentflow-interim",
+      "commit": "b71c278c8afffa5a9f17829e67040b047f23a3a6",
+      "main_commit": "b71c278c8afffa5a9f17829e67040b047f23a3a6",
+      "published_at": "2026-12-23T16:14:05Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.19.0.dev1-py3-none-any.whl": "ca3ed471792e28ddcd5e8b3f63e0f190ce1cc8d636e2f70fe1c7585fa44900d7",
+        "agentflow_backend-0.19.0.dev1.tar.gz": "95e7a97a9f1132e102988cfc8cba17851703c032314a65a195205f15da4d80c3",
+        "core-release.json": "adf988de5c90eb7426b0046d274fcd4fce4b651e1402ca272dc26133c9f6a7e6",
+        "core-requirements.txt": "6ee51c16628f533cf5e2a6ffa64b9eb69453a4fd38626a6a65717b82b2b7f8b6",
+        "release-evidence.json": "1f8fe3f378fba9a669cfa661feeb6ee41cbe1fad62bf6945a3f2a6c8b48cf599"
+      }
+    },
+    {
+      "tag": "v0.19.0.dev2",
+      "repository": "esconsulting-io/agentflow-interim",
+      "commit": "00be1f0326a12d820dfafb2ff3541aeaaed896dc",
+      "main_commit": "00be1f0326a12d820dfafb2ff3541aeaaed896dc",
+      "published_at": "2026-12-23T16:38:20Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.19.0.dev2-py3-none-any.whl": "02bf83ab8caf345a5729c7b6f7f6d671aa93859434d0c6feb865c1d37668d3df",
+        "agentflow_backend-0.19.0.dev2.tar.gz": "94989951ea4281099b596f55274e055b61ef4614d8d6cb0a572845c1ee75b6e8",
+        "core-release.json": "4f29f5d11752d8dabf6889d58739715b21c0714e1074929ea8ad1d25b8f6e54f",
+        "core-requirements.txt": "6ee51c16628f533cf5e2a6ffa64b9eb69453a4fd38626a6a65717b82b2b7f8b6",
+        "release-evidence.json": "bf77d8e43e588c3f014d15329c3767cb75c797a8d8cf4f99e4ab431b340dc226"
+      }
+    },
+    {
+      "tag": "v0.19.0rc1",
+      "repository": "esconsulting-io/agentflow-interim",
+      "commit": "00be1f0326a12d820dfafb2ff3541aeaaed896dc",
+      "main_commit": "00be1f0326a12d820dfafb2ff3541aeaaed896dc",
+      "published_at": "2026-12-23T17:01:38Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.19.0rc1-py3-none-any.whl": "6829190eabf658241b0e8dca883184d11fdfd79ea0890ea0b5f79cd35b4c004d",
+        "agentflow_backend-0.19.0rc1.tar.gz": "be09fd62f068cb8c4babd9914ce91c2bcdc3a45ae5dceff12b0d3ae0951f839c",
+        "core-release.json": "f38e075a4908685073dc1418f2b30f25d91f2e041b75d1243cd9ad3c84f592d2",
+        "core-requirements.txt": "6ee51c16628f533cf5e2a6ffa64b9eb69453a4fd38626a6a65717b82b2b7f8b6",
+        "release-evidence.json": "e00d6b958122b8094bebda3cc294eb7f2fa8aa05b46046915fadf3e697e60824"
+      }
+    },
+    {
+      "tag": "v0.19.0rc2",
+      "repository": "esconsulting-io/agentflow-interim",
+      "commit": "9de77bc55fa1e6b35134115569036b309eabf97b",
+      "main_commit": "9de77bc55fa1e6b35134115569036b309eabf97b",
+      "published_at": "2026-12-24T00:49:12Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.19.0rc2-py3-none-any.whl": "defbaaf5b3afb1d614bb1a6dc4676bc6d15d55183b5fa9b4f47b9362986663e9",
+        "agentflow_backend-0.19.0rc2.tar.gz": "c840ee0db2026505160ab9ac909585b0f2ba0f6fa05707fd1adf02c275703ae8",
+        "core-release.json": "6ee02759616ac21888e372c0105dae49e0c2342c852a2151b6ede660333e0de4",
+        "core-requirements.txt": "6ee51c16628f533cf5e2a6ffa64b9eb69453a4fd38626a6a65717b82b2b7f8b6",
+        "release-evidence.json": "af5ddb3cc92b73df363f7eaf45b6b36373b0ee2ddb4a445fa5ccef241f1e6559"
+      }
+    },
+    {
+      "tag": "v0.20.0.dev2",
+      "repository": "esconsulting-io/agentflow-interim",
+      "commit": "6dac76848792db8879b0eb44ffcca155c9c8539b",
+      "main_commit": "6dac76848792db8879b0eb44ffcca155c9c8539b",
+      "published_at": "2026-12-24T08:13:55Z",
+      "prerelease": true,
+      "immutable": true,
+      "assets": {
+        "agentflow_backend-0.20.0.dev2-py3-none-any.whl": "18b590b8321b99f2d047c8d6892d65cffa70d0b14bc999ac1c915c44dc0607b6",
+        "agentflow_backend-0.20.0.dev2.tar.gz": "09868b18105b54125127ff1d3a55808e5d42c5880b98cba65f5bc0b1126dc5de",
+        "core-release.json": "1e1004f93bd5b4d7103bcd9f4ad6adea7c3fe51fefa83cc0744ef71b4c6e3f82",
+        "core-requirements.txt": "6ee51c16628f533cf5e2a6ffa64b9eb69453a4fd38626a6a65717b82b2b7f8b6",
+        "release-evidence.json": "350a7d51e8425f77e38da587c945a53f6e5c8e450b3bfe74a4424935e2629e8a"
       }
     }
   ]

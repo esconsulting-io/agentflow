@@ -263,17 +263,25 @@ class RehearsalStagingTest(unittest.TestCase):
 
 
 class LegacyDownloadTest(unittest.TestCase):
-    """Baselines released before the repository moved come from the legacy repository, byte-checked by the ledger."""
+    """Baselines released before a repository move come from the repository their ledger entry names, byte-checked."""
 
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.wheel = b"legacy wheel"
         self.ledger_path = self.work / "legacy-releases.json"
-        assets = {"agentflow_backend-0.18.0rc2-py3-none-any.whl": hashlib.sha256(self.wheel).hexdigest()}
-        self.ledger_path.write_text(
-            json.dumps({"repository": "o/legacy", "releases": [{"tag": "v0.18.0rc2", "assets": assets}]})
-        )
+        entries = [
+            {"tag": f"v{version}", "repository": repository, "assets": {self.asset(version): self.digest()}}
+            for version, repository in (("0.18.0rc2", "o/legacy"), ("0.19.0rc2", "o/interim"))
+        ]
+        self.ledger_path.write_text(json.dumps({"releases": entries}))
         self.attempts: list[str] = []
+
+    @staticmethod
+    def asset(version: str) -> str:
+        return f"agentflow_backend-{version}-py3-none-any.whl"
+
+    def digest(self) -> str:
+        return hashlib.sha256(self.wheel).hexdigest()
 
     def fake_run(self, *, has: set[str], content: bytes):
         def run(command, **_kwargs):
@@ -282,13 +290,14 @@ class LegacyDownloadTest(unittest.TestCase):
             if repository not in has:
                 raise RehearsalError("release not found")
             destination = Path(command[command.index("--dir") + 1])
-            (destination / "agentflow_backend-0.18.0rc2-py3-none-any.whl").write_bytes(content)
+            (destination / self.asset(command[3].removeprefix("v"))).write_bytes(content)
             return ""
 
         return run
 
     def download(self, version: str, *, has: set[str], content: bytes) -> None:
         ledger = rehearsal.load_ledger(self.ledger_path)
+        self.attempts.clear()
         with patch.object(rehearsal, "_run", side_effect=self.fake_run(has=has, content=content)):
             rehearsal.download_release(
                 version,
@@ -298,21 +307,26 @@ class LegacyDownloadTest(unittest.TestCase):
                 log=self.work / "log",
             )
 
-    def test_a_ledger_baseline_comes_from_the_legacy_repository_and_new_releases_from_this_one(self):
+    def test_each_ledger_baseline_comes_from_its_own_repository_and_new_releases_from_this_one(self):
         self.download("0.18.0rc2", has={"o/legacy"}, content=self.wheel)
         self.assertEqual(self.attempts, ["o/legacy"])
-        self.attempts.clear()
-        # Before the move the legacy repository does not exist under its new name; the release is still here.
-        self.download("0.18.0rc2", has={"o/core"}, content=self.wheel)
-        self.assertEqual(self.attempts, ["o/legacy", "o/core"])
-        self.attempts.clear()
+        self.download("0.19.0rc2", has={"o/interim"}, content=self.wheel)
+        self.assertEqual(self.attempts, ["o/interim"])
+        # Before the move the interim repository does not exist under its new name; the release is still here.
+        self.download("0.19.0rc2", has={"o/core"}, content=self.wheel)
+        self.assertEqual(self.attempts, ["o/interim", "o/core"])
         with self.assertRaisesRegex(RehearsalError, "release not found"):
-            self.download("0.19.0rc1", has={"o/legacy"}, content=self.wheel)
+            self.download("0.20.0rc1", has={"o/legacy", "o/interim"}, content=self.wheel)
         self.assertEqual(self.attempts, ["o/core"])
 
     def test_legacy_bytes_that_differ_from_the_ledger_are_refused(self):
         with self.assertRaisesRegex(RehearsalError, "the ledger recorded"):
-            self.download("0.18.0rc2", has={"o/legacy"}, content=b"tampered")
+            self.download("0.19.0rc2", has={"o/interim"}, content=b"tampered")
+
+    def test_an_entry_without_its_repository_is_refused(self):
+        self.ledger_path.write_text(json.dumps({"releases": [{"tag": "v0.18.0rc2", "assets": {}}]}))
+        with self.assertRaisesRegex(RehearsalError, "must name the repository of v0.18.0rc2"):
+            rehearsal.load_ledger(self.ledger_path)
 
 
 if __name__ == "__main__":

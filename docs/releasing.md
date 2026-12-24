@@ -189,16 +189,21 @@ read on `REFERENCE_SUITE_REPOSITORY`). Dispatch it with `dry_run: true` (the def
 Admin prerequisites: the release App and its `RELEASE_APP_CLIENT_ID` / `RELEASE_APP_PRIVATE_KEY` in the `release`
 environment (without them the cut fails before anything is created), and the rulesets from `protection.py --apply`.
 
-**Releases from before the repository move.** Core moved to a repository with a clean history; the releases cut
-before the move (`v0.3.0a1` to `v0.18.0rc2`) stay immutable and downloadable in the archived
-`esconsulting-io/agentflow-legacy`, and their tags are not in this repository. `release-history/legacy-releases.json`
-records each of them with its commit and asset sha256s, generated read-only by `scripts/release/legacy_ledger.py`
-(`check --source esconsulting-io/agentflow-legacy` confirms it still matches). `next_version.py` counts the ledger as
-released, so numbers continue above the last legacy release and a commit a legacy release shipped is not shipped again
-in that channel; a legacy rc cannot be promoted here, so the first stable after the move promotes a new rc. The
-rehearsal downloads ledger baselines from the legacy repository and refuses any asset whose bytes differ from the
-ledger, so its token (the release App's, for every repository the App is installed on) must read both repositories.
-Never edit the ledger by hand.
+**Releases from before a repository move.** Core has moved repository twice, and releases can't move with it. The
+releases cut before the first move (`v0.3.0a1` to `v0.18.0rc2`, every stable among them) stay immutable and
+downloadable in the archived `esconsulting-io/agentflow-legacy`; the ones cut between the two moves (`v0.18.0rc3`
+onwards, until the second move) stay in `esconsulting-io/agentflow-interim`, which is the repository named
+`esconsulting-io/agentflow` until the second move renames it. Their tags are not in this repository.
+`release-history/legacy-releases.json` records each of them with the repository it lives in, its commit and its asset
+sha256s, generated read-only by `scripts/release/legacy_ledger.py` from every source repository (its docstring gives
+the `write` and `check` commands for before and after the second move). `next_version.py` counts the ledger as
+released, so numbers continue above the last recorded release and a commit a recorded release shipped is not shipped
+again in that channel; a recorded rc whose tag is not here cannot be promoted, so the first stable after a move
+promotes a new rc. The rehearsal downloads each ledger baseline from the repository its entry names, falling back to
+this repository while that name does not exist yet, and refuses any asset whose bytes differ from the ledger, so its
+token (the release App's, for every repository the App is installed on) must read every repository the ledger names.
+Never edit the ledger by hand. Regenerate it right before the second move, so it lists every release cut in this
+repository until then.
 
 **Patch releases.** After `X.Y.0` ships and a fix is needed before the next minor:
 

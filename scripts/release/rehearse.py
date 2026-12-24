@@ -21,9 +21,10 @@ Usage (the release cut runs this after building the candidate, with Postgres and
         --admin-database-url postgresql://postgres:postgres@localhost:5432/postgres \\
         --redis-url redis://localhost:6379/0 [--s3-endpoint-url http://127.0.0.1:4566] --output dist/rehearsal.json
 
-Baselines released before Core moved repository are in `release-history/legacy-releases.json`: they are downloaded
-from the legacy repository it names (then from `--repository`, for runs before the move), and every downloaded asset
-must match the sha256 the ledger recorded. GH_TOKEN must be able to read both repositories.
+Baselines released before Core moved repository are in `release-history/legacy-releases.json`: each is downloaded
+from the repository its entry names (then from `--repository`, for runs before that repository got its name), and
+every downloaded asset must match the sha256 the ledger recorded. GH_TOKEN must be able to read every repository the
+ledger names (`esconsulting-io/agentflow-legacy` and `esconsulting-io/agentflow-interim`) and this one.
 
 Only the standard library is used: the script runs with the runner's plain `python`. It needs `uv` and an
 authenticated `gh` (GH_TOKEN) on PATH, and this checkout (for `tests/stack_e2e/fake_llm_provider.py`, the scripted
@@ -333,36 +334,41 @@ def _run(
 
 @dataclass(frozen=True)
 class Ledger:
-    """The legacy release ledger: where pre-move releases live, and each one's asset digests by version."""
+    """The release ledger: the repository each release from before a move lives in, and its asset digests."""
 
-    repository: str | None
+    repositories: Mapping[str, str]
     digests: Mapping[str, Mapping[str, str]]
 
     def sources(self, version: str, repository: str) -> list[str]:
-        """Repositories to download `version` from, in order."""
-        if self.repository and version in self.digests and self.repository != repository:
-            return [self.repository, repository]
+        """Repositories to download `version` from, in order: the ledger's repository for it, then `repository`.
+
+        Before a move the ledger already names the repository by its future name, which does not exist yet (a 404
+        there means "not here"), and the release is still in `repository`."""
+        recorded = self.repositories.get(version)
+        if recorded and recorded != repository:
+            return [recorded, repository]
         return [repository]
 
 
 def load_ledger(path: Path) -> Ledger:
     if not path.exists():
-        return Ledger(None, {})
+        return Ledger({}, {})
     document = json.loads(path.read_text())
-    repository = document.get("repository")
-    if not isinstance(repository, str) or repository.count("/") != 1:
-        raise RehearsalError(f"{path} must name the legacy repository as owner/name")
+    repositories: dict[str, str] = {}
     digests: dict[str, dict[str, str]] = {}
     for entry in document.get("releases", []):
-        tag, assets = entry.get("tag"), entry.get("assets")
+        tag, assets, repository = entry.get("tag"), entry.get("assets"), entry.get("repository")
         if not isinstance(tag, str) or not tag.startswith("v") or not VERSION.fullmatch(tag[1:]):
             raise RehearsalError(f"{path} lists {tag!r}, which is not a release tag")
+        if not isinstance(repository, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+            raise RehearsalError(f"{path} must name the repository of {tag} as owner/name")
         if not isinstance(assets, dict) or not all(
             isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) for digest in assets.values()
         ):
             raise RehearsalError(f"{path} must give each asset of {tag} a sha256 digest")
+        repositories[tag[1:]] = repository
         digests[tag[1:]] = dict(assets)
-    return Ledger(repository, digests)
+    return Ledger(repositories, digests)
 
 
 def verify_ledger_digests(directory: Path, expected: Mapping[str, str], *, version: str) -> None:

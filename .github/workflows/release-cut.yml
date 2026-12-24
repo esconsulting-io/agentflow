@@ -299,8 +299,9 @@ jobs:
 
       - name: Get a release App token that reads the legacy releases
         id: baseline-token
-        # Baselines from before the repository move are in esconsulting-io/agentflow-legacy
-        # (release-history/legacy-releases.json); the workflow token reads only this repository.
+        # Baselines from before a repository move are in esconsulting-io/agentflow-legacy and
+        # esconsulting-io/agentflow-interim (the repository each release-history/legacy-releases.json entry
+        # names); the workflow token reads only this repository.
         if: needs.plan.outputs.channel != 'alpha'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
