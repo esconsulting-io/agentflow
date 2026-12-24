@@ -14,7 +14,7 @@ test('creation polling stays bound to its original receipt, knowledge base and j
  };
  const client=fixtureSession({endpoint:'https://fixture.invalid',strategy: { headers: async () => ({ Authorization: "Bearer synthetic" }) } });
  const repository=createSdkKnowledgeBasesRepository({client,providerId:'standalone',scope:null,fetch:fetcher});
- const result=await repository.create!({source:'website',options:{name:'Fictitious base',website_url:'https://source.invalid'}},null,signal);
+ const result=await repository.create!({source:'website',options:{visibility:'private',name:'Fictitious base',website_url:'https://source.invalid'}},null,signal);
  assert.equal(result.operation?.id,batch.id);
  assert.equal((await repository.operation!(batch.id,signal)).knowledge_base_id,fixture.before.id);
  batch.metadata.config.kb_id='another-base';

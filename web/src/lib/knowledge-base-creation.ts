@@ -7,6 +7,7 @@ import type { KnowledgeBaseSummary, KnowledgeBasesRepository } from './knowledge
 import { knowledgeBaseStatus } from './knowledge-bases.ts';
 
 type StructuredFields = {
+  visibility:'private'|'public';
   tags?:string[];
   multi_vector_fields?:string[];
   default_field_alphas?:Record<string,number>;
@@ -20,10 +21,11 @@ export interface KnowledgeBaseCreationReceipt { id:string|null; operation:Knowle
 export class KnowledgeBaseCreationRejected extends Error {}
 export function knowledgeBaseCreationPayload(draft:KnowledgeBaseCreateDraft,files:readonly File[]):KnowledgeBaseCreationPayload {
   const optionalNumber=(raw:string)=>raw.trim()?Number(raw):undefined;
-  const options={...(draft.embeddingModel?{embedding_model:draft.embeddingModel}:{}),name:draft.name,description:draft.description||undefined,group:draft.group||undefined,tags:splitKnowledgeBasePatterns(draft.tags),icon:draft.icon||undefined,icon_color:draft.iconColor||undefined,
+  if(draft.visibility!=='private'&&draft.visibility!=='public')throw new KnowledgeBaseCreationRejected('Choose Private or Public.');
+  const options={visibility:draft.visibility,...(draft.embeddingModel?{embedding_model:draft.embeddingModel}:{}),name:draft.name,description:draft.description||undefined,group:draft.group||undefined,tags:splitKnowledgeBasePatterns(draft.tags),icon:draft.icon||undefined,icon_color:draft.iconColor||undefined,
     chunk_size:optionalNumber(draft.chunkSize),overlap_percentage:effectiveKnowledgeBaseOverlap(draft)?.percentage,chunking_strategy:draft.chunkStrategy||undefined,vector_db_type:draft.vectorDatabase||undefined,
     enable_llm_enrichment:draft.autoLabels,enrichment_schema:parseKnowledgeBaseJson(draft.enrichmentSchema),kb_metadata:parseKnowledgeBaseJson(draft.metadata),
-    multi_vector_fields:draft.multiVector?[...draft.multiVectorFields]:[],default_field_alphas:draft.multiVector?Object.fromEntries(Object.entries(draft.fieldAlphas).filter(([,value])=>value.trim()).map(([key,value])=>[key,Number(value)])):{} };
+    multi_vector_fields:draft.multiVector?[...draft.multiVectorFields]:[],default_field_alphas:draft.multiVector?Object.fromEntries(Object.entries(draft.fieldAlphas).filter(([,value])=>value.trim()).map(([key,value])=>[key,Number(value)])):{} } as const;
   if(draft.source==='files'){
     const imageText=draft.imageTextModel!=='auto'&&files.some(mayContainPdf)?{image_text_model:draft.imageTextModel}:{};
     return{source:'files',options:{...options,...imageText,files:[...files]}};
