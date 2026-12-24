@@ -1340,7 +1340,7 @@ test("p14/entering Edit leaves the page where it is, also when the parents canno
     await page.waitForTimeout(300);
     // The page did not move: the field the host focused is still in view, and the relationships section did not pull the page down.
     expect(await scrollTop(page), `${width}px, read ${failing ? "failing" : "working"}`).toBe(0);
-    await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeInViewport();
+    await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeInViewport();
   });
 });
 

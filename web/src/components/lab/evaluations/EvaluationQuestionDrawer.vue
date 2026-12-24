@@ -178,14 +178,14 @@ async function decideConfirmation(accepted: boolean) {
               <form @submit.prevent>
                 <AcornStack>
                   <SettingsSection title="Question and answer" variant="form" :heading-level="3">
-                    <AcornTextArea><AcornFormField label="Question"
+                    <AcornTextArea><AcornFormField label="Question (required)"
                       :error-message="individualSave && dirty && !selected.question.trim() ? 'Enter a question.' : undefined">
-                      <textarea rows="3" placeholder="e.g. Where is the onboarding checklist?" :value="selected.question" :readonly="locked"
+                      <textarea rows="3" placeholder="e.g. Where is the onboarding checklist?" :value="selected.question" required :readonly="locked"
                         @input="emit('turn', 'question', ($event.target as HTMLTextAreaElement).value)"></textarea>
                     </AcornFormField></AcornTextArea>
-                    <AcornTextArea><AcornFormField label="Expected answer"
+                    <AcornTextArea><AcornFormField label="Expected answer (required)"
                       :error-message="individualSave && dirty && !selected.expected_answer.trim() ? 'Enter an expected answer.' : undefined">
-                      <textarea rows="3" placeholder="e.g. It’s in the employee handbook." :value="selected.expected_answer" :readonly="locked"
+                      <textarea rows="3" placeholder="e.g. It’s in the employee handbook." :value="selected.expected_answer" required :readonly="locked"
                         @input="emit('turn', 'expected_answer', ($event.target as HTMLTextAreaElement).value)"></textarea>
                     </AcornFormField></AcornTextArea>
                   </SettingsSection>

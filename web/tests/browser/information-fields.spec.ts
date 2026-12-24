@@ -16,9 +16,9 @@ test.beforeEach(async({page})=>{
 });
 
 test('information fields edit immediately, save confirmed values and clear only the current draft',async({page})=>{
-  await open(page);const name=page.getByRole('textbox',{name:'Name',exact:true}),verbosity=page.getByRole('combobox',{name:'Verbosity',exact:true});
+  await open(page);const name=page.getByRole('textbox',{name:'Name (required)',exact:true}),verbosity=page.getByRole('combobox',{name:'Verbosity',exact:true});
   await expect(name).toBeEditable();await expect(page.getByRole('button',{name:'Edit agent',exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'Save config',exact:true})).toHaveCount(0);
-  await expect(name).toHaveCSS('font-size','14px');await expect(page.locator('#agent-config-form acorn-form-field[label="Name"] label')).toHaveCSS('font-size','14px');await expect(page.locator('#agent-config-form [data-acorn-field-icon] svg')).toHaveCount(0);
+  await expect(name).toHaveCSS('font-size','14px');await expect(page.locator('#agent-config-form acorn-form-field[label="Name (required)"] label')).toHaveCSS('font-size','14px');await expect(page.locator('#agent-config-form [data-acorn-field-icon] svg')).toHaveCount(0);
   await name.fill('Scheduling assistant');await verbosity.click();await page.getByRole('option',{name:'Detailed',exact:true}).click();await expect(name).toHaveValue('Scheduling assistant');await page.getByRole('button',{name:'Save config',exact:true}).click();await expect(page.getByRole('button',{name:'Save config',exact:true})).toHaveCount(0);await expect(name).toHaveValue('Scheduling assistant');await expect(verbosity).toHaveText('Detailed');await expect(name).toBeFocused();
   await name.fill('Temporary draft');await page.getByRole('button',{name:'Clear',exact:true}).click();await expect(name).toHaveValue('Scheduling assistant');await expect(name).toBeFocused();await expect(page.getByRole('button',{name:'Clear',exact:true})).toHaveCount(0);
   await page.getByRole('navigation',{name:'Agent sections'}).getByRole('link',{name:/^Instructions/}).click();await enterAgentEdit(page);await page.getByRole('navigation',{name:'Agent sections'}).getByRole('link',{name:'Agent Settings',exact:true}).click();await expect(name).toHaveValue('Scheduling assistant');
@@ -32,7 +32,7 @@ test('information fields edit immediately, save confirmed values and clear only 
 });
 
 test('direct edits retain the unsaved navigation guard, validation and read-only permissions',async({page})=>{
-  await open(page);const name=page.getByRole('textbox',{name:'Name',exact:true});await name.fill('');await page.getByRole('button',{name:'Save config',exact:true}).click();await expect(name).toHaveAttribute('aria-invalid','true');await name.fill('Unsaved assistant');
+  await open(page);const name=page.getByRole('textbox',{name:'Name (required)',exact:true});await name.fill('');await page.getByRole('button',{name:'Save config',exact:true}).click();await expect(name).toHaveAttribute('aria-invalid','true');await name.fill('Unsaved assistant');
   await page.getByRole('link',{name:'Back to agents',exact:true}).click();
   const decision=page.getByRole('dialog',{name:'Unsaved changes',exact:true});
   await decision.getByRole('button',{name:'Close dialog',exact:true}).click();
@@ -61,7 +61,7 @@ test('long text scrolls at 200px and dropdown menus remain bounded at narrow wid
 
 test('Config fields use focus fills and gray dropdown interaction colors', async ({ page }) => {
   await open(page);
-  const name = page.getByRole('textbox', { name: 'Name', exact: true });
+  const name = page.getByRole('textbox', { name: 'Name (required)', exact: true });
   const description = page.getByRole('textbox', { name: 'Description', exact: true });
   const children = page.getByRole('textbox', { name: 'Child agents', exact: true });
   const help = page.getByText('Shown when people choose this agent.', { exact: true });
@@ -114,5 +114,5 @@ test('Config fields use focus fills and gray dropdown interaction colors', async
 test('MCP facts share 14px typography and value presets while saved settings retain their commit flow',async({page})=>{
   const service=await installMcpSettings(page);await(await manage(page)).click();const root=panel(page),information=root.locator('acorn-information-list').first();await expect(information).toContainText('Server ID');await expect(information.locator('dt').first()).toHaveCSS('font-size','14px');await expect(information.locator('dd').first()).toHaveCSS('font-size','14px');
   for(const width of ['small','fit-content','full'] as const){await information.evaluate((node,width)=>(node as InformationListElement).valueWidth=width,width);if(width==='small')await expect(information.locator('dd').first()).toHaveCSS('inline-size','128px');expect(await information.locator('dt').first().evaluate(node=>!!node.textContent?.includes('Server ID'))).toBe(true);}
-  await openMcpSettings(page);const displayName=root.getByRole('textbox',{name:'Display name',exact:true});await expect(displayName).toBeEditable();await expect(displayName).toHaveCSS('font-size','14px');await displayName.fill('Renamed connector');await root.getByRole('button',{name:'Save',exact:true}).click();await expect.poll(()=>service.servers.get('static-server')?.display_name).toBe('Renamed connector');await expect(root.getByRole('button',{name:'Save',exact:true})).toHaveCount(0);await expect(displayName).toHaveValue('Renamed connector');
+  await openMcpSettings(page);const displayName=root.getByRole('textbox',{name:'Display name (required)',exact:true});await expect(displayName).toBeEditable();await expect(displayName).toHaveCSS('font-size','14px');await displayName.fill('Renamed connector');await root.getByRole('button',{name:'Save',exact:true}).click();await expect.poll(()=>service.servers.get('static-server')?.display_name).toBe('Renamed connector');await expect(root.getByRole('button',{name:'Save',exact:true})).toHaveCount(0);await expect(displayName).toHaveValue('Renamed connector');
 });

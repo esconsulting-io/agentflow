@@ -750,7 +750,7 @@ async function accept() {
             </fieldset>
           </AcornRadioGroup>
           <Teleport :to="panelTargets?.name ?? 'body'" :disabled="!panelTargets">
-            <AcornInput><AcornFormField label="Name">
+            <AcornInput><AcornFormField label="Name (required)">
               <input v-model="value.name" :form="formId" maxlength="255" required placeholder="Name the question set"
                 :readonly="!editable || !!recovery" :disabled="busy">
             </AcornFormField></AcornInput>
@@ -801,13 +801,13 @@ async function accept() {
           <AcornStack>
             <AcornStack v-for="(turn, index) in draftEdit.question.turns" :key="index">
               <AcornTextArea>
-                <AcornFormField :label="index === 0 ? 'Question' : `Follow-up ${index}`" :error-message="draftTurnLengthError(turn.question)">
+                <AcornFormField :label="index === 0 ? 'Question (required)' : `Follow-up ${index} (required)`" :error-message="draftTurnLengthError(turn.question)">
                   <textarea v-model="turn.question" rows="3" required :readonly="!editable || fieldsLocked"
                     placeholder="Enter a question"></textarea>
                 </AcornFormField>
               </AcornTextArea>
               <AcornTextArea>
-                <AcornFormField :label="index === 0 ? 'Expected answer' : `Expected answer for follow-up ${index}`" :error-message="draftTurnLengthError(turn.expected_answer)">
+                <AcornFormField :label="index === 0 ? 'Expected answer (required)' : `Expected answer for follow-up ${index} (required)`" :error-message="draftTurnLengthError(turn.expected_answer)">
                   <textarea v-model="turn.expected_answer" rows="3" required :readonly="!editable || fieldsLocked"
                     placeholder="Enter the expected answer"></textarea>
                 </AcornFormField>
@@ -912,7 +912,7 @@ async function accept() {
     :initial-focus="nameInput" :return-focus="actionsButton" @close="recordDialog = null">
     <AcornForm layout="vertical" control-size="md">
       <form :id="renameFormId" @submit.prevent="applyName">
-        <AcornInput><AcornFormField label="Name"><input ref="nameInput" v-model="rename" maxlength="255" required></AcornFormField></AcornInput>
+        <AcornInput><AcornFormField label="Name (required)"><input ref="nameInput" v-model="rename" maxlength="255" required></AcornFormField></AcornInput>
       </form>
     </AcornForm>
   </CreateDialog>

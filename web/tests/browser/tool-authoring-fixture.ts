@@ -10,7 +10,7 @@ const seed=JSON.parse(readFileSync(new URL('../fixtures/tools-workflow-seed.json
 export function draftArtifact(overrides:Partial<Artifact>={}):Artifact{return artifactWire({id:seed.id,conversation_id:'conversation-authoring',artifact_type:'draft_tool',content:structuredClone(seed.content),state:{},preview:null,created_by_part_id:null,updated_by_part_id:null,created_at:"2026-11-20T00:00:00Z",updated_at:"2026-11-20T00:00:00Z",...overrides}) as unknown as Artifact;}
 export const draftPanel=(page:Page)=>page.locator('#tool-draft-panel');
 export async function launchAuthoring(page:Page){await page.goto('/configuration/tools');await createToolVia(page,'Create via chat');}
-export async function openAuthoringDraft(page:Page){await launchAuthoring(page);await expect(draftPanel(page)).toBeVisible();await expect(draftPanel(page).getByLabel('Name',{exact:true})).toHaveValue('lookup_account');}
+export async function openAuthoringDraft(page:Page){await launchAuthoring(page);await expect(draftPanel(page)).toBeVisible();await expect(draftPanel(page).getByLabel('Name (required)',{exact:true})).toHaveValue('lookup_account');}
 export async function validateDraft(page:Page){await draftPanel(page).getByRole('button',{name:'Validate',exact:true}).click();await expect(draftPanel(page).getByRole('status')).toContainText('Structure validated');}
 export async function installToolAuthoring(page:Page){
  const integration=await installIntegrationTesting(page),api=integration.settings.api;

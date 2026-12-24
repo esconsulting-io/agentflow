@@ -111,8 +111,8 @@ defineExpose({testOpen,focusHeading:()=>creating.value?createDrawer.value?.focus
    <AcornForm v-else-if="view.mode==='credential'" layout="vertical" control-size="sm">
      <form data-acorn-settings-widths :id="formId" novalidate aria-label="Integration credentials" @submit.prevent="emit('save')">
       <AcornInput>
-       <AcornFormField label="API key" :error-message="view.fields.key??''" :help-text="keyStatus?.source==='platform'?`Tools using ${view.record?.display_name} will use this key in place of the platform key.`:''">
-        <input ref="credentialInput" name="api_key" type="password" autocomplete="new-password"
+       <AcornFormField label="API key (required)" :error-message="view.fields.key??''" :help-text="keyStatus?.source==='platform'?`Tools using ${view.record?.display_name} will use this key in place of the platform key.`:''">
+        <input ref="credentialInput" name="api_key" type="password" autocomplete="new-password" required
          :value="view.draft.key" :disabled="Boolean(view.busy)||!editable||view.credentialPending"
          :aria-invalid="Boolean(view.fields.key)" @input="emit('change','key',($event.target as HTMLInputElement).value)" />
        </AcornFormField>

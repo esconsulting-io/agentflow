@@ -9,7 +9,7 @@ function update(key:'websiteUrl'|'maxDepth'|'maxPages'|'crawlDelay'|'includePatt
 </script>
 <template>
  <AcornStack>
-  <AcornInput><AcornFormField label="Website URL" :error-message="errors.websiteUrl??''"><input name="websiteUrl" type="text" inputmode="url" autocomplete="url" required :value="draft.websiteUrl" @input="update('websiteUrl',$event)"></AcornFormField></AcornInput>
+  <AcornInput><AcornFormField label="Website URL (required)" :error-message="errors.websiteUrl??''"><input name="websiteUrl" type="text" inputmode="url" autocomplete="url" required :value="draft.websiteUrl" @input="update('websiteUrl',$event)"></AcornFormField></AcornInput>
   <CreateFormDisclosure v-model:open="settingsOpen" label="Crawl settings"
     :summary="draft.maxPages ? `Up to ${draft.maxPages} pages` : 'Default page limit'">
   <AcornStack>

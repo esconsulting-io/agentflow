@@ -89,7 +89,7 @@ async function save() {
             <AcornButton variant="primary" size="sm" :loading="busy"><button type="submit" :disabled="busy || !editor.subject.trim()">Save</button></AcornButton>
           </header>
           <AcornInlineAlert v-if="failed" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>Couldn’t save the task. Your edits are still here. Check for a newer version before retrying.</div></AcornInlineAlert>
-          <AcornTextArea><AcornFormField label="Task name"><textarea ref="first" v-model="editor.subject" rows="2" required :disabled="busy" class="subject" /></AcornFormField></AcornTextArea>
+          <AcornTextArea><AcornFormField label="Task name (required)"><textarea ref="first" v-model="editor.subject" rows="2" required :disabled="busy" class="subject" /></AcornFormField></AcornTextArea>
           <AcornTextArea><AcornFormField label="Description"><textarea v-model="editor.details" rows="4" :disabled="busy" /></AcornFormField></AcornTextArea>
           <div class="fields">
             <AcornInput><AcornFormField label="Assignees"><input v-model="editor.assignees" :disabled="busy" /></AcornFormField></AcornInput>

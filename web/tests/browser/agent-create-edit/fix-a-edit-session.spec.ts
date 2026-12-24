@@ -41,7 +41,7 @@ const saveAll = (page: Page) => header(page).getByRole("button", { name: "Save c
 const status = (page: Page, text: "Unsaved changes" | "No unsaved changes") => main(page).getByText(text, { exact: true });
 const alerts = (page: Page) => main(page).getByRole("alert");
 const description = (page: Page) => page.getByRole("textbox", { name: "Description", exact: true });
-const nameField = (page: Page) => page.getByRole("textbox", { name: "Name", exact: true });
+const nameField = (page: Page) => page.getByRole("textbox", { name: "Name (required)", exact: true });
 const box = (page: Page) => page.getByRole("textbox", { name: "Agent instructions", exact: true });
 const picker = (page: Page, name: string) => page.getByRole("combobox", { name, exact: true });
 const option = (page: Page, name: string | RegExp) => page.getByRole("option", { name, exact: typeof name === "string" });
@@ -188,7 +188,7 @@ test("fix-a/a refused effort stays refused until the effort or the model changes
   await expect(alerts(page)).toHaveText([refusal]);
   // Another field of the form is edited: the effort is as unsupported as before, so the alert and the field's message stay (review F4).
   await goSection(page, "config");
-  await page.getByRole("textbox", { name: "Specialist name", exact: true }).fill("renamed-specialist");
+  await page.getByRole("textbox", { name: "Specialist name (required)", exact: true }).fill("renamed-specialist");
   await description(page).fill("Handles billing questions");
   await expect(alerts(page)).toHaveText([refusal]);await expect(main(page).getByText(message, { exact: true })).toBeVisible();
   await expect(agentModelPicker(page)).toHaveAccessibleErrorMessage(message);

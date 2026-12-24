@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { requiredLabel } from '../lib/required-label';
 import type { GuardrailDefinition, KnowledgeBaseDefinition } from './renderers';
 import DraftHeader from './DraftHeader.vue';
 import type { ChatArtifactRendererContext, ChatRepository } from '@es-agentflow/acorn-ui-agentflow';
@@ -172,15 +173,15 @@ function save() {
     <AcornForm v-if="editable && mode === 'edit'" layout="vertical" control-size="md">
       <form ref="form" @submit.prevent="save">
         <AcornStack>
-          <AcornInput><AcornFormField label="Name"><input ref="firstField" name="name" :defaultValue="definition.name" maxlength="255" required :readonly="busy"></AcornFormField></AcornInput>
+          <AcornInput><AcornFormField label="Name (required)"><input ref="firstField" name="name" :defaultValue="definition.name" maxlength="255" required :readonly="busy"></AcornFormField></AcornInput>
           <AcornInput v-if="agent"><AcornFormField label="Display name"><input name="label" :defaultValue="agent.label" maxlength="255" :readonly="busy"></AcornFormField></AcornInput>
-          <AcornTextArea><AcornFormField label="Description"><textarea name="description" :defaultValue="definition.description" rows="4" :required="!guardrail" :maxlength="guardrail ? 1024 : undefined" :readonly="busy" /></AcornFormField></AcornTextArea>
+          <AcornTextArea><AcornFormField :label="requiredLabel('Description', !guardrail)"><textarea name="description" :defaultValue="definition.description" rows="4" :required="!guardrail" :maxlength="guardrail ? 1024 : undefined" :readonly="busy" /></AcornFormField></AcornTextArea>
           <template v-if="knowledgeBase">
             <template v-if="source?.type === 'website'">
-              <AcornInput><AcornFormField label="Website URL"><input name="url" type="text" inputmode="url" autocomplete="url" required :defaultValue="source.url" :readonly="busy"></AcornFormField></AcornInput>
+              <AcornInput><AcornFormField label="Website URL (required)"><input name="url" type="text" inputmode="url" autocomplete="url" required :defaultValue="source.url" :readonly="busy"></AcornFormField></AcornInput>
               <AcornStack direction="inline" class="limits">
-                <AcornInput><AcornFormField label="Page limit"><input name="pages" type="number" required min="1" max="100" :defaultValue="source.max_crawl_pages" :readonly="busy"></AcornFormField></AcornInput>
-                <AcornInput><AcornFormField label="Crawl depth"><input name="depth" type="number" required min="0" max="10" :defaultValue="source.max_crawl_depth" :readonly="busy"></AcornFormField></AcornInput>
+                <AcornInput><AcornFormField label="Page limit (required)"><input name="pages" type="number" required min="1" max="100" :defaultValue="source.max_crawl_pages" :readonly="busy"></AcornFormField></AcornInput>
+                <AcornInput><AcornFormField label="Crawl depth (required)"><input name="depth" type="number" required min="0" max="10" :defaultValue="source.max_crawl_depth" :readonly="busy"></AcornFormField></AcornInput>
               </AcornStack>
             </template>
             <AcornInput><AcornFormField label="Tags" help-text="Separate tags with commas."><input name="tags" :defaultValue="knowledgeBase.tags.join(', ')" :readonly="busy"></AcornFormField></AcornInput>
@@ -196,10 +197,10 @@ function save() {
                 <select data-acorn-select-control :disabled="busy"><option value="correct">Correct the response</option><option value="replace">Replace the response</option></select>
               </AcornSelect>
             </AcornFormField>
-            <AcornTextArea><AcornFormField label="Policy"><textarea name="policy" :defaultValue="guardrail.policy" rows="9" maxlength="8000" required :readonly="busy" /></AcornFormField></AcornTextArea>
-            <AcornTextArea><AcornFormField label="Replacement message"><textarea name="replacement_message" :defaultValue="guardrail.replacement_message" rows="3" maxlength="2000" required :readonly="busy" /></AcornFormField></AcornTextArea>
+            <AcornTextArea><AcornFormField label="Policy (required)"><textarea name="policy" :defaultValue="guardrail.policy" rows="9" maxlength="8000" required :readonly="busy" /></AcornFormField></AcornTextArea>
+            <AcornTextArea><AcornFormField label="Replacement message (required)"><textarea name="replacement_message" :defaultValue="guardrail.replacement_message" rows="3" maxlength="2000" required :readonly="busy" /></AcornFormField></AcornTextArea>
           </template>
-          <AcornTextArea v-for="(block,i) in agent?.block_mutations" :key="i"><AcornFormField label="Instructions"><textarea :name="'instructions'+i" :defaultValue="block.body" rows="6" required :readonly="busy" /></AcornFormField></AcornTextArea>
+          <AcornTextArea v-for="(block,i) in agent?.block_mutations" :key="i"><AcornFormField label="Instructions (required)"><textarea :name="'instructions'+i" :defaultValue="block.body" rows="6" required :readonly="busy" /></AcornFormField></AcornTextArea>
         </AcornStack>
       </form>
     </AcornForm>

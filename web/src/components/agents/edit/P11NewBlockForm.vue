@@ -118,8 +118,8 @@ function add() {
         <CreateFormSections compact>
           <AcornStack>
             <AcornText size="sm" tone="secondary"><p data-acorn-drawer-description>The block is saved when you save the prompt.</p></AcornText>
-            <AcornInput><AcornFormField label="Block ID" :help-text="blockMessages.idHelp" :error-message="shown.id ?? ''">
-              <input id="p11-block-id" ref="idInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" :maxlength="blockLimits.id" :aria-invalid="shown.id ? 'true' : undefined" :value="form.id" @input="set('id', $event)">
+            <AcornInput><AcornFormField label="Block ID (required)" :help-text="blockMessages.idHelp" :error-message="shown.id ?? ''">
+              <input id="p11-block-id" ref="idInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required :maxlength="blockLimits.id" :aria-invalid="shown.id ? 'true' : undefined" :value="form.id" @input="set('id', $event)">
             </AcornFormField></AcornInput>
 
             <AcornRadioGroup orientation="horizontal">
@@ -138,8 +138,8 @@ function add() {
           </AcornStack>
 
           <AcornStack>
-            <AcornTextArea><AcornFormField label="Prompt text" :help-text="textHelp" :error-message="textError">
-              <textarea id="p11-block-text" ref="textInput" rows="8" autocomplete="off" :aria-invalid="shown.body ? 'true' : undefined" :value="form.body" @input="set('body', $event)" />
+            <AcornTextArea><AcornFormField label="Prompt text (required)" :help-text="textHelp" :error-message="textError">
+              <textarea id="p11-block-text" ref="textInput" rows="8" autocomplete="off" required :aria-invalid="shown.body ? 'true' : undefined" :value="form.body" @input="set('body', $event)" />
             </AcornFormField></AcornTextArea>
 
             <div v-if="dynamic && inputs.length" class="p11-values">

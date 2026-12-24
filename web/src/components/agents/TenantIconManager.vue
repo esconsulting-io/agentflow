@@ -197,7 +197,7 @@ function decideDelete(event: CustomEvent<{ action: string }>) {
             <AcornForm v-if="uploading || editing" layout="vertical" control-size="md">
               <form :id="id + '-form'" :aria-label="title" novalidate @submit.prevent="canSubmit && mutate(uploading ? 'upload' : 'rename', selected)">
                 <AcornStack>
-                  <AcornInput><AcornFormField label="Icon name">
+                  <AcornInput><AcornFormField label="Icon name (required)">
                     <input ref="nameInput" v-model="name" placeholder="e.g. Customer support" maxlength="100" required :disabled="disabled">
                   </AcornFormField></AcornInput>
                   <AcornText v-if="editing" size="sm" tone="secondary"><p>This name appears in the icon picker for everyone in this tenant.</p></AcornText>

@@ -204,7 +204,7 @@ holdStartupWhile(() => state.value === "loading");
             </fieldset>
           </AcornRadioGroup>
           <template v-if="followUpMode === 'assisted'">
-            <AcornTextArea><AcornFormField :label="experimentImprovementQuestion">
+            <AcornTextArea><AcornFormField :label="`${experimentImprovementQuestion} (required)`">
               <textarea v-model="goal" rows="3" maxlength="1000" placeholder="For example, cite a source for each claim." required :disabled="state !== 'ready'"></textarea>
             </AcornFormField></AcornTextArea>
             <AcornTextArea><AcornFormField label="Additional context (optional)">

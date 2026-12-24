@@ -17,7 +17,7 @@ async function iconAction(page: Page, action: 'Rename' | 'Delete') {
 async function renameIcon(page: Page, name: string) {
   await button(page, 'Edit icon').click();
   await expect(drawer(page).getByRole('form', { name: 'Edit icon' }).getByRole('textbox', { name: 'Icon name' })).toBeFocused();
-  await input(page, 'Icon name').fill(name);
+  await input(page, 'Icon name (required)').fill(name);
   await button(page, 'Save').click();
   await expect(drawer(page).getByRole('form', { name: 'Edit icon' })).toBeHidden();
   await expect(iconRow(page, name)).toBeVisible();
@@ -98,7 +98,7 @@ test('management uploads and edits a custom icon before the main picker selects 
   await manage(page);
   await expect(drawer(page)).toContainText('No custom icons yet');
   await button(page, 'Upload icon').click();
-  const name = input(page, 'Icon name'), upload = button(page, 'Upload');
+  const name = input(page, 'Icon name (required)'), upload = button(page, 'Upload');
   await name.fill('  North region  ');
   await expect(upload).toBeDisabled();
   const file = drawer(page).locator('input[type=file]');
@@ -168,10 +168,10 @@ test('a PNG dropped into New agent uploads to the library independently of creat
   const state = await tenant(page);
   await agentsReady(page);
   await button(page, 'New agent').click();
-  await input(page, 'Name').fill('Draft planner');
+  await input(page, 'Name (required)').fill('Draft planner');
   await manage(page);
   await button(page, 'Upload icon').click();
-  await input(page, 'Icon name').fill('West coast');
+  await input(page, 'Icon name (required)').fill('West coast');
   const files = await page.evaluateHandle(bytes => {
     const transfer = new DataTransfer();
     transfer.items.add(new File([new Uint8Array(bytes)], 'coast.png', { type: 'image/png' }));
@@ -183,7 +183,7 @@ test('a PNG dropped into New agent uploads to the library independently of creat
   await expect(iconRow(page, 'West coast')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(drawer(page)).toBeHidden();
-  await expect(input(page, 'Name')).toHaveValue('Draft planner');
+  await expect(input(page, 'Name (required)')).toHaveValue('Draft planner');
   await expect(button(page, 'Icon')).toBeFocused();
   await expect(button(page, 'Icon')).toHaveText('Select icon');
   await choose(page, 'West coast');
@@ -209,8 +209,8 @@ test('an editor without management rights can retry the tenant library and use i
   await expect(page.getByRole('option', { name: 'Field work' })).toBeVisible();
   await expect(button(page, 'Manage tenant icons')).toHaveCount(0);
   await page.getByRole('option', { name: 'Field work' }).click();
-  await input(page, 'Name').fill('Region planner');
-  await input(page, 'Description').fill('Plan a visit.');
+  await input(page, 'Name (required)').fill('Region planner');
+  await input(page, 'Description (required)').fill('Plan a visit.');
   await button(page, 'Create agent').click();
   expect(await expectBody(api, 'POST ' + wirePaths.agents)).toMatchObject({ icon: id });
   await expect(page.locator('#agents-page-heading img')).toHaveJSProperty('naturalWidth', 1);
@@ -226,7 +226,7 @@ test('losing management rights during an edit keeps the draft and explains why t
   await manage(page);
   await iconRow(page, state.name).click();
   await button(page, 'Edit icon').click();
-  await input(page, 'Icon name').fill('Dispatch');
+  await input(page, 'Icon name (required)').fill('Dispatch');
   await page.route('**/api/v1/icons/' + id, route => route.fulfill({ status: 403, json: { detail: 'Forbidden' } }));
   await page.route('**/api/v1/icons', route => route.fulfill({
     json: { icons: [{ id, name: state.name }], can_manage: false, max_icons: 100, max_upload_bytes: 1048576 },
@@ -452,9 +452,9 @@ test('the drawer stays open during an upload and confirms discarding unsent fiel
   await openSpecialist(page);
   await manage(page);
   await button(page, 'Upload icon').click();
-  await input(page, 'Icon name').fill('East office');
+  await input(page, 'Icon name (required)').fill('East office');
   await drawer(page).locator('input[type=file]').setInputFiles({ name: 'east.png', mimeType: 'image/png', buffer: png });
-  await input(page, 'Icon name').press('Enter');
+  await input(page, 'Icon name (required)').press('Enter');
   try {
     await expect(button(page, 'Close drawer')).toBeDisabled();
     await page.keyboard.press('Escape');
@@ -464,16 +464,16 @@ test('the drawer stays open during an upload and confirms discarding unsent fiel
   }
   await expect(iconRow(page, 'East office')).toBeVisible();
   await button(page, 'Upload icon').click();
-  await input(page, 'Icon name').fill('Unsent name');
+  await input(page, 'Icon name (required)').fill('Unsent name');
   await page.keyboard.press('Escape');
   await button(page, 'Keep editing').click();
-  await expect(input(page, 'Icon name')).toHaveValue('Unsent name');
+  await expect(input(page, 'Icon name (required)')).toHaveValue('Unsent name');
   await button(page, 'Close drawer').click();
   await button(page, 'Discard changes').click();
   await expect(drawer(page)).toBeHidden();
   await manage(page);
   await button(page, 'Upload icon').click();
-  await expect(input(page, 'Icon name')).toHaveValue('');
+  await expect(input(page, 'Icon name (required)')).toHaveValue('');
   await closeManager(page);
   await expect(button(page, 'Icon')).toHaveText('Select icon');
   await expect(button(page, 'Save config')).toBeHidden();

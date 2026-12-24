@@ -207,7 +207,7 @@ test('artifact editing returns to the preview and saves only changed metadata', 
   await expect(availability).toBeEnabled();
   await drawer.getByRole('button', { name: 'Edit artifact', exact: true }).click();
   await expect(availability).toBeDisabled();
-  const name = drawer.getByRole('textbox', { name: 'Name', exact: true });
+  const name = drawer.getByRole('textbox', { name: 'Name (required)', exact: true });
   await expect(name).toBeFocused();
   await expect(preview).toHaveCount(0);
   await expect(rail).toHaveCount(0);

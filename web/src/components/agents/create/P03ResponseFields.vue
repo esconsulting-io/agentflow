@@ -66,8 +66,8 @@ function removeValue(field: SchemaField, index: number) { field.allowedValues.sp
       <AcornStack>
         <div role="group" :aria-label="`Field ${path(index)}`">
           <AcornStack>
-            <AcornInput><AcornFormField label="Name" :error-message="problem(field, 'name')">
-              <input :id="`p03-name-${field.id}`" type="text" autocomplete="off" spellcheck="false" :aria-invalid="problem(field, 'name') ? 'true' : undefined" :value="field.name" @input="field.name = text($event);edited()">
+            <AcornInput><AcornFormField label="Name (required)" :error-message="problem(field, 'name')">
+              <input :id="`p03-name-${field.id}`" type="text" autocomplete="off" spellcheck="false" aria-required="true" :aria-invalid="problem(field, 'name') ? 'true' : undefined" :value="field.name" @input="field.name = text($event);edited()">
             </AcornFormField></AcornInput>
             <AcornFormField label="Type" :error-message="problem(field, 'type')">
               <AcornSelect :value="field.type" controlled @select-change-request="choose<FieldType>($event, value => { field.type = value; })">
@@ -91,8 +91,8 @@ function removeValue(field: SchemaField, index: number) { field.allowedValues.sp
                 <ul :aria-labelledby="`p03-values-${field.id}`">
                   <li v-for="(entry, valueIndex) in field.allowedValues" :key="entry.id">
                     <AcornListItem>
-                      <div><AcornInput><AcornFormField :label="`Allowed value ${valueIndex + 1}`" label-visibility="visually-hidden" :error-message="problem(field, 'value', entry.id)">
-                        <input :id="`p03-value-${entry.id}`" type="text" autocomplete="off" :placeholder="`Allowed value ${valueIndex + 1}`" :aria-invalid="problem(field, 'value', entry.id) ? 'true' : undefined" :value="entry.value" @input="entry.value = text($event);edited()">
+                      <div><AcornInput><AcornFormField :label="`Allowed value ${valueIndex + 1} (required)`" label-visibility="visually-hidden" :error-message="problem(field, 'value', entry.id)">
+                        <input :id="`p03-value-${entry.id}`" type="text" autocomplete="off" :placeholder="`Allowed value ${valueIndex + 1}`" aria-required="true" :aria-invalid="problem(field, 'value', entry.id) ? 'true' : undefined" :value="entry.value" @input="entry.value = text($event);edited()">
                       </AcornFormField></AcornInput></div>
                       <AcornButton slot="actions" variant="ghost" size="sm"><button type="button" :aria-label="`Remove allowed value ${valueIndex + 1} from field ${path(index)}`" @click="removeValue(field, valueIndex)"><AppIcon name="action.close" data-acorn-button-icon="start" /></button></AcornButton>
                     </AcornListItem>

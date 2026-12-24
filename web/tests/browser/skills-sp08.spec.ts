@@ -10,7 +10,7 @@ async function remove(p:Page){await chooseDrawerAction(editor(p), 'Delete skill'
 test('local/skill.delete.confirm',async({page})=>{
  const api=await installSkillDelete(page);await edit(page);const button=drawerActionTrigger(editor(page));await expect(button).toBeVisible();await expect(editor(page).locator('[slot="footer"]')).toHaveCount(0);await expect(editor(page).locator('form').getByRole('button',{name:'Delete skill',exact:true})).toHaveCount(0);await chooseDrawerAction(editor(page), 'Delete skill');await expect(dialog(page)).toContainText('appointment-scheduling');expect(api.deleteWrites).toEqual([]);await dialog(page).getByRole('button',{name:'Cancel',exact:true}).click();await clickSettledClose(editor(page).getByRole('button',{name:'Close skill editor',exact:true}));await clickSettledClose(details(page).getByRole('button',{name:'Close skill details',exact:true}));await page.getByRole('button',{name:'Open system-planning',exact:true}).click();await expect(drawerActionTrigger(details(page))).toHaveCount(0);await clickSettledClose(details(page).getByRole('button',{name:'Close skill details',exact:true}));await page.getByRole('button',{name:'Create',exact:true}).click();const chooser=await openSkillFileChooser(page);await chooser.setFiles(skillPackage);
  const imported=page.getByRole('dialog',{name:'New skill',exact:true});
- await expect(imported.getByRole('textbox',{name:'Name',exact:true})).toBeVisible();
+ await expect(imported.getByRole('textbox',{name:'Name (required)',exact:true})).toBeVisible();
  await expect(drawerActionTrigger(imported)).toHaveCount(0);
  await expect(imported.getByRole('button',{name:'Delete skill',exact:true})).toHaveCount(0);
  expect(api.deleteWrites).toEqual([]);

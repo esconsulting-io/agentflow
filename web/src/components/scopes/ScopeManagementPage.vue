@@ -422,7 +422,7 @@ holdStartupWhile(() => busy.value);
                 <AcornStack>
                   <AcornHeading size="sm"><h2 :id="`${id}-access`">Access to {{ target.display_name || target.label }}</h2></AcornHeading>
                   <form class="scope-field" @submit.prevent="lookupUser">
-                    <label :for="`${id}-subject`">{{ legacy ? 'Auth0 user ID' : 'Sign-in ID' }}</label>
+                    <label :for="`${id}-subject`">{{ legacy ? 'Auth0 user ID (required)' : 'Sign-in ID (required)' }}</label>
                     <AcornInput size="sm"><input :id="`${id}-subject`" v-model="subject" :aria-describedby="`${id}-subject-help`" maxlength="255" required :disabled="busy" autocomplete="off" @input="clearLookup"></AcornInput>
                     <AcornText size="sm" tone="secondary"><p :id="`${id}-subject-help`">{{ legacy ? 'Use the Auth0 user ID of an existing member of this tenant.' : 'Copy the user ID from the member’s profile in your identity provider.' }}</p></AcornText>
                     <AcornButton v-if="canList" size="sm" variant="secondary" :loading="pending === 'lookup'"><button type="submit" :disabled="busy || !subjectValid">Check access</button></AcornButton>
@@ -458,7 +458,7 @@ holdStartupWhile(() => busy.value);
     :return-focus="scopeCreation.source" @close="finishScopeCreation()">
     <AcornStack>
       <AcornForm layout="vertical"><form :id="`${id}-create-scope`" @submit.prevent="addScope">
-        <AcornInput><AcornFormField :label="fields[scopeCreation.index].label + ' name'">
+        <AcornInput><AcornFormField :label="fields[scopeCreation.index].label + ' name (required)'">
           <input ref="scopeName" v-model="scopeDraftName" maxlength="255" required :disabled="busy" :readonly="Boolean(pendingScope)"
             @input="scopeCreateMessage = ''">
         </AcornFormField></AcornInput>

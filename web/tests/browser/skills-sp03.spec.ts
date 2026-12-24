@@ -43,7 +43,7 @@ test('local/skill.package.import', async ({page}) => {
     area.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }));
   }, skillPackage.map(file => ({ name: file.name, content: file.buffer.toString(), type: file.mimeType })));
   await expect(dialog).toBeHidden();
-  await expect(panel(page).getByRole('textbox',{name:'Name',exact:true})).toHaveValue('appointment-planning');
+  await expect(panel(page).getByRole('textbox',{name:'Name (required)',exact:true})).toHaveValue('appointment-planning');
   await expect(panel(page).getByRole('textbox',{name:'Description',exact:true})).toHaveValue('Plan appointments');
   await expect(panel(page).getByRole('textbox',{name:'Playbook',exact:true})).toHaveValue('# Steps');
   await expect(panel(page).getByRole('textbox',{name:'Tags',exact:true})).toHaveValue('scheduling');
@@ -60,7 +60,7 @@ test('local/skill.import.pending', async ({page}) => {
   await expect(page.getByRole('button',{name:'Create',exact:true})).toBeDisabled();
   await expect(skillUploadDialog(page)).toBeHidden();
   expect(api.previews).toHaveLength(1);release();
-  await expect(panel(page).getByRole('textbox',{name:'Name',exact:true})).toHaveValue('appointment-planning');expect(api.previews).toHaveLength(1);
+  await expect(panel(page).getByRole('textbox',{name:'Name (required)',exact:true})).toHaveValue('appointment-planning');expect(api.previews).toHaveLength(1);
 });
 
 test('local/skill.import.error', async ({page}) => {
@@ -71,7 +71,7 @@ test('local/skill.import.error', async ({page}) => {
   await page.getByRole('button',{name:'Dismiss import error',exact:true}).click();
   await expect(page.getByRole('alert')).toHaveCount(0);api.failPreview=false;
   const retry=await choose(page);await retry.setFiles(skillPackage);
-  await expect(panel(page).getByRole('textbox',{name:'Name',exact:true})).toHaveValue('appointment-planning');expect(api.previews).toHaveLength(2);expect(api.creates).toEqual([]);
+  await expect(panel(page).getByRole('textbox',{name:'Name (required)',exact:true})).toHaveValue('appointment-planning');expect(api.previews).toHaveLength(2);expect(api.creates).toEqual([]);
 });
 
 test('local/skill.import.duplicate-path', async ({page}) => {
@@ -126,13 +126,13 @@ test('SP03 static demo can review a package without a connected preview service'
     await route.fulfill({json:{...config,mode:'preview',agentflow:{...config.agentflow,enabled:false}}});
   });
   await page.goto('/configuration/skills');const chooser=await choose(page);await chooser.setFiles(skillPackage);
-  await expect(panel(page).getByRole('textbox',{name:'Name',exact:true})).toHaveValue('appointment-planning');
+  await expect(panel(page).getByRole('textbox',{name:'Name (required)',exact:true})).toHaveValue('appointment-planning');
   await expect(panel(page)).toContainText('guide.md');
 });
 
 test('SP03 close preserves newer outside focus',async({page})=>{
   await installSkillImport(page);await page.setViewportSize({width:1440,height:1000});await page.goto('/configuration/skills');
-  const chooser=await choose(page);await chooser.setFiles(skillPackage);await expect(panel(page).getByRole('textbox',{name:'Name',exact:true})).toHaveValue('appointment-planning');
+  const chooser=await choose(page);await chooser.setFiles(skillPackage);await expect(panel(page).getByRole('textbox',{name:'Name (required)',exact:true})).toHaveValue('appointment-planning');
   await clickSettledClose(panel(page).getByRole('button',{name:'Close import',exact:true}));
   const search=page.getByRole('searchbox',{name:'Search skills',exact:true});await search.focus();
   await expect(panel(page)).toHaveCount(0);await expect(search).toBeFocused();

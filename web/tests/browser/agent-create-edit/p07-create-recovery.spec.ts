@@ -34,8 +34,8 @@ const newAgent = (page: Page) => page.getByRole("button", { name: "New agent", e
 const createAgent = (page: Page) => creationDialog(page).getByRole("button", { name: "Create agent", exact: true });
 const closeCreation = (page: Page) => creationDialog(page).getByRole("button", { name: "Close dialog", exact: true });
 const heading = (page: Page) => page.locator("#agents-page-heading");
-const nameField = (page: Page) => creationDialog(page).getByRole("textbox", { name: "Name", exact: true });
-const descriptionField = (page: Page) => creationDialog(page).getByRole("textbox", { name: "Description", exact: true });
+const nameField = (page: Page) => creationDialog(page).getByRole("textbox", { name: "Name (required)", exact: true });
+const descriptionField = (page: Page) => creationDialog(page).getByRole("textbox", { name: "Description (required)", exact: true });
 const main = (page: Page) => page.getByRole("main");
 const alertWith = (page: Page, text: string) => creationDialog(page).getByRole("alert").filter({ hasText: text });
 const backToAgents = (page: Page) => page.getByRole("link", { name: "Back to agents", exact: true });

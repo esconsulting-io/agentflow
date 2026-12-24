@@ -117,7 +117,7 @@ test("foundation/seams the same unapplied save gives the same message for a base
 test("foundation/seams a Config save whose name landed and whose other fields did not says which", async ({ page, context }) => {
   const { api } = await connect(context, page);await openSpecialist(page);
   await enterAgentEdit(page);
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Renamed specialist");
+  await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Renamed specialist");
   await page.getByRole("textbox", { name: "Description", exact: true }).fill("Ignored description");
   // The name is its own request and is applied; the PATCH that carries the description is answered but ignored.
   api.setBeforeRequest(async call => { api.setWritesEnabled(!(call.method==="PATCH"&&!("display_name_override"in call.body))); });
@@ -137,7 +137,7 @@ test("foundation/seams a partial Config save lists a contributed field as saved 
   await probe(page, "text");
   const { api } = await connect(context, page);await openSpecialist(page);
   await enterAgentEdit(page);
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Ignored name");
+  await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Ignored name");
   await page.getByRole("switch", { name: "Probe turns", exact: true }).check();
   await page.getByRole("textbox", { name: "Probe animation", exact: true }).fill("  Be precise.  ");
   await page.getByRole("textbox", { name: "Description", exact: true }).fill("Applied description");
@@ -273,7 +273,7 @@ test("foundation/seams a failure after an earlier domain saved reports what was 
 test("foundation/seams a contributed Config field works in preview mode", async ({ page }) => {
   const diagnostics = watch(page);await probe(page);await preview(page);
   await page.goto(`/configuration/agents/${previewAgent}/config`);
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeVisible({ timeout: 20_000 });
   await enterAgentEdit(page);
   const field = page.getByRole("switch", { name: "Probe turns", exact: true });
   await expect(field).not.toBeChecked();
@@ -455,7 +455,7 @@ test("foundation/seams the dialog says an unconfirmed save was applied even afte
 test("foundation/seams a save whose name landed and whose other fields got no answer is reported as partly applied, by name", async ({ page, context }) => {
   const { api } = await connect(context, page);await openSpecialist(page);
   await enterAgentEdit(page);
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Renamed specialist");
+  await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Renamed specialist");
   await page.getByRole("textbox", { name: "Description", exact: true }).fill("Never arrived");
   // The name request is applied; the request carrying the description gets a 503 and is not applied.
   api.setBeforeRequest(async call=>{if(call.method==="PATCH"&&"description"in call.body)api.failures.set(`PATCH ${wirePaths.specialist}`,503);});
@@ -467,7 +467,7 @@ test("foundation/seams a save whose name landed and whose other fields got no an
   await expect(page.getByRole("main").getByText("Part of your earlier save was applied. Not applied: Description.", { exact: true })).toBeVisible();
   // Cancel lands on what is saved: the new name, the old description.
   await expect(page.locator("#agents-page-heading")).toContainText("Renamed specialist");
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Renamed specialist");
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toHaveValue("Renamed specialist");
   await expect(page.getByRole("textbox", { name: "Description", exact: true })).toHaveValue("Authoritative saved description");
   // And so does the list, which was not requested again: only the read before leaving can have told it the name.
   await page.getByRole("link", { name: "Back to agents", exact: true }).click();
@@ -658,7 +658,7 @@ test("foundation/seams old same-document links open the dialog at desktop and ph
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 720 }]) {
     await page.setViewportSize(viewport);
     await link.press("Enter");
-    await expect(dialog.getByRole("textbox", { name: "Name", exact: true })).toBeFocused();
+    await expect(dialog.getByRole("textbox", { name: "Name (required)", exact: true })).toBeFocused();
     await expect(dialog.getByRole("textbox")).toHaveCount(2);
     await expect(page).toHaveURL(/\/configuration\/agents\?/);
     await dialog.getByRole("button", { name: "Close dialog", exact: true }).click();
@@ -767,8 +767,8 @@ test("foundation/seams a rejected creation keeps the notice until a field change
   await agentsReady(page);
   await page.getByRole("button", { name: "New agent", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "New agent", exact: true });
-  const name = dialog.getByRole("textbox", { name: "Name", exact: true });
-  const description = dialog.getByRole("textbox", { name: "Description", exact: true });
+  const name = dialog.getByRole("textbox", { name: "Name (required)", exact: true });
+  const description = dialog.getByRole("textbox", { name: "Description (required)", exact: true });
   await name.fill("Weekly planner");
   await description.fill("Plans the week.");
   await dialog.getByRole("button", { name: "Create agent", exact: true }).click();

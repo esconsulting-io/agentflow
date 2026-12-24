@@ -107,16 +107,16 @@ async function save() {
             <AcornButton variant="primary" size="sm" :loading="busy"><button type="submit" :disabled="!ready">Save</button></AcornButton>
           </AcornStack>
           <AcornInlineAlert v-if="error" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>{{ error }}</div></AcornInlineAlert>
-          <AcornInput><AcornFormField label="Title"><input ref="first" v-model="editor.title" required :disabled="busy" /></AcornFormField></AcornInput>
+          <AcornInput><AcornFormField label="Title (required)"><input ref="first" v-model="editor.title" required :disabled="busy" /></AcornFormField></AcornInput>
           <AcornText v-if="'when' in draft" size="sm" tone="secondary"><span>Original time · {{ draft.when }}</span></AcornText>
           <AcornStack class="schedule" :inert="busy">
             <AcornStack v-for="endpoint in endpoints" :key="endpoint.date" direction="inline" class="times">
               <AcornDatePicker :value="editor[endpoint.date] ? [editor[endpoint.date]] : []" :time-zone="editor.timeZone || 'UTC'"
                 @acorn-date-picker-request="setDate(endpoint.date, $event.detail.value[0] ?? '')">
-                <AcornInput><AcornFormField :label="endpoint.label + ' date'"><input :name="endpoint.date" type="text" data-acorn-date-picker-input placeholder="YYYY-MM-DD" required /></AcornFormField></AcornInput>
+                <AcornInput><AcornFormField :label="endpoint.label + ' date (required)'"><input :name="endpoint.date" type="text" data-acorn-date-picker-input placeholder="YYYY-MM-DD" required /></AcornFormField></AcornInput>
                 <button type="button" data-acorn-date-picker-trigger :aria-label="'Choose ' + endpoint.time + ' date'"></button>
               </AcornDatePicker>
-              <AcornInput><AcornFormField :label="endpoint.label + ' time'" width="full"><input v-model="editor[endpoint.time]" :name="endpoint.time" type="time" required /></AcornFormField></AcornInput>
+              <AcornInput><AcornFormField :label="endpoint.label + ' time (required)'" width="full"><input v-model="editor[endpoint.time]" :name="endpoint.time" type="time" required /></AcornFormField></AcornInput>
             </AcornStack>
             <AcornCombobox :options="zones" search="local" :value="zones.find(zone => zone.value === editor?.timeZone) ?? null"
               @combobox-change-request="selectZone($event.detail.state.value)">

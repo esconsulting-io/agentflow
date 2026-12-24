@@ -7,16 +7,21 @@ import ModelPickerField from '../ModelPickerField.vue';
 import ItemDetailInformation from '../item-detail/ItemDetailInformation.vue';
 import {formatModelName,type ModelChoice} from '../../lib/model-display';
 import {guardrailFormConfiguration,guardrailFormDraft} from '../../lib/guardrail-validation';
+import {withRequiredLabels} from '../../lib/required-label';
 import type {GuardrailDraft} from '../../lib/guardrail-drafts';
 import type {GuardrailRecord,GuardrailModel} from '../../lib/guardrails';
 const props=defineProps<{record:GuardrailRecord;draft:GuardrailDraft;editing:boolean;disabled:boolean;models:GuardrailModel[];revision:number;errors?:Record<string,string>;creating?:boolean}>();
 const emit=defineEmits<{change:[draft:GuardrailDraft]}>();
-function createForm(){
+function createBaseForm(){
  const configuration=guardrailFormConfiguration(props.record,props.draft);
  if(!props.creating)return configuration;
  return{...configuration,fields:configuration.fields.filter(field=>field.key!=='cadence'),
   values:Object.fromEntries(Object.entries(configuration.values).filter(([key])=>key!=='cadence')),
   defaults:Object.fromEntries(Object.entries(configuration.defaults).filter(([key])=>key!=='cadence'))};
+}
+function createForm(){
+ const configuration=createBaseForm();
+ return props.editing?withRequiredLabels(configuration,props.record.evaluator_type==='llm'?['policy','replacement_message']:['replacement_message']):configuration;
 }
 const form=shallowRef(createForm());
 const formErrors=computed(()=>Object.fromEntries(Object.entries(props.errors??{}).filter(([key])=>form.value.fields.some(field=>field.key===key))));
@@ -71,7 +76,7 @@ async function copyModelId() {
           @configuration-change="change" />
       </fieldset>
       <template v-if="record.evaluator_type === 'llm'">
-        <ModelPickerField v-if="editing" label="Model" search-label="Search models"
+        <ModelPickerField v-if="editing" label="Model" required search-label="Search models"
           :choices="options" :model-value="modelId" :selection="pickerSelection" :error-message="errors?.model"
           :omit-selection-description="!modelId" :disabled="disabled || !options.length" layout="horizontal" size="md"
           @update:model-value="model => emit('change', { ...draft, model })" />

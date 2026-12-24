@@ -8,7 +8,7 @@ export async function startArtifactDesign(context:BrowserContext,page:Page,prepa
  await connectArtifacts(context,page,wire);
  await expect(page.getByRole('table',{name:'Artifact types',exact:true})).toBeVisible({timeout:15000});
  await page.getByRole('button',{name:'New artifact',exact:true}).click();
- await page.getByRole('textbox',{name:'Name',exact:true}).fill('  Seed title  ');await page.getByRole('textbox',{name:'Description',exact:true}).fill('  Seed description  ');
+ await page.getByRole('textbox',{name:'Name (required)',exact:true}).fill('  Seed title  ');await page.getByRole('textbox',{name:'Description (required)',exact:true}).fill('  Seed description  ');
  await page.getByRole('button',{name:'Open artifact design chat',exact:true}).click();
  await expect(page).toHaveURL(/\/chat\/conversations/,{timeout:3000});return wire;
 }

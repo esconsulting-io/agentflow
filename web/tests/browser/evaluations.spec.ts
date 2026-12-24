@@ -269,14 +269,14 @@ test.describe("question set creation", () => {
     await expect(sources.nth(1)).toHaveAccessibleName("Add manually");
     await expect(creation.getByRole("region", { name: "Questions", exact: true })).toBeHidden();
     const options = creation.getByRole("group", { name: "Question entry method", exact: true }).locator("[data-acorn-radio-options]");
-    const nameField = creation.locator("acorn-input").filter({ has: page.getByRole("textbox", { name: "Name", exact: true }) });
+    const nameField = creation.locator("acorn-input").filter({ has: page.getByRole("textbox", { name: "Name (required)", exact: true }) });
     const environment = creation.getByRole("group", { name: "Evaluation environment settings", exact: true });
     const questionFile = creation.locator("acorn-content-section").filter({ has: page.getByRole("heading", { name: "Question file", exact: true }) });
     await expectVerticalGap(title, options, 16);
     await expectVerticalGap(options, nameField, 16);
     await expectVerticalGap(nameField, environment, 16);
     await expectVerticalGap(environment, questionFile, 32);
-    await creation.getByRole("textbox", { name: "Name", exact: true }).fill("Onboarding review");
+    await creation.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Onboarding review");
     const downloaded = page.waitForEvent("download");
     await creation.getByRole("link", { name: "Download CSV template", exact: true }).click();
     const template = await downloaded;
@@ -292,8 +292,8 @@ test.describe("question set creation", () => {
     await expect(questions.getByRole("heading", { name: "Questions", exact: true })).toHaveCSS("font-size", fileTitleSize);
     await questions.getByRole("button", { name: "Edit question 1", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Edit question 1", exact: true });
-    await expect(dialog.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("Where can new hires find the employee handbook?");
-    await dialog.getByRole("textbox", { name: "Expected answer", exact: true }).fill("In the company wiki.");
+    await expect(dialog.getByRole("textbox", { name: "Question (required)", exact: true })).toHaveValue("Where can new hires find the employee handbook?");
+    await dialog.getByRole("textbox", { name: "Expected answer (required)", exact: true }).fill("In the company wiki.");
     await dialog.getByRole("button", { name: "Update question", exact: true }).click();
     await expect(questions.getByText("In the company wiki.", { exact: true })).toBeVisible();
     await file.setInputFiles({ name: "policies.csv", mimeType: "text/csv", buffer: Buffer.from("question,expected_answer\nWhere are the policies?,") });
@@ -309,7 +309,7 @@ test.describe("question set creation", () => {
     await page.goto(entry + "?tab=sets");
     await page.getByRole("button", { name: "New question set", exact: true }).click();
     const creation = page.getByRole("main", { name: "New question set", exact: true });
-    await creation.getByRole("textbox", { name: "Name", exact: true }).fill("Support review");
+    await creation.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Support review");
     await expect(creation.getByRole("radio", { name: "Add manually", exact: true })).toBeChecked();
     await expect(creation.getByRole("combobox", { name: "Question set environment", exact: true })).toBeVisible();
     await expect(creation.getByRole("link", { name: "Download CSV template", exact: true })).toBeHidden();
@@ -345,7 +345,7 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await creation.getByRole("button", { name: "Close question set creation" }).click();
   await expect(launcher).toBeFocused();
   await launcher.click();
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Review readiness");
+  await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Review readiness");
   await addFirstManualQuestion(page, "Where is the checklist?", "In the handbook.");
   await page.getByRole("button", { name: "Save question set" }).click();
   const set = page.getByRole("link", { name: "Review readiness", exact: true });
@@ -363,7 +363,7 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await expect(section.getByRole("button", { name: "Add questions", exact: true })).toBeVisible();
   expect((await addQuestions.boundingBox())!.y).toBeLessThan((await setEnvironment.boundingBox())!.y);
   expect((await setEnvironment.boundingBox())!.y).toBeLessThan((await search.boundingBox())!.y);
-  await expect(main.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(0);
+  await expect(main.getByRole("textbox", { name: "Name (required)", exact: true })).toHaveCount(0);
   await search.fill("billing");
   await expect(main.getByRole("heading", { name: "No matching questions", exact: true })).toBeVisible();
   await expect(main.getByRole("button", { name: "Clear filters", exact: true })).toBeHidden();
@@ -392,11 +392,11 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   const settings = page.getByRole("dialog", { name: "Question 1", exact: true });
   const content = settings.getByRole("region", { name: "Question and answer" });
   await expect(content.getByRole("heading", { name: "Question and answer" })).toBeVisible();
-  await expect(content.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("Where is the checklist?");
+  await expect(content.getByRole("textbox", { name: "Question (required)", exact: true })).toHaveValue("Where is the checklist?");
   const environment = settings.getByRole("region", { name: "Evaluation environment" });
   await expect(environment.getByRole("combobox", { name: "Environment", exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: /Add question|Add follow-up/ })).toHaveCount(0);
-  await settings.getByRole("textbox", { name: "Expected answer", exact: true }).fill("In the support handbook.");
+  await settings.getByRole("textbox", { name: "Expected answer (required)", exact: true }).fill("In the support handbook.");
   await clickSettledClose(settings.getByRole("button", { name: "Close question settings" }));
   await expect(questions.getByRole("cell", { name: "In the support handbook.", exact: true })).toBeVisible();
   await first.click();
@@ -417,8 +417,8 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Where is the checklist?", exact: true }).click();
   const followUp = page.getByRole("dialog", { name: "Follow-up 1 for question 1", exact: true });
   await expect(followUp.getByText("Applies to every turn in this question.", { exact: true })).toBeVisible();
-  await followUp.getByRole("textbox", { name: "Question", exact: true }).fill("Who keeps it up to date?");
-  await followUp.getByRole("textbox", { name: "Expected answer", exact: true }).fill("The support lead.");
+  await followUp.getByRole("textbox", { name: "Question (required)", exact: true }).fill("Who keeps it up to date?");
+  await followUp.getByRole("textbox", { name: "Expected answer (required)", exact: true }).fill("The support lead.");
   await page.keyboard.press("Escape");
   await expect(followUp).toBeHidden();
   await expect(addQuestions).toBeFocused();
@@ -426,8 +426,8 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Add question", exact: true }).click();
   const second = page.getByRole("dialog", { name: "Question 2", exact: true });
   for (const [label, example] of [
-    ["Question", "e.g. Where is the onboarding checklist?"],
-    ["Expected answer", "e.g. It’s in the employee handbook."],
+    ["Question (required)", "e.g. Where is the onboarding checklist?"],
+    ["Expected answer (required)", "e.g. It’s in the employee handbook."],
     ["Expected tools for turn 1", "e.g. load_wiki"],
     ["Forbidden tools for turn 1", "e.g. send_email"],
   ]) {
@@ -435,8 +435,8 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
     await expect(field).toBeEmpty();
     await expect(field).toHaveAttribute("placeholder", example);
   }
-  await second.getByRole("textbox", { name: "Question", exact: true }).fill("When should I review it?");
-  await second.getByRole("textbox", { name: "Expected answer", exact: true }).fill("Before taking the first support shift.");
+  await second.getByRole("textbox", { name: "Question (required)", exact: true }).fill("When should I review it?");
+  await second.getByRole("textbox", { name: "Expected answer (required)", exact: true }).fill("Before taking the first support shift.");
   await page.keyboard.press("Escape");
   await setEnvironment.click();
   await page.getByRole("option", { name: "Support handbook", exact: true }).click();
@@ -482,7 +482,7 @@ test("local/lab.evals.run.setup", async ({ page }) => {
   const judgePicker = judge.getByRole("button", { name: /^Model and reasoning/ });
   const agentLabel = wizard.locator("acorn-form-field label").filter({ hasText: "Agent under test" });
   const cap = limits.getByRole("switch", { name: "Limit run cost", exact: true });
-  const cost = limits.getByRole("textbox", { name: "Maximum cost (USD)", exact: true });
+  const cost = limits.getByRole("textbox", { name: "Maximum cost (USD) (required)", exact: true });
   await expect(cap).not.toBeChecked();
   await expect(cost).toBeHidden();
   await cap.press("Space");
@@ -494,7 +494,7 @@ test("local/lab.evals.run.setup", async ({ page }) => {
     [wizard.getByText("Agent under test", { exact: true }), agent],
     [wizard.getByText("Question sets", { exact: true }), questionField],
     [judge.locator("label"), judgePicker],
-    [limits.getByText("Maximum cost (USD)", { exact: true }), cost],
+    [limits.getByText("Maximum cost (USD) (required)", { exact: true }), cost],
   ] as const;
   for (const width of [1280, 360]) {
     await page.setViewportSize({ width, height: 900 });
@@ -765,7 +765,7 @@ test("local/lab.evals.run.lifecycle", async ({ page }) => {
   await expect(wizard.getByText(/^Saved questions from this run/)).toBeVisible();
   await expect(headroomRail(page).getByRole("term")).toHaveText(["Shared remaining", "Personal remaining"]);
   await expect(wizard.getByRole("switch", { name: "Limit run cost", exact: true })).toBeChecked();
-  await expect(wizard.getByRole("textbox", { name: "Maximum cost (USD)", exact: true })).toHaveValue("2.00");
+  await expect(wizard.getByRole("textbox", { name: "Maximum cost (USD) (required)", exact: true })).toHaveValue("2.00");
   await expect(page.getByRole("tablist", { name: "Evaluation run sections" })).toBeHidden();
   await expect(wizard.getByRole("combobox", { name: "Agent under test" })).toHaveText("Support agent");
   await expect(wizard.getByRole("button", { name: /^Model and reasoning.*GPT-5.4 Mini/ })).toBeVisible();
@@ -1044,7 +1044,7 @@ test("creating questions during setup keeps the draft and selects the saved set"
   await chooseCandidateSettings(page, wizard, "GPT-5.4", "Low");
   await wizard.getByRole("button", { name: "New question set" }).click();
   const editor = page.getByRole("main", { name: "New question set", exact: true });
-  await editor.getByRole("textbox", { name: "Name", exact: true }).fill("Returns policy");
+  await editor.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Returns policy");
   await addFirstManualQuestion(page, "How long do I have to return an order?", "14 days.");
   await editor.getByRole("button", { name: "Save question set" }).click();
   await expect(name).toHaveValue("Returns desk");
@@ -1865,7 +1865,7 @@ test("local/lab.evals.question-sets.manage imports questions and retains recorde
   await page.goto(entry);
   await page.getByRole("tab", { name: "Question sets" }).click();
   await page.getByRole("button", { name: "New question set" }).click();
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Tool expectations");
+  await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Tool expectations");
   await page.getByText("Upload", { exact: true }).click();
   const picker = page.getByRole("button", { name: "Choose question file", exact: true });
   await expect(picker).toBeVisible();
@@ -1879,7 +1879,7 @@ test("local/lab.evals.question-sets.manage imports questions and retains recorde
   const createSave = page.getByRole("button", { name: "Save question set", exact: true });
   await page.getByRole("button", { name: "Where is the onboarding guide?", exact: true }).click();
   const review = page.getByRole("dialog", { name: "Edit question 1", exact: true });
-  await review.getByRole("textbox", { name: "Expected answer", exact: true }).fill("In the People Operations handbook.");
+  await review.getByRole("textbox", { name: "Expected answer (required)", exact: true }).fill("In the People Operations handbook.");
   await review.getByRole("button", { name: "Update question", exact: true }).click();
   await expect(createSave).toBeEnabled();
   await createSave.click();
@@ -1911,7 +1911,7 @@ test("the question drawer uses the floating draft bar and keeps the last field r
   const bar = drawer.locator(".drawer-save-overlay");
   const save = drawer.getByRole("button", { name: "Save question", exact: true });
   const floatingSave = bar.getByRole("button", { name: "Save question", exact: true });
-  const answer = drawer.getByRole("textbox", { name: "Expected answer", exact: true });
+  const answer = drawer.getByRole("textbox", { name: "Expected answer (required)", exact: true });
   await expect(drawer).toBeVisible();
   await expect(floatingSave).toHaveCount(0);
   const original = await answer.inputValue();
@@ -2001,7 +2001,7 @@ test("question settings keep mock edits in a responsive companion pane", async (
   await edit.click();
   await expect(split).toHaveAttribute("view", "companion");
   await expect(response).toHaveValue(JSON.stringify(JSON.parse(mock), null, 2));
-  await expect(drawer.getByRole("textbox", { name: "Expected answer", exact: true })).toBeHidden();
+  await expect(drawer.getByRole("textbox", { name: "Expected answer (required)", exact: true })).toBeHidden();
   await expect(saveQuestion).toBeHidden();
   await drawer.getByRole("button", { name: "Back to details", exact: true }).click();
   await expect(edit).toBeFocused();

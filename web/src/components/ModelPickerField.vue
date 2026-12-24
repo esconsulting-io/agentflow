@@ -21,6 +21,7 @@ const props = defineProps<{
   status?: 'ready' | 'loading' | 'error';
   statusMessage?: string;
   emptyMessage?: string;
+  required?: boolean;
 }>();
 const value = defineModel<string>({ required: true });
 const trigger = ref<HTMLButtonElement | null>(null);
@@ -29,6 +30,7 @@ const selectedId = useId();
 const descriptionId = useId();
 const key = (value: string) => `choice:${value}`;
 const selected = computed(() => props.selection ?? props.choices.find(choice => choice.value === value.value));
+const fieldLabel = computed(() => props.required ? `${props.label} (required)` : props.label);
 const searchLabel = computed(() => props.searchLabel ?? `Search ${props.label.toLowerCase()} options`);
 const options = computed<readonly ModelPickerOption[]>(() => props.choices.map(choice => ({
   ...choice,
@@ -49,10 +51,10 @@ function choose(event: CustomEvent<ModelPickerChangeRequestDetail>) {
 </script>
 
 <template>
-  <AcornFormField :layout="layout" :label="label" :help-text="helpText" :error-message="errorMessage">
+  <AcornFormField :layout="layout" :label="fieldLabel" :help-text="helpText" :error-message="errorMessage">
     <AcornModelPicker :options="options" :value="key(value)" show-unavailable-models @model-picker-change-request="choose">
       <AcornCombobox search="local" :size="size" :status="status" :status-message="statusMessage" :empty-message="emptyMessage">
-        <button :id="controlId" ref="trigger" type="button" data-acorn-combobox-control :aria-label="triggerLabel ?? label"
+        <button :id="controlId" ref="trigger" type="button" data-acorn-combobox-control :aria-label="triggerLabel ?? fieldLabel"
           :aria-describedby="[!omitSelectionDescription && selectedId, $slots.description && descriptionId].filter(Boolean).join(' ') || undefined"
           :aria-invalid="errorMessage ? 'true' : undefined" :disabled="disabled">
           <AcornModelChip v-if="selected?.model" :id="selectedId" :model="selected.model" :data-model-picker-fallback-label="selected.label" :provider="selected.provider" presentation="inline" />

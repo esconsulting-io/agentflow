@@ -10,13 +10,13 @@ test('invalid metadata preserves the session result until a write is accepted',a
  const service=await installIntegrationTesting(page);service.persistTestMetadata=false;
  await editIntegration(page);await panel(page).getByRole('button',{name:'Test connection',exact:true}).click();
  await expect(savedStatus(page)).toContainText('Passed this session');
- await panel(page).getByLabel('Name',{exact:true}).fill('');await saveIntegration(page).click();
- await expect(panel(page).getByLabel('Name',{exact:true})).toHaveAttribute('aria-invalid','true');
+ await panel(page).getByLabel('Name (required)',{exact:true}).fill('');await saveIntegration(page).click();
+ await expect(panel(page).getByLabel('Name (required)',{exact:true})).toHaveAttribute('aria-invalid','true');
  await expect(inventoryRow(page)).toContainText('Passed this session');
  await expect(savedStatus(page)).toContainText('Passed this session');
  expect(service.settings.calls.filter(call=>call.operation==='update-integration')).toHaveLength(0);
  service.settings.failure.set('retrieve-integration',{status:503,body:{message:'Readback unavailable.'}});
- await panel(page).getByLabel('Name',{exact:true}).fill('Updated inventory');await saveIntegration(page).click();
+ await panel(page).getByLabel('Name (required)',{exact:true}).fill('Updated inventory');await saveIntegration(page).click();
  await expect(panel(page).getByRole('alert')).toContainText('Couldn’t confirm the saved changes');
  const updated=page.getByRole('table',{name:'Integrations',exact:true}).getByRole('row').filter({hasText:'Updated inventory'});
  await expect(updated).toContainText('No saved result');await expect(updated).not.toContainText('this session');
@@ -35,7 +35,7 @@ test('a rejected metadata save preserves pending test verification and its recov
  await editIntegration(page);await panel(page).getByRole('button',{name:'Test connection',exact:true}).click();
  await expect(savedStatus(page)).toContainText('Verifying result');
  service.settings.failure.set('update-integration',{status:503,body:{message:'Save rejected.'}});
- await panel(page).getByLabel('Name',{exact:true}).fill('Retained draft');await saveIntegration(page).click();
+ await panel(page).getByLabel('Name (required)',{exact:true}).fill('Retained draft');await saveIntegration(page).click();
  await expect(panel(page).getByRole('alert').filter({hasText:'The integration request was rejected.'})).toBeVisible();
  await expect(inventoryRow(page)).toContainText('Verifying result');
  await expect(savedStatus(page)).toContainText('Verifying result');
@@ -43,7 +43,7 @@ test('a rejected metadata save preserves pending test verification and its recov
  await panel(page).getByRole('button',{name:'Check saved integration',exact:true}).click();
  await expect(savedStatus(page)).toContainText('Failed this session');
  await expect(inventoryRow(page)).toContainText('Failed this session');
- await expect(panel(page).getByLabel('Name',{exact:true})).toHaveValue('Retained draft');
+ await expect(panel(page).getByLabel('Name (required)',{exact:true})).toHaveValue('Retained draft');
  expect(service.calls).toHaveLength(1);
 });
 

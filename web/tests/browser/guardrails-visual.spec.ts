@@ -33,7 +33,7 @@ test('Guardrails shows provider logos in the Model column and picker', async ({ 
  await search.fill('');
  await openGuardrail(page);
  await editGuardrail(page);
- const picker = guardrailPanel(page).locator('acorn-model-picker').getByRole('button', { name: 'Model', exact: true });
+ const picker = guardrailPanel(page).locator('acorn-model-picker').getByRole('button', { name: 'Model (required)', exact: true });
  await expect(picker.locator('acorn-model-chip svg')).toBeVisible();
  await expect(picker).toHaveAccessibleDescription(`OpenAI - ${preferredName}`);
  await picker.press('Enter');
@@ -72,7 +72,7 @@ test('Tenant edit keeps the read-only Model ID aligned and copyable', async ({ p
 
  const details = guardrailPanel(page);
  await expect(details.getByRole('heading', { name: 'PII detection', exact: true })).toBeVisible();
- await expect(details.getByRole('textbox', { name: 'Policy', exact: true })).toBeVisible();
+ await expect(details.getByRole('textbox', { name: 'Policy (required)', exact: true })).toBeVisible();
  const modelId = details.getByRole('group', { name: 'Model ID', exact: true });
  await expect(modelId.getByText('openai/mini', { exact: true })).toBeVisible();
  const labelBox = await details.getByText('Model ID', { exact: true }).boundingBox();
@@ -113,7 +113,7 @@ test('Duplicate model names keep their routes visible and copyable', async ({ pa
  await capture(page, 'model-chip-details-phone');
 
  await editGuardrail(page);
- const picker = details.getByRole('button', { name: 'Model', exact: true });
+ const picker = details.getByRole('button', { name: 'Model (required)', exact: true });
  await picker.click();
  await expect(page.getByRole('option', { name: `${name} · ${first}`, exact: true })).toBeVisible();
  const secondOption = page.getByRole('option', { name: `${name} · ${second}`, exact: true });
@@ -127,7 +127,7 @@ test('Duplicate model names keep their routes visible and copyable', async ({ pa
 
 test('Guardrails native composition, keyboard and rendered evidence',async({page})=>{
  const api=await installGuardrails(page);await openGuardrails(page);await expect(guardrailsTable(page).locator('tbody tr')).toHaveCount(3);await capture(page,'gp01-collection-wide');
- await openGuardrail(page);await editGuardrail(page);await guardrailPanel(page).getByRole('textbox',{name:'Policy',exact:true}).fill('Preview policy changes');await expect(guardrailPanel(page).getByRole('button',{name:'Save',exact:true})).toBeEnabled();await capture(page,'gp04-tenant-draft-wide');
+ await openGuardrail(page);await editGuardrail(page);await guardrailPanel(page).getByRole('textbox',{name:'Policy (required)',exact:true}).fill('Preview policy changes');await expect(guardrailPanel(page).getByRole('button',{name:'Save',exact:true})).toBeEnabled();await capture(page,'gp04-tenant-draft-wide');
  for(const dir of ['ltr','rtl']){await page.setViewportSize({width:390,height:844});await page.emulateMedia({reducedMotion:'reduce'});await page.locator('html').evaluate((el,d)=>el.setAttribute('dir',d),dir);await expect(guardrailPanel(page).getByRole('button',{name:'Save',exact:true})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await guardrailPanel(page).getByRole('button',{name:'Save',exact:true}).scrollIntoViewIfNeeded();await expect(guardrailPanel(page).getByRole('button',{name:'Save',exact:true})).toBeInViewport({ratio:1});await expect(guardrailPanel(page).getByRole('button',{name:'Clear changes',exact:true})).toBeInViewport({ratio:1});await capture(page,`gp04-tenant-draft-narrow-${dir}`);}
  await page.setViewportSize({width:1600,height:1000});await page.locator('html').evaluate(el=>el.setAttribute('dir','ltr'));await clickSettledClose(guardrailPanel(page).getByRole('button',{name:'Close guardrail details',exact:true}));await expect(guardrailsTable(page).getByRole('button',{name:'PII detection',exact:true})).toBeFocused();
  const mentions=page.getByRole('navigation',{name:'Area pages',exact:true}).getByRole('link',{name:'Mentions',exact:true});await mentions.press('Enter');await expect(page.getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();await capture(page,'gp06-keep-discard');await page.getByRole('button',{name:'Keep editing',exact:true}).press('Enter');await expect(mentions).toBeFocused();await openGuardrail(page);await guardrailPanel(page).getByRole('button',{name:'Clear changes',exact:true}).click();await clickSettledClose(guardrailPanel(page).getByRole('button',{name:'Close guardrail details',exact:true}));
@@ -151,7 +151,7 @@ test('Long multilingual guardrail identity and description remain usable on a ph
  await expect(main.getByRole('region', { name: 'Configuration', exact: true })).toBeVisible();
 
  await editGuardrail(page);
- await details.getByRole('textbox', { name: 'Policy', exact: true }).fill('Long content draft');
+ await details.getByRole('textbox', { name: 'Policy (required)', exact: true }).fill('Long content draft');
  const save = details.getByRole('button', { name: 'Save', exact: true });
  await save.scrollIntoViewIfNeeded();
  await expect(save).toBeInViewport({ ratio: 1 });

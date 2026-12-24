@@ -59,10 +59,10 @@ async function submit() {
       <AcornForm layout="vertical" control-size="md">
         <form :id="formId" novalidate @submit.prevent="submit">
           <AcornStack>
-            <AcornInput><AcornFormField label="Name" :error-message="nameError">
+            <AcornInput><AcornFormField label="Name (required)" :error-message="nameError">
               <input ref="nameInput" name="name" placeholder="e.g. Weekly planner" required :value="name" :disabled="!editable" @input="change('name', $event)">
             </AcornFormField></AcornInput>
-            <AcornTextArea><AcornFormField label="Description" :error-message="descriptionError">
+            <AcornTextArea><AcornFormField label="Description (required)" :error-message="descriptionError">
               <textarea ref="descriptionInput" name="description" placeholder="Describe what this agent helps with." required rows="3" :value="description" :disabled="!editable" @input="change('description', $event)" />
             </AcornFormField></AcornTextArea>
             <AcornFormField label="Reply behavior">

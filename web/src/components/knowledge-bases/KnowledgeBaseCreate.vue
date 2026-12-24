@@ -218,7 +218,7 @@ watch(()=>props.validationAttempt,async()=>{
        </AcornInlineAlert>
        <AcornText v-else size="sm" role="status"><p>{{ suggestionState==='applied' ? 'Review the suggested details and indexing settings before creating.' : 'Sends a text sample to your workspace model. AI usage applies.' }}</p></AcornText>
       </template>
-      <AcornInput><AcornFormField label="Name" :error-message="errors.name??''">
+      <AcornInput><AcornFormField label="Name (required)" :error-message="errors.name??''">
        <input name="name" required :value="draft.name" @input="common('name',$event)">
       </AcornFormField></AcornInput>
       <AcornTextArea><AcornFormField label="Description" :error-message="errors.description??''">

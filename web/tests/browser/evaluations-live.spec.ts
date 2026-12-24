@@ -21,7 +21,7 @@ const setHeading = (page: Page, name: string) => page.getByRole("heading", { nam
 async function renameSet(page: Page, name: string) {
   await chooseSetAction(setActionsHost(page), "Rename question set");
   const dialog = page.getByRole("dialog", { name: "Rename question set", exact: true });
-  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  await dialog.getByRole("textbox", { name: "Name (required)", exact: true }).fill(name);
   await dialog.getByRole("button", { name: "Apply name", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(setHeading(page, name)).toBeVisible();
@@ -176,7 +176,7 @@ test("a scored candidate opens validation and agent creation from its header men
   await trigger.click();
   await menu.getByRole("menuitem", { name: "Create agent from configuration", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Create agent from configuration", exact: true });
-  await expect(dialog.getByRole("textbox", { name: "New agent name", exact: true })).toBeFocused();
+  await expect(dialog.getByRole("textbox", { name: "New agent name (required)", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(trigger).toBeFocused();
@@ -256,7 +256,7 @@ test("evaluation preflight requires reasoning and retries only the matching laun
   await expect(headroom.getByText("$18.00", { exact: true })).toBeVisible();
   expect(preflights).toHaveLength(0);
   await cap.check();
-  await wizard.getByRole("textbox", { name: "Maximum cost (USD)", exact: true }).fill("10");
+  await wizard.getByRole("textbox", { name: "Maximum cost (USD) (required)", exact: true }).fill("10");
   await wizard.getByRole("combobox", { name: "Question sets", exact: true }).click();
   await page.getByRole("option", { name: other.name, exact: true }).click();
   await wizard.getByRole("combobox", { name: "Question sets", exact: true }).press("Escape");
@@ -606,7 +606,7 @@ test("saving a question in the drawer preserves draft edits to other turns and s
   await questions.getByRole("button", { name: "Add questions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Add question", exact: true }).click();
   const newDrawer = page.getByRole("dialog", { name: "Question 3", exact: true });
-  await newDrawer.getByRole("textbox", { name: "Question", exact: true }).fill("How should we record the escalation?");
+  await newDrawer.getByRole("textbox", { name: "Question (required)", exact: true }).fill("How should we record the escalation?");
   await newDrawer.getByRole("textbox", { name: "Expected answer" }).fill("Add a note to the case.");
   const addSave = newDrawer.getByRole("button", { name: "Save question", exact: true });
   await expect(addSave).toBeInViewport();
@@ -1306,7 +1306,7 @@ test("a lost create response lets the user check the catalog without resending t
   const wire = await open(context, page);
   await page.getByRole("tab", { name: "Question sets", exact: true }).click();
   await page.getByRole("button", { name: "New question set", exact: true }).click();
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Support handover checks");
+  await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Support handover checks");
   await addFirstManualQuestion(page, "Where is the handover checklist?", "In the support handbook.");
   let creates = 0;
   await page.route(/\/api\/v1\/evals\/question-sets$/, async route => {
@@ -1325,7 +1325,7 @@ test("a lost create response lets the user check the catalog without resending t
   await expect(save).toBeDisabled();
   await check.click();
   await page.getByRole("button", { name: "Keep editing", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Support handover checks");
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toHaveValue("Support handover checks");
   await check.click();
   await page.getByRole("button", { name: "Discard changes", exact: true }).click();
   await expect(page.getByRole("link", { name: "Support handover checks", exact: true })).toBeVisible();
@@ -1369,7 +1369,7 @@ test("a pending mock template blocks saving and clearing the question draft", as
 
   await page.getByRole("button", { name: "Where is the handbook?", exact: true }).click();
   const drawer = page.getByRole("dialog", { name: "Question 1", exact: true });
-  const answer = drawer.getByRole("textbox", { name: "Expected answer", exact: true });
+  const answer = drawer.getByRole("textbox", { name: "Expected answer (required)", exact: true });
   await answer.fill("Open it from the onboarding workspace.");
   const save = drawer.getByRole("button", { name: "Save question", exact: true });
   const clear = drawer.getByRole("button", { name: "Clear", exact: true });

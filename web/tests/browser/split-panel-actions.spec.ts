@@ -8,7 +8,7 @@ import {editIntegration,installIntegrationSettings,integrationPanel} from './int
 test('MCP footer appears only for changed values and Clear restores fields and replacement secrets',async({page})=>{
  const api=await installMcpDiscovery(page);
  await openServer(page);
- const panel=mcpPanel(page),name=panel.getByLabel('Display name',{exact:true});
+ const panel=mcpPanel(page),name=panel.getByLabel('Display name (required)',{exact:true});
  const footer=panel.locator('.unsaved-changes-framed');
  await expect(footer).toHaveCount(0);
  await expect(removeServerTrigger(page)).toBeVisible();
@@ -38,7 +38,7 @@ test('MCP Save preserves a failed credential draft after saving metadata and ret
  const api=await installMcpDiscovery(page),pending=deferred();
  await openServer(page);
  const panel=mcpPanel(page),footer=panel.locator('.unsaved-changes-framed');
- await panel.getByLabel('Display name',{exact:true}).fill('Saved connector');
+ await panel.getByLabel('Display name (required)',{exact:true}).fill('Saved connector');
  await panel.getByLabel('Header 1',{exact:true}).fill('X-Replacement');
  await panel.getByLabel('Value 1',{exact:true}).fill('fixture-only-new');
  api.settings.failures.set('upsert-mcp-credential',{status:503,body:{message:'Credential replacement rejected.'}});
@@ -65,14 +65,14 @@ test('MCP Save validates credentials before writing changed metadata',async({pag
  const api=await installMcpDiscovery(page);
  await openServer(page);
  const panel=mcpPanel(page);
- await panel.getByLabel('Display name',{exact:true}).fill('Uncommitted connector');
+ await panel.getByLabel('Display name (required)',{exact:true}).fill('Uncommitted connector');
  await panel.getByLabel('Header 1',{exact:true}).fill('Invalid header name');
  await panel.getByLabel('Value 1',{exact:true}).fill('fixture-only-new');
  await panel.getByRole('button',{name:'Save',exact:true}).click();
  await expect(panel.getByRole('alert')).toContainText('HTTP header names');
  expect(api.settings.calls).toHaveLength(0);
  expect(api.settings.inspect().server?.display_name).toBe('Static connector');
- await expect(panel.getByLabel('Display name',{exact:true})).toHaveValue('Uncommitted connector');
+ await expect(panel.getByLabel('Display name (required)',{exact:true})).toHaveValue('Uncommitted connector');
  await expect(panel.getByRole('button',{name:'Clear',exact:true})).toBeEnabled();
 });
 
@@ -108,19 +108,19 @@ test('integration Clear restores saved values without a write and failed Save re
  const panel=integrationPanel(page),footer=panel.locator('.unsaved-changes-framed');
  await expect(footer).toHaveCount(0);
  await expect(panel.getByRole('button',{name:'Save and test',exact:true})).toHaveCount(0);
- await panel.getByLabel('Name',{exact:true}).fill('Discarded integration');
+ await panel.getByLabel('Name (required)',{exact:true}).fill('Discarded integration');
  await panel.getByLabel('API key',{exact:true}).fill('fixture-only-discard');
  await footer.getByRole('button',{name:'Clear',exact:true}).click();
- await expect(panel.getByLabel('Name',{exact:true})).toHaveValue('Inventory API');
+ await expect(panel.getByLabel('Name (required)',{exact:true})).toHaveValue('Inventory API');
  await expect(panel.getByLabel('API key',{exact:true})).toHaveValue('');
  await expect(footer).toHaveCount(0);
  expect(api.calls.filter(call=>call.operation!=='retrieve-integration')).toHaveLength(0);
  api.failure.set('update-integration',{status:503,body:{message:'Save rejected.'}});
- await panel.getByLabel('Name',{exact:true}).fill('Retained integration');
+ await panel.getByLabel('Name (required)',{exact:true}).fill('Retained integration');
  await footer.getByRole('button',{name:'Save',exact:true}).click();
  await expect(panel.getByRole('alert')).toContainText('request was rejected');
  await expect(footer).toContainText('There are unsaved changes');
- await expect(panel.getByLabel('Name',{exact:true})).toHaveValue('Retained integration');
+ await expect(panel.getByLabel('Name (required)',{exact:true})).toHaveValue('Retained integration');
  api.failure.clear();
  await footer.getByRole('button',{name:'Save',exact:true}).click();
  await expect(panel).toHaveCount(0);

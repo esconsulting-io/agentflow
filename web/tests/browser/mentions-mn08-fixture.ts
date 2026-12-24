@@ -26,6 +26,6 @@ export const createPanel=(page:Page)=>page.getByRole('dialog',{name:'New mention
 export const newMention=(page:Page)=>page.getByRole('button',{name:'New mention',exact:true});
 export async function openCreate(page:Page){await expect(newMention(page)).toBeEnabled();await newMention(page).click();await expect(createPanel(page)).toBeVisible();}
 export async function fillCreate(page:Page,name='Escalation',key='escalation'){
- await createPanel(page).getByLabel('Name',{exact:true}).fill(name);await createPanel(page).getByLabel('Identifier',{exact:true}).fill(key);await createPanel(page).getByLabel('Choice 1 name',{exact:true}).fill('Routine');
+ await createPanel(page).getByLabel('Name (required)',{exact:true}).fill(name);await createPanel(page).getByLabel('Identifier (required)',{exact:true}).fill(key);await createPanel(page).getByLabel('Choice 1 name',{exact:true}).fill('Routine');
 }
 export const createSubmit=(page:Page)=>createPanel(page).getByRole('button',{name:'Create mention',exact:true});

@@ -140,7 +140,7 @@ onBeforeUnmount(() => lifetime.abort());
                   :disabled="busy || !!retryKey || unavailable || candidates.length >= 2 && !candidates.includes(slot.id)"
                   @change="chooseCandidate(slot.id, ($event.target as HTMLInputElement).checked)">{{ slot.name }}</label></AcornCheckbox>
               </AcornStack>
-              <AcornInput><AcornFormField label="Maximum cost (USD)"><input v-model="cap" inputmode="decimal" required maxlength="16" :disabled="busy || !!retryKey || unavailable"></AcornFormField></AcornInput>
+              <AcornInput><AcornFormField label="Maximum cost (USD) (required)"><input v-model="cap" inputmode="decimal" required maxlength="16" :disabled="busy || !!retryKey || unavailable"></AcornFormField></AcornInput>
             </AcornStack></form></AcornForm>
           </AcornStack></AcornBox>
         </div>

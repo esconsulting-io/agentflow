@@ -17,7 +17,7 @@ const draftReply = [
 async function editDraftAnswer(page: Page, answer: string) {
   await page.getByRole('button', { name: 'Edit question 1', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit question 1' });
-  await dialog.getByRole('textbox', { name: 'Expected answer', exact: true }).fill(answer);
+  await dialog.getByRole('textbox', { name: 'Expected answer (required)', exact: true }).fill(answer);
   await dialog.getByRole('button', { name: 'Update draft question' }).click();
   await expect(dialog).toBeHidden();
 }
@@ -126,8 +126,8 @@ test('narrow draft rows keep their headers and edit icons while long text is tru
     await page.screenshot({ path: info.outputPath('question-set-sticky-headers.png'), animations: 'disabled' });
     await table.getByRole('button', { name: 'Edit question 10', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Edit question 10' });
-    await expect(dialog.getByRole('textbox', { name: 'Question', exact: true })).toHaveValue(turns[9]!.question);
-    await expect(dialog.getByRole('textbox', { name: 'Expected answer', exact: true })).toHaveValue(turns[9]!.expected_answer);
+    await expect(dialog.getByRole('textbox', { name: 'Question (required)', exact: true })).toHaveValue(turns[9]!.question);
+    await expect(dialog.getByRole('textbox', { name: 'Expected answer (required)', exact: true })).toHaveValue(turns[9]!.expected_answer);
   } finally { await close(); }
 });
 
@@ -181,10 +181,10 @@ test('assistant question set drafts save once, recover the link and reopen', asy
     const questions = page.getByRole('region', { name: 'Questions', exact: true });
     const add = questions.locator('[slot="actions"]').getByRole('button', { name: 'Add question', exact: true });
     const title = page.getByRole('heading', { name: 'Create new question set', exact: true });
-    const setName = page.getByRole('textbox', { name: 'Name', exact: true });
+    const setName = page.getByRole('textbox', { name: 'Name (required)', exact: true });
     const edit = page.getByRole('button', { name: 'Edit question 1', exact: true });
     const dialog = page.getByRole('dialog', { name: 'Edit question 1' });
-    const expected = dialog.getByRole('textbox', { name: 'Expected answer', exact: true });
+    const expected = dialog.getByRole('textbox', { name: 'Expected answer (required)', exact: true });
     await expect(title).toBeVisible();
     await expect(setName).toHaveValue(name);
     expect(await setName.evaluate(input => input.closest('[slot="header-content"]')?.tagName)).toBe('DIV');
@@ -238,17 +238,17 @@ test('assistant question set drafts save once, recover the link and reopen', asy
     await addDialog.locator('header').getByRole('button', { name: 'Close dialog', exact: true }).click();
     await expect(add).toBeFocused();
     await add.click();
-    await addDialog.getByRole('textbox', { name: 'Question', exact: true }).fill('Who maintains the checklist?');
-    await addDialog.getByRole('textbox', { name: 'Expected answer', exact: true }).fill('The support lead.');
+    await addDialog.getByRole('textbox', { name: 'Question (required)', exact: true }).fill('Who maintains the checklist?');
+    await addDialog.getByRole('textbox', { name: 'Expected answer (required)', exact: true }).fill('The support lead.');
     await addDialog.getByRole('button', { name: 'Add follow-up' }).click();
-    await addDialog.getByRole('textbox', { name: 'Follow-up 1', exact: true }).fill('How often is it reviewed?');
-    await addDialog.getByRole('textbox', { name: 'Expected answer for follow-up 1', exact: true }).fill('Every month.');
+    await addDialog.getByRole('textbox', { name: 'Follow-up 1 (required)', exact: true }).fill('How often is it reviewed?');
+    await addDialog.getByRole('textbox', { name: 'Expected answer for follow-up 1 (required)', exact: true }).fill('Every month.');
     await addDialog.getByRole('button', { name: 'Add question', exact: true }).click();
     await expect(add).toBeFocused();
     await expect(page.getByText('How often is it reviewed?', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Edit question 2, follow-up 1', exact: true }).click();
     const followUpDialog = page.getByRole('dialog', { name: 'Edit question 2' });
-    await expect(followUpDialog.getByRole('textbox', { name: 'Follow-up 1', exact: true })).toHaveValue('How often is it reviewed?');
+    await expect(followUpDialog.getByRole('textbox', { name: 'Follow-up 1 (required)', exact: true })).toHaveValue('How often is it reviewed?');
     await followUpDialog.getByRole('button', { name: 'Remove question', exact: true }).click();
     await expect(page.getByText('How often is it reviewed?', { exact: true })).toHaveCount(0);
     await setName.fill('Support handover checklist');

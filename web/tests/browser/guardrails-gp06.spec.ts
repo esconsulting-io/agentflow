@@ -3,7 +3,7 @@ import {installGuardrails,guardrailsTable,guardrailPanel,openGuardrails,openGuar
 import {guardrailsDeferred} from '../fixtures/guardrails-api';
 import { clickSettledClose } from './drawer-actions';
 test.use({viewport:{width:1600,height:1000}});
-const policy=(page:any)=>guardrailPanel(page).getByRole('textbox',{name:'Policy',exact:true});
+const policy=(page:any)=>guardrailPanel(page).getByRole('textbox',{name:'Policy (required)',exact:true});
 async function dirty(page:any){const api=await installGuardrails(page);await openGuardrails(page);await openGuardrail(page);await editGuardrail(page);await policy(page).fill('Local draft A');return api;}
 const focus=(page:any)=>page.evaluate(()=>window.dispatchEvent(new Event('focus')));
 test('local/guardrail.context.remount',async({page})=>{await dirty(page);await switchGuardrailsScope(page,'Atlas');await page.getByRole('button',{name:'Discard changes',exact:true}).click();await expect(guardrailPanel(page)).toHaveCount(0);await expect(guardrailsTable(page).getByRole('button',{name:'PII detection',exact:true})).toBeVisible();await switchGuardrailsScope(page,'Tenant level');await openGuardrail(page);await editGuardrail(page);await expect(policy(page)).toHaveValue('Do not disclose personal data.');});

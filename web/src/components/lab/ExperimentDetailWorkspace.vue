@@ -431,7 +431,7 @@ onBeforeUnmount(() => { lifetime.abort(); statusPoller.stop(); });
             <AcornForm v-if="canRequestSuggestions && editable && !suggestionPending && !session?.auto?.proposals.length" layout="vertical">
               <form aria-label="Request configuration suggestions" @submit.prevent="requestSuggestions">
                 <AcornStack>
-                  <AcornTextArea><AcornFormField :label="experimentImprovementQuestion">
+                  <AcornTextArea><AcornFormField :label="`${experimentImprovementQuestion} (required)`">
                     <textarea v-model="goal" rows="2" :maxlength="maxExperimentRecommendationFeedback - (context.length ? context.length + 2 : 0)" placeholder="For example, cite a source for each claim." required :disabled="!writeAvailable"></textarea>
                   </AcornFormField></AcornTextArea>
                   <AcornTextArea><AcornFormField label="Additional context (optional)">

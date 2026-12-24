@@ -42,7 +42,7 @@ test('Custom opens the server form without reading the provider catalog',async({
  const add=page.getByRole('button',{name:'Add MCP',exact:true});await add.click();
  const menu=page.getByRole('menu',{name:'Add MCP',exact:true});await expect(menu.getByRole('menuitem',{name:'From catalog',exact:true})).toBeDisabled();
  await menu.getByRole('menuitem',{name:'Custom',exact:true}).click();await expect(panel(page)).toBeVisible();
- await expect(panel(page).getByLabel('Endpoint URL',{exact:true})).toBeVisible();expect(api.calls).toHaveLength(0);
+ await expect(panel(page).getByLabel('Endpoint URL (required)',{exact:true})).toBeVisible();expect(api.calls).toHaveLength(0);
  await clickSettledClose(panel(page).getByRole('button',{name:'Close MCP settings',exact:true}));await expect(add).toBeFocused();
 });
 
@@ -83,11 +83,11 @@ test('read-only users can browse the catalog while both install and custom creat
 
 test('entering the catalog resolves an existing custom draft before requesting providers',async({page})=>{
  const catalog=await installMcpCatalog(page),settings=await installMcpSettings(page,catalog.api);catalog.api.host.mcpCatalog=catalog.capabilities;
- await page.goto('/configuration/tools?section=mcp-servers');await addMcpVia(page,'Custom');await panel(page).getByLabel('Name',{exact:true}).fill('Keep this draft');
+ await page.goto('/configuration/tools?section=mcp-servers');await addMcpVia(page,'Custom');await panel(page).getByLabel('Name (required)',{exact:true}).fill('Keep this draft');
  const close=panel(page).getByRole('button',{name:'Close MCP settings',exact:true});
  await close.press('Enter');const decision=page.getByRole('alertdialog',{name:'Unsaved changes',exact:true});await expect(decision).toBeVisible();
  await expect(page.getByRole('region',{name:'MCP Catalog',exact:true})).toHaveCount(0);expect(catalog.calls).toHaveLength(0);
- await decision.getByRole('button',{name:'Keep editing',exact:true}).click();await expect(panel(page).getByLabel('Name',{exact:true})).toHaveValue('Keep this draft');
+ await decision.getByRole('button',{name:'Keep editing',exact:true}).click();await expect(panel(page).getByLabel('Name (required)',{exact:true})).toHaveValue('Keep this draft');
  await close.press('Enter');await decision.getByRole('button',{name:'Discard changes',exact:true}).click();
  await addMcpWithKeyboard(page,'From catalog');
  await expect(card(page)).toBeVisible();await expect(panel(page)).toHaveCount(0);expect(settings.calls).toHaveLength(0);

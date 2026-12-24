@@ -254,8 +254,8 @@ defineExpose({ reset, focusEditor });
                 <AcornStack>
                   <AcornHeading size="sm"><h3>New support file</h3></AcornHeading>
                   <AcornInput>
-                    <AcornFormField label="File path" help-text="Use a relative path such as references/example.md." :error-message="pathError">
-                      <input ref="filePathField" v-model="newPath" type="text" dir="ltr" :aria-invalid="pathError ? 'true' : undefined" @input="pathError = ''" />
+                    <AcornFormField label="File path (required)" help-text="Use a relative path such as references/example.md." :error-message="pathError">
+                      <input ref="filePathField" v-model="newPath" type="text" dir="ltr" aria-required="true" :aria-invalid="pathError ? 'true' : undefined" @input="pathError = ''" />
                     </AcornFormField>
                   </AcornInput>
                   <div class="skill-file-actions">

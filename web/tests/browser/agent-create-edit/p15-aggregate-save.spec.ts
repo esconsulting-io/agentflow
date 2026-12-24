@@ -176,7 +176,7 @@ test("sdk/config.agents.edit.save-noop", async ({ page, context }) => {
   // A starting prompt (chip).
   const chips = page.getByRole("region", { name: "Suggested starting prompts", exact: true });
   await chips.getByRole("button", { name: "Add prompt", exact: true }).click();
-  await chips.getByRole("textbox", { name: "Label", exact: true }).fill("Refund status");
+  await chips.getByRole("textbox", { name: "Label (required)", exact: true }).fill("Refund status");
   await expect(saveAll(page)).toBeEnabled();await expect(status(page, "Unsaved changes")).toBeVisible();
   await chips.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(saveAll(page)).toBeDisabled();await expect(status(page, "No unsaved changes")).toBeVisible();
@@ -744,7 +744,7 @@ test("p15/a Save that fails in the leave dialog keeps focus on its Save changes,
   expect(warnings).toEqual([]);
 });
 
-const nameBox = (page: Page) => page.getByRole("textbox", { name: "Name", exact: true });
+const nameBox = (page: Page) => page.getByRole("textbox", { name: "Name (required)", exact: true });
 
 test("p15/a Save that Config's validation refuses is said where Save was pressed, and leads to the field", async ({ page, context, browser }) => {
   // The required Name is blank in Config; Save changes is pressed from another section. (Review F1.)
@@ -946,7 +946,7 @@ test("p15/a Save refused on Config for a blank Name takes down the earlier alert
   await saveAll(page).click();
   await expect(alerts(page)).toHaveText([copy.rejected]);
   // The next Save is refused before any request, on the section that shows the field: the earlier alert must not stay as if it were this Save's.
-  const name = page.getByRole("textbox", { name: "Name", exact: true }), since = mark(api);
+  const name = page.getByRole("textbox", { name: "Name (required)", exact: true }), since = mark(api);
   await name.fill("  ");
   await saveAll(page).click();
   await expect(alerts(page)).toHaveCount(0);

@@ -13,6 +13,7 @@ import { beginToolRun, finishToolRun, pendingToolRun } from '../../lib/tools-ope
 import { ToolsOperationError } from '../../lib/tool-settings';
 import type { ToolSettings } from '../../lib/tool-settings';
 import { formatToolTestJson, parseToolTestJson, toolTestArguments, toolTestFields } from '../../lib/tool-test-fields';
+import { withRequiredLabels } from '../../lib/required-label';
 
 const props = defineProps<{ open: boolean; tool: CatalogRow; host: ToolsHost; repository: ToolsCatalogRepository; contextKey: string }>();
 const emit = defineEmits<{ close: [] }>();
@@ -21,7 +22,7 @@ const inputsLoading = ref(false), inputsReady = ref(false);
 const fields = computed(() => toolTestFields(currentTool.value?.inputSchema ?? props.tool.toolInfo?.inputSchema ?? {}));
 const initialValues = computed(() => Object.fromEntries(fields.value.map(field => [field.control.key, field.initial])));
 const values = ref<ConfigurationValues>({});
-const configuration = computed<ConfigurationFormConfiguration>(() => ({
+const configuration = computed<ConfigurationFormConfiguration>(() => withRequiredLabels({
   fields: fields.value.map(field => field.control), values: values.value, defaults: initialValues.value,
 }));
 const inputTab = ref<'fields' | 'json'>('fields');

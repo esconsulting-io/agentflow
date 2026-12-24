@@ -23,7 +23,7 @@ onMounted(()=>workspace.value?.focusHeading());
    <AcornText v-if="view.message" role="alert"><p>{{view.message}}</p></AcornText>
    <AcornForm layout="vertical"><form :id="id" novalidate @submit.prevent="$emit('save')"><AcornStack>
     <AcornFormField label="Memory kind" layout="vertical"><AcornSelect :value="view.draft.kind" controlled @select-change-request="kind"><select data-acorn-select-control :disabled="readonly"><option value="core">Core</option><option value="archival">Archival</option></select></AcornSelect></AcornFormField>
-    <AcornTextArea><AcornFormField label="Content" layout="vertical"><textarea ref="content" :value="view.draft.content" rows="8" required :readonly="readonly" :aria-invalid="Boolean(view.fieldError)" :aria-describedby="`${id}-count${view.fieldError?' '+id+'-error':''}`" @input="$emit('edit','content',($event.target as HTMLTextAreaElement).value)" /></AcornFormField></AcornTextArea>
+    <AcornTextArea><AcornFormField label="Content (required)" layout="vertical"><textarea ref="content" :value="view.draft.content" rows="8" required :readonly="readonly" :aria-invalid="Boolean(view.fieldError)" :aria-describedby="`${id}-count${view.fieldError?' '+id+'-error':''}`" @input="$emit('edit','content',($event.target as HTMLTextAreaElement).value)" /></AcornFormField></AcornTextArea>
     <AcornText size="sm" tone="secondary"><p :id="`${id}-count`">{{count}} / 4,000 characters</p></AcornText><AcornText v-if="view.fieldError" role="alert"><p :id="`${id}-error`">{{view.fieldError}}</p></AcornText>
     <AcornText v-if="view.draft.kind==='archival'" size="sm" tone="secondary"><p>Archival memories use the workspace embedding provider and may incur usage.</p></AcornText>
    </AcornStack></form></AcornForm>

@@ -115,7 +115,7 @@ const panel = (page: Page) => builderDrawer(page).locator("#prompt-block-details
 const closePanel = (page: Page) => panel(page).getByRole("button", { name: "Close block details", exact: true });
 const source = (page: Page, name: string) => panel(page).getByRole("group", { name: `${name} source`, exact: true });
 /** The text of an included, editable block: P11's field, in the source's place. */
-const blockText = (page: Page) => panel(page).getByRole("textbox", { name: "Prompt text", exact: true });
+const blockText = (page: Page) => panel(page).getByRole("textbox", { name: "Prompt text (required)", exact: true });
 const panelAction = (page: Page, name: "Add to prompt" | "Remove from prompt" | "Duplicate") => panel(page).getByRole("button", { name, exact: true });
 const removeDialog = (page: Page, name: string) => page.getByRole("alertdialog", { name: `Remove ${name}?`, exact: true });
 const refresh = (page: Page) => builder(page).getByRole("button", { name: "Generate preview", exact: true });
@@ -1352,7 +1352,7 @@ test("sdk/config.agents.prompt.host-controls", async ({ page, context: browserCo
 
 test("p10/a save from the drawer can return to an invalid field in another section", async ({ page, context: browserContext }) => {
   const api = await editInstructions(browserContext, page);
-  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  const name = page.getByRole("textbox", { name: "Name (required)", exact: true });
   await goSection(page, "config");
   await name.fill("");
   await goSection(page, "instructions");

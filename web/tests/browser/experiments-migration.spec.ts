@@ -859,7 +859,7 @@ test("sdk/lab.experiment.mode.change defaults to suggestions and keeps the origi
   const create = page.getByRole("button", { name: "Create experiment", exact: true });
   await page.getByRole("textbox", { name: "Additional context (optional)", exact: true }).fill("The intake team reviews these answers.");
   await expect(create).toBeDisabled();
-  await page.getByRole("textbox", { name: "What would you like to be different about this response?", exact: true }).fill("Improve consistency.");
+  await page.getByRole("textbox", { name: "What would you like to be different about this response? (required)", exact: true }).fill("Improve consistency.");
   await create.click();
   await expect(page.getByRole("heading", { name: "Use a consistent checklist", exact: true })).toBeVisible();
   expect(calls.filter(call => call.path.endsWith("/chat"))).toHaveLength(0);
@@ -885,7 +885,7 @@ test("sdk/lab.experiment.mode.change defaults to suggestions and keeps the origi
 test("a failed suggestion request can be retried with edited feedback", async ({ context, page }) => {
   const { calls, failSuggestion } = await fixture(context, page, undefined, sourceQuery);
   failSuggestion();
-  const goal = page.getByRole("textbox", { name: "What would you like to be different about this response?" });
+  const goal = page.getByRole("textbox", { name: "What would you like to be different about this response? (required)" });
   const additionalContext = page.getByRole("textbox", { name: "Additional context (optional)" });
   await goal.fill("Improve consistency.");
   await additionalContext.fill("This context should be removed.");
@@ -905,7 +905,7 @@ test("a failed suggestion request can be retried with edited feedback", async ({
 test("returning to the experiment restores the goal without replaying a suggestion request", async ({ context, page }) => {
   const { calls, pauseSuggestion } = await fixture(context, page, undefined, sourceQuery);
   const pending = pauseSuggestion();
-  const goal = page.getByRole("textbox", { name: "What would you like to be different about this response?" });
+  const goal = page.getByRole("textbox", { name: "What would you like to be different about this response? (required)" });
   await goal.fill("Preserve the reasons for each recommendation.");
   await page.getByRole("button", { name: "Create experiment", exact: true }).click();
   try {
@@ -933,11 +933,11 @@ test("browser Back restores the source answer and clears the other answer’s dr
   await page.getByRole("button", { name: "Run candidate", exact: true }).click();
   await page.getByRole("button", { name: "Start experiment from this answer" }).click();
   await expect(preview.getByText("Authoritative answer from alpha.", { exact: true })).toBeVisible();
-  await page.getByRole("textbox", { name: "What would you like to be different about this response?" }).fill("Only for the second answer.");
+  await page.getByRole("textbox", { name: "What would you like to be different about this response? (required)" }).fill("Only for the second answer.");
   await page.goBack();
   await expect(page).toHaveURL(/source_conversation_id=original/);
   await expect(preview.getByText("Original support answer", { exact: true })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "What would you like to be different about this response?" })).toHaveValue("");
+  await expect(page.getByRole("textbox", { name: "What would you like to be different about this response? (required)" })).toHaveValue("");
   expect(calls.filter(call => call.path === "/agent-lab/sessions" && call.method === "POST")).toHaveLength(1);
 });
 

@@ -18,9 +18,9 @@ const companion = (page: Page) => page.locator('.agents-workspace-companion');
 
 const toolsEditors = [
   { catalog: 'MCPs', path: '/configuration/tools?section=mcp-servers', launcher: 'Manage Static connector',
-    panel: 'MCP settings', heading: 'Static connector', field: 'Display name', install: installMcpSettings, expand: openMcpSettings },
+    panel: 'MCP settings', heading: 'Static connector', field: 'Display name (required)', install: installMcpSettings, expand: openMcpSettings },
   { catalog: 'Integrations', path: '/configuration/tools?section=integrations', launcher: 'View Inventory API',
-    panel: 'Integration settings', heading: 'Inventory API', field: 'Name', install: installIntegrationSettings, expand: revealIntegration },
+    panel: 'Integration settings', heading: 'Inventory API', field: 'Name (required)', install: installIntegrationSettings, expand: revealIntegration },
 ] as const;
 
 const catalogs = [
@@ -167,7 +167,7 @@ test('an outside click preserves the artifact draft and dismissal asks before di
   const launcher = page.getByRole('button', { name: 'New artifact', exact: true });
   const intake = page.getByRole('dialog', { name: 'New artifact', exact: true });
   const confirmation = page.getByRole('alertdialog', { name: 'Unsaved artifact changes', exact: true });
-  const name = intake.getByRole('textbox', { name: 'Name', exact: true });
+  const name = intake.getByRole('textbox', { name: 'Name (required)', exact: true });
   await launcher.click();
   await name.fill('Unsaved artifact changes');
 
@@ -215,14 +215,14 @@ test('clicking outside a dirty guardrail uses its unsaved-changes prompt', async
   await openGuardrails(page);
   await openGuardrail(page, 'Adherence detection');
   await editGuardrail(page);
-  await guardrailPanel(page).getByRole('textbox', { name: 'Policy', exact: true }).fill('An unrelated guardrail draft');
+  await guardrailPanel(page).getByRole('textbox', { name: 'Policy (required)', exact: true }).fill('An unrelated guardrail draft');
   await clickSettledClose(guardrailPanel(page).getByRole('button', { name: 'Close guardrail details', exact: true }));
   await openGuardrail(page);
   await editGuardrail(page);
   const launcher = page.getByRole('button', { name: 'PII detection', exact: true });
-  await checkUnsavedPrompt(page, guardrailPanel(page).getByRole('textbox', { name: 'Policy', exact: true }), 'Unsaved guardrail changes', launcher);
+  await checkUnsavedPrompt(page, guardrailPanel(page).getByRole('textbox', { name: 'Policy (required)', exact: true }), 'Unsaved guardrail changes', launcher);
   await openGuardrail(page, 'Adherence detection');
-  await expect(guardrailPanel(page).getByRole('textbox', { name: 'Policy', exact: true })).toHaveValue('An unrelated guardrail draft');
+  await expect(guardrailPanel(page).getByRole('textbox', { name: 'Policy (required)', exact: true })).toHaveValue('An unrelated guardrail draft');
 });
 
 test('clicking outside a dirty mention uses its unsaved-changes prompt', async ({ page }) => {

@@ -47,7 +47,7 @@ const informationRows = computed<ItemDetailRow[]>(() => {
   ];
 });
 const editRows = computed<ItemDetailRow[]>(() => [
-  { key: 'label', label: 'Name', value: props.view.title, controlId: formId + '-label' },
+  { key: 'label', label: 'Name (required)', value: props.view.title, controlId: formId + '-label' },
   { key: 'description', label: 'Description', value: props.view.type?.description ?? '', maxLines: 3, controlId: formId + '-description' },
   ...informationRows.value,
 ]);
@@ -101,7 +101,7 @@ const editRows = computed<ItemDetailRow[]>(() => [
               <ItemDetailInformation :rows="editRows">
                 <template #value-label="{ row }">
                   <AcornInput>
-                    <AcornFormField label="Name" label-visibility="visually-hidden" layout="vertical">
+                    <AcornFormField label="Name (required)" label-visibility="visually-hidden" layout="vertical">
                       <input :id="row.controlId" ref="name" :aria-labelledby="row.controlId + '-label'" required
                         :value="edit.draft.label" :disabled="locked" @input="edit.change('label', ($event.target as HTMLInputElement).value)">
                     </AcornFormField>

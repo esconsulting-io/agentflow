@@ -30,5 +30,5 @@ export async function openMcpSettings(page:Page){await openSettingsSection(panel
 export async function openMcps(page:Page){await openToolsSection(page,'mcp-servers');}
 export async function openCreate(page:Page){await openMcps(page);return page.getByRole('button',{name:'Add MCP',exact:true});}
 export async function manage(page:Page){await openMcps(page);return page.getByRole('button',{name:'Manage Static connector',exact:true});}
-export async function fillCreate(page:Page){await panel(page).getByLabel('Name',{exact:true}).fill('Docs Portal');await panel(page).getByLabel('Endpoint URL',{exact:true}).fill('https://docs.example.invalid/mcp');}
-export async function auth(page:Page,name:string){await panel(page).getByRole('combobox',{name:'Auth',exact:true}).click();await page.getByRole('option',{name,exact:true}).click();}
+export async function fillCreate(page:Page){await panel(page).getByLabel('Name (required)',{exact:true}).fill('Docs Portal');await panel(page).getByLabel('Endpoint URL (required)',{exact:true}).fill('https://docs.example.invalid/mcp');}
+export async function auth(page:Page,name:string){await panel(page).getByRole('combobox',{name:'Auth (required)',exact:true}).click();await page.getByRole('option',{name,exact:true}).click();}

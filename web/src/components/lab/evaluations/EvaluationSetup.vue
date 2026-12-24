@@ -455,7 +455,7 @@ async function launch() {
           </div>
           <div :id="capAmountId" :hidden="!capEnabled">
             <AcornInput>
-              <AcornFormField label="Maximum cost (USD)" width="small"
+              <AcornFormField label="Maximum cost (USD) (required)" width="small"
                 :help-text="repeated ? 'Required for multiple trials.' : capEnabled && !maxCost ? 'Enter an amount to run with a cost limit.' : undefined"
                 :error-message="invalidCap ? 'Enter an amount above $0 and below $10 million, with up to eight decimal places.' : undefined">
                 <input v-model="maxCost" inputmode="decimal" placeholder="e.g. 2.00" required :disabled="busy || !capEnabled">

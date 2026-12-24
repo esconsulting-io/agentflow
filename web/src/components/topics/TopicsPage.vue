@@ -113,7 +113,7 @@ function checkPendingWrite(operation: "settings" | "topic") {
                     </AcornSwitch>
                   </div>
                   <AcornInput>
-                    <AcornFormField label="Active topic limit" help-text="Includes the reserved Other category."
+                    <AcornFormField label="Active topic limit (required)" help-text="Includes the reserved Other category."
                       :error-message="invalidLimit ? 'Enter a whole number from 1 to 100.' : undefined">
                       <input id="topics-limit" :value="settings.max_topics" type="number" min="1" max="100" step="1" required :disabled="locked"
                         @input="settings.max_topics = ($event.target as HTMLInputElement).value">

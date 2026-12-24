@@ -292,7 +292,7 @@ function saveConfiguration() {
     :initial-focus="adoptName" :return-focus="configurationMenu" @close="configMode = null">
     <AcornForm v-if="configMode === 'adopt'" layout="vertical"><form :id="adoptFormId" @submit.prevent="saveConfiguration">
       <AcornStack>
-        <AcornInput><AcornFormField label="New agent name"><input ref="adoptName" v-model="name" required :disabled="busy"></AcornFormField></AcornInput>
+        <AcornInput><AcornFormField label="New agent name (required)"><input ref="adoptName" v-model="name" required :disabled="busy"></AcornFormField></AcornInput>
         <AcornStack v-if="qualityWarning">
           <AcornText size="sm" role="status"><p>{{ qualityWarning }}</p></AcornText>
           <AcornCheckbox><label><input v-model="acceptQuality" type="checkbox" :disabled="busy">I reviewed the failed answers and accept this result.</label></AcornCheckbox>
@@ -307,7 +307,7 @@ function saveConfiguration() {
         <AcornStack>
           <AcornHeading size="sm"><h3 ref="validationHeading" tabindex="-1">Validation question sets</h3></AcornHeading>
           <AcornCheckbox v-for="set in sets" :key="set.id"><label><input v-model="selectedSets" type="checkbox" :value="set.id" :disabled="busy">{{ setTitle(set) }}</label></AcornCheckbox>
-          <AcornInput><AcornFormField label="Validation cost cap (USD)"><input v-model="maxCost" inputmode="decimal" required :disabled="busy"></AcornFormField></AcornInput>
+          <AcornInput><AcornFormField label="Validation cost cap (USD) (required)"><input v-model="maxCost" inputmode="decimal" required :disabled="busy"></AcornFormField></AcornInput>
           <AcornText v-if="configurationError" size="sm" role="alert"><p>{{ configurationError }}</p></AcornText>
           <div class="run-actions">
             <AcornButton variant="secondary" size="sm"><button type="button" :disabled="busy" @click="closeValidation">Close configuration action</button></AcornButton>

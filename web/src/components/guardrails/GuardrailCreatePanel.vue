@@ -91,8 +91,8 @@ defineExpose({focusHeading:()=>drawer.value?.focusHeading()});
       <SettingsSection title="Guardrail details" :heading-level="3">
        <div data-acorn-settings-rows>
         <AcornInput>
-         <AcornFormField label="Name" :error-message="nameError">
-          <input aria-label="Guardrail name" maxlength="255" required :value="name" :disabled="controller.createBusy" @input="name=($event.target as HTMLInputElement).value" @blur="touched.name=true">
+         <AcornFormField label="Name (required)" :error-message="nameError">
+          <input aria-label="Guardrail name (required)" maxlength="255" required :value="name" :disabled="controller.createBusy" @input="name=($event.target as HTMLInputElement).value" @blur="touched.name=true">
          </AcornFormField>
         </AcornInput>
         <AcornInput>
@@ -126,8 +126,8 @@ defineExpose({focusHeading:()=>drawer.value?.focusHeading()});
          </AcornSelect>
         </AcornFormField>
         <AcornInput>
-         <AcornFormField label="Message interval" :error-message="intervalError">
-          <input aria-label="Message interval" type="number" min="1" max="10000" step="1" :value="checkEvery" :disabled="controller.createBusy" @input="checkEvery=Number(($event.target as HTMLInputElement).value)" @blur="touched.interval=true">
+         <AcornFormField label="Message interval (required)" :error-message="intervalError">
+          <input aria-label="Message interval (required)" type="number" required min="1" max="10000" step="1" :value="checkEvery" :disabled="controller.createBusy" @input="checkEvery=Number(($event.target as HTMLInputElement).value)" @blur="touched.interval=true">
          </AcornFormField>
         </AcornInput>
        </div>

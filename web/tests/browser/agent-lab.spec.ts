@@ -516,7 +516,7 @@ test("shared history replaces search edits without introducing extra Back stops"
 test("opening Agent Lab honors the agent editor's keep/discard decision", async ({ page }) => {
   await page.goto("/configuration/agents/10000000-0000-4000-8000-000000000002/config");
   await enterAgentEdit(page);
-  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  const name = page.getByRole("textbox", { name: "Name (required)", exact: true });
   await name.fill("Unsaved agent name");
   await page.getByRole("link", { name: "Agent Lab", exact: true }).click();
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();

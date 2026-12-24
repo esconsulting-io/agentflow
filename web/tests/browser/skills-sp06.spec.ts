@@ -6,13 +6,13 @@ import {installSkillSave}from'../fixtures/skills/sp06';
 import {skillPackage}from'../fixtures/skills/sp03';
 const saved=(p:Page)=>p.locator('acorn-panel[label="Skill details"]'),editor=(p:Page)=>p.locator('acorn-panel[label="Skill editor"]'),created=(p:Page)=>p.getByRole('dialog',{name:'New skill',exact:true});
 async function edit(p:Page){await p.goto('/configuration/skills');await p.getByRole('button',{name:'Open appointment-scheduling',exact:true}).click();await saved(p).getByRole('button',{name:'Edit',exact:true}).click();await expect(editor(p).getByRole('textbox',{name:'Description',exact:true})).toBeVisible();}
-async function create(p:Page){await p.goto('/configuration/skills');await p.getByRole('button',{name:'Create',exact:true}).click();const c=await openSkillFileChooser(p);await c.setFiles(skillPackage);await expect(created(p).getByRole('textbox',{name:'Name',exact:true})).toBeVisible();}
+async function create(p:Page){await p.goto('/configuration/skills');await p.getByRole('button',{name:'Create',exact:true}).click();const c=await openSkillFileChooser(p);await c.setFiles(skillPackage);await expect(created(p).getByRole('textbox',{name:'Name (required)',exact:true})).toBeVisible();}
 
 test('local/skill.save.validate-files',async({page})=>{
  const api=await installSkillSave(page);api.preview.files={'/bad.txt':'bad'};await create(page);await created(page).getByRole('button',{name:'Save',exact:true}).click();await expect(created(page).getByRole('alert')).toContainText('Path must be relative');await expect(created(page)).toBeVisible();expect(api.operations).toEqual([]);
 });
 test('local/skill.import.save',async({page})=>{
- const api=await installSkillSave(page);await create(page);await created(page).getByRole('textbox',{name:'Name',exact:true}).fill('  appointment-planning  ');await created(page).getByRole('button',{name:'Save',exact:true}).click();await expect(saved(page).getByRole('heading',{name:'appointment-planning',exact:true})).toBeVisible();await expect(created(page)).toHaveCount(0);expect(api.operations).toHaveLength(1);expect(api.operations[0]!.body).toEqual({name:'appointment-planning',description:'Plan appointments',body:'# Steps',tags:['scheduling'],files:{'references/guide.md':'# Guide'},required_tools:['schedule_appointment']});expect(api.details.get('skill-C')!.name).toBe('appointment-planning');
+ const api=await installSkillSave(page);await create(page);await created(page).getByRole('textbox',{name:'Name (required)',exact:true}).fill('  appointment-planning  ');await created(page).getByRole('button',{name:'Save',exact:true}).click();await expect(saved(page).getByRole('heading',{name:'appointment-planning',exact:true})).toBeVisible();await expect(created(page)).toHaveCount(0);expect(api.operations).toHaveLength(1);expect(api.operations[0]!.body).toEqual({name:'appointment-planning',description:'Plan appointments',body:'# Steps',tags:['scheduling'],files:{'references/guide.md':'# Guide'},required_tools:['schedule_appointment']});expect(api.details.get('skill-C')!.name).toBe('appointment-planning');
 });
 test('local/skill.content.edit saves edits from both tabs in one write', async ({ page }) => {
   const api = await installSkillSave(page);
@@ -118,7 +118,7 @@ test('local/skill.files stages uploads and blank files before saving', async ({ 
   await expect(panel.getByRole('textbox', { name: 'File contents', exact: true })).toHaveValue('UTF-8 notes: café');
   await add.click();
   await page.getByRole('menuitem', { name: 'Create blank file', exact: true }).click();
-  await panel.getByRole('textbox', { name: 'File path', exact: true }).fill('references/follow-up.md');
+  await panel.getByRole('textbox', { name: 'File path (required)', exact: true }).fill('references/follow-up.md');
   await panel.getByRole('button', { name: 'Create file', exact: true }).click();
   await panel.getByRole('textbox', { name: 'File contents', exact: true }).fill('# Follow up');
   expect(api.operations).toEqual([]);

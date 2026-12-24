@@ -11,8 +11,8 @@ test("author, refine and use a new artifact type across real conversations", asy
   const chat = () => page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/chat"));
   await page.goto("/configuration/artifacts");
   await button("New artifact").click();
-  await page.getByRole("textbox", {name:"Name", exact:true}).fill(label);
-  await page.getByRole("textbox", {name:"Description", exact:true}).fill(
+  await page.getByRole("textbox", {name:"Name (required)", exact:true}).fill(label);
+  await page.getByRole("textbox", {name:"Description (required)", exact:true}).fill(
     "Read-only handoff card with a project name and owner as labeled text. Use Cedar and Ava as examples. No forms."
   );
   const first = chat();

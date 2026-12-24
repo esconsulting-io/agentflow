@@ -30,12 +30,12 @@ test('Skill Import keeps its header Close and footer Save reachable in a short d
   await drawer.locator('[data-acorn-drawer-body]').evaluate(body => { body.scrollTop = body.scrollHeight; });
   await expect(dismiss).toBeInViewport({ ratio: 1 });
   await expect(save).toBeInViewport({ ratio: 1 });
-  await drawer.getByRole('textbox', { name: 'Name', exact: true }).fill('Updated appointment guide');
+  await drawer.getByRole('textbox', { name: 'Name (required)', exact: true }).fill('Updated appointment guide');
   await clickSettledClose(dismiss);
   const confirmation = page.getByRole('alertdialog');
   await expect(confirmation).toBeVisible();
   await confirmation.getByRole('button', { name: 'Keep editing' }).click();
-  await expect(drawer.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Updated appointment guide');
+  await expect(drawer.getByRole('textbox', { name: 'Name (required)', exact: true })).toHaveValue('Updated appointment guide');
   await page.keyboard.press('Escape');
   await expect(confirmation).toBeVisible();
   await confirmation.getByRole('button', { name: /Discard/ }).click();

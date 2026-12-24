@@ -14,7 +14,7 @@ export async function editMention(page: Page, name = 'Priority') {
   await openMention(page, name);
   const edit = page.getByRole('button', { name: 'Edit', exact: true });
   await expect(edit).toBeEnabled(); await expect(edit).not.toHaveAttribute('aria-disabled', 'true'); await edit.click();
-  await expect(mentionEditor(page).getByLabel('Name', { exact: true })).toBeVisible();
+  await expect(mentionEditor(page).getByLabel('Name (required)', { exact: true })).toBeVisible();
 }
 export async function chooseMention(page: Page, label: string, option: string) {
   await mentionEditor(page).getByRole('combobox', { name: label, exact: true }).click();

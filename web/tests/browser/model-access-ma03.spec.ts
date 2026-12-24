@@ -5,6 +5,7 @@ import { clickSettledClose } from './drawer-actions';
 const panel=providerDrawer;
 type Api=Awaited<ReturnType<typeof installModelAccess>>;
 const password=(p:Page)=>panel(p).getByLabel('API key',{exact:true});
+const requiredPassword=(p:Page)=>panel(p).getByLabel('API key (required)',{exact:true});
 const model=(p:Page)=>panel(p).getByRole('switch',{name:'Alpha chat enabled',exact:true});
 async function setup(p:Page,prepare?:(api:Api)=>void){const api=await installModelAccess(p);api.config.mode='byo';prepare?.(api);await openModels(p);await expect(providers(p)).toBeVisible();return api;}
 async function open(p:Page,name='OpenAI'){const button=providers(p).getByRole('button',{name:`Open ${name}`,exact:true});await expect(button).toBeVisible();await button.click();await expect(p.getByRole('dialog',{name:`${name} Provider`,exact:true})).toBeVisible();await expect(panel(p).getByRole('heading',{name:`${name} Provider`,exact:true})).toBeVisible();}
@@ -12,15 +13,15 @@ function bedrock(api:Api){api.config.configurations.push({uuid:'fixture-bedrock-
 async function auth(p:Page,name:string){await panel(p).getByRole('combobox',{name:'Auth mode',exact:true}).click();await p.getByRole('option',{name,exact:true}).click();}
 test('local/model.provider.open',async({page})=>{await setup(page);const button=providers(page).getByRole('button',{name:'Open OpenAI',exact:true});await expect(button).toBeVisible();await button.press('Enter');await expect(panel(page).getByRole('heading',{name:'OpenAI Provider',exact:true})).toBeFocused();await expect(providers(page,true).getByRole('row',{name:/OpenAI/,includeHidden:true})).toHaveAttribute('aria-selected','true');await clickSettledClose(panel(page).getByRole('button',{name:'Close provider details',exact:true}));await providers(page).getByRole('row',{name:/OpenAI/}).getByRole('cell').first().click();await expect(panel(page).getByRole('heading',{name:'OpenAI Provider',exact:true})).toBeVisible();});
 test('local/model.provider.hydrate',async({page})=>{await setup(page);await open(page);await expect(password(page)).toHaveValue('');await expect(panel(page).getByText('Key ending in FAKE',{exact:true})).toBeVisible();await expect(model(page)).toBeChecked();await expect(panel(page).getByRole('switch',{name:'Text Embedding 3 Small enabled',exact:true})).toBeChecked();});
-test('local/model.provider.api-key.draft',async({page})=>{const api=await setup(page);await open(page);await password(page).fill('fixture-only-replacement');await expect(password(page)).toHaveAttribute('type','password');expect(api.inspect().configurations[0].key_last_four).toBe('FAKE');expect(api.calls.every(c=>c.method==='GET')).toBe(true);api.config.configurations=[];await page.reload();await expect(providers(page)).toBeVisible();await open(page);await expect(password(page)).toHaveValue('');await password(page).fill('fixture-only-new-key');expect(api.inspect().configurations).toHaveLength(0);expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
+test('local/model.provider.api-key.draft',async({page})=>{const api=await setup(page);await open(page);await password(page).fill('fixture-only-replacement');await expect(password(page)).toHaveAttribute('type','password');expect(api.inspect().configurations[0].key_last_four).toBe('FAKE');expect(api.calls.every(c=>c.method==='GET')).toBe(true);api.config.configurations=[];await page.reload();await expect(providers(page)).toBeVisible();await open(page);await expect(requiredPassword(page)).toHaveValue('');await requiredPassword(page).fill('fixture-only-new-key');expect(api.inspect().configurations).toHaveLength(0);expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
 test('local/model.provider.bedrock.auth-mode',async({page})=>{
  const api=await setup(page,bedrock);await open(page,'Amazon Bedrock');
  await auth(page,'AWS credentials');
  const drawer=panel(page);
  const mode=drawer.getByRole('combobox',{name:'Auth mode',exact:true});
  const option=page.getByRole('option',{name:'AWS credentials',exact:true});
- await expect(drawer.getByLabel('Access key ID',{exact:true})).toBeVisible();
- await expect(drawer.getByLabel('Secret access key',{exact:true})).toBeVisible();
+ await expect(drawer.getByLabel('Access key ID (required)',{exact:true})).toBeVisible();
+ await expect(drawer.getByLabel('Secret access key (required)',{exact:true})).toBeVisible();
  await expect(password(page)).toHaveCount(0);
  await mode.press('ArrowDown');await expect(option).toBeVisible();
  await page.keyboard.press('Escape');await expect(option).toHaveCount(0);
@@ -28,11 +29,11 @@ test('local/model.provider.bedrock.auth-mode',async({page})=>{
  await mode.click();await expect(option).toBeVisible();
  await drawer.getByRole('heading',{name:'Amazon Bedrock Provider',exact:true}).click();
  await expect(option).toHaveCount(0);
- await expect(drawer.getByLabel('Access key ID',{exact:true})).toBeVisible();
+ await expect(drawer.getByLabel('Access key ID (required)',{exact:true})).toBeVisible();
  expect(api.inspect().configurations.find(c=>c.provider==='bedrock')!.auth_mode).toBe('api_key');
 });
-test('local/model.provider.bedrock.region',async({page})=>{const api=await setup(page,bedrock);await open(page,'Amazon Bedrock');await panel(page).getByLabel('AWS region',{exact:true}).fill('us-west-2');await expect(panel(page).getByText('Enter replacement credentials for the new region or auth mode.',{exact:true})).toBeVisible();expect(api.inspect().configurations.find(c=>c.provider==='bedrock')!.aws_region).toBe('us-east-1');});
-test('local/model.provider.bedrock.aws-draft',async({page})=>{const api=await setup(page);await open(page,'Amazon Bedrock');await auth(page,'AWS credentials');for(const [name,value]of[['Access key ID','fixture-only-access'],['Secret access key','fixture-only-secret'],['Session token','fixture-only-session']]){const field=panel(page).getByLabel(name,{exact:true});await field.fill(value);await expect(field).toHaveAttribute('type','password');}expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
+test('local/model.provider.bedrock.region',async({page})=>{const api=await setup(page,bedrock);await open(page,'Amazon Bedrock');await panel(page).getByLabel('AWS region (required)',{exact:true}).fill('us-west-2');await expect(panel(page).getByText('Enter replacement credentials for the new region or auth mode.',{exact:true})).toBeVisible();expect(api.inspect().configurations.find(c=>c.provider==='bedrock')!.aws_region).toBe('us-east-1');});
+test('local/model.provider.bedrock.aws-draft',async({page})=>{const api=await setup(page);await open(page,'Amazon Bedrock');await auth(page,'AWS credentials');for(const [name,value]of[['Access key ID (required)','fixture-only-access'],['Secret access key (required)','fixture-only-secret'],['Session token','fixture-only-session']]){const field=panel(page).getByLabel(name,{exact:true});await field.fill(value);await expect(field).toHaveAttribute('type','password');}expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
 test('local/model.provider.models.search',async({page})=>{await setup(page);await open(page);const search=panel(page).getByRole('searchbox',{name:'Search models',exact:true});await search.fill('  ALPHA ');await expect(model(page)).toBeChecked();await expect(panel(page).getByRole('switch',{name:'Text Embedding 3 Small enabled',exact:true})).toHaveCount(0);await search.fill(' CHAT-A ');await expect(model(page)).toBeChecked();await search.fill('openai/chat-a');await expect(model(page)).toBeChecked();await search.fill('no matching model');await expect(panel(page).getByText('No models match that search.',{exact:true})).toBeVisible();await search.fill('');await expect(panel(page).getByRole('switch',{name:'Text Embedding 3 Small enabled',exact:true})).toBeChecked();});
 test('local/model.provider.models.review', async ({ page }) => {
   const longName = 'Vision model ' + 'LongModelIdentity'.repeat(12);
@@ -70,7 +71,7 @@ test('local/model.provider.draft-discard',async({page})=>{
  await dialog.getByRole('button',{name:'Discard changes',exact:true}).click();
  await expect(panel(page)).toHaveCount(0);
  await expect(providers(page).getByRole('button',{name:'Open OpenAI',exact:true})).toBeFocused();
- await open(page,'Anthropic');await expect(password(page)).toHaveValue('');
+ await open(page,'Anthropic');await expect(requiredPassword(page)).toHaveValue('');
  expect(api.calls.every(c=>c.method==='GET')).toBe(true);
 });
 test('local/model.provider.focus-return',{tag:'@viewport-matrix'},async({page})=>{

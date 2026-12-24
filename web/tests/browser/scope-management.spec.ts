@@ -207,7 +207,7 @@ test("scope creation retains rejected input and verifies a lost acknowledgement 
 
   const launcher = page.getByRole("button", { name: "Add product", exact: true });
   const dialog = page.getByRole("dialog", { name: "Add product", exact: true });
-  const name = dialog.getByRole("textbox", { name: "Product name", exact: true });
+  const name = dialog.getByRole("textbox", { name: "Product name (required)", exact: true });
   const submit = dialog.getByRole("button", { name: "Create product", exact: true });
   await launcher.click();
   await name.fill("Operations");
