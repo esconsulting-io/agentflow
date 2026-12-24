@@ -16,7 +16,7 @@ runs:
         echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
     - name: Restore the exact node_modules tree
       id: modules
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: web/node_modules
         # Main seeds this exact key. Actions keeps PR writes scoped to the PR ref. Every file that can change what pnpm
@@ -24,7 +24,7 @@ runs:
         key: web-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.runtime.outputs.key }}-${{ hashFiles('web/package.json', 'web/pnpm-lock.yaml', 'web/pnpm-workspace.yaml', 'web/.npmrc', 'web/patches/**', 'web/.pnpmfile.cjs', 'web/.pnpmfile.mjs', 'web/pnpmfile.js') }}
     - name: Restore the pnpm store when the exact tree is missing
       if: steps.modules.outputs.cache-hit != 'true'
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ steps.runtime.outputs.store }}
         key: web-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/pnpm-lock.yaml') }}

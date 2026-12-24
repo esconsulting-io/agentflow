@@ -44,7 +44,7 @@ runs:
         redis-server --version
 
     - name: Set up Python
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@v7
       with:
         python-version-file: ".python-version"
 
@@ -89,7 +89,7 @@ runs:
         echo "AGENTFLOW_TEST_PRIVATE_PROBE_HOST=sandbox-probe.internal" >> "$GITHUB_ENV"
 
     - name: Cache Pyodide sandbox assets
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/.cache/agentflow-pyodide
         key: pyodide-${{ hashFiles('sandbox/pyodide/assets.json') }}
@@ -106,7 +106,7 @@ runs:
     - name: Cache semantic boundary model
       if: inputs.semantic-model == 'true'
       id: semantic-cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/.cache/huggingface
         key: hf-semantic-v2-${{ hashFiles('framework/knowledge/constants.py') }}

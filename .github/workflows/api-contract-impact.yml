@@ -24,7 +24,7 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - name: Check out pull request merge commit
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: candidate
@@ -37,7 +37,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
 
       - name: Check out merge-base revision
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           # The candidate is the PR merge commit. Its first parent is the
           # exact base used to construct that candidate, even when main moved
@@ -47,7 +47,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version-file: "candidate/.python-version"
 
@@ -106,7 +106,7 @@ jobs:
           fi
 
       - name: Set up HTTP consumer contract toolchain
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: "24.22.1"
 

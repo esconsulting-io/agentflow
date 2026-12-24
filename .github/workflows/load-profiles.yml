@@ -74,12 +74,12 @@ jobs:
       # turn/s instead, half a turn per second on average: the same 120 turns over 240 seconds.
       LOAD_CHAT_STAGES: ${{ vars.LOAD_PROFILES_CHAT_STAGES || '1:20s,0:20s,1:20s,0:20s,1:20s,0:20s,1:20s,0:20s,1:20s,0:20s,1:20s,0:20s' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version-file: ".python-version"
 
@@ -140,7 +140,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -153,7 +153,7 @@ jobs:
 
       - name: Set up Python
         if: steps.receipt.outputs.covered != 'true'
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version-file: ".python-version"
 

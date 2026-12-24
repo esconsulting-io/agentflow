@@ -45,7 +45,7 @@ runs:
     - name: Look up the SugarBun wheel
       id: lookup
       if: inputs.lookup-only == 'true'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ${{ runner.temp }}/sugarbun-wheels
         key: ${{ steps.ref.outputs.key }}
@@ -54,14 +54,14 @@ runs:
     - name: Restore the SugarBun wheel
       id: cache
       if: inputs.lookup-only != 'true'
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/sugarbun-wheels
         key: ${{ steps.ref.outputs.key }}
 
     - name: Check out SugarBun
       if: inputs.lookup-only != 'true' && steps.cache.outputs.cache-hit != 'true'
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7
       with:
         repository: esconsulting-io/sugarbun
         ref: ${{ steps.ref.outputs.ref }}

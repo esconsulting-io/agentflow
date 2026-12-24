@@ -80,13 +80,13 @@ jobs:
       DD_TRACE_ENABLED: 'false'
       LITELLM_LOCAL_MODEL_COST_MAP: 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           path: candidate
           ref: ${{ env.CANDIDATE_REVISION }}
           fetch-depth: ${{ inputs.consumer_repository != '' && '0' || '2' }}
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version-file: candidate/.python-version
       - name: Require an explicit non-PR baseline choice
@@ -104,7 +104,7 @@ jobs:
               ):
                   raise SystemExit('Choose a Core revision or committed consumer pin baseline')
           PYTHON
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         if: github.event_name != 'pull_request' && inputs.consumer_repository != ''
         with:
           repository: ${{ inputs.consumer_repository }}
@@ -143,7 +143,7 @@ jobs:
           # The newest published release, prerelease or not.
           tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
           echo "BASELINE_REVISION=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           path: baseline
           ref: ${{ env.BASELINE_REVISION }}

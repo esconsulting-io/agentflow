@@ -69,11 +69,11 @@ jobs:
       DEV_AUTH_BYPASS: "true"
       PLATFORM_LLM_API_KEY_SOURCE: environment
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version-file: ".python-version"
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
@@ -122,7 +122,7 @@ jobs:
       PLATFORM_LLM_API_KEY_SOURCE: environment
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -150,14 +150,14 @@ jobs:
           PY
 
       - name: Check out the candidate commit
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.request.outputs.head_sha }}
           path: candidate
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version-file: ".python-version"
 
@@ -291,7 +291,7 @@ jobs:
 
       - name: Cache semantic boundary model
         if: ${{ !cancelled() && steps.request.outputs.other_suites != '' }}
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/huggingface
           key: hf-semantic-${{ hashFiles('candidate/framework/knowledge/constants.py') }}
