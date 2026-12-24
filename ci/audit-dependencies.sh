@@ -6,7 +6,7 @@ uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$RU
 # Re-audit on any dependency change, ImageMath reference or 2027-01-05 UTC.
 audit_args=()
 if [[ "$(date -u +%F)" < 2027-01-05 ]] &&
-   echo '906b409590869a3bd676b1b4d3eaa8024b415e2c36be40213922964fe23e9a18  uv.lock' | sha256sum -c -; then
+   echo 'c59ae6cc0a3b5f17a64c4fd6fcf4201ff99202f1f82ccceccb2f24dc5bdf6436  uv.lock' | sha256sum -c -; then
   grep_status=0
   git grep -qiE 'ImageMath|_imagingmath' -- '*.py' || grep_status=$?
   if [[ "$grep_status" == 1 ]]; then

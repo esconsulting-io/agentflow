@@ -20,6 +20,25 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.19.0rc1] - 2026-12-23
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: leaves fewer rows in `agent_tools`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.19.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Release 0.18.0rc3 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/3
+* Sync Bugspray's UI review helpers to 0.5.7 by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/12
+* Settle KB embeddings with the exact model identity returned by OpenRouter by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/11
+
+### New Contributors
+* @agentflow-release[bot] made their first contribution in https://github.com/esconsulting-io/agentflow/pull/3
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.18.0rc4...v0.19.0rc1
+
 ## [0.18.0rc3] - 2026-12-23
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
