@@ -11345,7 +11345,8 @@
           "id": "files",
           "name": "Create from files",
           "facts": {
-            "source": "file-upload"
+            "source": "file-upload",
+            "pdfVision": "optional-model-picker"
           }
         },
         {

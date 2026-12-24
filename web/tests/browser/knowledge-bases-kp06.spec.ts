@@ -52,6 +52,25 @@ test('local/knowledge-base.create.busy', async ({ context, page }) => {
  await expect(detail(page).getByRole('heading', { name: 'Created guide', exact: true })).toBeVisible();
  expect(posts(api)).toHaveLength(1);
 });
+for(const [label,expected] of [['Document text only','native-only'],['Alpha chat (openai)','openai/chat-a']] as const){
+ test('PDF creation submits '+label,async({context,page})=>{
+  const models=modelAccessApi();
+  models.catalog.agentflow_catalog_models[0]!.supports_vision=true;
+  models.catalog.agentflow_catalog_models[1]!.supports_vision=true;
+  models.catalog.agentflow_catalog_models[1]!.provider_accessible=false;
+  models.config.available_chat_models=["openai/chat-a"];
+  await page.route('**/api/v1/llm/config',route=>route.fulfill({json:models.config}));
+  await page.route('**/api/v1/llm/config/model-options',route=>route.fulfill({json:models.catalog}));
+  const api=await start(context,page);
+  await panel(page).getByLabel('Source files',{exact:true}).setInputFiles({name:'scan.PDF',mimeType:'application/pdf',buffer:Buffer.from('PDF fixture')});
+  await panel(page).getByRole('textbox',{name:'Name',exact:true}).fill('PDF guide');
+  await panel(page).getByRole('combobox',{name:'PDF vision model',exact:true}).click();
+  await expect(page.getByRole('option',{name:'Beta chat (anthropic)',exact:true})).toHaveCount(0);
+  await page.getByRole('option',{name:label,exact:true}).click();
+  await submit(page);
+  await expect.poll(()=>posts(api)[0]?.body.image_text_model).toBe(expected);
+ });
+}
 test('local/knowledge-base.create.files', async ({ context, page }) => {
  const models = modelAccessApi();
  const id = 'openrouter/openai/text-embedding-3-small';
@@ -79,6 +98,7 @@ test('local/knowledge-base.create.files', async ({ context, page }) => {
   name: 'Created guide', description: 'Saved source description', group: 'Guides', tags: 'first,second',
   chunk_size: '1200', overlap_percentage: '0.15', vector_db_type: 'pgvector', enable_llm_enrichment: 'false',
  });
+ expect(call.body).not.toHaveProperty('image_text_model');
  expect(call.body).not.toHaveProperty('visibility');
  expect(api.knowledgeBases[0]!.description).toBe('Saved source description');
 

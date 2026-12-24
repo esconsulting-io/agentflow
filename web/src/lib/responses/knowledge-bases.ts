@@ -113,7 +113,7 @@ export type KnowledgeBaseRefreshJob =
   | KnowledgeBaseRefreshCompletedJob
   | KnowledgeBaseRefreshFailedJob;
 
-export type KnowledgeBaseProcessingStats = import("@es-agentflow/sdk").KnowledgeBaseProcessingStats;
+export type KnowledgeBaseProcessingStats = import("@es-agentflow/sdk").KnowledgeBaseProcessingStats & { pdf_images_skipped?: boolean };
 
 export type KnowledgeBaseScoreKind = "cosine_similarity" | "bm25" | "rrf";
 
@@ -312,6 +312,7 @@ export function parseKnowledgeBaseDetail(value: unknown): KnowledgeBaseDetail {
     processing_stats: {
       total_characters: requireIntegerField(stats, "total_characters", 0),
       total_words: requireIntegerField(stats, "total_words", 0),
+      ...("pdf_images_skipped" in stats ? { pdf_images_skipped: requireBooleanField(stats, "pdf_images_skipped") } : {}),
       avg_chunk_size: requireNumberField(stats, "avg_chunk_size"),
     },
   };

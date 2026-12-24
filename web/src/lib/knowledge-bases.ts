@@ -40,6 +40,8 @@ export interface KnowledgeBasesRepository {
   removeDocument?(id:string,documentId:string,generation:string,signal:AbortSignal):Promise<void>;
 }
 export interface KnowledgeBaseRecord extends KnowledgeBaseSummary {
+  pdfImagesSkipped?: boolean;
+  unreadableFiles?: string[];
   requiresReindex?: boolean;
   chunkSize: number | null;
   vectorDatabase: string | null;

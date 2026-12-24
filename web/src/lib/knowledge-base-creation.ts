@@ -2,7 +2,7 @@ import type { BodyCreateKbFromFilesApiV1KnowledgeBasesPost as FileForm, BodyCrea
 import type {KnowledgeBaseCreationOperation} from './knowledge-base-jobs.ts';
 import { shallowRef } from 'vue';
 import type { KnowledgeBaseCreateDraft } from './knowledge-base-create.ts';
-import { effectiveKnowledgeBaseOverlap, normalizeKnowledgeBaseWebsiteUrl, parseKnowledgeBaseJson, splitKnowledgeBasePatterns } from './knowledge-base-create.ts';
+import { mayContainPdf, effectiveKnowledgeBaseOverlap, normalizeKnowledgeBaseWebsiteUrl, parseKnowledgeBaseJson, splitKnowledgeBasePatterns } from './knowledge-base-create.ts';
 import type { KnowledgeBaseSummary, KnowledgeBasesRepository } from './knowledge-bases.ts';
 import { knowledgeBaseStatus } from './knowledge-bases.ts';
 
@@ -14,7 +14,7 @@ type StructuredFields = {
   kb_metadata?:Record<string,unknown>;
 };
 export type KnowledgeBaseCreationPayload =
-  | {source:'files'; options:Omit<FileForm, keyof StructuredFields | 'files'> & StructuredFields & {files:File[]}}
+  | {source:'files'; options:Omit<FileForm, keyof StructuredFields | 'files'> & StructuredFields & {files:File[];image_text_model?:string}}
   | {source:'website'; options:Omit<WebsiteForm, keyof StructuredFields | 'include_patterns' | 'exclude_patterns'> & StructuredFields & {include_patterns?:string[]; exclude_patterns?:string[]}};
 export interface KnowledgeBaseCreationReceipt { id:string|null; operation:KnowledgeBaseCreationOperation|null }
 export class KnowledgeBaseCreationRejected extends Error {}
@@ -24,7 +24,10 @@ export function knowledgeBaseCreationPayload(draft:KnowledgeBaseCreateDraft,file
     chunk_size:optionalNumber(draft.chunkSize),overlap_percentage:effectiveKnowledgeBaseOverlap(draft)?.percentage,chunking_strategy:draft.chunkStrategy||undefined,vector_db_type:draft.vectorDatabase||undefined,
     enable_llm_enrichment:draft.autoLabels,enrichment_schema:parseKnowledgeBaseJson(draft.enrichmentSchema),kb_metadata:parseKnowledgeBaseJson(draft.metadata),
     multi_vector_fields:draft.multiVector?[...draft.multiVectorFields]:[],default_field_alphas:draft.multiVector?Object.fromEntries(Object.entries(draft.fieldAlphas).filter(([,value])=>value.trim()).map(([key,value])=>[key,Number(value)])):{} };
-  if(draft.source==='files')return{source:'files',options:{...options,files:[...files]}};
+  if(draft.source==='files'){
+    const imageText=draft.imageTextModel!=='auto'&&files.some(mayContainPdf)?{image_text_model:draft.imageTextModel}:{};
+    return{source:'files',options:{...options,...imageText,files:[...files]}};
+  }
   return{source:'website',options:{...options,website_url:normalizeKnowledgeBaseWebsiteUrl(draft.websiteUrl),max_crawl_depth:optionalNumber(draft.maxDepth),max_crawl_pages:optionalNumber(draft.maxPages),crawl_delay:optionalNumber(draft.crawlDelay),include_patterns:splitKnowledgeBasePatterns(draft.includePatterns),exclude_patterns:splitKnowledgeBasePatterns(draft.excludePatterns)}};
 }
 export interface KnowledgeBaseCreation {

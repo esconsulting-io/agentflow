@@ -1,14 +1,16 @@
 import type { FileUploadItem } from '@es-agentflow/acorn-ui-vue';
 export interface KnowledgeBaseCreateDraft {
   embeddingModel:string;
+  imageTextModel:string;
   source:'files'|'website';name:string;description:string;group:string;tags:string;visibility:string;icon:string;iconColor:string;
   websiteUrl:string;maxDepth:string;maxPages:string;crawlDelay:string;includePatterns:string;excludePatterns:string;
   chunkSize:string;chunkOverlap:string;chunkStrategy:string;vectorDatabase:string;autoLabels:boolean;enrichmentSchema:string;metadata:string;
   multiVector:boolean;multiVectorFields:string[];fieldAlphas:Record<string,string>;
 }
 export function defaultKnowledgeBaseDraft():KnowledgeBaseCreateDraft {
-  return {source:'files',embeddingModel:'',name:'',description:'',group:'',tags:'',visibility:'private',icon:'book',iconColor:'blue',websiteUrl:'',maxDepth:'3',maxPages:'20',crawlDelay:'1',includePatterns:'',excludePatterns:'',chunkSize:'1200',chunkOverlap:'180',chunkStrategy:'',vectorDatabase:'pgvector',autoLabels:false,enrichmentSchema:'',metadata:'',multiVector:false,multiVectorFields:[],fieldAlphas:{}};
+  return {source:'files',embeddingModel:'',imageTextModel:'auto',name:'',description:'',group:'',tags:'',visibility:'private',icon:'book',iconColor:'blue',websiteUrl:'',maxDepth:'3',maxPages:'20',crawlDelay:'1',includePatterns:'',excludePatterns:'',chunkSize:'1200',chunkOverlap:'180',chunkStrategy:'',vectorDatabase:'pgvector',autoLabels:false,enrichmentSchema:'',metadata:'',multiVector:false,multiVectorFields:[],fieldAlphas:{}};
 }
+export const mayContainPdf=(file:File)=>/\.(pdf|zip)$/i.test(file.name);
 export const knowledgeBaseFileAccept='.pdf,.txt,.md,.docx,.html,.json,.csv,.zip';
 export function validateKnowledgeBaseFiles(files:readonly File[]):string|null {
   const extensions=new Set(knowledgeBaseFileAccept.split(','));

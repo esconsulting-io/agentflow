@@ -5653,6 +5653,7 @@ export const routedViews = {
               name: 'Create from files',
               facts: {
                 source: 'file-upload',
+                pdfVision: 'optional-model-picker',
               },
             },
             website: {

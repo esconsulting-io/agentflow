@@ -36,7 +36,7 @@ export function summarizeKnowledgeBase(row: SdkKnowledgeBaseSummary): KnowledgeB
     status: row.processing_status ?? '', requires_refresh: row.requires_refresh,iconColor:row.icon_color,icon:row.icon };
 }
 export function mapKnowledgeBaseRecord(row: KnowledgeBase): KnowledgeBaseRecord {
-  return { ...summarizeKnowledgeBase(row), requiresReindex: row.requires_reindex === true, chunkSize: row.chunk_size, vectorDatabase: row.vector_db_type, createdAt: row.created_at,
+  return { ...summarizeKnowledgeBase(row), pdfImagesSkipped:row.processing_stats.pdf_images_skipped === true, unreadableFiles:row.files_without_readable_content, requiresReindex: row.requires_reindex === true, chunkSize: row.chunk_size, vectorDatabase: row.vector_db_type, createdAt: row.created_at,
     visibility: row.is_public ? 'public' : 'private', agents: row.agents.map(agent=>agent.name||agent.id), processingStats: row.processing_stats ? {
       totalFiles: row.file_count, totalChunks: row.chunk_count,
       averageChunkSize: row.processing_stats.avg_chunk_size > 0 ? row.processing_stats.avg_chunk_size : null,
