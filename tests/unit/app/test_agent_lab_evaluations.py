@@ -304,7 +304,7 @@ def test_invalid_comparison_is_refused_before_dispatch(payload) -> None:
 async def test_promotion_requires_completed_unchanged_fully_judged_question_set(monkeypatch, state) -> None:
     snapshot, proposed = source(), response()
     if state == "per_call_settings":
-        snapshot.request_overrides = {"enable_query_rewrite": True}
+        snapshot.request_overrides = {"image_detail": "low"}
     if state == "reasoning_summary":
         proposed.runtime_overrides.reasoning_summary = "detailed"
     _, reasoning, overrides = improvements._execution_config(snapshot, proposed)
