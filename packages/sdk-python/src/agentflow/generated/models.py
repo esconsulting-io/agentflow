@@ -1474,6 +1474,11 @@ class BodyCreateKbFromFilesApiV1KnowledgeBasesPost(BaseModel):
     group: str | None = Field('Knowledge Bases', title='Group')
     icon: str | None = Field(None, title='Icon')
     icon_color: str | None = Field(None, title='Icon Color')
+    image_text_model: constr(min_length=1) | None = Field(
+        None,
+        description='PDF vision model ID, native-only for text alone, or omit to use vision when available.',
+        title='Image Text Model',
+    )
     kb_metadata: str | None = Field(None, title='Kb Metadata')
     multi_vector_fields: str | None = Field(None, title='Multi Vector Fields')
     name: str = Field(..., title='Name')
@@ -4915,6 +4920,7 @@ class KnowledgeBasePreviewSuggestions(BaseModel):
 
 class KnowledgeBaseProcessingStats(BaseModel):
     avg_chunk_size: float = Field(..., title='Avg Chunk Size')
+    pdf_images_skipped: bool | None = Field(False, title='Pdf Images Skipped')
     total_characters: int = Field(..., title='Total Characters')
     total_words: int = Field(..., title='Total Words')
 

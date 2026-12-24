@@ -68,6 +68,11 @@ def _to_unrotated(page: pdfium.PdfPage, box: Box) -> Box:
     return left - page_left, page_top - top, right - page_left, page_top - bottom
 
 
+def has_images(page: pdfium.PdfPage) -> bool:
+    """Detect raster content without rendering it or computing region geometry."""
+    return next(page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]), None) is not None
+
+
 def image_boxes(page: pdfium.PdfPage) -> list[Box]:
     """Return the displayed box of every image occurrence, in content-stream order.
 

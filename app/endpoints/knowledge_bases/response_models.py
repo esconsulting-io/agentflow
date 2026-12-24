@@ -334,6 +334,7 @@ class KnowledgeBaseProcessingStats(BaseModel):
     total_characters: int
     total_words: int
     avg_chunk_size: float
+    pdf_images_skipped: bool = False
 
 
 class KnowledgeBaseDetail(KnowledgeBaseSummary):

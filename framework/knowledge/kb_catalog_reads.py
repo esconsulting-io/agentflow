@@ -56,7 +56,7 @@ async def read_catalog_rows(
                 k.managed_by,
                 indexed.chunk_count,
                 indexed.document_count,
-                indexed.total_characters, indexed.total_words, indexed.average_chunk_size,
+                indexed.total_characters, indexed.total_words, indexed.average_chunk_size, indexed.pdf_images_skipped,
                 originals.inventory_managed AS has_source_inventory,
                 originals.visible_processing_status,
                 originals.empty_source_names,
@@ -98,7 +98,9 @@ async def read_catalog_rows(
                                    '[[:space:]]+')) ELSE 0 END), 0)
                                AS total_words,
                            COALESCE(AVG(CASE WHEN :include_stats THEN length(d.content) END), 0)
-                               AS average_chunk_size
+                               AS average_chunk_size,
+                           COALESCE(BOOL_OR(d.chunk_metadata->'pdf_images_skipped' = 'true'::jsonb)
+                               FILTER (WHERE :include_stats), false) AS pdf_images_skipped
                 FROM kb_documents d
                 LEFT JOIN kb_source_files s ON s.kb_id = d.kb_id AND s.document_id = d.document_id
                 WHERE d.kb_id = k.id

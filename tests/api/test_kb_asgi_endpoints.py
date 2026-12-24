@@ -190,6 +190,7 @@ class FakeSession:
                         "total_characters": 0,
                         "total_words": 0,
                         "average_chunk_size": 0,
+                        "pdf_images_skipped": False,
                         "owner_provider": None,
                         "owner_scope_type": None,
                         "owner_scope_id": None,

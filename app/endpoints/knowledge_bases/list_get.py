@@ -348,6 +348,7 @@ async def authorized_knowledge_base_detail(
                 "total_characters": int(row["total_characters"]),
                 "total_words": int(row["total_words"]),
                 "avg_chunk_size": float(row["average_chunk_size"]),
+                "pdf_images_skipped": row["pdf_images_skipped"],
             },
             "files_without_readable_content": _files_without_readable_content(row),
         }

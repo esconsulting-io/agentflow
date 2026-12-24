@@ -91,6 +91,7 @@ async def test_management_catalog_respects_empty_kb_owner_and_read_authority(
             "total_characters": 0,
             "total_words": 0,
             "avg_chunk_size": 0.0,
+            "pdf_images_skipped": False,
         }
         assert detail.json()["index_state"] == "empty"
         assert "files" not in detail.json()
@@ -136,6 +137,14 @@ async def _assert_retained_source_counts(source_kb, catalog_owner, source_count)
             sa.text("UPDATE kb_source_files SET state='failed' WHERE kb_id=:id AND document_id='failed'"),
             {"id": UUID(kb.id)},
         )
+        # A skipped image in a hidden source must not trigger a warning for this reader.
+        await session.execute(
+            sa.text(
+                "UPDATE kb_documents SET chunk_metadata=jsonb_build_object('pdf_images_skipped', true) "
+                "WHERE kb_id=:id AND document_id='hidden-id'"
+            ),
+            {"id": UUID(kb.id)},
+        )
         await session.commit()
     principal = _with_denials(
         catalog_owner,
@@ -176,6 +185,7 @@ async def _assert_retained_source_counts(source_kb, catalog_owner, source_count)
         "total_characters": len("Original searchable evidence"),
         "total_words": 3,
         "avg_chunk_size": float(len("Original searchable evidence")),
+        "pdf_images_skipped": False,
     }
     assert "files" not in detail.json()
     assert (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources == before

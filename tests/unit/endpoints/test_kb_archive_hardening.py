@@ -451,24 +451,45 @@ async def test_create_from_files_cleans_up_when_job_admission_fails(
 
 
 @pytest.mark.asyncio
-async def test_unavailable_image_default_rejects_before_staging_or_creation(monkeypatch):
+@pytest.mark.parametrize("choice", ["native-only", "openai/gpt-5.4-mini"])
+async def test_explicit_pdf_choice_skips_automatic_provider_discovery(monkeypatch, choice):
+    resolve = AsyncMock()
+    monkeypatch.setattr(create_from_files, "resolve_tenant_model", resolve)
+    select = AsyncMock()
+    monkeypatch.setattr(create_from_files, "default_file_image_text_config", select)
+    pdf = UploadFile(filename="source.PDF", file=io.BytesIO(b"pdf source"))
+    principal = authenticated_principal_fixture(user_id=canonical_test_user_id("auth0|test"), tenant_name="test")
+    config = await create_from_files._file_source_config([pdf], principal, choice)
+    if choice == "native-only":
+        assert config == {}
+        resolve.assert_not_awaited()
+    else:
+        resolve.assert_awaited_once_with("test", choice, principal=principal, allow_fallback=False, require_vision=True)
+        assert config["file"]["image_text"]["model"] == choice
+    select.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unavailable_explicit_vision_model_rejects_before_staging_or_creation(monkeypatch):
     from framework.llm.tenant_model_policy import TenantModelPolicyError
 
-    reason = "No available vision model could be verified for image processing."
+    reason = "Selected vision model is disabled."
     select = AsyncMock(side_effect=TenantModelPolicyError(reason))
     save = AsyncMock()
     construct = AsyncMock()
     monkeypatch.setattr(create_from_files, "validate_kb_config", AsyncMock())
     monkeypatch.setattr(create_from_files, "resolve_kb_embedding_model", AsyncMock())
-    monkeypatch.setattr(create_from_files, "default_file_image_text_config", select)
+    monkeypatch.setattr(create_from_files, "resolve_tenant_model", select)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", save)
     monkeypatch.setattr(create_from_files, "create_kb_instance", construct)
     with pytest.raises(HTTPException) as error:
         await _call_create_kb_from_files(
             files=[UploadFile(filename="source.pdf", file=io.BytesIO(b"pdf source"))],
+            image_text_model="openai/gpt-5.4-mini",
         )
     assert error.value.status_code == 422
     assert error.value.detail == reason
-    select.assert_awaited_once_with("test")
+    assert select.await_args.kwargs["allow_fallback"] is False
+    assert select.await_args.kwargs["require_vision"] is True
     save.assert_not_awaited()
     construct.assert_not_called()

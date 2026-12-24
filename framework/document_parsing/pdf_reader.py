@@ -93,7 +93,10 @@ def read_pdf_text(
         length = 0
         truncated = False
         for index in range(len(document)):
-            text = pdf_pages.page_text(document[index])
+            page = document[index]
+            text = pdf_pages.page_text(page)
+            if style == "knowledge" and "pdf_images_skipped" not in metadata and pdf_pages.has_images(page):
+                metadata["pdf_images_skipped"] = True
             if style == "knowledge" or text.strip():
                 pages.append(text)
                 length += len(text)

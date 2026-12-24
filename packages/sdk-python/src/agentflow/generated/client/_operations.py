@@ -13657,15 +13657,16 @@ OPERATION_370: Final[
                         PartPlan('group', codec=model_bindings.codec_2683),
                         PartPlan('icon', codec=model_bindings.codec_2684),
                         PartPlan('icon_color', codec=model_bindings.codec_2685),
-                        PartPlan('kb_metadata', codec=model_bindings.codec_2686),
+                        PartPlan('image_text_model', codec=model_bindings.codec_2686),
+                        PartPlan('kb_metadata', codec=model_bindings.codec_2687),
                         PartPlan(
-                            'multi_vector_fields', codec=model_bindings.codec_2687
+                            'multi_vector_fields', codec=model_bindings.codec_2688
                         ),
-                        PartPlan('name', codec=model_bindings.codec_2688),
-                        PartPlan('overlap_percentage', codec=model_bindings.codec_2689),
-                        PartPlan('reranker_model', codec=model_bindings.codec_2690),
-                        PartPlan('tags', codec=model_bindings.codec_2691),
-                        PartPlan('vector_db_type', codec=model_bindings.codec_2692),
+                        PartPlan('name', codec=model_bindings.codec_2689),
+                        PartPlan('overlap_percentage', codec=model_bindings.codec_2690),
+                        PartPlan('reranker_model', codec=model_bindings.codec_2691),
+                        PartPlan('tags', codec=model_bindings.codec_2692),
+                        PartPlan('vector_db_type', codec=model_bindings.codec_2693),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -13845,20 +13846,20 @@ OPERATION_375: Final[
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('chunk_overlap', codec=model_bindings.codec_2693),
-                        PartPlan('chunk_size', codec=model_bindings.codec_2694),
-                        PartPlan('chunking_strategy', codec=model_bindings.codec_2695),
+                        PartPlan('chunk_overlap', codec=model_bindings.codec_2694),
+                        PartPlan('chunk_size', codec=model_bindings.codec_2695),
+                        PartPlan('chunking_strategy', codec=model_bindings.codec_2696),
                         PartPlan(
-                            'enable_llm_enrichment', codec=model_bindings.codec_2696
+                            'enable_llm_enrichment', codec=model_bindings.codec_2697
                         ),
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('kb_metadata', codec=model_bindings.codec_2697),
+                        PartPlan('kb_metadata', codec=model_bindings.codec_2698),
                         PartPlan(
-                            'max_chunks_per_file', codec=model_bindings.codec_2698
+                            'max_chunks_per_file', codec=model_bindings.codec_2699
                         ),
-                        PartPlan('max_files', codec=model_bindings.codec_2699),
-                        PartPlan('overlap_percentage', codec=model_bindings.codec_2700),
-                        PartPlan('stream', codec=model_bindings.codec_2701),
+                        PartPlan('max_files', codec=model_bindings.codec_2700),
+                        PartPlan('overlap_percentage', codec=model_bindings.codec_2701),
+                        PartPlan('stream', codec=model_bindings.codec_2702),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -14233,7 +14234,7 @@ OPERATION_385: Final[
                 form=MultipartForm(
                     parts=(
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('replacement', codec=model_bindings.codec_2702),
+                        PartPlan('replacement', codec=model_bindings.codec_2703),
                     ),
                     additional=PartPlan('', 'json'),
                 ),

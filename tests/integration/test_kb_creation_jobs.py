@@ -273,7 +273,10 @@ async def test_failed_file_creation_keeps_every_original_with_its_error(cleanup)
 
     job = await get_status(payload["job_id"])
     assert job["status"] == "failed"
-    assert job["error"] == "No uploaded file produced searchable content. Check each file's error."
+    assert (
+        job["error"]
+        == "No searchable text. Check file errors. For scans, use a searchable PDF or choose a vision model."
+    )
     row = await _kb_row(payload["knowledge_base_id"])
     assert (row["is_active"], row["source_index_empty"], row["source_config"]["processing_status"]) == (
         False,
