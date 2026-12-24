@@ -1,11 +1,11 @@
-# Extension authoring API v1: candidate additions
+# Extension authoring API v2
 
 The supported authoring imports live under `framework.extensions.api`, grouped by capability. Installation descriptors
 and contribution registration use `framework.extensions`; trusted HTTP adapters use `app.extension_api` and
 `app.extension_artifacts`. The plugin-provider implementation packages are not a second registration API for extension
-authors. A descriptor declares a literal `api_version=1`; unsupported versions fail before registration.
+authors. A descriptor declares a literal `api_version=2`; unsupported versions fail before registration.
 
-These are additive v1 contracts in the current unpublished candidate:
+The public API includes the following contracts.
 
 - Agent, tool, prompt, artifact and mention declarations, runtime context and explicit implementation registration.
 - Turn steps: `Agent(turn_steps=...)` takes a `TurnSteps` subclass that can observe or replace a turn's model call,
@@ -63,7 +63,7 @@ claim N-1 support for yet, and no speculative compatibility branch is installed.
 The source changes and unpublished wheel qualification do not update a consumer's committed package pin or prove
 adoption. Prepare the compatible consumer changes against the exact candidate; publish/select an immutable shared Core
 release and update a consumer pin only through its authorized release process. Do not infer compatibility from the
-descriptor's v1 number alone, numeric package version ordering, or an optional-import fallback.
+descriptor's API version alone, numeric package version ordering, or an optional-import fallback.
 
 ## Curated authoring versus advanced host integration
 

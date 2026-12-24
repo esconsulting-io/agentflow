@@ -1,22 +1,17 @@
 """Agent knowledge access through assigned tools."""
 
 from alembic import op
-import sqlalchemy as sa
 
 revision = "0515_agent_knowledge_tools"
 down_revision = "0514_retire_current_time"
 branch_labels = None
 depends_on = None
-backward_compatible = False
+backward_compatible = True
 
 
 def upgrade() -> None:
-    op.drop_constraint("ck_agents_retrieval_mode", "agents", type_="check")
-    op.drop_column("agents", "retrieval_mode")
+    op.execute("SELECT kb_retrieval_options FROM agents LIMIT 0")
 
 
 def downgrade() -> None:
-    op.add_column("agents", sa.Column("retrieval_mode", sa.String(16), server_default="tool_calls", nullable=False))
-    op.create_check_constraint(
-        "ck_agents_retrieval_mode", "agents", "retrieval_mode IN ('automatic', 'tool_calls', 'both')"
-    )
+    pass

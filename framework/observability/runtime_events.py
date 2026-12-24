@@ -193,17 +193,6 @@ def log_chat_context_refs_resolve_failed(
     )
 
 
-def log_chat_knowledge_search_failed(
-    logger: EnhancedLogger, failure_label: Any, error_type: Any, *, exc_info: bool
-) -> None:
-    logger.warning(
-        f"{failure_label} failed (non-fatal): {error_type}",
-        exc_info=exc_info,
-        event="chat.knowledge_search.failed",
-        data={"failure_label": failure_label, "error_type": error_type},
-    )
-
-
 def log_chat_preparation_optional_task_timeout(logger: EnhancedLogger, label: Any, timeout_sec: Any) -> None:
     logger.warning(
         f"Pre-LLM gather task '{label}' timed out after {timeout_sec:.1f}s — proceeding without it",

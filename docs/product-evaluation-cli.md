@@ -4,11 +4,11 @@
 
 ## Authenticated rollout checks
 
-With the matching `@useagentflow/cli` on PATH, sign in once per deployment using its **app URL**. For example, these profiles select Syncly dev-next and the syncly workspace in Honeycomb dev.
+With the matching `@useagentflow/cli` on PATH, sign in once per deployment using its **app URL**.
 
 ```bash
-agentflow login https://syncly.next.syncly-dev.net --profile syncly-dev
-agentflow login https://web-dev.useagentflow.co --profile honeycomb-dev --tenant syncly
+agentflow login https://app.example.org --profile development
+agentflow login https://workspace.example.org --profile staging --tenant example
 ```
 
 The CLI discovers the API endpoint, handles browser sign-in, and refreshes the saved profile. Python passes request JSON over stdin. Profile selection takes precedence over environment settings. A failed profile never retries with an unrelated token. Do not copy personal credentials into CI.
@@ -20,7 +20,7 @@ python -m scripts.eval.product --profile "$PROFILE" access
 python -m scripts.eval.product --profile "$PROFILE" smoke --request-file "$REQUEST"
 ```
 
-Both checks are read-only. Check the returned endpoint and tenant. Syncly derives its tenant from the identity and can report a null tenant. The smoke check calls preflight and requires candidate and judge slots, available budget, a positive cap and no pending tool approvals. It cannot verify worker or provider health.
+Both checks are read-only. Check the returned endpoint and tenant. An installation that derives its tenant from the identity can report a null tenant. The smoke check calls preflight and requires candidate and judge slots, available budget, a positive cap and no pending tool approvals. It cannot verify worker or provider health.
 
 For end-to-end verification, use the ID of a newly completed, explicitly authorized run from that rollout. Check that the saved questions retain the intended environment and tool effects policy before starting paid work.
 

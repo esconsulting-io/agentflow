@@ -16,8 +16,6 @@ from framework.agents.agent import Agent
 import framework.agents.sub_agent as sub_agent_module
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.executable import ExecutionContext
 from framework.tools.registry import tool_registry
 
 # Mark all tests in this module
@@ -327,35 +325,6 @@ class TestSubAgentCapabilityParameters:
         assert '"temperature"' not in captured["input"]
 
     @pytest.mark.asyncio
-    async def test_sub_agent_do_preserves_multipart_message_content(self, monkeypatch):
-        """Direct vision calls pass content parts through without JSON-string coercion."""
-        captured = {}
-        content_parts = [
-            {"type": "text", "text": "Review this image"},
-            {"type": "image_url", "image_url": {"url": "https://example.com/chart.png"}},
-        ]
-
-        class _StopAfterHandoff(Exception):
-            pass
-
-        async def capture(self, message, context, **kwargs):
-            captured["input"] = message
-            raise _StopAfterHandoff
-            yield
-
-        monkeypatch.setattr(Agent, "_do", capture)
-        sub = TypedHandoffSubAgentForTest(llm_service=Mock())
-        request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED, memory_enabled=False)
-
-        with pytest.raises(_StopAfterHandoff):
-            async for _event in sub._do(
-                content_parts, ExecutionContext(call_id="call_1"), request_context=request_context
-            ):
-                pass
-
-        assert captured["input"] is content_parts
-
-    @pytest.mark.asyncio
     async def test_execute_as_tool_rejects_empty_message_and_kwargs(self):
         """Calling `execute_as_tool` with no `message` and no payload kwargs
         used to JSON-serialize the empty kwargs dict, sending the LLM the
@@ -371,7 +340,10 @@ class TestSubAgentCapabilityParameters:
         """Preloaded-history controls are runtime flags, never prompt payload."""
         sub = TypedHandoffSubAgentForTest()
         captured_run_kwargs = {}
-        content_parts = [{"type": "text", "text": "Review this image"}]
+        content_parts = [
+            {"type": "text", "text": "Review this image"},
+            {"type": "image_url", "image_url": {"url": "https://example.com/chart.png"}},
+        ]
         history = [{"role": "user", "content": "Previous turn"}]
         response_format = {
             "type": "json_schema",

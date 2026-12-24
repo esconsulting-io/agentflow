@@ -451,6 +451,24 @@ def _named_tool_effects(effects: AddedToolEffects) -> list[str]:
     return sorted({*effects["added_tools_with_effects"], *effects["added_tools_with_undeclared_effects"]})
 
 
+async def saved_question_tool_policies(question_set_ids: Sequence[str]) -> Sequence[sa.Row[Any]]:
+    """Load distinct policy inputs across all saved sets without fetching prompts or mock results."""
+    item = EvaluationQuestionSetItem
+    statement = (
+        sa.select(
+            item.tool_effects_mode,
+            sa.func.coalesce(item.eval_environment, EvaluationQuestionSet.eval_environment),
+            sa.func.jsonb_path_query_array(item.turns, sa.cast("$[*].required_tool_calls[*]", JSONPATH), type_=JSONB),
+            sa.func.jsonb_path_query_array(item.tool_mocks, sa.cast("$[*].tool_name", JSONPATH), type_=JSONB),
+        )
+        .join(EvaluationQuestionSet, item.question_set_id == EvaluationQuestionSet.id)
+        .where(item.question_set_id.in_(question_set_ids))
+        .distinct()
+    )
+    async with session_scope(await get_database(), None) as scoped:
+        return (await scoped.execute(statement)).all()
+
+
 async def _validate_question_tools(
     question_set_ids: Sequence[str], snapshot_questions: Sequence[EvaluationQuestionInput] | None
 ) -> bool:
@@ -497,23 +515,8 @@ async def _validate_question_tools(
                 for question in packaged.questions:
                     inspect_question(question, packaged.eval_environment)
     if saved:
-        item = EvaluationQuestionSetItem
-        statement = (
-            sa.select(
-                item.tool_effects_mode,
-                sa.func.coalesce(item.eval_environment, EvaluationQuestionSet.eval_environment),
-                sa.func.jsonb_path_query_array(
-                    item.turns, sa.cast("$[*].required_tool_calls[*]", JSONPATH), type_=JSONB
-                ),
-                sa.func.jsonb_path_query_array(item.tool_mocks, sa.cast("$[*].tool_name", JSONPATH), type_=JSONB),
-            )
-            .join(EvaluationQuestionSet, item.question_set_id == EvaluationQuestionSet.id)
-            .where(item.question_set_id.in_(saved))
-            .distinct()
-        )
-        async with session_scope(await get_database(), None) as scoped:
-            for row in await scoped.execute(statement):
-                check(*row)
+        for row in await saved_question_tool_policies(saved):
+            check(*row)
     if isolated:
         blocked = sorted(
             tool.name

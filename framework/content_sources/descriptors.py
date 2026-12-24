@@ -85,7 +85,6 @@ class AgentFlowExtension:
     version: str
     register: Callable[[], None] | None = None
     content_root: Path | None = None
-    # Unversioned installed descriptors were authored against v1, regardless of the host release.
     api_version: int = EXTENSION_API_VERSION
     migrations: ExtensionMigrationSet | None = None
     tenant_chat_settings: bool = False

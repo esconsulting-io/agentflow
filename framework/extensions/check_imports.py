@@ -10,7 +10,7 @@ An import of a Core package is allowed when it names a public root (``framework.
 other Core import, including ``importlib.import_module("<core module>")``, fails unless the exceptions file records it.
 
 The exceptions file is the reviewed list of private host dependencies a trusted installation keeps (rulebook LAYER-3,
-docs/extension-api-v1.md "Curated authoring versus advanced host integration")::
+docs/extension-api.md "Curated authoring versus advanced host integration")::
 
     {
       "version": 1,

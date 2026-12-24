@@ -70,7 +70,7 @@ docs/
 
 - [Extending AgentFlow](extending.md): runnable extension tutorial, `hello_extension`, and adding an agent (executed in CI).
 - [Extension reference](extension-reference.md): complete `AgentFlowExtension` and `AgentFlowAPI` authoring reference.
-- [Extension API v1](extension-api-v1.md): versioned extension contract and qualification rules.
+- [Extension API v2](extension-api.md): versioned extension contract and qualification rules.
 - [Agent resource dependencies](agent-resource-dependencies.md): tools, skills, and artifacts pulled in by agent selections.
 - [Custom artifact authoring](custom-artifact-authoring.md), [artifact calls](artifact-calls.md), [reading saved artifacts](artifact-reading.md), and [artifact view controls](artifact-view-controls.md).
 - [Spreadsheet artifacts](spreadsheet-update-mvp.md): formula-driven spreadsheets.

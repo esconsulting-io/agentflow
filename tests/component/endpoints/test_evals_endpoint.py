@@ -167,6 +167,7 @@ def _candidate_attempt(
 
 @pytest.fixture(autouse=True)
 def _unstarted_attempt_metrics(monkeypatch) -> None:
+    monkeypatch.setattr(evals.candidate_config, "saved_question_tool_policies", AsyncMock(return_value=[]))
     monkeypatch.setattr(eval_run_responses, "get_system_prompt_uses", AsyncMock(return_value={}))
     monkeypatch.setattr(evals.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value=None))
     monkeypatch.setattr(
