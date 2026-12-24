@@ -91,7 +91,15 @@ defineExpose({focusHeading:()=>heading.value?.focus({preventScroll:true})});
     <AcornText v-if="panel===tab&&indexNeedsRefresh" size="sm"><p>The saved settings require an index refresh.</p></AcornText>
   </template>
   <template #availability><slot name="availability" /></template>
-  <template #configuration><slot name="configuration" /></template>
+  <template #configuration>
+    <AcornInlineAlert v-if="record?.pdfImagesSkipped" tone="warning" announcement="polite">
+      <div data-acorn-inline-alert-message>PDF images were skipped. Search includes embedded text only for those PDFs. If the images matter, use a searchable copy or choose a vision model when creating the knowledge base.</div>
+    </AcornInlineAlert>
+    <AcornInlineAlert v-if="record?.unreadableFiles?.length" tone="warning" announcement="polite">
+      <div data-acorn-inline-alert-message>No searchable text was found in {{ record.unreadableFiles.join(', ') }}. Upload a text version or use a vision model for scanned PDFs.</div>
+    </AcornInlineAlert>
+    <slot name="configuration" />
+  </template>
   <template v-if="$slots.indexRecovery" #overview-end><div :id="indexId"><slot name="indexRecovery" /></div></template>
   <template #tab-content="{ tab: panel }">
     <template v-if="state==='content-error'">
