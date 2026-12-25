@@ -680,7 +680,7 @@ async function saveWithVoiceNotApplied(page: Page, api: Api) {
   await hold.held;api.configs[specialistId].voice = "friendly" as never;hold.release();
   // Part of the save is shown as saved and the rest as still unsaved; it is not reported as nothing saved.
   const alert = main(page).getByRole("alert").filter({ hasText: "Saved part of Config." });
-  await expect(alert).toBeVisible();await expect(alert).toContainText("Not saved: Voice and style.");
+  await expect(alert).toBeVisible();await expect(alert).toContainText("Not saved: Response settings.");
   await expect(main(page).getByRole("alert").filter({ hasText: "Your changes weren’t saved" })).toHaveCount(0);
   await expect(status(page, "Unsaved changes")).toBeVisible();
   // Something was saved, so it is a warning, and the field that was not saved says so.
