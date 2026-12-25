@@ -1,0 +1,10 @@
+{
+  "result": "Option B received one vote.",
+  "rows": [
+    {
+      "voter": "Reviewer 1",
+      "choice": "B",
+      "reason": "Fewer assumptions"
+    }
+  ]
+}

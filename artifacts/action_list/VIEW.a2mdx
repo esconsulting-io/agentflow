@@ -1,0 +1,3 @@
+@surface action-list catalog=basic
+@root
+<Table caption="Recommendations" id="items" columns='[{"key":"action","label":"Recommendation"},{"key":"reason","label":"Reason"}]' rows="{{/rows}}" searchable="true" sortable="true" />

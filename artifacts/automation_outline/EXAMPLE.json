@@ -1,0 +1,9 @@
+{
+  "trigger": "Every Monday at 09:00 UTC",
+  "rows": [
+    {
+      "step": "1",
+      "action": "Summarize weekly changes"
+    }
+  ]
+}

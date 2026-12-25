@@ -2,7 +2,12 @@
 
 import json
 
+import pytest
+
+from framework.artifacts.defaults import get_artifact_defaults
 from framework.artifacts.markers import artifact_marker_ids
+from framework.artifacts.specs import ArtifactContentValidationError
+from framework.artifacts.writer import _validate_custom_content
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 
 
@@ -84,3 +89,45 @@ async def test_unassigned_and_incomplete_visuals_do_not_create_or_leak_artifacts
     assert await incomplete.flush() == ""
     assert "incomplete" in incomplete.generation_feedback
     assert persisted == []
+
+
+async def test_streamed_carousel_keeps_three_chart_markers_in_order_across_chunk_boundaries(persisted):
+    middleware = ArtifactMiddleware(
+        conversation_id="conv_carousel",
+        message_id="part_carousel",
+        allowed_artifact_types=frozenset({"chart"}),
+    )
+    charts = [
+        {
+            "kind": kind,
+            "title": title,
+            "rows": [{"week": "W1", "count": 3}, {"week": "W2", "count": 7}],
+            "label_key": "week",
+            "series": [{"key": "count", "label": title}],
+        }
+        for kind, title in [("line", "Visits"), ("bar", "Orders"), ("line", "Returns")]
+    ]
+    children = "".join(f"<chart>{json.dumps(chart)}</chart>" for chart in charts)
+    text = f"Review\n<carousel>{children}</carousel>\nDone"
+    output = "".join([await middleware.process_chunk(text[i : i + 7]) for i in range(0, len(text), 7)])
+    output += await middleware.flush()
+    assert output.startswith("Review\n<carousel>") and output.endswith("</carousel>\nDone")
+    assert [item.content["title"] for item in persisted] == ["Visits", "Orders", "Returns"]
+    assert list(artifact_marker_ids(output)) == [item.id for item in persisted]
+
+
+async def test_packaged_views_accept_their_taught_payload_and_reject_unexpected_actions(persisted):
+    views = [item for item in get_artifact_defaults() if item.mdx_source and "MainAgent" in item.default_agents]
+    assert {"event_schedule", "message_draft", "record_list"} <= {item.name for item in views}
+    for view in views:
+        middleware = ArtifactMiddleware(
+            conversation_id="conv_views", message_id=f"part_{view.name}", allowed_artifact_types=frozenset({view.name})
+        )
+        payload = json.loads(view.body.split(f"<{view.name}>")[1].split(f"</{view.name}>")[0])
+        xml = f"<{view.name}>{json.dumps(payload)}</{view.name}>"
+        output = await middleware.process_chunk(xml) + await middleware.flush()
+        assert persisted and persisted[-1].artifact_type == view.name, middleware.generation_feedback
+        assert list(artifact_marker_ids(output)) == [persisted[-1].id]
+        assert _validate_custom_content(view, persisted[-1].content) == payload
+        with pytest.raises(ArtifactContentValidationError):
+            _validate_custom_content(view, {**payload, "send": True})

@@ -1,0 +1,3 @@
+@surface news-digest catalog=basic
+@root
+<Timeline id="news" label="News" rows="{{/stories}}" />

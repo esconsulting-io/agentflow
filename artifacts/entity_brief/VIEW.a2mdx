@@ -1,0 +1,6 @@
+@surface entity-brief catalog=basic
+@root
+<Column id="content" gap="sm">
+  <Text id="summary" preserve_whitespace="true">{{/summary}}</Text>
+  <Table caption="Evidence" id="items" columns='[{"key":"signal","label":"Indicator"},{"key":"value","label":"Value"},{"key":"source","label":"Evidence"}]' rows="{{/rows}}" searchable="true" sortable="true" />
+</Column>

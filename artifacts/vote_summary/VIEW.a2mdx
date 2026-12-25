@@ -1,0 +1,6 @@
+@surface vote-summary catalog=basic
+@root
+<Column id="content" gap="sm">
+  <Text id="result" preserve_whitespace="true">{{/result}}</Text>
+  <Table caption="Votes" id="items" columns='[{"key":"voter","label":"Voter"},{"key":"choice","label":"Choice"},{"key":"reason","label":"Reason"}]' rows="{{/rows}}" searchable="true" sortable="true" />
+</Column>

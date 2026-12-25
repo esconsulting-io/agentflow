@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
+    **{
+        example.parent.name: json.loads(example.read_text(encoding="utf-8"))
+        for example in (Path(__file__).resolve().parents[2] / "artifacts").glob("*/EXAMPLE.json")
+    },
     "draft_agent": {"definition": {"name": "AccountReviewer", "description": "Review account evidence."}},
     "draft_guardrail": {
         "definition": {
