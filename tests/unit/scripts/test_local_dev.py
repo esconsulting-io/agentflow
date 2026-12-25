@@ -1,6 +1,7 @@
 """Local restarts must preserve the key that protects saved model and integration credentials."""
 
 from dotenv import dotenv_values
+import pytest
 
 from scripts import local_dev
 
@@ -68,3 +69,29 @@ def test_env_local_can_name_its_own_s3_endpoint(tmp_path, monkeypatch):
 
     assert not local_dev.uses_local_s3(env)
     assert env["S3_ENDPOINT_URL"] == "http://127.0.0.1:9000"
+
+
+def test_named_installation_keeps_identity_and_storage_separate_across_restarts(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_dev, "ROOT", tmp_path)
+    monkeypatch.setenv("TENANT", "unrelated-hosted-tenant")
+    monkeypatch.delenv("AGENTFLOW_LOCAL_TENANT", raising=False)
+    original = local_dev.local_environment()
+    assert original["TENANT"] == "agentflow"
+
+    with (tmp_path / ".env.local").open("a") as stream:
+        stream.write("AGENTFLOW_LOCAL_TENANT=blue-lab\n")
+    named = local_dev.local_environment()
+    assert {named[key] for key in ("DEV_TENANT_NAME", "TENANT", "TENANT_NAMES", "PREWARM_TENANTS")} == {"blue-lab"}
+    assert named["DATABASE_URL"].endswith("/blue-lab")
+    assert local_dev.compose_command(named) != local_dev.compose_command(original)
+
+    monkeypatch.setenv("AGENTFLOW_LOCAL_TENANT", "agentflow")
+    assert local_dev.compose_command(local_dev.local_environment()) == local_dev.compose_command(original)
+
+
+@pytest.mark.parametrize("name", ["", "Acme", "a/b", "postgres", "agentflow_control", "a" * 64])
+def test_invalid_local_tenant_never_selects_another_database(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(local_dev, "ROOT", tmp_path)
+    monkeypatch.setenv("AGENTFLOW_LOCAL_TENANT", name)
+    with pytest.raises(ValueError, match="tenant"):
+        local_dev.local_environment()

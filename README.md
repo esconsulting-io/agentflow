@@ -166,6 +166,14 @@ Open **`http://127.0.0.1:5173`** (API runs at `http://127.0.0.1:8001`). On first
 - **Stop containers while keeping local data:** press `Ctrl-C`, then run `make local-stop`.
 - **Isolated ports:** storage binds to loopback ports `15432`, `16379`, and `14566` (override via `AGENTFLOW_LOCAL_*_PORT` in `.env.local`). Never use this unauthenticated local mode as a hosted deployment.
 
+#### Name your local workspace
+
+Run `make up TENANT=blue-lab` to start one local tenant named `blue-lab`. Use 1–63 lowercase letters, digits, hyphens or underscores, starting with a letter or digit. Reserved database names are rejected. The same option works with `make local` for the API alone.
+
+Each name gets separate Docker volumes for PostgreSQL, Redis and local file storage. Changing names creates or reopens a workspace without renaming the old one. The checkout still shares its ports, encryption key and any provider keys in `.env.local`. Press Ctrl-C and run `make local-stop TENANT=blue-lab` before switching. Restart with the same name to see your saved data.
+
+The default is `agentflow`. To keep a different default, set `AGENTFLOW_LOCAL_TENANT=blue-lab` in `.env.local`. An explicit `TENANT=` argument takes precedence. This does not create hosted tenants or enable a tenant switcher.
+
 ### Option 2: Docker Compose Quick Start (Backend Stack)
 
 Requirements: Python 3.11 or 3.12, Docker, an API key for one LLM provider, and [`uv`](https://docs.astral.sh/uv/) 0.13.x (`uv self update 0.13.4` to match CI and Docker).

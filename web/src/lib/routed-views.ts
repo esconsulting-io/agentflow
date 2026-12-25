@@ -5940,9 +5940,19 @@ export const routedViews = {
             denied: { name: 'Refuse unavailable tenant access', facts: { displays: 'access-denied', grants: 'unchanged' } },
           },
         },
+        'chat-recommendations': {
+          name: 'Recommendations', kind: 'collection',
+          files: ['src/artifacts/Recommendations.vue', 'src/artifacts/renderers.ts'],
+          facts: { placement: 'inline', edits: 'read-only', task: 'read-recommended-actions-and-reasons' },
+          modes: {
+            single: { name: 'Read one recommendation', facts: { numbering: 'none' } },
+            multiple: { name: 'Reference recommendations by number', facts: { numbering: 'one-based' } },
+            empty: { name: 'No recommendations', facts: { displays: 'empty-state' } },
+          },
+        },
         'chat-app-project-brief': {
           name: 'App-owned project brief', kind: 'collection', reviewPath: '/chat?artifactDemo=1',
-          files: ['src/artifacts/project-brief/ProjectBriefArtifact.vue', 'src/artifacts/project-brief/renderers.ts',
+          files: ['src/artifacts/project-brief/ProjectBriefArtifact.vue', 'src/artifacts/renderers.ts',
             'src/artifacts/project-brief/definition.ts', 'src/components/chat/LiveChatSurface.vue'],
           facts: { placement: 'artifact-companion', renderer: 'app-owned-vue', edits: 'read-only', task: 'inspect-generated-milestones' },
           modes: {
