@@ -3,7 +3,6 @@ import ChatWorkspace from '../../../src/components/chat/ChatWorkspace.vue';
 import {createChatArtifactAuthoring} from '../../../src/lib/chat-artifact-authoring';
 import type {ArtifactAuthoringHost,ArtifactAuthoringIntent,ArtifactDraftOccurrence} from '../../../src/lib/artifact-authoring';
 import '@es-agentflow/acorn-ui-elements/styles.css';
-import '@es-agentflow/acorn-ui-tokens/themes/neutral.css';
 import '../../../src/theme.css';
 import '../../../src/styles.css';
 import '../../../src/components/chat/chat.css';

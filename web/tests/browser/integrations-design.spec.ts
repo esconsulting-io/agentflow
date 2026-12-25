@@ -280,12 +280,12 @@ function contrast(foreground:string,background:string){
 test('primary integration action uses light text in light theme and stays readable in normal, hover and pressed states',async({page})=>{
  await installIntegrationTesting(page);await page.goto(route);
  const add=page.getByRole('button',{name:'Add integration',exact:true});await expect(add).toBeEnabled();
- await expect(add).toHaveCSS('color','rgb(250, 250, 250)');
+ await expect(add).toHaveCSS('color','rgb(255, 255, 255)');
  const ratio=async()=>add.evaluate(element=>{const style=getComputedStyle(element);return{foreground:style.color,background:style.backgroundColor};});
  const normal=await ratio();expect(contrast(normal.foreground,normal.background)).toBeGreaterThanOrEqual(4.5);
  await add.hover();await page.waitForTimeout(200);const hover=await ratio();expect(contrast(hover.foreground,hover.background)).toBeGreaterThanOrEqual(4.5);
  await page.mouse.down();await page.waitForTimeout(200);const pressed=await ratio();await page.mouse.up();expect(contrast(pressed.foreground,pressed.background)).toBeGreaterThanOrEqual(4.5);
  await clickSettledClose(panel(page).getByRole('button',{name:'Close integration settings',exact:true}));
  await page.evaluate(()=>{document.documentElement.dataset.theme='dark';});
- await expect(add).toHaveCSS('color','rgb(23, 23, 23)');
+ await expect(add).toHaveCSS('color','rgb(19, 19, 19)');
 });

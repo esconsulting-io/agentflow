@@ -21,7 +21,7 @@
 - Pooled budgets follow the hierarchy, not a provider name: a provider with an `account` level and an `hq` or
   `hq_pool` level pools account budgets at the HQ. Its account default is the `<provider>-independent-account` budget
   template.
-- The root uses Acorn's neutral theme through the `acorn-neutral-theme` class.
+- The app uses the public application theme included in Acorn Elements. The `acorn-neutral-theme` class scopes app layout and light/dark assets.
 - `NEUT-1` scans all of `web/`, including `docs/`. Planning documents, delivery records and session logs do not belong in
   this repository: `docs/` holds only what the app, its checks, a contributor or a self-hoster needs.
 

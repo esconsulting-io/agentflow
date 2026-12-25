@@ -119,20 +119,20 @@ test("shared gray navigation hover retains the current page's filled selection",
     const current = nav.locator('li a[aria-current="page"]').first();
     const other = nav.locator('li a:not([aria-current="page"])').first();
     await page.mouse.move(1300, 800);
-    await expect(other).toHaveCSS('color', 'rgb(23, 23, 23)');
+    await expect(other).toHaveCSS('color', 'rgb(112, 112, 112)');
     await other.hover();
-    await expect(other).toHaveCSS('background-color', 'rgb(240, 240, 240)');
-    await expect(other).toHaveCSS('color', 'rgb(23, 23, 23)');
+    await expect(other).toHaveCSS('background-color', 'rgb(243, 243, 243)');
+    await expect(other).toHaveCSS('color', 'rgb(22, 22, 22)');
     await current.hover();
-    await expect(current).toHaveCSS('background-color', 'rgb(229, 229, 229)');
-    await expect(current).toHaveCSS('border-color', 'rgb(229, 229, 229)');
-    await expect(current).toHaveCSS('color', 'rgb(23, 23, 23)');
+    await expect(current).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(current).toHaveCSS('border-color', 'rgb(218, 218, 218)');
+    await expect(current).toHaveCSS('color', 'rgb(22, 22, 22)');
     await expect(current).toHaveCSS('font-weight', '500');
     await current.press('Tab');await page.keyboard.press('Shift+Tab');
     await expect(current).toBeFocused();
     await expect(current).toHaveCSS('text-decoration-line', 'underline');
-    await expect(current).toHaveCSS('background-color', 'rgb(229, 229, 229)');
-    await expect(current).toHaveCSS('border-color', 'rgb(229, 229, 229)');
+    await expect(current).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(current).toHaveCSS('border-color', 'rgb(218, 218, 218)');
     await expect(current).toHaveCSS('font-weight', '500');
   }
 });
