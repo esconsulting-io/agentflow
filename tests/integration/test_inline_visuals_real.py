@@ -120,6 +120,24 @@ async def test_grouped_visuals_load_layout_and_format(visual_chat):
     assert closing and all(a.id in group for a in saved)
 
 
+@pytest.mark.parametrize("visual_chat", ["standalone", "new"], indirect=True)
+async def test_carousel_without_skill_hint(visual_chat):
+    """A natural request must produce a navigable layout around real saved chart markers."""
+    harness, agent_id, cid = visual_chat
+    await harness.stream(
+        agent_id,
+        "Put three charts in a carousel. Show weekly visits as a line, orders as bars and returns as a line. "
+        "Week one had 50 visits, 8 orders and 1 return. Week two had 61 visits, 10 orders and 2 returns.",
+        conversation_id=cid,
+        model="openai/gpt-5.4-mini",
+    )
+    saved = await ArtifactService.get_artifacts_by_conversation(cid)
+    [answer] = await root_answers(cid)
+    group, closing, _ = answer[0].partition("<carousel>")[2].partition("</carousel>")
+    assert closing and len(saved) == 3
+    assert all(item.artifact_type == "chart" and item.id in group for item in saved)
+
+
 @pytest.mark.parametrize("model", ["openai/gpt-5.4-mini", "openai/gpt-5.4"])
 @pytest.mark.parametrize("visual_chat", ["standalone", "new", "previous", "bundled"], indirect=True)
 async def test_inline_visuals_and_follow_up_edit(visual_chat, model):

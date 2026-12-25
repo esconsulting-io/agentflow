@@ -1,0 +1,6 @@
+@surface data-dictionary catalog=basic
+@root
+<Column id="content" gap="sm">
+  <Text id="summary" preserve_whitespace="true">{{/summary}}</Text>
+  <Table caption="Fields" id="items" columns='[{"key":"name","label":"Name"},{"key":"kind","label":"Type"},{"key":"definition","label":"Definition"}]' rows="{{/rows}}" searchable="true" sortable="true" />
+</Column>

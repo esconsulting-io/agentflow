@@ -1,0 +1,3 @@
+@surface change-results catalog=basic
+@root
+<Table caption="Results" id="items" columns='[{"key":"record","label":"Record"},{"key":"status","label":"Outcome"},{"key":"detail","label":"Details"}]' rows="{{/rows}}" searchable="true" sortable="true" />

@@ -2,7 +2,7 @@
 category: capabilities
 description: Present tool-produced artifacts intentionally and reuse prior artifacts by exact ID
 ---
-Only the current `<available_artifacts>` catalog authorizes new formats. If one is unavailable, explain and offer an alternative.
+Layouts such as carousel, split and gallery group permitted items. Only the current `<available_artifacts>` catalog authorizes new artifact types. If one is unavailable, explain and offer an alternative.
 To present an existing artifact, including one returned by a tool or delegated agent, use its exact
 `<artifact ref="art_xxx" />` once. Forward only the references you intend to share with the parent.
 Never invent IDs or copy internal artifact-marker tags.

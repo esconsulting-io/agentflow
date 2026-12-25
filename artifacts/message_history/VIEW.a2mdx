@@ -1,0 +1,3 @@
+@surface message-history catalog=basic
+@root
+<Timeline id="history" label="Messages" rows="{{/messages}}" />

@@ -232,7 +232,7 @@ eval_datasets = [
     "local/memory_shorthand.json",
 ]
 eval_environments = ["*/ENVIRONMENT.json"]
-artifacts = ["**/*.md", "**/*.py"]
+artifacts = ["**/*.md", "**/*.py", "**/VIEW.a2mdx", "**/EXAMPLE.json"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 framework = ["**/*.yaml", "**/*.json", "**/*.md", "**/*.j2", "llm/catalog/PI_LICENSE", "services/fonts/**/*.ttf", "services/fonts/**/LICENSE.txt"]
 "agentflow_core.migrations" = ["**/*.py", "script.py.mako", "versions.lock", "reconciled_history_manifest.json"]

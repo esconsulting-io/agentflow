@@ -1,0 +1,11 @@
+{
+  "tasks": [
+    {
+      "id": "review",
+      "title": "Review prototype",
+      "column": "active",
+      "owner": "Sam",
+      "due": "Friday"
+    }
+  ]
+}

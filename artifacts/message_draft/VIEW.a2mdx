@@ -1,0 +1,7 @@
+@surface message-draft catalog=basic
+@root
+<Column id="content" gap="sm">
+  <Row id="status" justify="start"><Badge id="state" tone="neutral">Unsent</Badge></Row>
+  <Text id="destination" preserve_whitespace="true">{{/destination}}</Text>
+  <Text id="message" preserve_whitespace="true">{{/message}}</Text>
+</Column>

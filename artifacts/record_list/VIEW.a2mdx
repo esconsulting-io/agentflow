@@ -1,0 +1,3 @@
+@surface record-list catalog=basic
+@root
+<Table caption="Records" id="records" columns="{{/columns}}" rows="{{/rows}}" searchable="true" sortable="true" />

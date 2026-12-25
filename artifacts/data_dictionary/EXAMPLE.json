@@ -1,0 +1,10 @@
+{
+  "summary": "Sales model",
+  "rows": [
+    {
+      "name": "Revenue",
+      "kind": "Measure",
+      "definition": "Sum of order values"
+    }
+  ]
+}

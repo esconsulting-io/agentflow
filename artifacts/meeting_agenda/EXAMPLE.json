@@ -1,0 +1,11 @@
+{
+  "events": [
+    {
+      "id": "review",
+      "title": "Design review",
+      "start": "2026-10-15T10:00:00Z",
+      "end": "2026-10-15T11:00:00Z",
+      "location": "Studio"
+    }
+  ]
+}

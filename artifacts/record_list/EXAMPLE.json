@@ -1,0 +1,18 @@
+{
+  "columns": [
+    {
+      "key": "project",
+      "label": "Project"
+    },
+    {
+      "key": "owner",
+      "label": "Owner"
+    }
+  ],
+  "rows": [
+    {
+      "project": "Prototype",
+      "owner": "Sam"
+    }
+  ]
+}

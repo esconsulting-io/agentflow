@@ -1,0 +1,3 @@
+@surface meeting-agenda catalog=basic
+@root
+<Calendar id="agenda" label="Meetings" rows="{{/events}}" view="agenda" />

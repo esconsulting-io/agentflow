@@ -1,0 +1,7 @@
+@surface automation-outline catalog=basic
+@root
+<Column id="content" gap="sm">
+  <Row id="status" justify="start"><Badge id="state" tone="neutral">Inactive draft</Badge></Row>
+  <Text id="trigger" preserve_whitespace="true">{{/trigger}}</Text>
+  <Table caption="Steps" id="items" columns='[{"key":"step","label":"Step"},{"key":"action","label":"Action"}]' rows="{{/rows}}" searchable="true" sortable="true" />
+</Column>
