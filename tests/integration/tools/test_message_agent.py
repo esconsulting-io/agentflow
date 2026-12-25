@@ -649,7 +649,9 @@ async def test_stop_agent_cancels_a_queued_update_before_the_stopped_child_finis
             await asyncio.sleep(0.1)
         release.set()
         await root
-        assert child_dying.is_set()
+        # stop_agent returns after a short confirmation wait, so on a loaded runner the cancelled child may reach
+        # its result only after the foreground turn ended. It is held there before it fences, whenever it arrives.
+        await asyncio.wait_for(child_dying.wait(), SETTLE_TIMEOUT_SECONDS)
         await harness.wait_for_status(jobs[0]["id"], {"cancelled"})
         assert not any("<agent_message" in c.last_user_text() for c in harness.provider.calls)
         assert any(p.content == "Foreground response preserved." for p in await harness.parts())
