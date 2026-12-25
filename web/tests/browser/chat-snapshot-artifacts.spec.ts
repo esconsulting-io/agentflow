@@ -15,7 +15,7 @@ const views = {
 for (const [type, sample] of Object.entries(views)) {
   test('saved chat renders the packaged ' + type + ' view in Acorn', async ({ context, page }) => {
     const wire = sdkChatApi();
-    const path = '../artifacts/' + type;
+    const path = '../agentflow_core/bundled/artifacts/' + type;
     const mdx_source = await readFile(path + '/VIEW.a2mdx', 'utf8');
     const example_data = JSON.parse(await readFile(path + '/EXAMPLE.json', 'utf8'));
     wire.artifactTypes.set(type, 'inline');
