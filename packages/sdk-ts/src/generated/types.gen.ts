@@ -840,6 +840,10 @@ export type AgentCreateRequest = {
      */
     prompt_chips?: Array<PromptChip> | null;
     /**
+     * Reply Mode
+     */
+    reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
+    /**
      * Require Approval
      */
     require_approval?: boolean;
@@ -1054,6 +1058,10 @@ export type AgentDetail = {
      * Prompt Chips Source
      */
     prompt_chips_source: 'default' | 'agent_override';
+    /**
+     * Reply Mode
+     */
+    reply_mode: 'when_relevant' | 'mentions_only' | 'always';
     /**
      * Require Approval
      *
@@ -3476,6 +3484,10 @@ export type AgentUpdateRequest = {
      * Prompt Chips
      */
     prompt_chips?: Array<PromptChip> | null;
+    /**
+     * Reply Mode
+     */
+    reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
     /**
      * Require Approval
      */
@@ -21181,6 +21193,10 @@ export type PortableAgentConfigurationInput = {
      */
     prompt_chips?: Array<PromptChip> | null;
     /**
+     * Reply Mode
+     */
+    reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
+    /**
      * Require Approval
      */
     require_approval?: boolean;
@@ -21322,6 +21338,10 @@ export type PortableAgentConfigurationOutput = {
      * Prompt Chips
      */
     prompt_chips?: Array<PromptChip> | null;
+    /**
+     * Reply Mode
+     */
+    reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
     /**
      * Require Approval
      */

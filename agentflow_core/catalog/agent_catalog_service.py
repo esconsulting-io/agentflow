@@ -91,7 +91,7 @@ _AGENT_CATALOG_SQL = """
                            (SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb)
                             FROM jsonb_each(a.extra_metadata)
                             WHERE key IN ('label', 'icon_color', 'require_approval')
-                               OR (a.id = :detail_agent_id AND key = 'animation_type'))
+                               OR (a.id = :detail_agent_id AND key IN ('animation_type', 'reply_mode')))
                            ELSE a.extra_metadata END AS metadata,
                        COALESCE(tool_agg.tool_rows, '[]'::jsonb) AS tool_rows,
                        COALESCE(kb_agg.kb_count, 0) AS kb_count,

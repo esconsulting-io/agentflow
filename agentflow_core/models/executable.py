@@ -28,6 +28,7 @@ from agentflow_core.utils.decimal_format import canonical_decimal
 if TYPE_CHECKING:
     from agentflow_core.citations.egress import CitationInvocation
     from agentflow_core.models.recorded_tool_call import RecordedToolCall
+    from agentflow_core.models.response_policy import ReplyDecision
 
 
 class SeqBlockExhausted(FrameworkError):
@@ -78,6 +79,7 @@ class ExecutionContext:
 
     call_id: str
     parent_call_id: str | None = None
+    reply_decision: "ReplyDecision | None" = field(default=None, repr=False, kw_only=True)
     root_call_id: str | None = None
     stream: bool = True
     verbose: bool = False

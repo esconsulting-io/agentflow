@@ -71,11 +71,15 @@ test("sdk/config.agents.create.modal", async ({ page, context }) => {
 test("sdk/config.agents.create.default-resolution", async ({ page, context, browser }) => {
   const warnings = acornWarnings(page);
   const api = await openDialog(page, context, fixture => setCreationModels(fixture.state, [modelInfo("model-offline", { available: false }), modelInfo("model-locked", { providerAccessible: false }), modelInfo("model-ready"), modelInfo("model-second")]));
+  const replies = newAgentDialog(page).getByRole("combobox", { name: "Reply behavior" });
+  await expect(replies).toContainText("Respond when relevant");
+  await replies.click();
+  await page.getByRole("option", { name: "Only when mentioned", exact: true }).click();
   await fillIdentity(page, ` ${validName} `, ` ${validDescription} `);
   const body = await submit(page, api);
   for (const key of ["artifact_type_ids", "skill_ids", "tool_ids", "prompt_block_ids"]) expect(body).not.toHaveProperty(key);
   expect(body).toMatchObject({
-    name: validName, description: validDescription, llm_config: { model: "model-ready" },
+    name: validName, description: validDescription, reply_mode: "mentions_only", llm_config: { model: "model-ready" },
     parent_ids: [rootId], guardrail_ids: [creationIds.piiGuardrail],
     knowledge_base_ids: [],
     voice: "default", style: "default", verbosity: "medium", require_approval: false,

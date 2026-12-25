@@ -78,6 +78,18 @@ to decide what knowledge, tools, and safety rules the agent needs later.
   </Step>
 </Steps>
 
+## Choose when the agent replies
+
+Choose **Reply behavior** when creating an agent or open **Agent Settings → Response style and memory** to change it later. The same setting applies to direct chats, mentions and group conversations. It does not grant access to new channels or threads.
+
+| Setting | When the agent replies |
+| --- | --- |
+| **Respond when relevant** (default) | The model reads the message and can stay silent. This uses model tokens even when there is no reply. |
+| **Only when mentioned** | Direct chats and mentions get a reply. Other messages stay in history without calling the model. |
+| **Always respond** | The agent is expected to answer every eligible message. |
+
+With **Respond when relevant**, the agent can honor a request to stay silent even in a direct chat. In the API, set `reply_mode` to `when_relevant`, `mentions_only` or `always` on the agent.
+
 ## Test the specialist
 
 Open a new chat and ask a question that matches the job you wrote above. If

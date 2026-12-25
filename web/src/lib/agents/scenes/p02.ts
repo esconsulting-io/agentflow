@@ -16,14 +16,14 @@ import { reasoningChoice, reasoningFromChoice } from "../reasoning.ts";
 
 export default defineAgentScene({
   id: "P02",
-  sliceLabels: { "config.model": "Model and reasoning effort", ...Object.fromEntries(samplingFields.map(field => [samplingSlice(field.key), field.label])), "config.style": "Voice and style", "config.memory": "Auto-recall settings", "config.identity": "Specialist name", "config.appearance": "Icon & color", "config.approval": "Requires approval" },
+  sliceLabels: { "config.model": "Model and reasoning effort", ...Object.fromEntries(samplingFields.map(field => [samplingSlice(field.key), field.label])), "config.style": "Response settings", "config.memory": "Auto-recall settings", "config.identity": "Specialist name", "config.appearance": "Icon & color", "config.approval": "Requires approval" },
   previewSlices: ({ identity }) => ({ "config.appearance": { icon: identity?.icon ?? "", iconColor: identity?.iconColor ?? null } }),
   hydrate(config, agent) {
     const llm = config.llm_config, memory = config.memory_policy;
     return {
       "config.model": { model: typeof llm.model === "string" ? llm.model : "", reasoning: reasoningChoice(llm.reasoning) },
       ...samplingSlices(llm as Record<string, unknown>),
-      "config.style": { voice: config.voice, style: config.style },
+      "config.style": { voice: config.voice, style: config.style, replyMode: config.reply_mode },
       "config.memory": { savedMemories: memory.archival_auto_recall, pastConversations: memory.conversation_auto_recall },
       "config.appearance": { icon: config.icon ?? "", iconColor: config.icon_color ?? null },
       ...(agent.specialist ? { "config.identity": { name: config.name }, "config.approval": "require_approval" in config && config.require_approval === true } : {}),
@@ -58,6 +58,7 @@ export default defineAgentScene({
       if (model.reasoning !== savedModel.reasoning) llm.reasoning = reasoningFromChoice(model.reasoning);
       Object.assign(llm, samplingUpdate(samplingValues(drafts), samplingValues(baselines)));
       if (Object.keys(llm).length) fields.llm_config = llm as AgentFields["llm_config"];
+      if (style.replyMode !== savedStyle.replyMode) fields.reply_mode = style.replyMode;
       if (style.voice !== savedStyle.voice) fields.voice = style.voice as AgentFields["voice"];
       if (style.style !== savedStyle.style) fields.style = style.style as AgentFields["style"];
       // Both recall flags travel together; `saveConfig` adds the saved keys this form does not expose.

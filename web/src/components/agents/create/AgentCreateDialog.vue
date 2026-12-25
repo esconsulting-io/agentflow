@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from "vue";
-import { AcornForm, AcornFormField, AcornInput, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
+import { AcornForm, AcornFormField, AcornInput, AcornSelect, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import CreateDialog from "../../CreateDialog.vue";
 import AgentIconField from "../AgentIconField.vue";
 import { descriptionMax, descriptionValid, nameBounds, nameValid } from "../../../lib/agents/create";
+import { replyModeChoices } from "../../../lib/agents/config";
 import type { CreationIdentity } from "../../../lib/agents/create";
 
 const props = defineProps<{
@@ -30,6 +31,10 @@ const descriptionError = computed(() => {
 });
 watch(() => props.open, open => { if (!open) submitted.value = false; });
 
+function changeReplyMode(value: string | null) {
+  const choice = replyModeChoices.find(item => item.value === value);
+  if (props.identity && props.editable && choice) emit("change", { ...props.identity, replyMode: choice.value });
+}
 function change(field: "name" | "description", event: Event) {
   if (!props.identity || !props.editable) return;
   emit("change", { ...props.identity, [field]: (event.target as HTMLInputElement | HTMLTextAreaElement).value });
@@ -60,6 +65,13 @@ async function submit() {
             <AcornTextArea><AcornFormField label="Description" :error-message="descriptionError">
               <textarea ref="descriptionInput" name="description" placeholder="Describe what this agent helps with." required rows="3" :value="description" :disabled="!editable" @input="change('description', $event)" />
             </AcornFormField></AcornTextArea>
+            <AcornFormField label="Reply behavior">
+              <AcornSelect controlled :value="identity?.replyMode ?? 'when_relevant'" :disabled="!editable" @select-change-request="changeReplyMode($event.detail.value)">
+                <select data-acorn-select-control :disabled="!editable">
+                  <option v-for="choice in replyModeChoices" :key="choice.value" :value="choice.value">{{ choice.label }}</option>
+                </select>
+              </AcornSelect>
+            </AcornFormField>
             <AgentIconField v-if="open && identity && showSubmit" vertical :disabled="!editable"
               :value="{ icon: identity.icon ?? '', iconColor: identity.iconColor }"
               @busy="iconBusy = $event" @change="emit('change', { ...identity, ...$event })" />

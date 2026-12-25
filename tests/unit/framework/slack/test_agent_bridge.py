@@ -879,3 +879,19 @@ async def test_image_placeholder_is_handed_to_delivery_or_removed_on_failure(out
         client.chat_delete.assert_not_awaited()
     else:
         client.chat_delete.assert_awaited_once_with(channel="D123", ts=placeholder_ts)
+
+
+@pytest.mark.asyncio
+async def test_thread_failure_without_an_answer_is_not_a_decision_to_stay_silent():
+    class FailedRuntime:
+        async def stream_turn(self, request):
+            yield {"type": "error", "content": {"error_type": "AuthenticationError"}}
+
+    client = _StreamingSlackClient()
+    turn = replace(_im_turn(), route="message.thread", channel_id="C123")
+    await SlackAgentBridge(runtime_service=FailedRuntime(), slack_client=client).handle_turn(
+        turn, conversation_id="conv1"
+    )
+    assert [(method, payload["markdown_text"]) for method, payload in client.calls] == [
+        ("chat.postMessage", "I could not produce a response.")
+    ]

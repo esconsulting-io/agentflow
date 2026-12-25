@@ -19,6 +19,7 @@ from agentflow_core.database.connection import get_database
 from agentflow_core.error_codes import ErrorCode
 from agentflow_core.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
 from agentflow_core.mentions.catalog import list_mention_types
+from agentflow_core.models.response_policy import reply_mode
 from agentflow_core.plugins.contracts import PluginProviderUnavailableError
 from agentflow_core.security.redaction import is_sensitive_key, redact_text
 
@@ -196,6 +197,7 @@ async def export_agent(
             "label",
             "icon_color",
             "animation_type",
+            "reply_mode",
             "require_approval",
             "locked_arguments",
             AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
@@ -247,6 +249,7 @@ async def export_agent(
             "require_approval": metadata.get("require_approval", False),
             "available": cast(bool, row.available),
             "keep_messages": cast(int, row.keep_messages),
+            "reply_mode": reply_mode(metadata),
             "tool_assignment_overrides": {
                 key: {k: v for k, v in config.items() if k in ASSIGNMENT_OVERRIDE_KEYS}
                 for key, config in configs.items()

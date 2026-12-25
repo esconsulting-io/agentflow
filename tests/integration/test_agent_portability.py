@@ -164,6 +164,7 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
         prompt_block_ids=[blocks[0]],
         max_turns=0,
         keep_messages=9,
+        reply_mode="always",
         additional_context={"instructions": ["Keep the context intact"]},
         animation_type="pulse",
         require_approval=True,
@@ -234,6 +235,7 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
     assert "locked_arguments" not in detail.json()
     assert detail.json()["animation_type"] == "pulse"
     assert detail.json()["keep_messages"] == 9
+    assert detail.json()["reply_mode"] == "always"
     readback = await client.get(f"/api/v1/agents/{imported_id}/export")
     assert readback.status_code == 200, readback.text
     expected = deepcopy(settings)

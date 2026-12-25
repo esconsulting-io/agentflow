@@ -18,6 +18,7 @@ export default defineAgentScene({
     if (!guardrails || guardrails.useDefaults && !resolved.guardrailIds) throw new WriteRejectedError("The tenant’s default guardrails couldn’t be loaded, so this agent can’t be created yet.");
     const label = identity.label.trim();
     const payload: Partial<SubAgentCreateOptions> = {
+      ...(identity.replyMode ? { reply_mode: identity.replyMode } : {}),
       name: identity.name.trim(), description: identity.description.trim(),
       ...(label ? { label } : {}), ...(identity.icon ? { icon: identity.icon } : {}), ...(identity.iconColor ? { icon_color: identity.iconColor } : {}),
       parent_ids: [...values["config.parents"] ?? []],
