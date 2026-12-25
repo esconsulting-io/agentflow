@@ -3,11 +3,14 @@ from pathlib import Path
 
 import pytest
 
+from agentflow_core._legacy_names import old_name
 from agentflow_core.extensions import check_imports
 
+LEGACY_SETTINGS = old_name("agentflow_core.config.settings")
+
 EXPORTS = {
-    "framework.extensions": frozenset({"AgentFlowExtension"}),
-    "framework.extensions.api.tools": frozenset({"tool"}),
+    old_name("agentflow_core.extensions"): frozenset({"AgentFlowExtension"}),
+    old_name("agentflow_core.extensions.api.tools"): frozenset({"tool"}),
 }
 
 
@@ -30,10 +33,10 @@ def test_only_public_root_exports_pass() -> None:
     )
 
     assert [(item.line, item.module, item.symbol) for item in found] == [
-        (4, "framework.extensions.api.tools", "_private"),
-        (6, "config.settings", "MAIN_AGENT_NAME"),
-        (7, "framework.plugins", "__module__"),
-        (10, "tools.research", "__module__"),
+        (4, old_name("agentflow_core.extensions.api.tools"), "_private"),
+        (6, LEGACY_SETTINGS, "MAIN_AGENT_NAME"),
+        (7, old_name("agentflow_core.plugins"), "__module__"),
+        (10, old_name("agentflow_core.bundled.tools.research"), "__module__"),
     ]
 
 
@@ -64,11 +67,11 @@ def test_exceptions_allow_recorded_sites_and_reject_stale_ones(tmp_path: Path) -
         [
             {
                 "path": "demo/agent.py",
-                "module": "config.settings",
+                "module": LEGACY_SETTINGS,
                 "symbols": ["MAIN_AGENT_NAME"],
                 "reason": "installation_policy",
             },
-            {"path": "demo/gone.py", "module": "config.settings", "symbols": ["X"], "reason": "installation_policy"},
+            {"path": "demo/gone.py", "module": LEGACY_SETTINGS, "symbols": ["X"], "reason": "installation_policy"},
         ],
     )
 
@@ -86,15 +89,15 @@ def test_exceptions_allow_recorded_sites_and_reject_stale_ones(tmp_path: Path) -
             {"module": "agentflow_core.app.extension_api", "symbols": ["x"], "reason": "installation_policy"},
             "not exception-eligible",
         ),
-        ({"module": "config.settings", "symbols": ["x"], "reason": "undeclared"}, "is not declared"),
-        ({"module": "config.settings", "symbols": [], "reason": "installation_policy"}, "lists no symbols"),
-        ({"module": "config.settings", "symbols": ["x", "x"], "reason": "installation_policy"}, "duplicate symbol"),
+        ({"module": LEGACY_SETTINGS, "symbols": ["x"], "reason": "undeclared"}, "is not declared"),
+        ({"module": LEGACY_SETTINGS, "symbols": [], "reason": "installation_policy"}, "lists no symbols"),
+        ({"module": LEGACY_SETTINGS, "symbols": ["x", "x"], "reason": "installation_policy"}, "duplicate symbol"),
     ],
 )
 def test_malformed_exceptions_fail(tmp_path: Path, entry: dict[str, object], problem: str) -> None:
     exceptions = _exceptions(tmp_path, [{"path": "demo/agent.py", **entry}])
 
-    _, problems = check_imports.load_exceptions(exceptions, ["app.extension_api"])
+    _, problems = check_imports.load_exceptions(exceptions, [old_name("agentflow_core.app.extension_api")])
 
     assert len(problems) == 1
     assert problem in problems[0]

@@ -25,7 +25,9 @@ class MigrationContextOptions(TypedDict):
 
 def migration_timeouts() -> tuple[int, int]:
     """The operator's (lock_timeout, statement_timeout) in seconds for migrations."""
-    from config.settings import settings  # noqa: PLC0415  # LAYER-1: migrations read settings only when they run
+    from agentflow_core.config.settings import (
+        settings,  # noqa: PLC0415  # LAYER-1: migrations read settings only when they run
+    )
 
     return settings.AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS, settings.AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS
 

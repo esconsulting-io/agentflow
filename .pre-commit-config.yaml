@@ -87,7 +87,7 @@ repos:
         entry: uv run --locked python -m scripts.af_rules
         language: system
         pass_filenames: false
-        files: ^((agentflow_core|examples|rules|tests|toolkits)/.*\.py|(agentflow_core/bundled/content_packs|examples|agentflow_core/bundled/knowledge_bases)/.*\.ya?ml|main\.py|scripts/(af_rules|check_[a-z_]+|gen_settings_docs)\.py|verification/(rules_baseline|protected_security_tests|extension_api_v1)\.json|docs/.*\.md|[A-Za-z_]+\.md|examples/.*\.md|verification/customer_name_denylist\.txt|\.github/.*|\.env\.sample|pyproject\.toml|agentflow_core/bundled/prompts/.*|agentflow_core/migrations/.*)$
+        files: ^(.*\.py|(agentflow_core/bundled/content_packs|examples|agentflow_core/bundled/knowledge_bases)/.*\.ya?ml|verification/(rules_baseline|protected_security_tests|extension_api_v1)\.json|docs/.*\.md|[A-Za-z_]+\.md|examples/.*\.md|verification/customer_name_denylist\.txt|\.github/.*|\.env\.sample|pyproject\.toml|agentflow_core/bundled/prompts/.*|agentflow_core/migrations/.*)$
 
       - id: check-table-lifecycle
         name: Every table declares how it stops growing (DATA-7)

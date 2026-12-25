@@ -35,8 +35,6 @@ SKIP = {
 
 
 def destination(name: str) -> str:
-    if name.partition(".")[0] == "migrations":
-        return name
     for prefix in ("main", ".".join(name.split(".")[:2])):
         if prefix in EXACT and (name == prefix or name.startswith(prefix + ".")):
             return EXACT[prefix] + name[len(prefix) :]
@@ -51,7 +49,8 @@ def resolved(value: str) -> str:
     if "." not in name or destination(name) == name or not all(part.isidentifier() for part in name.split(".")):
         return value
     try:
-        pkgutil.resolve_name(value)
+        # Migration aliases only exist inside Alembic. Resolve against the moved package instead.
+        pkgutil.resolve_name(destination(value) if value.startswith("migrations.") else value)
     except (ImportError, AttributeError, ValueError):
         return value
     return destination(module) + separator + attribute

@@ -32,6 +32,7 @@ from collections.abc import Iterator
 from pathlib import Path
 import re
 
+from agentflow_core._legacy_names import new_name
 from rules.engine.api import Finding, Rule, Scope, Script, SourceFile, Visitor
 from rules.engine.repo import Repo
 
@@ -111,7 +112,10 @@ RETIRED_HELPER = "MIG-5/retired-helper"
 # Frozen helpers a schema change made unusable: helper -> (the revision that broke it, its successor). Revisions after
 # that revision in the chain must import the successor.
 RETIRED_HELPERS = {
-    "migrations.model_retirement": ("0480_drop_legacy_lifecycle_columns", "migrations.model_retirement_v2"),
+    "agentflow_core.migrations.model_retirement": (
+        "0480_drop_legacy_lifecycle_columns",
+        "agentflow_core.migrations.model_retirement_v2",
+    ),
 }
 
 
@@ -380,7 +384,7 @@ def retired_helper_findings(repo: Repo) -> Iterator[Finding]:
         for revision in sorted(_descendants(chain, cut_over)):
             path, tree = trees[revision]
             for line, module in _imported_modules(tree):
-                if module.removeprefix("agentflow_core.") == helper:
+                if new_name(module) == helper:
                     yield Finding(
                         RETIRED_HELPER,
                         path,
@@ -515,9 +519,9 @@ RULES = [
         scope=SCOPE,
         waivers="none",
         fix=(
-            "Import the successor the message names (migrations.model_retirement -> use "
-            "migrations.model_retirement_v2). A frozen helper is hash-locked, so it is never edited to fit the newer "
-            "schema."
+            "Import the successor the message names (agentflow_core.migrations.model_retirement -> use "
+            "agentflow_core.migrations.model_retirement_v2). A frozen helper is hash-locked, so it is never edited "
+            "to fit the newer schema."
         ),
         example="agentflow_core/migrations/model_retirement_v2.py",
         rationale=(

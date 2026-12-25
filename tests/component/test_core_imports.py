@@ -16,12 +16,12 @@ ROOT = Path(__file__).resolve().parents[2]
 def _identity(old_first: bool) -> None:
     # Exercise the disk bootstrap before importing even the alias table.
     if old_first:
-        import_module("agents")
-        import_module("connection_providers")
+        for package in ("agents", "connection_providers"):
+            import_module(package)
     import agentflow_core
     from agentflow_core._legacy_names import old_name
-    from framework.integrations.manifests import register_connection_provider
-    from framework.tools.registry import tool_registry
+    from agentflow_core.integrations.manifests import register_connection_provider
+    from agentflow_core.tools.registry import tool_registry
 
     tools = []
     tool_registry.add_tool_registration_hook(tools.append)
@@ -62,9 +62,9 @@ def _identity(old_first: bool) -> None:
 
 
 def _registrations() -> None:
-    from config.settings import AGENTFLOW_AGENT_PACKAGES, AGENTFLOW_TOOL_PACKAGES, settings
-    from framework.agents.discovery import discover_agent_implementations
-    from framework.agents.implementations import AgentImplementations
+    from agentflow_core.agents.discovery import discover_agent_implementations
+    from agentflow_core.agents.implementations import AgentImplementations
+    from agentflow_core.config.settings import AGENTFLOW_AGENT_PACKAGES, AGENTFLOW_TOOL_PACKAGES, settings
 
     assert AGENTFLOW_AGENT_PACKAGES == ["agentflow_core.bundled.agents"]
     assert AGENTFLOW_TOOL_PACKAGES == ["agentflow_core.bundled.tools"]
@@ -98,14 +98,16 @@ def _registrations() -> None:
 
 
 def _patch() -> None:
-    with patch("agents.tool_defaults.get_system_agent_tool_defaults") as patched:
+    from agentflow_core._legacy_names import old_name
+
+    with patch(old_name("agentflow_core.bundled.agents.tool_defaults") + ".get_system_agent_tool_defaults") as patched:
         assert import_module("agentflow_core.bundled.agents.tool_defaults").get_system_agent_tool_defaults is patched
-    with patch("framework.agents.discovery.register_agent_package") as patched:
+    with patch(old_name("agentflow_core.agents.discovery") + ".register_agent_package") as patched:
         assert import_module("agentflow_core.agents.discovery").register_agent_package is patched
 
 
 def _hello() -> None:
-    from framework.extensions.api.testing import check_extension
+    from agentflow_core.extensions.api.testing import check_extension
 
     result = check_extension("hello_extension.extension")
     assert result.artifact_view("greeting_card").example_data["language"] == "French"
@@ -115,6 +117,8 @@ def _hello() -> None:
     "case", ["old", "new", "patch", "agents", "agentflow_core.bundled.agents", "hello", "cli", "legacy-module", "guard"]
 )
 def test_core_imports(case: str, tmp_path: Path) -> None:
+    from agentflow_core._legacy_names import old_name
+
     example = ROOT / "examples/hello_extension"
     env = {
         "PYTHONPATH": os.pathsep.join(map(str, (ROOT, example))),
@@ -126,9 +130,15 @@ def test_core_imports(case: str, tmp_path: Path) -> None:
     }
     args = ["-m", "tests.component.test_core_imports", case]
     if case == "cli":
-        args = ["-m", "framework.extensions.check_imports", str(example / "hello_extension"), "--root", str(ROOT)]
+        args = [
+            "-m",
+            old_name("agentflow_core.extensions.check_imports"),
+            str(example / "hello_extension"),
+            "--root",
+            str(ROOT),
+        ]
     elif case == "legacy-module":
-        args = ["-m", "agents.main_agent"]
+        args = ["-m", old_name("agentflow_core.bundled.agents.main_agent")]
     elif case == "guard":
         env["PYTHONPATH"] += os.pathsep + str(ROOT / "agentflow_core")
         args = ["-c", "import agentflow_core"]

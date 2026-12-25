@@ -221,7 +221,9 @@ def test_a_revision_after_the_cut_over_must_not_import_the_frozen_retirement_hel
             "0482_name.py": _revision(
                 "0482_name", "0481_module", "from migrations.model_retirement import retire_models"
             ),
-            "0483_dotted.py": _revision("0483_dotted", "0482_name", "import migrations.model_retirement"),
+            "0483_dotted.py": _revision(
+                "0483_dotted", "0482_name", "import agentflow_core.migrations.model_retirement"
+            ),
             "0484_successor.py": _revision(
                 "0484_successor", "0483_dotted", "from migrations import model_retirement_v2"
             ),
@@ -235,7 +237,7 @@ def test_a_revision_after_the_cut_over_must_not_import_the_frozen_retirement_hel
         ("agentflow_core/migrations/versions/0482_name.py", 5),
         ("agentflow_core/migrations/versions/0483_dotted.py", 5),
     ]
-    assert all("use migrations.model_retirement_v2" in finding.message for finding in found)
+    assert all("use agentflow_core.migrations.model_retirement_v2" in finding.message for finding in found)
 
 
 def test_the_retired_helper_rule_follows_the_chain_not_the_file_number(tmp_path: Path) -> None:

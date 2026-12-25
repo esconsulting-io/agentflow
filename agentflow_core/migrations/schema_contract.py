@@ -186,21 +186,21 @@ MANUAL_REVIEW_CONTRACT: tuple[str, ...] = (
 
 
 def project_root() -> Path:
-    from framework.core_paths import REPO_ROOT  # noqa: PLC0415  # LAYER-1: only when migrations run
+    from agentflow_core.core_paths import REPO_ROOT  # noqa: PLC0415  # LAYER-1: only when migrations run
 
     return REPO_ROOT
 
 
 def load_target_metadata() -> MetaData:
     """Use the same declarative metadata as ORM callers without constructing database services."""
-    from framework.database.migration_models import Base
+    from agentflow_core.database.migration_models import Base
 
     return Base.metadata
 
 
 def get_database_url(config: Config, *, require_environment: bool = False) -> str:
     """Resolve a synchronous PostgreSQL URL for Alembic and parity inspection."""
-    from framework.database_endpoint import make_database_url  # noqa: PLC0415  # LAYER-1: only when migrations run
+    from agentflow_core.database_endpoint import make_database_url  # noqa: PLC0415  # LAYER-1: only when migrations run
 
     configured_url = config.attributes.get("database_url")
     if configured_url is not None and not isinstance(configured_url, str):

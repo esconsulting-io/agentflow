@@ -40,7 +40,12 @@ import sys
 
 from agentflow_core._legacy_names import EXACT, PREFIXES, new_name, old_name
 
-PUBLIC_ROOTS = ("framework.extensions", "app.extension_api", "app.extension_artifacts")
+PUBLIC_ROOTS = tuple(
+    map(
+        old_name,
+        ("agentflow_core.extensions", "agentflow_core.app.extension_api", "agentflow_core.app.extension_artifacts"),
+    )
+)
 # Top-level packages and modules AgentFlow Core installs (pyproject [tool.setuptools]).
 CORE_PACKAGES = frozenset({"agentflow_core", "scripts", *PREFIXES, *EXACT})
 MODULE_SYMBOL = "__module__"
@@ -49,8 +54,8 @@ _SKIPPED_DIRS = frozenset({"migrations", "alembic", "__pycache__", ".venv", "nod
 
 def public_modules() -> list[str]:
     """Every public extension root: the fixed roots plus each ``framework.extensions.api`` capability module."""
-    api = importlib.import_module("framework.extensions.api")
-    capability = sorted(f"framework.extensions.api.{info.name}" for info in pkgutil.iter_modules(api.__path__))
+    api = importlib.import_module("agentflow_core.extensions.api")
+    capability = sorted(old_name(f"{api.__name__}.{info.name}") for info in pkgutil.iter_modules(api.__path__))
     return [*PUBLIC_ROOTS, *capability]
 
 
