@@ -12,11 +12,11 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_475,
-    OPERATION_476,
     OPERATION_477,
     OPERATION_478,
     OPERATION_479,
+    OPERATION_480,
+    OPERATION_481,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -65,7 +65,7 @@ class RunsResource:
         Call POST /api/v1/runs/client-request/cancel.
         """
         return self._core.execute(
-            OPERATION_475,
+            OPERATION_477,
             (),
             body=body,
             media_type=media_type,
@@ -85,7 +85,7 @@ class RunsResource:
         Call POST /api/v1/runs/client-request/prepare.
         """
         return self._core.execute(
-            OPERATION_476,
+            OPERATION_478,
             (),
             body=body,
             media_type=media_type,
@@ -104,7 +104,7 @@ class RunsResource:
         Call GET /api/v1/runs/{run_id}.
         """
         return self._core.execute(
-            OPERATION_477,
+            OPERATION_479,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -121,7 +121,7 @@ class RunsResource:
         Call POST /api/v1/runs/{run_id}/cancel.
         """
         return self._core.execute(
-            OPERATION_478,
+            OPERATION_480,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -140,7 +140,7 @@ class RunsResource:
         Call GET /api/v1/runs/{run_id}/events.
         """
         return self._core.execute(
-            OPERATION_479,
+            OPERATION_481,
             (run_id, after, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -167,7 +167,7 @@ class RunsWithResponse:
         Call POST /api/v1/runs/client-request/cancel.
         """
         return self._core.execute(
-            OPERATION_475,
+            OPERATION_477,
             (),
             body=body,
             media_type=media_type,
@@ -187,7 +187,7 @@ class RunsWithResponse:
         Call POST /api/v1/runs/client-request/prepare.
         """
         return self._core.execute(
-            OPERATION_476,
+            OPERATION_478,
             (),
             body=body,
             media_type=media_type,
@@ -206,7 +206,7 @@ class RunsWithResponse:
         Call GET /api/v1/runs/{run_id}.
         """
         return self._core.execute(
-            OPERATION_477,
+            OPERATION_479,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -223,7 +223,7 @@ class RunsWithResponse:
         Call POST /api/v1/runs/{run_id}/cancel.
         """
         return self._core.execute(
-            OPERATION_478,
+            OPERATION_480,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -242,7 +242,7 @@ class RunsWithResponse:
         Call GET /api/v1/runs/{run_id}/events.
         """
         return self._core.execute(
-            OPERATION_479,
+            OPERATION_481,
             (run_id, after, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -269,7 +269,7 @@ class RunsWithRawResponse:
         Call POST /api/v1/runs/client-request/cancel.
         """
         return self._core.execute_raw(
-            OPERATION_475,
+            OPERATION_477,
             (),
             body=body,
             media_type=media_type,
@@ -289,7 +289,7 @@ class RunsWithRawResponse:
         Call POST /api/v1/runs/client-request/prepare.
         """
         return self._core.execute_raw(
-            OPERATION_476,
+            OPERATION_478,
             (),
             body=body,
             media_type=media_type,
@@ -308,7 +308,7 @@ class RunsWithRawResponse:
         Call GET /api/v1/runs/{run_id}.
         """
         return self._core.execute_raw(
-            OPERATION_477,
+            OPERATION_479,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -325,7 +325,7 @@ class RunsWithRawResponse:
         Call POST /api/v1/runs/{run_id}/cancel.
         """
         return self._core.execute_raw(
-            OPERATION_478,
+            OPERATION_480,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -344,7 +344,7 @@ class RunsWithRawResponse:
         Call GET /api/v1/runs/{run_id}/events.
         """
         return self._core.execute_raw(
-            OPERATION_479,
+            OPERATION_481,
             (run_id, after, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -371,7 +371,7 @@ class RunsWithStreamingResponse:
         Call POST /api/v1/runs/client-request/cancel.
         """
         return self._core.stream(
-            OPERATION_475,
+            OPERATION_477,
             (),
             body=body,
             media_type=media_type,
@@ -391,7 +391,7 @@ class RunsWithStreamingResponse:
         Call POST /api/v1/runs/client-request/prepare.
         """
         return self._core.stream(
-            OPERATION_476,
+            OPERATION_478,
             (),
             body=body,
             media_type=media_type,
@@ -410,7 +410,7 @@ class RunsWithStreamingResponse:
         Call GET /api/v1/runs/{run_id}.
         """
         return self._core.stream(
-            OPERATION_477,
+            OPERATION_479,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -427,7 +427,7 @@ class RunsWithStreamingResponse:
         Call POST /api/v1/runs/{run_id}/cancel.
         """
         return self._core.stream(
-            OPERATION_478,
+            OPERATION_480,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -446,7 +446,7 @@ class RunsWithStreamingResponse:
         Call GET /api/v1/runs/{run_id}/events.
         """
         return self._core.stream(
-            OPERATION_479,
+            OPERATION_481,
             (run_id, after, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,

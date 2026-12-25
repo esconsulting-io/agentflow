@@ -12,7 +12,7 @@ from uuid import UUID
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_134, OPERATION_135, OPERATION_356, OPERATION_439
+from ..._operations import OPERATION_134, OPERATION_135, OPERATION_356, OPERATION_441
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -127,7 +127,7 @@ class AsyncIntegrationActionsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_439,
+                OPERATION_441,
                 (server_id,),
                 body=body,
                 media_type=media_type,
@@ -222,7 +222,7 @@ class AsyncIntegrationActionsWithResponse:
         Call PATCH /api/v1/mcp-servers/{server_id}/directory.
         """
         return await self._core.execute(
-            OPERATION_439,
+            OPERATION_441,
             (server_id,),
             body=body,
             media_type=media_type,
@@ -312,7 +312,7 @@ class AsyncIntegrationActionsWithRawResponse:
         Call PATCH /api/v1/mcp-servers/{server_id}/directory.
         """
         return await self._core.execute_raw(
-            OPERATION_439,
+            OPERATION_441,
             (server_id,),
             body=body,
             media_type=media_type,
@@ -402,7 +402,7 @@ class AsyncIntegrationActionsWithStreamingResponse:
         Call PATCH /api/v1/mcp-servers/{server_id}/directory.
         """
         return self._core.stream(
-            OPERATION_439,
+            OPERATION_441,
             (server_id,),
             body=body,
             media_type=media_type,

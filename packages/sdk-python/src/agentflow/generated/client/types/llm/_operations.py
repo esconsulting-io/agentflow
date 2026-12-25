@@ -73,6 +73,16 @@ DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostResponse: TypeAlias
 )
 
 
+GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse: TypeAlias = (
+    models.PdfVisionSettings
+)
+
+
+SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse: TypeAlias = (
+    models.PdfVisionSelection
+)
+
+
 TestApiKeyApiV1LlmConfigTestKeyPostResponse: TypeAlias = models.CredentialTestResponse
 
 

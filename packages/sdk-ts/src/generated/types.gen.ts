@@ -5923,7 +5923,7 @@ export type BodyCreateKbFromFilesApiV1KnowledgeBasesPost = {
     /**
      * Image Text Model
      *
-     * PDF vision model ID, native-only for text alone, or omit to use vision when available.
+     * PDF vision model ID, auto, native-only for text alone, or omit for the workspace default.
      */
     image_text_model?: string | null;
     /**
@@ -20912,6 +20912,52 @@ export type PdfTableRegionImageTextConfig = {
      * Version
      */
     version?: 'pdf-region-v4';
+};
+
+/**
+ * PdfVisionOption
+ */
+export type PdfVisionOption = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Provider
+     */
+    provider: string;
+};
+
+/**
+ * PdfVisionSelection
+ */
+export type PdfVisionSelection = {
+    /**
+     * Model
+     */
+    model: string;
+};
+
+/**
+ * PdfVisionSettings
+ */
+export type PdfVisionSettings = {
+    /**
+     * Automatic
+     */
+    automatic: string | null;
+    /**
+     * Choices
+     */
+    choices: Array<PdfVisionOption>;
+    /**
+     * Model
+     */
+    model: string;
 };
 
 /**
@@ -48261,6 +48307,47 @@ export type DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostRespons
 };
 
 export type DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostResponse = DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostResponses[keyof DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostResponses];
+
+export type GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/llm/config/pdf-vision';
+};
+
+export type GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: PdfVisionSettings;
+};
+
+export type GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse = GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponses[keyof GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponses];
+
+export type SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutData = {
+    body: PdfVisionSelection;
+    path?: never;
+    query?: never;
+    url: '/api/v1/llm/config/pdf-vision';
+};
+
+export type SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutError = SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutErrors[keyof SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutErrors];
+
+export type SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: PdfVisionSelection;
+};
+
+export type SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse = SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponses[keyof SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponses];
 
 export type TestApiKeyApiV1LlmConfigTestKeyPostData = {
     body: TestApiKeyRequest;
