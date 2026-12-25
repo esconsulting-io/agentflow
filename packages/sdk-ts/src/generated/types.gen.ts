@@ -33152,10 +33152,41 @@ export type UpdateBudgetApiV1AdminBudgetPutResponse = UpdateBudgetApiV1AdminBudg
 
 export type PrepareBudgetApiV1AdminBudgetPreparePostData = {
     body?: never;
+    headers?: {
+        /**
+         * Selected funder provider. Supply together with scope type and ID.
+         */
+        'x-agentflow-scope-provider'?: string;
+        /**
+         * Selected funder scope type. Supply together with provider and scope ID.
+         */
+        'x-agentflow-scope-type'?: string;
+        /**
+         * Selected funder scope ID. Supply together with provider and scope type.
+         */
+        'x-agentflow-scope-id'?: string;
+        /**
+         * Optional JSON array of {provider, scopeType, scopeId} ancestry segments.
+         */
+        'x-agentflow-scope-path'?: string;
+    };
     path?: never;
     query?: never;
     url: '/api/v1/admin/budget/prepare';
 };
+
+export type PrepareBudgetApiV1AdminBudgetPreparePostErrors = {
+    /**
+     * Forbidden
+     */
+    403: ApiErrorBody;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorBody;
+};
+
+export type PrepareBudgetApiV1AdminBudgetPreparePostError = PrepareBudgetApiV1AdminBudgetPreparePostErrors[keyof PrepareBudgetApiV1AdminBudgetPreparePostErrors];
 
 export type PrepareBudgetApiV1AdminBudgetPreparePostResponses = {
     /**

@@ -10874,6 +10874,26 @@ ApiV1AdminAuditEventsGetQueryCursorParameter = TypeAliasType(
 )
 
 
+ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeProviderParameter = TypeAliasType(
+    "ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeProviderParameter", str
+)
+
+
+ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeTypeParameter = TypeAliasType(
+    "ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeTypeParameter", str
+)
+
+
+ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeIdParameter = TypeAliasType(
+    "ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeIdParameter", str
+)
+
+
+ApiV1AdminBudgetPreparePostHeaderXAgentflowScopePathParameter = TypeAliasType(
+    "ApiV1AdminBudgetPreparePostHeaderXAgentflowScopePathParameter", str
+)
+
+
 ApiV1AdminBudgetTemplatesPolicyIdGetPathPolicyIdParameter = TypeAliasType(
     "ApiV1AdminBudgetTemplatesPolicyIdGetPathPolicyIdParameter",
     Annotated[str, Field(..., title='Policy Id')],

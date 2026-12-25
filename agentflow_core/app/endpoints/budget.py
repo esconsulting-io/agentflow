@@ -22,11 +22,17 @@ from typing import Literal, TypedDict
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
-from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.api_errors import ApiError, api_error_responses
 from agentflow_core.app.authorization import TENANT_ADMIN, authorize
 from agentflow_core.app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
 from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
 from agentflow_core.app.endpoints.scope_selection import resolve_scoped_budget_principal
+from agentflow_core.app.scope_headers import (
+    AGENTFLOW_SCOPE_ID_HEADER,
+    AGENTFLOW_SCOPE_PATH_HEADER,
+    AGENTFLOW_SCOPE_PROVIDER_HEADER,
+    AGENTFLOW_SCOPE_TYPE_HEADER,
+)
 from agentflow_core.billing.scoped_usage_summary import ReportingCoverageUnavailable, load_scoped_usage_summary
 from agentflow_core.budget.active_policy import (
     ActiveBudgetPolicy,
@@ -488,7 +494,27 @@ def _user_budget_payload(
     )
 
 
-@router.post("/prepare", response_model=BudgetResponse)
+_SELECTED_FUNDER_HEADERS = (
+    (AGENTFLOW_SCOPE_PROVIDER_HEADER, "Selected funder provider. Supply together with scope type and ID."),
+    (AGENTFLOW_SCOPE_TYPE_HEADER, "Selected funder scope type. Supply together with provider and scope ID."),
+    (AGENTFLOW_SCOPE_ID_HEADER, "Selected funder scope ID. Supply together with provider and scope type."),
+    (AGENTFLOW_SCOPE_PATH_HEADER, "Optional JSON array of {provider, scopeType, scopeId} ancestry segments."),
+)
+
+
+# The selected funder is read from headers inside ``resolve_scoped_budget_principal``, so FastAPI cannot infer
+# these parameters; declare them so generated clients can send a selection.
+@router.post(
+    "/prepare",
+    response_model=BudgetResponse,
+    responses=api_error_responses(403, 503),
+    openapi_extra={
+        "parameters": [
+            {"in": "header", "name": name, "required": False, "schema": {"type": "string"}, "description": description}
+            for name, description in _SELECTED_FUNDER_HEADERS
+        ]
+    },
+)
 async def prepare_budget(
     current_user: AuthenticatedPrincipal = BudgetAdmin,
 ) -> BudgetResponse:

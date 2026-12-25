@@ -61334,6 +61334,44 @@
       "post": {
         "description": "Prepare only the selected funder for ordinary budget management.\n\nThis explicit mutation shares chat's first-use barriers. It is also the\nadministrator's re-enrollment after an extension stops funding the tenant.\nExisting accounting, rebuilding authorities and lost Redis state still\nrequire recovery. Budget GETs remain read-only; callers can safely retry\nthis operation after a save or when opening a scope in a new month, without\nsending a paid request.",
         "operationId": "prepare_budget_api_v1_admin_budget_prepare_post",
+        "parameters": [
+          {
+            "description": "Selected funder provider. Supply together with scope type and ID.",
+            "in": "header",
+            "name": "x-agentflow-scope-provider",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selected funder scope type. Supply together with provider and scope ID.",
+            "in": "header",
+            "name": "x-agentflow-scope-type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selected funder scope ID. Supply together with provider and scope type.",
+            "in": "header",
+            "name": "x-agentflow-scope-id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional JSON array of {provider, scopeType, scopeId} ancestry segments.",
+            "in": "header",
+            "name": "x-agentflow-scope-path",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -61344,6 +61382,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [

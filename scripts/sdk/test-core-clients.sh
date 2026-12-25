@@ -34,23 +34,42 @@ node wire.mjs
 .venv/bin/python wire.py
 node --input-type=module >"$stage/typescript-result" <<'JS'
 import assert from "node:assert/strict";
-import {createClient, listAvailableModelsApiV1ModelsGet} from "@es-agentflow/sdk";
+import {createClient, listAvailableModelsApiV1ModelsGet, prepareBudgetApiV1AdminBudgetPreparePost} from "@es-agentflow/sdk";
 const client = createClient({baseUrl: process.env.SDK_TEST_ENDPOINT});
 const {data} = await listAvailableModelsApiV1ModelsGet({client, query: {scope: "catalog", limit: 1}, throwOnError: true});
 assert.equal(data.length, 1);
 assert.ok(data[0].id);
 console.log(data[0].id);
+// A partial funder selection is only rejected if the generated headers reach Core.
+const denied = await prepareBudgetApiV1AdminBudgetPreparePost({
+  client, headers: {"x-agentflow-scope-provider": "sdk-test", "x-agentflow-scope-id": "partial"},
+});
+assert.equal(denied.response.status, 403);
+assert.equal(denied.error.code, "scope_headers_incomplete");
+console.log(denied.error.message);
 JS
 .venv/bin/python - >"$stage/python-result" <<'PY'
 import os
 import httpx2
 from agentflow import Client
-from agentflow.generated.models import ApiV1ModelsGetQueryScopeParameter
+from agentflow.generated.client.errors import PermissionDeniedError
+from agentflow.generated.models import ApiErrorBody, ApiV1ModelsGetQueryScopeParameter
 
 # Local Core uses its development identity. Explicit native auth sends no bearer.
 with Client(base_url=os.environ["SDK_TEST_ENDPOINT"], auth=httpx2.Auth()) as client:
     models = client.meta.list_available_models_api_v1_models_get(scope=ApiV1ModelsGetQueryScopeParameter.catalog, limit=1)
     assert len(models.root) == 1
     print(models.root[0].id)
+    # A partial funder selection is only rejected if the generated headers reach Core.
+    try:
+        client.admin_budget.prepare_budget_api_v1_admin_budget_prepare_post(
+            x_agentflow_scope_provider="sdk-test", x_agentflow_scope_id="partial"
+        )
+    except PermissionDeniedError as exc:
+        assert exc.status_code == 403 and isinstance(exc.body, ApiErrorBody), exc
+        assert exc.body.code == "scope_headers_incomplete", exc.body
+        print(exc.body.message)
+    else:
+        raise AssertionError("Core accepted a partial budget funder selection")
 PY
 diff -u "$stage/typescript-result" "$stage/python-result"
