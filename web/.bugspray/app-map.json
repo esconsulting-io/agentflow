@@ -11974,13 +11974,52 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "chat-recommendations",
+      "name": "Recommendations",
+      "kind": "collection",
+      "view": "/chat/conversations",
+      "files": [
+        "src/artifacts/Recommendations.vue",
+        "src/artifacts/renderers.ts"
+      ],
+      "facts": {
+        "placement": "inline",
+        "edits": "read-only",
+        "task": "read-recommended-actions-and-reasons"
+      },
+      "modes": [
+        {
+          "id": "single",
+          "name": "Read one recommendation",
+          "facts": {
+            "numbering": "none"
+          }
+        },
+        {
+          "id": "multiple",
+          "name": "Reference recommendations by number",
+          "facts": {
+            "numbering": "one-based"
+          }
+        },
+        {
+          "id": "empty",
+          "name": "No recommendations",
+          "facts": {
+            "displays": "empty-state"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "chat-app-project-brief",
       "name": "App-owned project brief",
       "kind": "collection",
       "view": "/chat?artifactDemo=1",
       "files": [
         "src/artifacts/project-brief/ProjectBriefArtifact.vue",
-        "src/artifacts/project-brief/renderers.ts",
+        "src/artifacts/renderers.ts",
         "src/artifacts/project-brief/definition.ts",
         "src/components/chat/LiveChatSurface.vue"
       ],

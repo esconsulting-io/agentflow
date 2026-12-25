@@ -59,6 +59,11 @@ preflight-local: ## Run every PR check on the merged tree except the integration
 preflight-fast: ## Run all receipt-eligible jobs on the merged tree
 	@uv run --no-project --python 3.11 python "$(PREFLIGHT_SCRIPT)" --fast
 
+# Only an explicit Make argument selects a different local installation.
+ifeq ($(origin TENANT),command line)
+up local local-stop: export AGENTFLOW_LOCAL_TENANT := $(value TENANT)
+endif
+
 .PHONY: local local-stop
 local: ## Start a persistent single-tenant local API without sign-in (Docker storage, native Python)
 ifeq ($(LOCAL_STORAGE_ONLY),1)
@@ -69,7 +74,7 @@ else
 endif
 
 .PHONY: up
-up: ## Start the local API and the web app together (Docker storage, native Python and Node)
+up: ## Start the local API and web app (optional: TENANT=acme)
 	@command -v $(UV) >/dev/null || { echo "uv is not installed. See https://docs.astral.sh/uv/getting-started/installation/"; exit 1; }
 	@$(UV) run --no-project --python 3.11 python scripts/local_up.py check
 	@$(UV_SYNC)
