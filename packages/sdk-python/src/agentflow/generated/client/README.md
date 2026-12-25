@@ -127,6 +127,10 @@ def update_budget_api_v1_admin_budget_put(
 ```python
 def prepare_budget_api_v1_admin_budget_prepare_post(
     *,
+    x_agentflow_scope_provider: str | UNSET = UNSET,
+    x_agentflow_scope_type: str | UNSET = UNSET,
+    x_agentflow_scope_id: str | UNSET = UNSET,
+    x_agentflow_scope_path: str | UNSET = UNSET,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> PrepareBudgetApiV1AdminBudgetPreparePostResponse: ...
