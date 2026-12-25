@@ -3364,6 +3364,7 @@ Violation (`agentflow_core/migrations/env.py`):
 
 ```python
 from migrations import schema_contract
+
 target = "migrations.schema_contract"
 ```
 
