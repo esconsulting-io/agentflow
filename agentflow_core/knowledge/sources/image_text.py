@@ -122,9 +122,20 @@ async def default_file_image_text_config(tenant_id: str) -> PdfRegionImageTextCo
     provider access is verified.
     """
 
+    model, _ = await pdf_vision_choices(tenant_id)
+    return PdfRegionImageTextConfig(model=model) if model is not None else None
+
+
+async def pdf_vision_choices(tenant_id: str, *, include_explicit: bool = False) -> tuple[str | None, list[str]]:
+    """Explicit choices may include OpenRouter even when automatic routing excludes it."""
     service = get_tenant_llm_service()
     policy = await service.get_model_policy(tenant_id)
-    candidates = chat_model_waterfall(policy, (), require_vision=True)
+    automatic = chat_model_waterfall(policy, (), require_vision=True)
+    candidates = (
+        chat_model_waterfall(policy, sorted(policy.enabled_models), require_vision=True)
+        if include_explicit
+        else automatic
+    )
     access = (
         await resolve_scope_provider_access(
             service, tenant_id=tenant_id, model_ids=candidates, credential_mode="byo" if policy.uses_byo else "platform"
@@ -132,10 +143,8 @@ async def default_file_image_text_config(tenant_id: str) -> PdfRegionImageTextCo
         if candidates
         else {}
     )
-    for model in candidates:
-        if access[model].accessible is True:
-            return PdfRegionImageTextConfig(model=model)
-    return None
+    available = [model for model in candidates if access[model].accessible is True]
+    return next((model for model in automatic if model in available), None), available
 
 
 def file_image_text_config(source_config: dict[str, Any]) -> ImageTextConfig | None:

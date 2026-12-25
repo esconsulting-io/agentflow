@@ -11,6 +11,7 @@ from ._operations import (
     GetLlmConfigurationsApiV1LlmConfigGetResponse,
     GetLlmModelOptionsApiV1LlmConfigModelOptionsGetResponse,
     GetModelAccessSettingsApiV1LlmModelAccessGetResponse,
+    GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse,
     LlmChatApiV1LlmChatPostResponse,
     LlmRecommendApiV1LlmRecommendPostResponse,
     SaveLlmConfigurationApiV1LlmConfigPostResponse,
@@ -22,6 +23,7 @@ from ._operations import (
     SetLlmImageGenerationDefaultApiV1LlmConfigImageGenerationDefaultPutResponse,
     SetLlmKeyModeApiV1LlmConfigModePutResponse,
     SetLlmModelAvailabilityApiV1LlmConfigAvailabilityPutResponse,
+    SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse,
     TestApiKeyApiV1LlmConfigTestKeyPostResponse,
 )
 
@@ -33,6 +35,7 @@ __all__ = [
     'GetLlmConfigurationsApiV1LlmConfigGetResponse',
     'GetLlmModelOptionsApiV1LlmConfigModelOptionsGetResponse',
     'GetModelAccessSettingsApiV1LlmModelAccessGetResponse',
+    'GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse',
     'LlmChatApiV1LlmChatPostResponse',
     'LlmRecommendApiV1LlmRecommendPostResponse',
     'SaveLlmConfigurationApiV1LlmConfigPostResponse',
@@ -44,5 +47,6 @@ __all__ = [
     'SetLlmImageGenerationDefaultApiV1LlmConfigImageGenerationDefaultPutResponse',
     'SetLlmKeyModeApiV1LlmConfigModePutResponse',
     'SetLlmModelAvailabilityApiV1LlmConfigAvailabilityPutResponse',
+    'SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse',
     'TestApiKeyApiV1LlmConfigTestKeyPostResponse',
 ]

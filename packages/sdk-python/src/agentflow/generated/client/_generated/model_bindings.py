@@ -10532,67 +10532,87 @@ codec_1903: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
 )
 """Codec of /paths/~1api~1v1~1llm~1config~1model-options~1discover/post response_body (response 422 application/json)."""
 
-codec_1904: Final[PydanticCodec[models.TestAPIKeyRequest]] = PydanticCodec(
+codec_1904: Final[PydanticCodec[models.PdfVisionSettings]] = PydanticCodec(
+    models.PdfVisionSettings
+)
+"""Codec of /paths/~1api~1v1~1llm~1config~1pdf-vision/get response_body (response 200 application/json)."""
+
+codec_1905: Final[PydanticCodec[models.PdfVisionSelection]] = PydanticCodec(
+    models.PdfVisionSelection
+)
+"""Codec of /paths/~1api~1v1~1llm~1config~1pdf-vision/put request_body (request application/json)."""
+
+codec_1906: Final[PydanticCodec[models.PdfVisionSelection]] = PydanticCodec(
+    models.PdfVisionSelection
+)
+"""Codec of /paths/~1api~1v1~1llm~1config~1pdf-vision/put response_body (response 200 application/json)."""
+
+codec_1907: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1llm~1config~1pdf-vision/put response_body (response 422 application/json)."""
+
+codec_1908: Final[PydanticCodec[models.TestAPIKeyRequest]] = PydanticCodec(
     models.TestAPIKeyRequest
 )
 """Codec of /paths/~1api~1v1~1llm~1config~1test-key/post request_body (request application/json)."""
 
-codec_1905: Final[PydanticCodec[models.CredentialTestResponse]] = PydanticCodec(
+codec_1909: Final[PydanticCodec[models.CredentialTestResponse]] = PydanticCodec(
     models.CredentialTestResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1config~1test-key/post response_body (response 200 application/json)."""
 
-codec_1906: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1910: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1llm~1config~1test-key/post response_body (response 422 application/json)."""
 
-codec_1907: Final[
+codec_1911: Final[
     PydanticCodec[models.ApiV1LlmConfigConfigUuidDeletePathConfigUuidParameter]
 ] = PydanticCodec(models.ApiV1LlmConfigConfigUuidDeletePathConfigUuidParameter)
 """Codec of /paths/~1api~1v1~1llm~1config~1{config_uuid}/delete parameter (request path config_uuid)."""
 
-codec_1908: Final[PydanticCodec[models.SuccessResponse]] = PydanticCodec(
+codec_1912: Final[PydanticCodec[models.SuccessResponse]] = PydanticCodec(
     models.SuccessResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1config~1{config_uuid}/delete response_body (response 200 application/json)."""
 
-codec_1909: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1913: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1llm~1config~1{config_uuid}/delete response_body (response 422 application/json)."""
 
-codec_1910: Final[PydanticCodec[models.DecisionSubmission]] = PydanticCodec(
+codec_1914: Final[PydanticCodec[models.DecisionSubmission]] = PydanticCodec(
     models.DecisionSubmission
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions/post request_body (request application/json)."""
 
-codec_1911: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
+codec_1915: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
     models.DecisionResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions/post response_body (response 200 application/json)."""
 
-codec_1912: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1916: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions/post response_body (response 422 application/json)."""
 
-codec_1913: Final[
+codec_1917: Final[
     PydanticCodec[models.ApiV1LlmDecisionsRequestsRequestIdGetPathRequestIdParameter]
 ] = PydanticCodec(models.ApiV1LlmDecisionsRequestsRequestIdGetPathRequestIdParameter)
 """Codec of /paths/~1api~1v1~1llm~1decisions~1requests~1{request_id}/get parameter (request path request_id)."""
 
-codec_1914: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
+codec_1918: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
     models.DecisionResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1requests~1{request_id}/get response_body (response 200 application/json)."""
 
-codec_1915: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1919: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1requests~1{request_id}/get response_body (response 422 application/json)."""
 
-codec_1916: Final[
+codec_1920: Final[
     PydanticCodec[
         models.ApiV1LlmDecisionsRequestsRequestIdCancelPostPathRequestIdParameter
     ]
@@ -10601,200 +10621,200 @@ codec_1916: Final[
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1requests~1{request_id}~1cancel/post parameter (request path request_id)."""
 
-codec_1917: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
+codec_1921: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
     models.DecisionResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1requests~1{request_id}~1cancel/post response_body (response 200 application/json)."""
 
-codec_1918: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1922: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1requests~1{request_id}~1cancel/post response_body (response 422 application/json)."""
 
-codec_1919: Final[PydanticCodec[models.ApiV1LlmDecisionsJobIdGetPathJobIdParameter]] = (
+codec_1923: Final[PydanticCodec[models.ApiV1LlmDecisionsJobIdGetPathJobIdParameter]] = (
     PydanticCodec(models.ApiV1LlmDecisionsJobIdGetPathJobIdParameter)
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1{job_id}/get parameter (request path job_id)."""
 
-codec_1920: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
+codec_1924: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
     models.DecisionResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1{job_id}/get response_body (response 200 application/json)."""
 
-codec_1921: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1925: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1{job_id}/get response_body (response 422 application/json)."""
 
-codec_1922: Final[
+codec_1926: Final[
     PydanticCodec[models.ApiV1LlmDecisionsJobIdCancelPostPathJobIdParameter]
 ] = PydanticCodec(models.ApiV1LlmDecisionsJobIdCancelPostPathJobIdParameter)
 """Codec of /paths/~1api~1v1~1llm~1decisions~1{job_id}~1cancel/post parameter (request path job_id)."""
 
-codec_1923: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
+codec_1927: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
     models.DecisionResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1{job_id}~1cancel/post response_body (response 200 application/json)."""
 
-codec_1924: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1928: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1{job_id}~1cancel/post response_body (response 422 application/json)."""
 
-codec_1925: Final[
+codec_1929: Final[
     PydanticCodec[models.ApiV1LlmDecisionsJobIdRetryPostPathJobIdParameter]
 ] = PydanticCodec(models.ApiV1LlmDecisionsJobIdRetryPostPathJobIdParameter)
 """Codec of /paths/~1api~1v1~1llm~1decisions~1{job_id}~1retry/post parameter (request path job_id)."""
 
-codec_1926: Final[PydanticCodec[models.DecisionRetry]] = PydanticCodec(
+codec_1930: Final[PydanticCodec[models.DecisionRetry]] = PydanticCodec(
     models.DecisionRetry
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1{job_id}~1retry/post request_body (request application/json)."""
 
-codec_1927: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
+codec_1931: Final[PydanticCodec[models.DecisionResponse]] = PydanticCodec(
     models.DecisionResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1{job_id}~1retry/post response_body (response 200 application/json)."""
 
-codec_1928: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1932: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1llm~1decisions~1{job_id}~1retry/post response_body (response 422 application/json)."""
 
-codec_1929: Final[PydanticCodec[models.FollowUpSuggestionsRequest]] = PydanticCodec(
+codec_1933: Final[PydanticCodec[models.FollowUpSuggestionsRequest]] = PydanticCodec(
     models.FollowUpSuggestionsRequest
 )
 """Codec of /paths/~1api~1v1~1llm~1follow-up-suggestions/post request_body (request application/json)."""
 
-codec_1930: Final[PydanticCodec[models.FollowUpSuggestionsResponse]] = PydanticCodec(
+codec_1934: Final[PydanticCodec[models.FollowUpSuggestionsResponse]] = PydanticCodec(
     models.FollowUpSuggestionsResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1follow-up-suggestions/post response_body (response 200 application/json)."""
 
-codec_1931: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1935: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1llm~1follow-up-suggestions/post response_body (response 422 application/json)."""
 
-codec_1932: Final[PydanticCodec[models.LLMModelAccessSettingsResponse]] = PydanticCodec(
+codec_1936: Final[PydanticCodec[models.LLMModelAccessSettingsResponse]] = PydanticCodec(
     models.LLMModelAccessSettingsResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1model-access/get response_body (response 200 application/json)."""
 
-codec_1933: Final[PydanticCodec[models.LLMRecommendRequest]] = PydanticCodec(
+codec_1937: Final[PydanticCodec[models.LLMRecommendRequest]] = PydanticCodec(
     models.LLMRecommendRequest
 )
 """Codec of /paths/~1api~1v1~1llm~1recommend/post request_body (request application/json)."""
 
-codec_1934: Final[PydanticCodec[models.LLMRecommendationResponse]] = PydanticCodec(
+codec_1938: Final[PydanticCodec[models.LLMRecommendationResponse]] = PydanticCodec(
     models.LLMRecommendationResponse
 )
 """Codec of /paths/~1api~1v1~1llm~1recommend/post response_body (response 200 application/json)."""
 
-codec_1935: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1939: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1llm~1recommend/post response_body (response 422 application/json)."""
 
-codec_1936: Final[PydanticCodec[models.ApiV1McpConnectionsGetQueryLimitParameter]] = (
+codec_1940: Final[PydanticCodec[models.ApiV1McpConnectionsGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1McpConnectionsGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1mcp-connections/get parameter (request query limit)."""
 
-codec_1937: Final[PydanticCodec[models.ApiV1McpConnectionsGetResponse]] = PydanticCodec(
+codec_1941: Final[PydanticCodec[models.ApiV1McpConnectionsGetResponse]] = PydanticCodec(
     models.ApiV1McpConnectionsGetResponse
 )
 """Codec of /paths/~1api~1v1~1mcp-connections/get response_body (response 200 application/json)."""
 
-codec_1938: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1942: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-connections/get response_body (response 403 application/json)."""
 
-codec_1939: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1943: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-connections/get response_body (response 422 application/json)."""
 
-codec_1940: Final[
+codec_1944: Final[
     PydanticCodec[models.ApiV1McpServersGetQueryIncludeUnavailableParameter]
 ] = PydanticCodec(models.ApiV1McpServersGetQueryIncludeUnavailableParameter)
 """Codec of /paths/~1api~1v1~1mcp-servers/get parameter (request query include_unavailable)."""
 
-codec_1941: Final[PydanticCodec[models.ApiV1McpServersGetQueryNameParameter]] = (
+codec_1945: Final[PydanticCodec[models.ApiV1McpServersGetQueryNameParameter]] = (
     PydanticCodec(models.ApiV1McpServersGetQueryNameParameter)
 )
 """Codec of /paths/~1api~1v1~1mcp-servers/get parameter (request query name)."""
 
-codec_1942: Final[PydanticCodec[models.ApiV1McpServersGetQueryLimitParameter]] = (
+codec_1946: Final[PydanticCodec[models.ApiV1McpServersGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1McpServersGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1mcp-servers/get parameter (request query limit)."""
 
-codec_1943: Final[PydanticCodec[models.ApiV1McpServersGetResponse]] = PydanticCodec(
+codec_1947: Final[PydanticCodec[models.ApiV1McpServersGetResponse]] = PydanticCodec(
     models.ApiV1McpServersGetResponse
 )
 """Codec of /paths/~1api~1v1~1mcp-servers/get response_body (response 200 application/json)."""
 
-codec_1944: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1948: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers/get response_body (response 403 application/json)."""
 
-codec_1945: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1949: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers/get response_body (response 422 application/json)."""
 
-codec_1946: Final[PydanticCodec[models.McpServerCreateRequest]] = PydanticCodec(
+codec_1950: Final[PydanticCodec[models.McpServerCreateRequest]] = PydanticCodec(
     models.McpServerCreateRequest
 )
 """Codec of /paths/~1api~1v1~1mcp-servers/post request_body (request application/json)."""
 
-codec_1947: Final[PydanticCodec[models.McpServer]] = PydanticCodec(models.McpServer)
+codec_1951: Final[PydanticCodec[models.McpServer]] = PydanticCodec(models.McpServer)
 """Codec of /paths/~1api~1v1~1mcp-servers/post response_body (response 201 application/json)."""
 
-codec_1948: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1952: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers/post response_body (response 403 application/json)."""
 
-codec_1949: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1953: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers/post response_body (response 409 application/json)."""
 
-codec_1950: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1954: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers/post response_body (response 422 application/json)."""
 
-codec_1951: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1955: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers/post response_body (response 503 application/json)."""
 
-codec_1952: Final[
+codec_1956: Final[
     PydanticCodec[models.ApiV1McpServersCatalogGetQueryLimitParameter]
 ] = PydanticCodec(models.ApiV1McpServersCatalogGetQueryLimitParameter)
 """Codec of /paths/~1api~1v1~1mcp-servers~1catalog/get parameter (request query limit)."""
 
-codec_1953: Final[PydanticCodec[models.ApiV1McpServersCatalogGetResponse]] = (
+codec_1957: Final[PydanticCodec[models.ApiV1McpServersCatalogGetResponse]] = (
     PydanticCodec(models.ApiV1McpServersCatalogGetResponse)
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1catalog/get response_body (response 200 application/json)."""
 
-codec_1954: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1958: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1catalog/get response_body (response 403 application/json)."""
 
-codec_1955: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1959: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1catalog/get response_body (response 422 application/json)."""
 
-codec_1956: Final[
+codec_1960: Final[
     PydanticCodec[
         models.ApiV1McpServersCatalogCatalogIdInstallPostPathCatalogIdParameter
     ]
@@ -10803,131 +10823,131 @@ codec_1956: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1catalog~1{catalog_id}~1install/post parameter (request path catalog_id)."""
 
-codec_1957: Final[PydanticCodec[models.McpServer]] = PydanticCodec(models.McpServer)
+codec_1961: Final[PydanticCodec[models.McpServer]] = PydanticCodec(models.McpServer)
 """Codec of /paths/~1api~1v1~1mcp-servers~1catalog~1{catalog_id}~1install/post response_body (response 200 application/json)."""
 
-codec_1958: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1962: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1catalog~1{catalog_id}~1install/post response_body (response 403 application/json)."""
 
-codec_1959: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1963: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1catalog~1{catalog_id}~1install/post response_body (response 404 application/json)."""
 
-codec_1960: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1964: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1catalog~1{catalog_id}~1install/post response_body (response 409 application/json)."""
 
-codec_1961: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1965: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1catalog~1{catalog_id}~1install/post response_body (response 422 application/json)."""
 
-codec_1962: Final[PydanticCodec[models.McpProbeRequest]] = PydanticCodec(
+codec_1966: Final[PydanticCodec[models.McpProbeRequest]] = PydanticCodec(
     models.McpProbeRequest
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1probe/post request_body (request application/json)."""
 
-codec_1963: Final[PydanticCodec[models.McpProbeResult]] = PydanticCodec(
+codec_1967: Final[PydanticCodec[models.McpProbeResult]] = PydanticCodec(
     models.McpProbeResult
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1probe/post response_body (response 200 application/json)."""
 
-codec_1964: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1968: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1probe/post response_body (response 403 application/json)."""
 
-codec_1965: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1969: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1probe/post response_body (response 422 application/json)."""
 
-codec_1966: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1970: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1probe/post response_body (response 504 application/json)."""
 
-codec_1967: Final[
+codec_1971: Final[
     PydanticCodec[models.ApiV1McpServersMcpServerIdDeletePathMcpServerIdParameter]
 ] = PydanticCodec(models.ApiV1McpServersMcpServerIdDeletePathMcpServerIdParameter)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/delete parameter (request path mcp_server_id)."""
 
-codec_1968: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1972: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/delete response_body (response 403 application/json)."""
 
-codec_1969: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1973: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/delete response_body (response 404 application/json)."""
 
-codec_1970: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1974: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/delete response_body (response 422 application/json)."""
 
-codec_1971: Final[
+codec_1975: Final[
     PydanticCodec[models.ApiV1McpServersMcpServerIdGetPathMcpServerIdParameter]
 ] = PydanticCodec(models.ApiV1McpServersMcpServerIdGetPathMcpServerIdParameter)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/get parameter (request path mcp_server_id)."""
 
-codec_1972: Final[PydanticCodec[models.McpServer]] = PydanticCodec(models.McpServer)
+codec_1976: Final[PydanticCodec[models.McpServer]] = PydanticCodec(models.McpServer)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/get response_body (response 200 application/json)."""
 
-codec_1973: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1977: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/get response_body (response 403 application/json)."""
 
-codec_1974: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1978: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/get response_body (response 404 application/json)."""
 
-codec_1975: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1979: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/get response_body (response 422 application/json)."""
 
-codec_1976: Final[
+codec_1980: Final[
     PydanticCodec[models.ApiV1McpServersMcpServerIdPatchPathMcpServerIdParameter]
 ] = PydanticCodec(models.ApiV1McpServersMcpServerIdPatchPathMcpServerIdParameter)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/patch parameter (request path mcp_server_id)."""
 
-codec_1977: Final[PydanticCodec[models.McpServerUpdateRequest]] = PydanticCodec(
+codec_1981: Final[PydanticCodec[models.McpServerUpdateRequest]] = PydanticCodec(
     models.McpServerUpdateRequest
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/patch request_body (request application/json)."""
 
-codec_1978: Final[PydanticCodec[models.McpServer]] = PydanticCodec(models.McpServer)
+codec_1982: Final[PydanticCodec[models.McpServer]] = PydanticCodec(models.McpServer)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/patch response_body (response 200 application/json)."""
 
-codec_1979: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1983: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/patch response_body (response 403 application/json)."""
 
-codec_1980: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1984: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/patch response_body (response 404 application/json)."""
 
-codec_1981: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1985: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/patch response_body (response 422 application/json)."""
 
-codec_1982: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1986: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}/patch response_body (response 503 application/json)."""
 
-codec_1983: Final[
+codec_1987: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdCredentialsGetPathMcpServerIdParameter
     ]
@@ -10936,32 +10956,32 @@ codec_1983: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/get parameter (request path mcp_server_id)."""
 
-codec_1984: Final[
+codec_1988: Final[
     PydanticCodec[models.ApiV1McpServersMcpServerIdCredentialsGetQueryLimitParameter]
 ] = PydanticCodec(models.ApiV1McpServersMcpServerIdCredentialsGetQueryLimitParameter)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/get parameter (request query limit)."""
 
-codec_1985: Final[
+codec_1989: Final[
     PydanticCodec[models.ApiV1McpServersMcpServerIdCredentialsGetResponse]
 ] = PydanticCodec(models.ApiV1McpServersMcpServerIdCredentialsGetResponse)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/get response_body (response 200 application/json)."""
 
-codec_1986: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1990: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/get response_body (response 403 application/json)."""
 
-codec_1987: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1991: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/get response_body (response 404 application/json)."""
 
-codec_1988: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1992: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/get response_body (response 422 application/json)."""
 
-codec_1989: Final[
+codec_1993: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdCredentialsPostPathMcpServerIdParameter
     ]
@@ -10970,32 +10990,32 @@ codec_1989: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/post parameter (request path mcp_server_id)."""
 
-codec_1990: Final[PydanticCodec[models.McpCredentialUpsertRequest]] = PydanticCodec(
+codec_1994: Final[PydanticCodec[models.McpCredentialUpsertRequest]] = PydanticCodec(
     models.McpCredentialUpsertRequest
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/post request_body (request application/json)."""
 
-codec_1991: Final[PydanticCodec[models.McpCredential]] = PydanticCodec(
+codec_1995: Final[PydanticCodec[models.McpCredential]] = PydanticCodec(
     models.McpCredential
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/post response_body (response 200 application/json)."""
 
-codec_1992: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1996: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/post response_body (response 403 application/json)."""
 
-codec_1993: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1997: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/post response_body (response 404 application/json)."""
 
-codec_1994: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_1998: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials/post response_body (response 422 application/json)."""
 
-codec_1995: Final[
+codec_1999: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdCredentialsSelfGetPathMcpServerIdParameter
     ]
@@ -11004,7 +11024,7 @@ codec_1995: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1self/get parameter (request path mcp_server_id)."""
 
-codec_1996: Final[
+codec_2000: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdCredentialsSelfGetQueryLimitParameter
     ]
@@ -11013,27 +11033,27 @@ codec_1996: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1self/get parameter (request query limit)."""
 
-codec_1997: Final[
+codec_2001: Final[
     PydanticCodec[models.ApiV1McpServersMcpServerIdCredentialsSelfGetResponse]
 ] = PydanticCodec(models.ApiV1McpServersMcpServerIdCredentialsSelfGetResponse)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1self/get response_body (response 200 application/json)."""
 
-codec_1998: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2002: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1self/get response_body (response 403 application/json)."""
 
-codec_1999: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2003: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1self/get response_body (response 404 application/json)."""
 
-codec_2000: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2004: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1self/get response_body (response 422 application/json)."""
 
-codec_2001: Final[
+codec_2005: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdCredentialsCredentialIdDeletePathMcpServerIdParameter
     ]
@@ -11042,7 +11062,7 @@ codec_2001: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1{credential_id}/delete parameter (request path mcp_server_id)."""
 
-codec_2002: Final[
+codec_2006: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdCredentialsCredentialIdDeletePathCredentialIdParameter
     ]
@@ -11051,22 +11071,22 @@ codec_2002: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1{credential_id}/delete parameter (request path credential_id)."""
 
-codec_2003: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2007: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1{credential_id}/delete response_body (response 403 application/json)."""
 
-codec_2004: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2008: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1{credential_id}/delete response_body (response 404 application/json)."""
 
-codec_2005: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2009: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1credentials~1{credential_id}/delete response_body (response 422 application/json)."""
 
-codec_2006: Final[
+codec_2010: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdImportToolsPostPathMcpServerIdParameter
     ]
@@ -11075,37 +11095,37 @@ codec_2006: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1import-tools/post parameter (request path mcp_server_id)."""
 
-codec_2007: Final[PydanticCodec[models.McpToolImportRequest]] = PydanticCodec(
+codec_2011: Final[PydanticCodec[models.McpToolImportRequest]] = PydanticCodec(
     models.McpToolImportRequest
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1import-tools/post request_body (request application/json)."""
 
-codec_2008: Final[PydanticCodec[models.McpImportedTool]] = PydanticCodec(
+codec_2012: Final[PydanticCodec[models.McpImportedTool]] = PydanticCodec(
     models.McpImportedTool
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1import-tools/post response_body (response 201 application/json)."""
 
-codec_2009: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2013: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1import-tools/post response_body (response 403 application/json)."""
 
-codec_2010: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2014: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1import-tools/post response_body (response 404 application/json)."""
 
-codec_2011: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2015: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1import-tools/post response_body (response 409 application/json)."""
 
-codec_2012: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2016: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1import-tools/post response_body (response 422 application/json)."""
 
-codec_2013: Final[
+codec_2017: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdOauthFlowsPostPathMcpServerIdParameter
     ]
@@ -11114,42 +11134,42 @@ codec_2013: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows/post parameter (request path mcp_server_id)."""
 
-codec_2014: Final[PydanticCodec[models.McpOauthFlowStart]] = PydanticCodec(
+codec_2018: Final[PydanticCodec[models.McpOauthFlowStart]] = PydanticCodec(
     models.McpOauthFlowStart
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows/post request_body (request application/json)."""
 
-codec_2015: Final[PydanticCodec[models.McpOauthFlow]] = PydanticCodec(
+codec_2019: Final[PydanticCodec[models.McpOauthFlow]] = PydanticCodec(
     models.McpOauthFlow
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows/post response_body (response 201 application/json)."""
 
-codec_2016: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2020: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows/post response_body (response 403 application/json)."""
 
-codec_2017: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2021: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows/post response_body (response 404 application/json)."""
 
-codec_2018: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2022: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows/post response_body (response 409 application/json)."""
 
-codec_2019: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2023: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows/post response_body (response 422 application/json)."""
 
-codec_2020: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2024: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows/post response_body (response 503 application/json)."""
 
-codec_2021: Final[
+codec_2025: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdOauthFlowsFlowIdGetPathMcpServerIdParameter
     ]
@@ -11158,7 +11178,7 @@ codec_2021: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}/get parameter (request path mcp_server_id)."""
 
-codec_2022: Final[
+codec_2026: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdOauthFlowsFlowIdGetPathFlowIdParameter
     ]
@@ -11167,27 +11187,27 @@ codec_2022: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}/get parameter (request path flow_id)."""
 
-codec_2023: Final[PydanticCodec[models.McpOauthFlowStatus]] = PydanticCodec(
+codec_2027: Final[PydanticCodec[models.McpOauthFlowStatus]] = PydanticCodec(
     models.McpOauthFlowStatus
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}/get response_body (response 200 application/json)."""
 
-codec_2024: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2028: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}/get response_body (response 403 application/json)."""
 
-codec_2025: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2029: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}/get response_body (response 404 application/json)."""
 
-codec_2026: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2030: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}/get response_body (response 422 application/json)."""
 
-codec_2027: Final[
+codec_2031: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdOauthFlowsFlowIdCompletePostPathMcpServerIdParameter
     ]
@@ -11196,7 +11216,7 @@ codec_2027: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}~1complete/post parameter (request path mcp_server_id)."""
 
-codec_2028: Final[
+codec_2032: Final[
     PydanticCodec[
         models.ApiV1McpServersMcpServerIdOauthFlowsFlowIdCompletePostPathFlowIdParameter
     ]
@@ -11205,102 +11225,102 @@ codec_2028: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}~1complete/post parameter (request path flow_id)."""
 
-codec_2029: Final[PydanticCodec[models.McpOauthFlowCompletion]] = PydanticCodec(
+codec_2033: Final[PydanticCodec[models.McpOauthFlowCompletion]] = PydanticCodec(
     models.McpOauthFlowCompletion
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}~1complete/post request_body (request application/json)."""
 
-codec_2030: Final[PydanticCodec[models.McpOauthFlowStatus]] = PydanticCodec(
+codec_2034: Final[PydanticCodec[models.McpOauthFlowStatus]] = PydanticCodec(
     models.McpOauthFlowStatus
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}~1complete/post response_body (response 200 application/json)."""
 
-codec_2031: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2035: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}~1complete/post response_body (response 403 application/json)."""
 
-codec_2032: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2036: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}~1complete/post response_body (response 404 application/json)."""
 
-codec_2033: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2037: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}~1complete/post response_body (response 409 application/json)."""
 
-codec_2034: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2038: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}~1complete/post response_body (response 422 application/json)."""
 
-codec_2035: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2039: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1oauth-flows~1{flow_id}~1complete/post response_body (response 503 application/json)."""
 
-codec_2036: Final[
+codec_2040: Final[
     PydanticCodec[models.ApiV1McpServersMcpServerIdTestPostPathMcpServerIdParameter]
 ] = PydanticCodec(models.ApiV1McpServersMcpServerIdTestPostPathMcpServerIdParameter)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1test/post parameter (request path mcp_server_id)."""
 
-codec_2037: Final[PydanticCodec[models.McpDiscovery]] = PydanticCodec(
+codec_2041: Final[PydanticCodec[models.McpDiscovery]] = PydanticCodec(
     models.McpDiscovery
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1test/post response_body (response 200 application/json)."""
 
-codec_2038: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2042: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1test/post response_body (response 403 application/json)."""
 
-codec_2039: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2043: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1test/post response_body (response 404 application/json)."""
 
-codec_2040: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2044: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1test/post response_body (response 409 application/json)."""
 
-codec_2041: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2045: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{mcp_server_id}~1test/post response_body (response 422 application/json)."""
 
-codec_2042: Final[
+codec_2046: Final[
     PydanticCodec[models.ApiV1McpServersServerIdCatalogReviewsGetPathServerIdParameter]
 ] = PydanticCodec(models.ApiV1McpServersServerIdCatalogReviewsGetPathServerIdParameter)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews/get parameter (request path server_id)."""
 
-codec_2043: Final[
+codec_2047: Final[
     PydanticCodec[models.ApiV1McpServersServerIdCatalogReviewsGetQueryLimitParameter]
 ] = PydanticCodec(models.ApiV1McpServersServerIdCatalogReviewsGetQueryLimitParameter)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews/get parameter (request query limit)."""
 
-codec_2044: Final[
+codec_2048: Final[
     PydanticCodec[models.ApiV1McpServersServerIdCatalogReviewsGetResponse]
 ] = PydanticCodec(models.ApiV1McpServersServerIdCatalogReviewsGetResponse)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews/get response_body (response 200 application/json)."""
 
-codec_2045: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2049: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews/get response_body (response 403 application/json)."""
 
-codec_2046: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2050: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews/get response_body (response 404 application/json)."""
 
-codec_2047: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2051: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews/get response_body (response 422 application/json)."""
 
-codec_2048: Final[
+codec_2052: Final[
     PydanticCodec[
         models.ApiV1McpServersServerIdCatalogReviewsToolIdApprovePostPathServerIdParameter
     ]
@@ -11309,7 +11329,7 @@ codec_2048: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews~1{tool_id}~1approve/post parameter (request path server_id)."""
 
-codec_2049: Final[
+codec_2053: Final[
     PydanticCodec[
         models.ApiV1McpServersServerIdCatalogReviewsToolIdApprovePostPathToolIdParameter
     ]
@@ -11318,407 +11338,407 @@ codec_2049: Final[
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews~1{tool_id}~1approve/post parameter (request path tool_id)."""
 
-codec_2050: Final[PydanticCodec[models.CatalogApproval]] = PydanticCodec(
+codec_2054: Final[PydanticCodec[models.CatalogApproval]] = PydanticCodec(
     models.CatalogApproval
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews~1{tool_id}~1approve/post request_body (request application/json)."""
 
-codec_2051: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2055: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews~1{tool_id}~1approve/post response_body (response 403 application/json)."""
 
-codec_2052: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2056: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews~1{tool_id}~1approve/post response_body (response 409 application/json)."""
 
-codec_2053: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2057: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1catalog-reviews~1{tool_id}~1approve/post response_body (response 422 application/json)."""
 
-codec_2054: Final[
+codec_2058: Final[
     PydanticCodec[models.ApiV1McpServersServerIdDirectoryPatchPathServerIdParameter]
 ] = PydanticCodec(models.ApiV1McpServersServerIdDirectoryPatchPathServerIdParameter)
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1directory/patch parameter (request path server_id)."""
 
-codec_2055: Final[PydanticCodec[models.McpDirectorySettings]] = PydanticCodec(
+codec_2059: Final[PydanticCodec[models.McpDirectorySettings]] = PydanticCodec(
     models.McpDirectorySettings
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1directory/patch request_body (request application/json)."""
 
-codec_2056: Final[PydanticCodec[models.McpDirectorySettings]] = PydanticCodec(
+codec_2060: Final[PydanticCodec[models.McpDirectorySettings]] = PydanticCodec(
     models.McpDirectorySettings
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1directory/patch response_body (response 200 application/json)."""
 
-codec_2057: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2061: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp-servers~1{server_id}~1directory/patch response_body (response 422 application/json)."""
 
-codec_2058: Final[PydanticCodec[models.ApiV1McpOauthCallbackGetQueryStateParameter]] = (
+codec_2062: Final[PydanticCodec[models.ApiV1McpOauthCallbackGetQueryStateParameter]] = (
     PydanticCodec(models.ApiV1McpOauthCallbackGetQueryStateParameter)
 )
 """Codec of /paths/~1api~1v1~1mcp~1oauth~1callback/get parameter (request query state)."""
 
-codec_2059: Final[PydanticCodec[models.ApiV1McpOauthCallbackGetQueryCodeParameter]] = (
+codec_2063: Final[PydanticCodec[models.ApiV1McpOauthCallbackGetQueryCodeParameter]] = (
     PydanticCodec(models.ApiV1McpOauthCallbackGetQueryCodeParameter)
 )
 """Codec of /paths/~1api~1v1~1mcp~1oauth~1callback/get parameter (request query code)."""
 
-codec_2060: Final[PydanticCodec[models.ApiV1McpOauthCallbackGetQueryErrorParameter]] = (
+codec_2064: Final[PydanticCodec[models.ApiV1McpOauthCallbackGetQueryErrorParameter]] = (
     PydanticCodec(models.ApiV1McpOauthCallbackGetQueryErrorParameter)
 )
 """Codec of /paths/~1api~1v1~1mcp~1oauth~1callback/get parameter (request query error)."""
 
-codec_2061: Final[PydanticCodec[models.ApiV1McpOauthCallbackGetQueryIssParameter]] = (
+codec_2065: Final[PydanticCodec[models.ApiV1McpOauthCallbackGetQueryIssParameter]] = (
     PydanticCodec(models.ApiV1McpOauthCallbackGetQueryIssParameter)
 )
 """Codec of /paths/~1api~1v1~1mcp~1oauth~1callback/get parameter (request query iss)."""
 
-codec_2062: Final[PydanticCodec[models.ApiV1McpOauthCallbackGetResponse]] = (
+codec_2066: Final[PydanticCodec[models.ApiV1McpOauthCallbackGetResponse]] = (
     PydanticCodec(models.ApiV1McpOauthCallbackGetResponse)
 )
 """Codec of /paths/~1api~1v1~1mcp~1oauth~1callback/get response_body (response 200 text/html)."""
 
-codec_2063: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2067: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mcp~1oauth~1callback/get response_body (response 422 application/json)."""
 
-codec_2064: Final[PydanticCodec[models.OAuthClientInformationFull]] = PydanticCodec(
+codec_2068: Final[PydanticCodec[models.OAuthClientInformationFull]] = PydanticCodec(
     models.OAuthClientInformationFull
 )
 """Codec of /paths/~1api~1v1~1mcp~1oauth~1client-metadata/get response_body (response 200 application/json)."""
 
-codec_2065: Final[PydanticCodec[models.ApiV1MemoriesGetQueryScopeParameter]] = (
+codec_2069: Final[PydanticCodec[models.ApiV1MemoriesGetQueryScopeParameter]] = (
     PydanticCodec(models.ApiV1MemoriesGetQueryScopeParameter)
 )
 """Codec of /paths/~1api~1v1~1memories/get parameter (request query scope)."""
 
-codec_2066: Final[PydanticCodec[models.ApiV1MemoriesGetQueryAgentIdParameter]] = (
+codec_2070: Final[PydanticCodec[models.ApiV1MemoriesGetQueryAgentIdParameter]] = (
     PydanticCodec(models.ApiV1MemoriesGetQueryAgentIdParameter)
 )
 """Codec of /paths/~1api~1v1~1memories/get parameter (request query agent_id)."""
 
-codec_2067: Final[PydanticCodec[models.ApiV1MemoriesGetQueryKindParameter]] = (
+codec_2071: Final[PydanticCodec[models.ApiV1MemoriesGetQueryKindParameter]] = (
     PydanticCodec(models.ApiV1MemoriesGetQueryKindParameter)
 )
 """Codec of /paths/~1api~1v1~1memories/get parameter (request query kind)."""
 
-codec_2068: Final[PydanticCodec[models.ApiV1MemoriesGetQueryLimitParameter]] = (
+codec_2072: Final[PydanticCodec[models.ApiV1MemoriesGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1MemoriesGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1memories/get parameter (request query limit)."""
 
-codec_2069: Final[PydanticCodec[models.ApiV1MemoriesGetQueryOffsetParameter]] = (
+codec_2073: Final[PydanticCodec[models.ApiV1MemoriesGetQueryOffsetParameter]] = (
     PydanticCodec(models.ApiV1MemoriesGetQueryOffsetParameter)
 )
 """Codec of /paths/~1api~1v1~1memories/get parameter (request query offset)."""
 
-codec_2070: Final[PydanticCodec[models.ApiV1MemoriesGetQueryAfterParameter]] = (
+codec_2074: Final[PydanticCodec[models.ApiV1MemoriesGetQueryAfterParameter]] = (
     PydanticCodec(models.ApiV1MemoriesGetQueryAfterParameter)
 )
 """Codec of /paths/~1api~1v1~1memories/get parameter (request query after)."""
 
-codec_2071: Final[PydanticCodec[models.MemoryListResponse]] = PydanticCodec(
+codec_2075: Final[PydanticCodec[models.MemoryListResponse]] = PydanticCodec(
     models.MemoryListResponse
 )
 """Codec of /paths/~1api~1v1~1memories/get response_body (response 200 application/json)."""
 
-codec_2072: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2076: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1memories/get response_body (response 422 application/json)."""
 
-codec_2073: Final[PydanticCodec[models.MemoryCreateRequest]] = PydanticCodec(
+codec_2077: Final[PydanticCodec[models.MemoryCreateRequest]] = PydanticCodec(
     models.MemoryCreateRequest
 )
 """Codec of /paths/~1api~1v1~1memories/post request_body (request application/json)."""
 
-codec_2074: Final[PydanticCodec[models.MemoryResponse]] = PydanticCodec(
+codec_2078: Final[PydanticCodec[models.MemoryResponse]] = PydanticCodec(
     models.MemoryResponse
 )
 """Codec of /paths/~1api~1v1~1memories/post response_body (response 200 application/json)."""
 
-codec_2075: Final[PydanticCodec[models.MemoryResponse]] = PydanticCodec(
+codec_2079: Final[PydanticCodec[models.MemoryResponse]] = PydanticCodec(
     models.MemoryResponse
 )
 """Codec of /paths/~1api~1v1~1memories/post response_body (response 201 application/json)."""
 
-codec_2076: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2080: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1memories/post response_body (response 422 application/json)."""
 
-codec_2077: Final[
+codec_2081: Final[
     PydanticCodec[models.ApiV1MemoriesMemoryIdDeletePathMemoryIdParameter]
 ] = PydanticCodec(models.ApiV1MemoriesMemoryIdDeletePathMemoryIdParameter)
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/delete parameter (request path memory_id)."""
 
-codec_2078: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2082: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/delete response_body (response 404 application/json)."""
 
-codec_2079: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2083: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/delete response_body (response 422 application/json)."""
 
-codec_2080: Final[
+codec_2084: Final[
     PydanticCodec[models.ApiV1MemoriesMemoryIdGetPathMemoryIdParameter]
 ] = PydanticCodec(models.ApiV1MemoriesMemoryIdGetPathMemoryIdParameter)
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/get parameter (request path memory_id)."""
 
-codec_2081: Final[PydanticCodec[models.MemoryResponse]] = PydanticCodec(
+codec_2085: Final[PydanticCodec[models.MemoryResponse]] = PydanticCodec(
     models.MemoryResponse
 )
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/get response_body (response 200 application/json)."""
 
-codec_2082: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2086: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/get response_body (response 404 application/json)."""
 
-codec_2083: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2087: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/get response_body (response 422 application/json)."""
 
-codec_2084: Final[
+codec_2088: Final[
     PydanticCodec[models.ApiV1MemoriesMemoryIdPatchPathMemoryIdParameter]
 ] = PydanticCodec(models.ApiV1MemoriesMemoryIdPatchPathMemoryIdParameter)
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/patch parameter (request path memory_id)."""
 
-codec_2085: Final[PydanticCodec[models.MemoryUpdateRequest]] = PydanticCodec(
+codec_2089: Final[PydanticCodec[models.MemoryUpdateRequest]] = PydanticCodec(
     models.MemoryUpdateRequest
 )
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/patch request_body (request application/json)."""
 
-codec_2086: Final[PydanticCodec[models.MemoryResponse]] = PydanticCodec(
+codec_2090: Final[PydanticCodec[models.MemoryResponse]] = PydanticCodec(
     models.MemoryResponse
 )
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/patch response_body (response 200 application/json)."""
 
-codec_2087: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2091: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/patch response_body (response 404 application/json)."""
 
-codec_2088: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2092: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/patch response_body (response 409 application/json)."""
 
-codec_2089: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2093: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1memories~1{memory_id}/patch response_body (response 422 application/json)."""
 
-codec_2090: Final[
+codec_2094: Final[
     PydanticCodec[models.ApiV1MentionTypesGetQueryIncludeUnavailableParameter]
 ] = PydanticCodec(models.ApiV1MentionTypesGetQueryIncludeUnavailableParameter)
 """Codec of /paths/~1api~1v1~1mention-types/get parameter (request query include_unavailable)."""
 
-codec_2091: Final[PydanticCodec[models.ApiV1MentionTypesGetQueryNameParameter]] = (
+codec_2095: Final[PydanticCodec[models.ApiV1MentionTypesGetQueryNameParameter]] = (
     PydanticCodec(models.ApiV1MentionTypesGetQueryNameParameter)
 )
 """Codec of /paths/~1api~1v1~1mention-types/get parameter (request query name)."""
 
-codec_2092: Final[PydanticCodec[models.ApiV1MentionTypesGetQueryLimitParameter]] = (
+codec_2096: Final[PydanticCodec[models.ApiV1MentionTypesGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1MentionTypesGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1mention-types/get parameter (request query limit)."""
 
-codec_2093: Final[PydanticCodec[models.ApiV1MentionTypesGetResponse]] = PydanticCodec(
+codec_2097: Final[PydanticCodec[models.ApiV1MentionTypesGetResponse]] = PydanticCodec(
     models.ApiV1MentionTypesGetResponse
 )
 """Codec of /paths/~1api~1v1~1mention-types/get response_body (response 200 application/json)."""
 
-codec_2094: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2098: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types/get response_body (response 422 application/json)."""
 
-codec_2095: Final[PydanticCodec[models.MentionTypeCreateRequest]] = PydanticCodec(
+codec_2099: Final[PydanticCodec[models.MentionTypeCreateRequest]] = PydanticCodec(
     models.MentionTypeCreateRequest
 )
 """Codec of /paths/~1api~1v1~1mention-types/post request_body (request application/json)."""
 
-codec_2096: Final[PydanticCodec[models.MentionTypeDetail]] = PydanticCodec(
+codec_2100: Final[PydanticCodec[models.MentionTypeDetail]] = PydanticCodec(
     models.MentionTypeDetail
 )
 """Codec of /paths/~1api~1v1~1mention-types/post response_body (response 201 application/json)."""
 
-codec_2097: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2101: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types/post response_body (response 403 application/json)."""
 
-codec_2098: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2102: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types/post response_body (response 404 application/json)."""
 
-codec_2099: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2103: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types/post response_body (response 409 application/json)."""
 
-codec_2100: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2104: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types/post response_body (response 422 application/json)."""
 
-codec_2101: Final[
+codec_2105: Final[
     PydanticCodec[models.ApiV1MentionTypesDataObjectsGetQueryLimitParameter]
 ] = PydanticCodec(models.ApiV1MentionTypesDataObjectsGetQueryLimitParameter)
 """Codec of /paths/~1api~1v1~1mention-types~1data-objects/get parameter (request query limit)."""
 
-codec_2102: Final[PydanticCodec[models.ApiV1MentionTypesDataObjectsGetResponse]] = (
+codec_2106: Final[PydanticCodec[models.ApiV1MentionTypesDataObjectsGetResponse]] = (
     PydanticCodec(models.ApiV1MentionTypesDataObjectsGetResponse)
 )
 """Codec of /paths/~1api~1v1~1mention-types~1data-objects/get response_body (response 200 application/json)."""
 
-codec_2103: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2107: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1data-objects/get response_body (response 403 application/json)."""
 
-codec_2104: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2108: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1data-objects/get response_body (response 422 application/json)."""
 
-codec_2105: Final[PydanticCodec[models.MentionDataObjectPreviewRequest]] = (
+codec_2109: Final[PydanticCodec[models.MentionDataObjectPreviewRequest]] = (
     PydanticCodec(models.MentionDataObjectPreviewRequest)
 )
 """Codec of /paths/~1api~1v1~1mention-types~1data-objects~1preview/post request_body (request application/json)."""
 
-codec_2106: Final[PydanticCodec[models.MentionDataObjectPreviewResponse]] = (
+codec_2110: Final[PydanticCodec[models.MentionDataObjectPreviewResponse]] = (
     PydanticCodec(models.MentionDataObjectPreviewResponse)
 )
 """Codec of /paths/~1api~1v1~1mention-types~1data-objects~1preview/post response_body (response 200 application/json)."""
 
-codec_2107: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2111: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1data-objects~1preview/post response_body (response 403 application/json)."""
 
-codec_2108: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2112: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1data-objects~1preview/post response_body (response 409 application/json)."""
 
-codec_2109: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2113: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1data-objects~1preview/post response_body (response 422 application/json)."""
 
-codec_2110: Final[PydanticCodec[models.MentionTypeEditorOptionsResponse]] = (
+codec_2114: Final[PydanticCodec[models.MentionTypeEditorOptionsResponse]] = (
     PydanticCodec(models.MentionTypeEditorOptionsResponse)
 )
 """Codec of /paths/~1api~1v1~1mention-types~1editor-options/get response_body (response 200 application/json)."""
 
-codec_2111: Final[
+codec_2115: Final[
     PydanticCodec[models.ApiV1MentionTypesProvidersGetQueryLimitParameter]
 ] = PydanticCodec(models.ApiV1MentionTypesProvidersGetQueryLimitParameter)
 """Codec of /paths/~1api~1v1~1mention-types~1providers/get parameter (request query limit)."""
 
-codec_2112: Final[PydanticCodec[models.ApiV1MentionTypesProvidersGetResponse]] = (
+codec_2116: Final[PydanticCodec[models.ApiV1MentionTypesProvidersGetResponse]] = (
     PydanticCodec(models.ApiV1MentionTypesProvidersGetResponse)
 )
 """Codec of /paths/~1api~1v1~1mention-types~1providers/get response_body (response 200 application/json)."""
 
-codec_2113: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2117: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1providers/get response_body (response 422 application/json)."""
 
-codec_2114: Final[
+codec_2118: Final[
     PydanticCodec[models.ApiV1MentionTypesMentionTypeIdDeletePathMentionTypeIdParameter]
 ] = PydanticCodec(models.ApiV1MentionTypesMentionTypeIdDeletePathMentionTypeIdParameter)
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/delete parameter (request path mention_type_id)."""
 
-codec_2115: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2119: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/delete response_body (response 403 application/json)."""
 
-codec_2116: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2120: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/delete response_body (response 404 application/json)."""
 
-codec_2117: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2121: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/delete response_body (response 409 application/json)."""
 
-codec_2118: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2122: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/delete response_body (response 422 application/json)."""
 
-codec_2119: Final[
+codec_2123: Final[
     PydanticCodec[models.ApiV1MentionTypesMentionTypeIdGetPathMentionTypeIdParameter]
 ] = PydanticCodec(models.ApiV1MentionTypesMentionTypeIdGetPathMentionTypeIdParameter)
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/get parameter (request path mention_type_id)."""
 
-codec_2120: Final[PydanticCodec[models.MentionTypeDetail]] = PydanticCodec(
+codec_2124: Final[PydanticCodec[models.MentionTypeDetail]] = PydanticCodec(
     models.MentionTypeDetail
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/get response_body (response 200 application/json)."""
 
-codec_2121: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2125: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/get response_body (response 404 application/json)."""
 
-codec_2122: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2126: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/get response_body (response 422 application/json)."""
 
-codec_2123: Final[
+codec_2127: Final[
     PydanticCodec[models.ApiV1MentionTypesMentionTypeIdPatchPathMentionTypeIdParameter]
 ] = PydanticCodec(models.ApiV1MentionTypesMentionTypeIdPatchPathMentionTypeIdParameter)
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/patch parameter (request path mention_type_id)."""
 
-codec_2124: Final[PydanticCodec[models.MentionTypeUpdateRequest]] = PydanticCodec(
+codec_2128: Final[PydanticCodec[models.MentionTypeUpdateRequest]] = PydanticCodec(
     models.MentionTypeUpdateRequest
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/patch request_body (request application/json)."""
 
-codec_2125: Final[PydanticCodec[models.MentionTypeDetail]] = PydanticCodec(
+codec_2129: Final[PydanticCodec[models.MentionTypeDetail]] = PydanticCodec(
     models.MentionTypeDetail
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/patch response_body (response 200 application/json)."""
 
-codec_2126: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2130: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/patch response_body (response 403 application/json)."""
 
-codec_2127: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2131: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/patch response_body (response 404 application/json)."""
 
-codec_2128: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2132: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/patch response_body (response 409 application/json)."""
 
-codec_2129: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2133: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}/patch response_body (response 422 application/json)."""
 
-codec_2130: Final[
+codec_2134: Final[
     PydanticCodec[
         models.ApiV1MentionTypesMentionTypeIdSearchGetPathMentionTypeIdParameter
     ]
@@ -11727,142 +11747,142 @@ codec_2130: Final[
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}~1search/get parameter (request path mention_type_id)."""
 
-codec_2131: Final[
+codec_2135: Final[
     PydanticCodec[models.ApiV1MentionTypesMentionTypeIdSearchGetQueryQParameter]
 ] = PydanticCodec(models.ApiV1MentionTypesMentionTypeIdSearchGetQueryQParameter)
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}~1search/get parameter (request query q)."""
 
-codec_2132: Final[
+codec_2136: Final[
     PydanticCodec[models.ApiV1MentionTypesMentionTypeIdSearchGetQueryLimitParameter]
 ] = PydanticCodec(models.ApiV1MentionTypesMentionTypeIdSearchGetQueryLimitParameter)
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}~1search/get parameter (request query limit)."""
 
-codec_2133: Final[
+codec_2137: Final[
     PydanticCodec[models.ApiV1MentionTypesMentionTypeIdSearchGetResponse]
 ] = PydanticCodec(models.ApiV1MentionTypesMentionTypeIdSearchGetResponse)
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}~1search/get response_body (response 200 application/json)."""
 
-codec_2134: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2138: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}~1search/get response_body (response 404 application/json)."""
 
-codec_2135: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2139: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}~1search/get response_body (response 409 application/json)."""
 
-codec_2136: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2140: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mention-types~1{mention_type_id}~1search/get response_body (response 422 application/json)."""
 
-codec_2137: Final[PydanticCodec[models.MentionResolveRef]] = PydanticCodec(
+codec_2141: Final[PydanticCodec[models.MentionResolveRef]] = PydanticCodec(
     models.MentionResolveRef
 )
 """Codec of /paths/~1api~1v1~1mentions~1hover/post request_body (request application/json)."""
 
-codec_2138: Final[PydanticCodec[models.MentionHoverResponse]] = PydanticCodec(
+codec_2142: Final[PydanticCodec[models.MentionHoverResponse]] = PydanticCodec(
     models.MentionHoverResponse
 )
 """Codec of /paths/~1api~1v1~1mentions~1hover/post response_body (response 200 application/json)."""
 
-codec_2139: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2143: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mentions~1hover/post response_body (response 422 application/json)."""
 
-codec_2140: Final[PydanticCodec[models.MentionResolveRequest]] = PydanticCodec(
+codec_2144: Final[PydanticCodec[models.MentionResolveRequest]] = PydanticCodec(
     models.MentionResolveRequest
 )
 """Codec of /paths/~1api~1v1~1mentions~1resolve/post request_body (request application/json)."""
 
-codec_2141: Final[PydanticCodec[models.MentionResolveResponse]] = PydanticCodec(
+codec_2145: Final[PydanticCodec[models.MentionResolveResponse]] = PydanticCodec(
     models.MentionResolveResponse
 )
 """Codec of /paths/~1api~1v1~1mentions~1resolve/post response_body (response 200 application/json)."""
 
-codec_2142: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2146: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1mentions~1resolve/post response_body (response 422 application/json)."""
 
-codec_2143: Final[PydanticCodec[models.ApiV1ModelsGetQueryScopeParameter]] = (
+codec_2147: Final[PydanticCodec[models.ApiV1ModelsGetQueryScopeParameter]] = (
     PydanticCodec(models.ApiV1ModelsGetQueryScopeParameter)
 )
 """Codec of /paths/~1api~1v1~1models/get parameter (request query scope)."""
 
-codec_2144: Final[PydanticCodec[models.ApiV1ModelsGetQueryLimitParameter]] = (
+codec_2148: Final[PydanticCodec[models.ApiV1ModelsGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1ModelsGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1models/get parameter (request query limit)."""
 
-codec_2145: Final[PydanticCodec[models.ApiV1ModelsGetResponse]] = PydanticCodec(
+codec_2149: Final[PydanticCodec[models.ApiV1ModelsGetResponse]] = PydanticCodec(
     models.ApiV1ModelsGetResponse
 )
 """Codec of /paths/~1api~1v1~1models/get response_body (response 200 application/json)."""
 
-codec_2146: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2150: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1models/get response_body (response 422 application/json)."""
 
-codec_2147: Final[PydanticCodec[models.ApiV1PromptBlocksGetQueryLimitParameter]] = (
+codec_2151: Final[PydanticCodec[models.ApiV1PromptBlocksGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1PromptBlocksGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks/get parameter (request query limit)."""
 
-codec_2148: Final[PydanticCodec[models.ApiV1PromptBlocksGetResponse]] = PydanticCodec(
+codec_2152: Final[PydanticCodec[models.ApiV1PromptBlocksGetResponse]] = PydanticCodec(
     models.ApiV1PromptBlocksGetResponse
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks/get response_body (response 200 application/json)."""
 
-codec_2149: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2153: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks/get response_body (response 403 application/json)."""
 
-codec_2150: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2154: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks/get response_body (response 422 application/json)."""
 
-codec_2151: Final[PydanticCodec[models.PromptBlockCreateRequest]] = PydanticCodec(
+codec_2155: Final[PydanticCodec[models.PromptBlockCreateRequest]] = PydanticCodec(
     models.PromptBlockCreateRequest
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks/post request_body (request application/json)."""
 
-codec_2152: Final[PydanticCodec[models.PromptBlockDetail]] = PydanticCodec(
+codec_2156: Final[PydanticCodec[models.PromptBlockDetail]] = PydanticCodec(
     models.PromptBlockDetail
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks/post response_body (response 201 application/json)."""
 
-codec_2153: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2157: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks/post response_body (response 403 application/json)."""
 
-codec_2154: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2158: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks/post response_body (response 409 application/json)."""
 
-codec_2155: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2159: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks/post response_body (response 422 application/json)."""
 
-codec_2156: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2160: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks/post response_body (response 503 application/json)."""
 
-codec_2157: Final[
+codec_2161: Final[
     PydanticCodec[models.ApiV1PromptBlocksPromptBlockIdDeletePathPromptBlockIdParameter]
 ] = PydanticCodec(models.ApiV1PromptBlocksPromptBlockIdDeletePathPromptBlockIdParameter)
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/delete parameter (request path prompt_block_id)."""
 
-codec_2158: Final[
+codec_2162: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdDeleteQueryExpectedRevisionParameter
     ]
@@ -11871,102 +11891,102 @@ codec_2158: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/delete parameter (request query expected_revision)."""
 
-codec_2159: Final[
+codec_2163: Final[
     PydanticCodec[models.ApiV1PromptBlocksPromptBlockIdDeleteQueryOwnerAgentIdParameter]
 ] = PydanticCodec(models.ApiV1PromptBlocksPromptBlockIdDeleteQueryOwnerAgentIdParameter)
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/delete parameter (request query owner_agent_id)."""
 
-codec_2160: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2164: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/delete response_body (response 403 application/json)."""
 
-codec_2161: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2165: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/delete response_body (response 404 application/json)."""
 
-codec_2162: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2166: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/delete response_body (response 409 application/json)."""
 
-codec_2163: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2167: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/delete response_body (response 422 application/json)."""
 
-codec_2164: Final[
+codec_2168: Final[
     PydanticCodec[models.ApiV1PromptBlocksPromptBlockIdGetPathPromptBlockIdParameter]
 ] = PydanticCodec(models.ApiV1PromptBlocksPromptBlockIdGetPathPromptBlockIdParameter)
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/get parameter (request path prompt_block_id)."""
 
-codec_2165: Final[
+codec_2169: Final[
     PydanticCodec[models.ApiV1PromptBlocksPromptBlockIdGetQueryOwnerAgentIdParameter]
 ] = PydanticCodec(models.ApiV1PromptBlocksPromptBlockIdGetQueryOwnerAgentIdParameter)
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/get parameter (request query owner_agent_id)."""
 
-codec_2166: Final[PydanticCodec[models.PromptBlockDetail]] = PydanticCodec(
+codec_2170: Final[PydanticCodec[models.PromptBlockDetail]] = PydanticCodec(
     models.PromptBlockDetail
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/get response_body (response 200 application/json)."""
 
-codec_2167: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2171: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/get response_body (response 403 application/json)."""
 
-codec_2168: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2172: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/get response_body (response 404 application/json)."""
 
-codec_2169: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2173: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/get response_body (response 422 application/json)."""
 
-codec_2170: Final[
+codec_2174: Final[
     PydanticCodec[models.ApiV1PromptBlocksPromptBlockIdPatchPathPromptBlockIdParameter]
 ] = PydanticCodec(models.ApiV1PromptBlocksPromptBlockIdPatchPathPromptBlockIdParameter)
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/patch parameter (request path prompt_block_id)."""
 
-codec_2171: Final[PydanticCodec[models.PromptBlockUpdateRequest]] = PydanticCodec(
+codec_2175: Final[PydanticCodec[models.PromptBlockUpdateRequest]] = PydanticCodec(
     models.PromptBlockUpdateRequest
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/patch request_body (request application/json)."""
 
-codec_2172: Final[PydanticCodec[models.PromptBlockDetail]] = PydanticCodec(
+codec_2176: Final[PydanticCodec[models.PromptBlockDetail]] = PydanticCodec(
     models.PromptBlockDetail
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/patch response_body (response 200 application/json)."""
 
-codec_2173: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2177: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/patch response_body (response 403 application/json)."""
 
-codec_2174: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2178: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/patch response_body (response 404 application/json)."""
 
-codec_2175: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2179: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/patch response_body (response 409 application/json)."""
 
-codec_2176: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2180: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/patch response_body (response 422 application/json)."""
 
-codec_2177: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2181: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}/patch response_body (response 503 application/json)."""
 
-codec_2178: Final[
+codec_2182: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdExportGetPathPromptBlockIdParameter
     ]
@@ -11975,7 +11995,7 @@ codec_2178: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1export/get parameter (request path prompt_block_id)."""
 
-codec_2179: Final[
+codec_2183: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdExportGetQueryOwnerAgentIdParameter
     ]
@@ -11984,32 +12004,32 @@ codec_2179: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1export/get parameter (request query owner_agent_id)."""
 
-codec_2180: Final[PydanticCodec[models.PromptBlockCreateRequest]] = PydanticCodec(
+codec_2184: Final[PydanticCodec[models.PromptBlockCreateRequest]] = PydanticCodec(
     models.PromptBlockCreateRequest
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1export/get response_body (response 200 application/json)."""
 
-codec_2181: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2185: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1export/get response_body (response 403 application/json)."""
 
-codec_2182: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2186: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1export/get response_body (response 404 application/json)."""
 
-codec_2183: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2187: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1export/get response_body (response 409 application/json)."""
 
-codec_2184: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2188: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1export/get response_body (response 422 application/json)."""
 
-codec_2185: Final[
+codec_2189: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdImpactGetPathPromptBlockIdParameter
     ]
@@ -12018,7 +12038,7 @@ codec_2185: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1impact/get parameter (request path prompt_block_id)."""
 
-codec_2186: Final[
+codec_2190: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdImpactGetQueryOwnerAgentIdParameter
     ]
@@ -12027,27 +12047,27 @@ codec_2186: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1impact/get parameter (request query owner_agent_id)."""
 
-codec_2187: Final[PydanticCodec[models.PromptBlockImpactResponse]] = PydanticCodec(
+codec_2191: Final[PydanticCodec[models.PromptBlockImpactResponse]] = PydanticCodec(
     models.PromptBlockImpactResponse
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1impact/get response_body (response 200 application/json)."""
 
-codec_2188: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2192: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1impact/get response_body (response 403 application/json)."""
 
-codec_2189: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2193: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1impact/get response_body (response 404 application/json)."""
 
-codec_2190: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2194: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1impact/get response_body (response 422 application/json)."""
 
-codec_2191: Final[
+codec_2195: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdInvalidateCachePostPathPromptBlockIdParameter
     ]
@@ -12056,27 +12076,27 @@ codec_2191: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1invalidate-cache/post parameter (request path prompt_block_id)."""
 
-codec_2192: Final[PydanticCodec[models.PromptBlockCacheInvalidationResponse]] = (
+codec_2196: Final[PydanticCodec[models.PromptBlockCacheInvalidationResponse]] = (
     PydanticCodec(models.PromptBlockCacheInvalidationResponse)
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1invalidate-cache/post response_body (response 200 application/json)."""
 
-codec_2193: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2197: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1invalidate-cache/post response_body (response 403 application/json)."""
 
-codec_2194: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2198: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1invalidate-cache/post response_body (response 404 application/json)."""
 
-codec_2195: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2199: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1invalidate-cache/post response_body (response 422 application/json)."""
 
-codec_2196: Final[
+codec_2200: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdPreviewPostPathPromptBlockIdParameter
     ]
@@ -12085,32 +12105,32 @@ codec_2196: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1preview/post parameter (request path prompt_block_id)."""
 
-codec_2197: Final[PydanticCodec[models.PromptBlockPreviewRequest]] = PydanticCodec(
+codec_2201: Final[PydanticCodec[models.PromptBlockPreviewRequest]] = PydanticCodec(
     models.PromptBlockPreviewRequest
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1preview/post request_body (request application/json)."""
 
-codec_2198: Final[PydanticCodec[models.PromptBlockPreviewResponse]] = PydanticCodec(
+codec_2202: Final[PydanticCodec[models.PromptBlockPreviewResponse]] = PydanticCodec(
     models.PromptBlockPreviewResponse
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1preview/post response_body (response 200 application/json)."""
 
-codec_2199: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2203: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1preview/post response_body (response 403 application/json)."""
 
-codec_2200: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2204: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1preview/post response_body (response 404 application/json)."""
 
-codec_2201: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2205: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1preview/post response_body (response 422 application/json)."""
 
-codec_2202: Final[
+codec_2206: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdRevertPostPathPromptBlockIdParameter
     ]
@@ -12119,7 +12139,7 @@ codec_2202: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1revert/post parameter (request path prompt_block_id)."""
 
-codec_2203: Final[
+codec_2207: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdRevertPostQueryExpectedRevisionParameter
     ]
@@ -12128,32 +12148,32 @@ codec_2203: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1revert/post parameter (request query expected_revision)."""
 
-codec_2204: Final[PydanticCodec[models.PromptBlockDetail]] = PydanticCodec(
+codec_2208: Final[PydanticCodec[models.PromptBlockDetail]] = PydanticCodec(
     models.PromptBlockDetail
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1revert/post response_body (response 200 application/json)."""
 
-codec_2205: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2209: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1revert/post response_body (response 403 application/json)."""
 
-codec_2206: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2210: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1revert/post response_body (response 404 application/json)."""
 
-codec_2207: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2211: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1revert/post response_body (response 409 application/json)."""
 
-codec_2208: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2212: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1revert/post response_body (response 422 application/json)."""
 
-codec_2209: Final[
+codec_2213: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsGetPathPromptBlockIdParameter
     ]
@@ -12162,7 +12182,7 @@ codec_2209: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions/get parameter (request path prompt_block_id)."""
 
-codec_2210: Final[
+codec_2214: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsGetQueryOwnerAgentIdParameter
     ]
@@ -12171,7 +12191,7 @@ codec_2210: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions/get parameter (request query owner_agent_id)."""
 
-codec_2211: Final[
+codec_2215: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsGetQueryBeforeRevisionParameter
     ]
@@ -12180,32 +12200,32 @@ codec_2211: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions/get parameter (request query before_revision)."""
 
-codec_2212: Final[
+codec_2216: Final[
     PydanticCodec[models.ApiV1PromptBlocksPromptBlockIdVersionsGetQueryLimitParameter]
 ] = PydanticCodec(models.ApiV1PromptBlocksPromptBlockIdVersionsGetQueryLimitParameter)
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions/get parameter (request query limit)."""
 
-codec_2213: Final[
+codec_2217: Final[
     PydanticCodec[models.ApiV1PromptBlocksPromptBlockIdVersionsGetResponse]
 ] = PydanticCodec(models.ApiV1PromptBlocksPromptBlockIdVersionsGetResponse)
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions/get response_body (response 200 application/json)."""
 
-codec_2214: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2218: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions/get response_body (response 403 application/json)."""
 
-codec_2215: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2219: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions/get response_body (response 404 application/json)."""
 
-codec_2216: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2220: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions/get response_body (response 422 application/json)."""
 
-codec_2217: Final[
+codec_2221: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsRevisionGetPathPromptBlockIdParameter
     ]
@@ -12214,7 +12234,7 @@ codec_2217: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}/get parameter (request path prompt_block_id)."""
 
-codec_2218: Final[
+codec_2222: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsRevisionGetPathRevisionParameter
     ]
@@ -12223,7 +12243,7 @@ codec_2218: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}/get parameter (request path revision)."""
 
-codec_2219: Final[
+codec_2223: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsRevisionGetQueryOwnerAgentIdParameter
     ]
@@ -12232,32 +12252,32 @@ codec_2219: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}/get parameter (request query owner_agent_id)."""
 
-codec_2220: Final[PydanticCodec[models.PromptDefinitionDocument]] = PydanticCodec(
+codec_2224: Final[PydanticCodec[models.PromptDefinitionDocument]] = PydanticCodec(
     models.PromptDefinitionDocument
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}/get response_body (response 200 application/json)."""
 
-codec_2221: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2225: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}/get response_body (response 403 application/json)."""
 
-codec_2222: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2226: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}/get response_body (response 404 application/json)."""
 
-codec_2223: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2227: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}/get response_body (response 409 application/json)."""
 
-codec_2224: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2228: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}/get response_body (response 422 application/json)."""
 
-codec_2225: Final[
+codec_2229: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsRevisionComparisonGetPathPromptBlockIdParameter
     ]
@@ -12266,7 +12286,7 @@ codec_2225: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1comparison/get parameter (request path prompt_block_id)."""
 
-codec_2226: Final[
+codec_2230: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsRevisionComparisonGetPathRevisionParameter
     ]
@@ -12275,7 +12295,7 @@ codec_2226: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1comparison/get parameter (request path revision)."""
 
-codec_2227: Final[
+codec_2231: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsRevisionComparisonGetQueryOwnerAgentIdParameter
     ]
@@ -12284,32 +12304,32 @@ codec_2227: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1comparison/get parameter (request query owner_agent_id)."""
 
-codec_2228: Final[PydanticCodec[models.PromptVersionComparison]] = PydanticCodec(
+codec_2232: Final[PydanticCodec[models.PromptVersionComparison]] = PydanticCodec(
     models.PromptVersionComparison
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1comparison/get response_body (response 200 application/json)."""
 
-codec_2229: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2233: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1comparison/get response_body (response 403 application/json)."""
 
-codec_2230: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2234: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1comparison/get response_body (response 404 application/json)."""
 
-codec_2231: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2235: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1comparison/get response_body (response 409 application/json)."""
 
-codec_2232: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2236: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1comparison/get response_body (response 422 application/json)."""
 
-codec_2233: Final[
+codec_2237: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsRevisionRestorePostPathPromptBlockIdParameter
     ]
@@ -12318,7 +12338,7 @@ codec_2233: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1restore/post parameter (request path prompt_block_id)."""
 
-codec_2234: Final[
+codec_2238: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsRevisionRestorePostPathRevisionParameter
     ]
@@ -12327,7 +12347,7 @@ codec_2234: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1restore/post parameter (request path revision)."""
 
-codec_2235: Final[
+codec_2239: Final[
     PydanticCodec[
         models.ApiV1PromptBlocksPromptBlockIdVersionsRevisionRestorePostQueryOwnerAgentIdParameter
     ]
@@ -12336,707 +12356,707 @@ codec_2235: Final[
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1restore/post parameter (request query owner_agent_id)."""
 
-codec_2236: Final[PydanticCodec[models.RestorePromptVersionRequest]] = PydanticCodec(
+codec_2240: Final[PydanticCodec[models.RestorePromptVersionRequest]] = PydanticCodec(
     models.RestorePromptVersionRequest
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1restore/post request_body (request application/json)."""
 
-codec_2237: Final[PydanticCodec[models.PromptBlockDetail]] = PydanticCodec(
+codec_2241: Final[PydanticCodec[models.PromptBlockDetail]] = PydanticCodec(
     models.PromptBlockDetail
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1restore/post response_body (response 200 application/json)."""
 
-codec_2238: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2242: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1restore/post response_body (response 403 application/json)."""
 
-codec_2239: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2243: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1restore/post response_body (response 404 application/json)."""
 
-codec_2240: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2244: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1restore/post response_body (response 409 application/json)."""
 
-codec_2241: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2245: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1prompt-blocks~1{prompt_block_id}~1versions~1{revision}~1restore/post response_body (response 422 application/json)."""
 
-codec_2242: Final[
+codec_2246: Final[
     PydanticCodec[models.ApiV1QuestionsQuestionIdRespondPostPathQuestionIdParameter]
 ] = PydanticCodec(models.ApiV1QuestionsQuestionIdRespondPostPathQuestionIdParameter)
 """Codec of /paths/~1api~1v1~1questions~1{question_id}~1respond/post parameter (request path question_id)."""
 
-codec_2243: Final[PydanticCodec[models.QuestionResponseRequest]] = PydanticCodec(
+codec_2247: Final[PydanticCodec[models.QuestionResponseRequest]] = PydanticCodec(
     models.QuestionResponseRequest
 )
 """Codec of /paths/~1api~1v1~1questions~1{question_id}~1respond/post request_body (request application/json)."""
 
-codec_2244: Final[PydanticCodec[models.QuestionAnswerReceipt]] = PydanticCodec(
+codec_2248: Final[PydanticCodec[models.QuestionAnswerReceipt]] = PydanticCodec(
     models.QuestionAnswerReceipt
 )
 """Codec of /paths/~1api~1v1~1questions~1{question_id}~1respond/post response_body (response 200 application/json)."""
 
-codec_2245: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2249: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1questions~1{question_id}~1respond/post response_body (response 422 application/json)."""
 
-codec_2246: Final[PydanticCodec[models.CancelClientRequest]] = PydanticCodec(
+codec_2250: Final[PydanticCodec[models.CancelClientRequest]] = PydanticCodec(
     models.CancelClientRequest
 )
 """Codec of /paths/~1api~1v1~1runs~1client-request~1cancel/post request_body (request application/json)."""
 
-codec_2247: Final[PydanticCodec[models.ClientRequestCancellationReceipt]] = (
+codec_2251: Final[PydanticCodec[models.ClientRequestCancellationReceipt]] = (
     PydanticCodec(models.ClientRequestCancellationReceipt)
 )
 """Codec of /paths/~1api~1v1~1runs~1client-request~1cancel/post response_body (response 200 application/json)."""
 
-codec_2248: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2252: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1runs~1client-request~1cancel/post response_body (response 422 application/json)."""
 
-codec_2249: Final[PydanticCodec[models.PrepareClientRequest]] = PydanticCodec(
+codec_2253: Final[PydanticCodec[models.PrepareClientRequest]] = PydanticCodec(
     models.PrepareClientRequest
 )
 """Codec of /paths/~1api~1v1~1runs~1client-request~1prepare/post request_body (request application/json)."""
 
-codec_2250: Final[PydanticCodec[models.PreparedClientRequestScope]] = PydanticCodec(
+codec_2254: Final[PydanticCodec[models.PreparedClientRequestScope]] = PydanticCodec(
     models.PreparedClientRequestScope
 )
 """Codec of /paths/~1api~1v1~1runs~1client-request~1prepare/post response_body (response 200 application/json)."""
 
-codec_2251: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2255: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1runs~1client-request~1prepare/post response_body (response 422 application/json)."""
 
-codec_2252: Final[PydanticCodec[models.ApiV1RunsRunIdGetPathRunIdParameter]] = (
+codec_2256: Final[PydanticCodec[models.ApiV1RunsRunIdGetPathRunIdParameter]] = (
     PydanticCodec(models.ApiV1RunsRunIdGetPathRunIdParameter)
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}/get parameter (request path run_id)."""
 
-codec_2253: Final[PydanticCodec[models.ConversationRunResponse]] = PydanticCodec(
+codec_2257: Final[PydanticCodec[models.ConversationRunResponse]] = PydanticCodec(
     models.ConversationRunResponse
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}/get response_body (response 200 application/json)."""
 
-codec_2254: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2258: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}/get response_body (response 422 application/json)."""
 
-codec_2255: Final[PydanticCodec[models.ApiV1RunsRunIdCancelPostPathRunIdParameter]] = (
+codec_2259: Final[PydanticCodec[models.ApiV1RunsRunIdCancelPostPathRunIdParameter]] = (
     PydanticCodec(models.ApiV1RunsRunIdCancelPostPathRunIdParameter)
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}~1cancel/post parameter (request path run_id)."""
 
-codec_2256: Final[PydanticCodec[models.RunCancellationResponse]] = PydanticCodec(
+codec_2260: Final[PydanticCodec[models.RunCancellationResponse]] = PydanticCodec(
     models.RunCancellationResponse
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}~1cancel/post response_body (response 200 application/json)."""
 
-codec_2257: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2261: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}~1cancel/post response_body (response 422 application/json)."""
 
-codec_2258: Final[PydanticCodec[models.ApiV1RunsRunIdEventsGetPathRunIdParameter]] = (
+codec_2262: Final[PydanticCodec[models.ApiV1RunsRunIdEventsGetPathRunIdParameter]] = (
     PydanticCodec(models.ApiV1RunsRunIdEventsGetPathRunIdParameter)
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}~1events/get parameter (request path run_id)."""
 
-codec_2259: Final[PydanticCodec[models.ApiV1RunsRunIdEventsGetQueryAfterParameter]] = (
+codec_2263: Final[PydanticCodec[models.ApiV1RunsRunIdEventsGetQueryAfterParameter]] = (
     PydanticCodec(models.ApiV1RunsRunIdEventsGetQueryAfterParameter)
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}~1events/get parameter (request query after)."""
 
-codec_2260: Final[
+codec_2264: Final[
     PydanticCodec[models.ApiV1RunsRunIdEventsGetHeaderLastEventIDParameter]
 ] = PydanticCodec(models.ApiV1RunsRunIdEventsGetHeaderLastEventIDParameter)
 """Codec of /paths/~1api~1v1~1runs~1{run_id}~1events/get parameter (request header Last-Event-ID)."""
 
-codec_2261: Final[PydanticCodec[models.ApiV1RunsRunIdEventsGetResponse]] = (
+codec_2265: Final[PydanticCodec[models.ApiV1RunsRunIdEventsGetResponse]] = (
     PydanticCodec(models.ApiV1RunsRunIdEventsGetResponse)
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}~1events/get response_body (response 200 text/event-stream)."""
 
-codec_2262: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2266: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}~1events/get response_body (response 422 application/json)."""
 
-codec_2263: Final[PydanticCodec[models.ApiV1ScopesGetQueryParentTypeParameter]] = (
+codec_2267: Final[PydanticCodec[models.ApiV1ScopesGetQueryParentTypeParameter]] = (
     PydanticCodec(models.ApiV1ScopesGetQueryParentTypeParameter)
 )
 """Codec of /paths/~1api~1v1~1scopes/get parameter (request query parent_type)."""
 
-codec_2264: Final[PydanticCodec[models.ApiV1ScopesGetQueryParentIdParameter]] = (
+codec_2268: Final[PydanticCodec[models.ApiV1ScopesGetQueryParentIdParameter]] = (
     PydanticCodec(models.ApiV1ScopesGetQueryParentIdParameter)
 )
 """Codec of /paths/~1api~1v1~1scopes/get parameter (request query parent_id)."""
 
-codec_2265: Final[
+codec_2269: Final[
     PydanticCodec[models.ApiV1ScopesGetHeaderXAgentflowTenantParameter]
 ] = PydanticCodec(models.ApiV1ScopesGetHeaderXAgentflowTenantParameter)
 """Codec of /paths/~1api~1v1~1scopes/get parameter (request header x-agentflow-tenant)."""
 
-codec_2266: Final[PydanticCodec[models.ApiV1ScopesGetHeaderSncTenantParameter]] = (
+codec_2270: Final[PydanticCodec[models.ApiV1ScopesGetHeaderSncTenantParameter]] = (
     PydanticCodec(models.ApiV1ScopesGetHeaderSncTenantParameter)
 )
 """Codec of /paths/~1api~1v1~1scopes/get parameter (request header snc-tenant)."""
 
-codec_2267: Final[PydanticCodec[models.MemberScopes]] = PydanticCodec(
+codec_2271: Final[PydanticCodec[models.MemberScopes]] = PydanticCodec(
     models.MemberScopes
 )
 """Codec of /paths/~1api~1v1~1scopes/get response_body (response 200 application/json)."""
 
-codec_2268: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2272: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1scopes/get response_body (response 400 application/json)."""
 
-codec_2269: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2273: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1scopes/get response_body (response 401 application/json)."""
 
-codec_2270: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2274: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1scopes/get response_body (response 403 application/json)."""
 
-codec_2271: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2275: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1scopes/get response_body (response 422 application/json)."""
 
-codec_2272: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2276: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1scopes/get response_body (response 501 application/json)."""
 
-codec_2273: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2277: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1scopes/get response_body (response 503 application/json)."""
 
-codec_2274: Final[
+codec_2278: Final[
     PydanticCodec[models.ApiV1ScopesOptionsGetQueryProviderIdParameter]
 ] = PydanticCodec(models.ApiV1ScopesOptionsGetQueryProviderIdParameter)
 """Codec of /paths/~1api~1v1~1scopes~1options/get parameter (request query provider_id)."""
 
-codec_2275: Final[PydanticCodec[models.ApiV1ScopesOptionsGetQueryLevelIdParameter]] = (
+codec_2279: Final[PydanticCodec[models.ApiV1ScopesOptionsGetQueryLevelIdParameter]] = (
     PydanticCodec(models.ApiV1ScopesOptionsGetQueryLevelIdParameter)
 )
 """Codec of /paths/~1api~1v1~1scopes~1options/get parameter (request query level_id)."""
 
-codec_2276: Final[
+codec_2280: Final[
     PydanticCodec[models.ApiV1ScopesOptionsGetQueryParentLevelIdParameter]
 ] = PydanticCodec(models.ApiV1ScopesOptionsGetQueryParentLevelIdParameter)
 """Codec of /paths/~1api~1v1~1scopes~1options/get parameter (request query parent_level_id)."""
 
-codec_2277: Final[
+codec_2281: Final[
     PydanticCodec[models.ApiV1ScopesOptionsGetQueryParentValueParameter]
 ] = PydanticCodec(models.ApiV1ScopesOptionsGetQueryParentValueParameter)
 """Codec of /paths/~1api~1v1~1scopes~1options/get parameter (request query parent_value)."""
 
-codec_2278: Final[PydanticCodec[models.ApiV1ScopesOptionsGetQueryQParameter]] = (
+codec_2282: Final[PydanticCodec[models.ApiV1ScopesOptionsGetQueryQParameter]] = (
     PydanticCodec(models.ApiV1ScopesOptionsGetQueryQParameter)
 )
 """Codec of /paths/~1api~1v1~1scopes~1options/get parameter (request query q)."""
 
-codec_2279: Final[PydanticCodec[models.ScopeOptionListResponse]] = PydanticCodec(
+codec_2283: Final[PydanticCodec[models.ScopeOptionListResponse]] = PydanticCodec(
     models.ScopeOptionListResponse
 )
 """Codec of /paths/~1api~1v1~1scopes~1options/get response_body (response 200 application/json)."""
 
-codec_2280: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2284: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1scopes~1options/get response_body (response 422 application/json)."""
 
-codec_2281: Final[
+codec_2285: Final[
     PydanticCodec[models.ApiV1SettingsGetQueryClientTimezoneParameter]
 ] = PydanticCodec(models.ApiV1SettingsGetQueryClientTimezoneParameter)
 """Codec of /paths/~1api~1v1~1settings/get parameter (request query client_timezone)."""
 
-codec_2282: Final[PydanticCodec[models.SettingsResponse]] = PydanticCodec(
+codec_2286: Final[PydanticCodec[models.SettingsResponse]] = PydanticCodec(
     models.SettingsResponse
 )
 """Codec of /paths/~1api~1v1~1settings/get response_body (response 200 application/json)."""
 
-codec_2283: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2287: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1settings/get response_body (response 422 application/json)."""
 
-codec_2284: Final[PydanticCodec[models.SettingsUpdateRequest]] = PydanticCodec(
+codec_2288: Final[PydanticCodec[models.SettingsUpdateRequest]] = PydanticCodec(
     models.SettingsUpdateRequest
 )
 """Codec of /paths/~1api~1v1~1settings/patch request_body (request application/json)."""
 
-codec_2285: Final[PydanticCodec[models.SettingsResponse]] = PydanticCodec(
+codec_2289: Final[PydanticCodec[models.SettingsResponse]] = PydanticCodec(
     models.SettingsResponse
 )
 """Codec of /paths/~1api~1v1~1settings/patch response_body (response 200 application/json)."""
 
-codec_2286: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2290: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1settings/patch response_body (response 422 application/json)."""
 
-codec_2287: Final[PydanticCodec[models.SettingsResponse]] = PydanticCodec(
+codec_2291: Final[PydanticCodec[models.SettingsResponse]] = PydanticCodec(
     models.SettingsResponse
 )
 """Codec of /paths/~1api~1v1~1settings~1defaults/get response_body (response 200 application/json)."""
 
-codec_2288: Final[PydanticCodec[models.SettingsResponse]] = PydanticCodec(
+codec_2292: Final[PydanticCodec[models.SettingsResponse]] = PydanticCodec(
     models.SettingsResponse
 )
 """Codec of /paths/~1api~1v1~1settings~1reset/post response_body (response 200 application/json)."""
 
-codec_2289: Final[PydanticCodec[models.ApiV1SkillsGetQueryIncludeFilesParameter]] = (
+codec_2293: Final[PydanticCodec[models.ApiV1SkillsGetQueryIncludeFilesParameter]] = (
     PydanticCodec(models.ApiV1SkillsGetQueryIncludeFilesParameter)
 )
 """Codec of /paths/~1api~1v1~1skills/get parameter (request query include_files)."""
 
-codec_2290: Final[
+codec_2294: Final[
     PydanticCodec[models.ApiV1SkillsGetQueryIncludeUnavailableParameter]
 ] = PydanticCodec(models.ApiV1SkillsGetQueryIncludeUnavailableParameter)
 """Codec of /paths/~1api~1v1~1skills/get parameter (request query include_unavailable)."""
 
-codec_2291: Final[PydanticCodec[models.ApiV1SkillsGetQueryNameParameter]] = (
+codec_2295: Final[PydanticCodec[models.ApiV1SkillsGetQueryNameParameter]] = (
     PydanticCodec(models.ApiV1SkillsGetQueryNameParameter)
 )
 """Codec of /paths/~1api~1v1~1skills/get parameter (request query name)."""
 
-codec_2292: Final[PydanticCodec[models.ApiV1SkillsGetQueryLimitParameter]] = (
+codec_2296: Final[PydanticCodec[models.ApiV1SkillsGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1SkillsGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1skills/get parameter (request query limit)."""
 
-codec_2293: Final[PydanticCodec[models.ApiV1SkillsGetResponse]] = PydanticCodec(
+codec_2297: Final[PydanticCodec[models.ApiV1SkillsGetResponse]] = PydanticCodec(
     models.ApiV1SkillsGetResponse
 )
 """Codec of /paths/~1api~1v1~1skills/get response_body (response 200 application/json)."""
 
-codec_2294: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2298: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills/get response_body (response 403 application/json)."""
 
-codec_2295: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2299: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills/get response_body (response 422 application/json)."""
 
-codec_2296: Final[PydanticCodec[models.SkillCreateRequest]] = PydanticCodec(
+codec_2300: Final[PydanticCodec[models.SkillCreateRequest]] = PydanticCodec(
     models.SkillCreateRequest
 )
 """Codec of /paths/~1api~1v1~1skills/post request_body (request application/json)."""
 
-codec_2297: Final[PydanticCodec[models.SkillDetail]] = PydanticCodec(models.SkillDetail)
+codec_2301: Final[PydanticCodec[models.SkillDetail]] = PydanticCodec(models.SkillDetail)
 """Codec of /paths/~1api~1v1~1skills/post response_body (response 201 application/json)."""
-
-codec_2298: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1skills/post response_body (response 403 application/json)."""
-
-codec_2299: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1skills/post response_body (response 404 application/json)."""
-
-codec_2300: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1skills/post response_body (response 409 application/json)."""
-
-codec_2301: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1skills/post response_body (response 422 application/json)."""
 
 codec_2302: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills/post response_body (response 503 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills/post response_body (response 403 application/json)."""
 
-codec_2303: Final[
-    PydanticCodec[models.ApiV1SkillsDraftsDraftIdPreviewGetPathDraftIdParameter]
-] = PydanticCodec(models.ApiV1SkillsDraftsDraftIdPreviewGetPathDraftIdParameter)
-"""Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/get parameter (request path draft_id)."""
-
-codec_2304: Final[
-    PydanticCodec[models.ApiV1SkillsDraftsDraftIdPreviewGetQueryRequestIdParameter]
-] = PydanticCodec(models.ApiV1SkillsDraftsDraftIdPreviewGetQueryRequestIdParameter)
-"""Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/get parameter (request query request_id)."""
-
-codec_2305: Final[PydanticCodec[models.SkillPreviewState]] = PydanticCodec(
-    models.SkillPreviewState
+codec_2303: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/get response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills/post response_body (response 404 application/json)."""
+
+codec_2304: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1skills/post response_body (response 409 application/json)."""
+
+codec_2305: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1skills/post response_body (response 422 application/json)."""
 
 codec_2306: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
+"""Codec of /paths/~1api~1v1~1skills/post response_body (response 503 application/json)."""
+
+codec_2307: Final[
+    PydanticCodec[models.ApiV1SkillsDraftsDraftIdPreviewGetPathDraftIdParameter]
+] = PydanticCodec(models.ApiV1SkillsDraftsDraftIdPreviewGetPathDraftIdParameter)
+"""Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/get parameter (request path draft_id)."""
+
+codec_2308: Final[
+    PydanticCodec[models.ApiV1SkillsDraftsDraftIdPreviewGetQueryRequestIdParameter]
+] = PydanticCodec(models.ApiV1SkillsDraftsDraftIdPreviewGetQueryRequestIdParameter)
+"""Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/get parameter (request query request_id)."""
+
+codec_2309: Final[PydanticCodec[models.SkillPreviewState]] = PydanticCodec(
+    models.SkillPreviewState
+)
+"""Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/get response_body (response 200 application/json)."""
+
+codec_2310: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/get response_body (response 404 application/json)."""
 
-codec_2307: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2311: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/get response_body (response 409 application/json)."""
 
-codec_2308: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2312: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/get response_body (response 422 application/json)."""
 
-codec_2309: Final[
+codec_2313: Final[
     PydanticCodec[models.ApiV1SkillsDraftsDraftIdPreviewPostPathDraftIdParameter]
 ] = PydanticCodec(models.ApiV1SkillsDraftsDraftIdPreviewPostPathDraftIdParameter)
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/post parameter (request path draft_id)."""
 
-codec_2310: Final[PydanticCodec[models.SkillDraftPreviewRequest]] = PydanticCodec(
+codec_2314: Final[PydanticCodec[models.SkillDraftPreviewRequest]] = PydanticCodec(
     models.SkillDraftPreviewRequest
 )
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/post request_body (request application/json)."""
 
-codec_2311: Final[PydanticCodec[models.SkillPreviewState]] = PydanticCodec(
+codec_2315: Final[PydanticCodec[models.SkillPreviewState]] = PydanticCodec(
     models.SkillPreviewState
 )
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/post response_body (response 202 application/json)."""
 
-codec_2312: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2316: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/post response_body (response 403 application/json)."""
 
-codec_2313: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2317: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/post response_body (response 404 application/json)."""
 
-codec_2314: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2318: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/post response_body (response 409 application/json)."""
 
-codec_2315: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2319: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1drafts~1{draft_id}~1preview/post response_body (response 422 application/json)."""
 
-codec_2316: Final[PydanticCodec[models.SkillFromDraftRequest]] = PydanticCodec(
+codec_2320: Final[PydanticCodec[models.SkillFromDraftRequest]] = PydanticCodec(
     models.SkillFromDraftRequest
 )
 """Codec of /paths/~1api~1v1~1skills~1from-draft/post request_body (request application/json)."""
 
-codec_2317: Final[PydanticCodec[models.SkillDetail]] = PydanticCodec(models.SkillDetail)
+codec_2321: Final[PydanticCodec[models.SkillDetail]] = PydanticCodec(models.SkillDetail)
 """Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 201 application/json)."""
-
-codec_2318: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 403 application/json)."""
-
-codec_2319: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 404 application/json)."""
-
-codec_2320: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 409 application/json)."""
-
-codec_2321: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 422 application/json)."""
 
 codec_2322: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 503 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 403 application/json)."""
 
-codec_2323: Final[PydanticCodec[models.SkillUploadPreviewRequest]] = PydanticCodec(
-    models.SkillUploadPreviewRequest
+codec_2323: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1preview/post request_body (request application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 404 application/json)."""
 
-codec_2324: Final[PydanticCodec[models.SkillDraftContent]] = PydanticCodec(
-    models.SkillDraftContent
+codec_2324: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1preview/post response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 409 application/json)."""
 
 codec_2325: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1preview/post response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 422 application/json)."""
 
 codec_2326: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1preview/post response_body (response 422 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1from-draft/post response_body (response 503 application/json)."""
 
-codec_2327: Final[PydanticCodec[models.SkillDraftContent]] = PydanticCodec(
+codec_2327: Final[PydanticCodec[models.SkillUploadPreviewRequest]] = PydanticCodec(
+    models.SkillUploadPreviewRequest
+)
+"""Codec of /paths/~1api~1v1~1skills~1preview/post request_body (request application/json)."""
+
+codec_2328: Final[PydanticCodec[models.SkillDraftContent]] = PydanticCodec(
     models.SkillDraftContent
 )
-"""Codec of /paths/~1api~1v1~1skills~1review/post request_body (request application/json)."""
-
-codec_2328: Final[PydanticCodec[models.ApiV1SkillsReviewPostResponse]] = PydanticCodec(
-    models.ApiV1SkillsReviewPostResponse
-)
-"""Codec of /paths/~1api~1v1~1skills~1review/post response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1preview/post response_body (response 200 application/json)."""
 
 codec_2329: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1review/post response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1preview/post response_body (response 403 application/json)."""
 
 codec_2330: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1review/post response_body (response 422 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1preview/post response_body (response 422 application/json)."""
 
-codec_2331: Final[
-    PydanticCodec[models.ApiV1SkillsSkillIdDeletePathSkillIdParameter]
-] = PydanticCodec(models.ApiV1SkillsSkillIdDeletePathSkillIdParameter)
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/delete parameter (request path skill_id)."""
-
-codec_2332: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
+codec_2331: Final[PydanticCodec[models.SkillDraftContent]] = PydanticCodec(
+    models.SkillDraftContent
 )
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/delete response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1review/post request_body (request application/json)."""
+
+codec_2332: Final[PydanticCodec[models.ApiV1SkillsReviewPostResponse]] = PydanticCodec(
+    models.ApiV1SkillsReviewPostResponse
+)
+"""Codec of /paths/~1api~1v1~1skills~1review/post response_body (response 200 application/json)."""
 
 codec_2333: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/delete response_body (response 404 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1review/post response_body (response 403 application/json)."""
 
 codec_2334: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/delete response_body (response 409 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1review/post response_body (response 422 application/json)."""
 
-codec_2335: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2335: Final[
+    PydanticCodec[models.ApiV1SkillsSkillIdDeletePathSkillIdParameter]
+] = PydanticCodec(models.ApiV1SkillsSkillIdDeletePathSkillIdParameter)
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/delete parameter (request path skill_id)."""
+
+codec_2336: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/delete response_body (response 422 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/delete response_body (response 403 application/json)."""
 
-codec_2336: Final[PydanticCodec[models.ApiV1SkillsSkillIdGetPathSkillIdParameter]] = (
-    PydanticCodec(models.ApiV1SkillsSkillIdGetPathSkillIdParameter)
+codec_2337: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/get parameter (request path skill_id)."""
-
-codec_2337: Final[PydanticCodec[models.SkillDetail]] = PydanticCodec(models.SkillDetail)
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/get response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/delete response_body (response 404 application/json)."""
 
 codec_2338: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/get response_body (response 404 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/delete response_body (response 409 application/json)."""
 
 codec_2339: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/get response_body (response 422 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/delete response_body (response 422 application/json)."""
 
-codec_2340: Final[PydanticCodec[models.ApiV1SkillsSkillIdPatchPathSkillIdParameter]] = (
-    PydanticCodec(models.ApiV1SkillsSkillIdPatchPathSkillIdParameter)
+codec_2340: Final[PydanticCodec[models.ApiV1SkillsSkillIdGetPathSkillIdParameter]] = (
+    PydanticCodec(models.ApiV1SkillsSkillIdGetPathSkillIdParameter)
 )
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/patch parameter (request path skill_id)."""
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/get parameter (request path skill_id)."""
 
-codec_2341: Final[PydanticCodec[models.SkillUpdateRequest]] = PydanticCodec(
-    models.SkillUpdateRequest
+codec_2341: Final[PydanticCodec[models.SkillDetail]] = PydanticCodec(models.SkillDetail)
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/get response_body (response 200 application/json)."""
+
+codec_2342: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/patch request_body (request application/json)."""
-
-codec_2342: Final[PydanticCodec[models.SkillDetail]] = PydanticCodec(models.SkillDetail)
-"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/patch response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/get response_body (response 404 application/json)."""
 
 codec_2343: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/get response_body (response 422 application/json)."""
+
+codec_2344: Final[PydanticCodec[models.ApiV1SkillsSkillIdPatchPathSkillIdParameter]] = (
+    PydanticCodec(models.ApiV1SkillsSkillIdPatchPathSkillIdParameter)
+)
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/patch parameter (request path skill_id)."""
+
+codec_2345: Final[PydanticCodec[models.SkillUpdateRequest]] = PydanticCodec(
+    models.SkillUpdateRequest
+)
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/patch request_body (request application/json)."""
+
+codec_2346: Final[PydanticCodec[models.SkillDetail]] = PydanticCodec(models.SkillDetail)
+"""Codec of /paths/~1api~1v1~1skills~1{skill_id}/patch response_body (response 200 application/json)."""
+
+codec_2347: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}/patch response_body (response 403 application/json)."""
 
-codec_2344: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2348: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}/patch response_body (response 404 application/json)."""
 
-codec_2345: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2349: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}/patch response_body (response 409 application/json)."""
 
-codec_2346: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2350: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}/patch response_body (response 422 application/json)."""
 
-codec_2347: Final[
+codec_2351: Final[
     PydanticCodec[models.ApiV1SkillsSkillIdExportGetPathSkillIdParameter]
 ] = PydanticCodec(models.ApiV1SkillsSkillIdExportGetPathSkillIdParameter)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1export/get parameter (request path skill_id)."""
 
-codec_2348: Final[PydanticCodec[models.SkillDraftContent]] = PydanticCodec(
+codec_2352: Final[PydanticCodec[models.SkillDraftContent]] = PydanticCodec(
     models.SkillDraftContent
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1export/get response_body (response 200 application/json)."""
 
-codec_2349: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2353: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1export/get response_body (response 404 application/json)."""
 
-codec_2350: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2354: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1export/get response_body (response 422 application/json)."""
 
-codec_2351: Final[
+codec_2355: Final[
     PydanticCodec[models.ApiV1SkillsSkillIdFilesFilePathGetPathSkillIdParameter]
 ] = PydanticCodec(models.ApiV1SkillsSkillIdFilesFilePathGetPathSkillIdParameter)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1files~1{file_path}/get parameter (request path skill_id)."""
 
-codec_2352: Final[
+codec_2356: Final[
     PydanticCodec[models.ApiV1SkillsSkillIdFilesFilePathGetPathFilePathParameter]
 ] = PydanticCodec(models.ApiV1SkillsSkillIdFilesFilePathGetPathFilePathParameter)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1files~1{file_path}/get parameter (request path file_path)."""
 
-codec_2353: Final[PydanticCodec[models.SkillFile]] = PydanticCodec(models.SkillFile)
+codec_2357: Final[PydanticCodec[models.SkillFile]] = PydanticCodec(models.SkillFile)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1files~1{file_path}/get response_body (response 200 application/json)."""
 
-codec_2354: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2358: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1files~1{file_path}/get response_body (response 404 application/json)."""
 
-codec_2355: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2359: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1files~1{file_path}/get response_body (response 422 application/json)."""
 
-codec_2356: Final[
+codec_2360: Final[
     PydanticCodec[models.ApiV1SkillsSkillIdToolGrantsPreviewPostPathSkillIdParameter]
 ] = PydanticCodec(models.ApiV1SkillsSkillIdToolGrantsPreviewPostPathSkillIdParameter)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1tool-grants~1preview/post parameter (request path skill_id)."""
 
-codec_2357: Final[PydanticCodec[models.SkillToolGrantPreviewRequest]] = PydanticCodec(
+codec_2361: Final[PydanticCodec[models.SkillToolGrantPreviewRequest]] = PydanticCodec(
     models.SkillToolGrantPreviewRequest
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1tool-grants~1preview/post request_body (request application/json)."""
 
-codec_2358: Final[
+codec_2362: Final[
     PydanticCodec[models.ApiV1SkillsSkillIdToolGrantsPreviewPostResponse]
 ] = PydanticCodec(models.ApiV1SkillsSkillIdToolGrantsPreviewPostResponse)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1tool-grants~1preview/post response_body (response 200 application/json)."""
 
-codec_2359: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2363: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1tool-grants~1preview/post response_body (response 403 application/json)."""
 
-codec_2360: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2364: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1tool-grants~1preview/post response_body (response 404 application/json)."""
 
-codec_2361: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2365: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1tool-grants~1preview/post response_body (response 409 application/json)."""
 
-codec_2362: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2366: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1tool-grants~1preview/post response_body (response 422 application/json)."""
 
-codec_2363: Final[
+codec_2367: Final[
     PydanticCodec[models.ApiV1SkillsSkillIdVersionsGetPathSkillIdParameter]
 ] = PydanticCodec(models.ApiV1SkillsSkillIdVersionsGetPathSkillIdParameter)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions/get parameter (request path skill_id)."""
 
-codec_2364: Final[
+codec_2368: Final[
     PydanticCodec[models.ApiV1SkillsSkillIdVersionsGetQueryBeforeRevisionParameter]
 ] = PydanticCodec(models.ApiV1SkillsSkillIdVersionsGetQueryBeforeRevisionParameter)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions/get parameter (request query before_revision)."""
 
-codec_2365: Final[
+codec_2369: Final[
     PydanticCodec[models.ApiV1SkillsSkillIdVersionsGetQueryLimitParameter]
 ] = PydanticCodec(models.ApiV1SkillsSkillIdVersionsGetQueryLimitParameter)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions/get parameter (request query limit)."""
 
-codec_2366: Final[PydanticCodec[models.ApiV1SkillsSkillIdVersionsGetResponse]] = (
+codec_2370: Final[PydanticCodec[models.ApiV1SkillsSkillIdVersionsGetResponse]] = (
     PydanticCodec(models.ApiV1SkillsSkillIdVersionsGetResponse)
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions/get response_body (response 200 application/json)."""
 
-codec_2367: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2371: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions/get response_body (response 403 application/json)."""
 
-codec_2368: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2372: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions/get response_body (response 404 application/json)."""
 
-codec_2369: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2373: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions/get response_body (response 409 application/json)."""
 
-codec_2370: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2374: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions/get response_body (response 422 application/json)."""
 
-codec_2371: Final[
+codec_2375: Final[
     PydanticCodec[models.ApiV1SkillsSkillIdVersionsRevisionGetPathSkillIdParameter]
 ] = PydanticCodec(models.ApiV1SkillsSkillIdVersionsRevisionGetPathSkillIdParameter)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}/get parameter (request path skill_id)."""
 
-codec_2372: Final[
+codec_2376: Final[
     PydanticCodec[models.ApiV1SkillsSkillIdVersionsRevisionGetPathRevisionParameter]
 ] = PydanticCodec(models.ApiV1SkillsSkillIdVersionsRevisionGetPathRevisionParameter)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}/get parameter (request path revision)."""
 
-codec_2373: Final[PydanticCodec[models.SkillDraftContent]] = PydanticCodec(
+codec_2377: Final[PydanticCodec[models.SkillDraftContent]] = PydanticCodec(
     models.SkillDraftContent
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}/get response_body (response 200 application/json)."""
 
-codec_2374: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2378: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}/get response_body (response 403 application/json)."""
 
-codec_2375: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2379: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}/get response_body (response 404 application/json)."""
 
-codec_2376: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2380: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}/get response_body (response 409 application/json)."""
 
-codec_2377: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2381: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}/get response_body (response 422 application/json)."""
 
-codec_2378: Final[
+codec_2382: Final[
     PydanticCodec[
         models.ApiV1SkillsSkillIdVersionsRevisionComparisonGetPathSkillIdParameter
     ]
@@ -13045,7 +13065,7 @@ codec_2378: Final[
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1comparison/get parameter (request path skill_id)."""
 
-codec_2379: Final[
+codec_2383: Final[
     PydanticCodec[
         models.ApiV1SkillsSkillIdVersionsRevisionComparisonGetPathRevisionParameter
     ]
@@ -13054,32 +13074,32 @@ codec_2379: Final[
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1comparison/get parameter (request path revision)."""
 
-codec_2380: Final[PydanticCodec[models.SkillVersionComparison]] = PydanticCodec(
+codec_2384: Final[PydanticCodec[models.SkillVersionComparison]] = PydanticCodec(
     models.SkillVersionComparison
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1comparison/get response_body (response 200 application/json)."""
 
-codec_2381: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2385: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1comparison/get response_body (response 403 application/json)."""
 
-codec_2382: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2386: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1comparison/get response_body (response 404 application/json)."""
 
-codec_2383: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2387: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1comparison/get response_body (response 409 application/json)."""
 
-codec_2384: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2388: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1comparison/get response_body (response 422 application/json)."""
 
-codec_2385: Final[
+codec_2389: Final[
     PydanticCodec[
         models.ApiV1SkillsSkillIdVersionsRevisionRestorePostPathSkillIdParameter
     ]
@@ -13088,7 +13108,7 @@ codec_2385: Final[
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1restore/post parameter (request path skill_id)."""
 
-codec_2386: Final[
+codec_2390: Final[
     PydanticCodec[
         models.ApiV1SkillsSkillIdVersionsRevisionRestorePostPathRevisionParameter
     ]
@@ -13097,85 +13117,85 @@ codec_2386: Final[
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1restore/post parameter (request path revision)."""
 
-codec_2387: Final[PydanticCodec[models.RestoreSkillVersionRequest]] = PydanticCodec(
+codec_2391: Final[PydanticCodec[models.RestoreSkillVersionRequest]] = PydanticCodec(
     models.RestoreSkillVersionRequest
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1restore/post request_body (request application/json)."""
 
-codec_2388: Final[PydanticCodec[models.SkillDetail]] = PydanticCodec(models.SkillDetail)
+codec_2392: Final[PydanticCodec[models.SkillDetail]] = PydanticCodec(models.SkillDetail)
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1restore/post response_body (response 200 application/json)."""
 
-codec_2389: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2393: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1restore/post response_body (response 403 application/json)."""
 
-codec_2390: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2394: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1restore/post response_body (response 404 application/json)."""
 
-codec_2391: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2395: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1restore/post response_body (response 409 application/json)."""
 
-codec_2392: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2396: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1skills~1{skill_id}~1versions~1{revision}~1restore/post response_body (response 422 application/json)."""
 
-codec_2393: Final[PydanticCodec[models.ApiV1SlackEventsPostResponse]] = PydanticCodec(
+codec_2397: Final[PydanticCodec[models.ApiV1SlackEventsPostResponse]] = PydanticCodec(
     models.ApiV1SlackEventsPostResponse
 )
 """Codec of /paths/~1api~1v1~1slack~1events/post response_body (response 200 application/json)."""
 
-codec_2394: Final[PydanticCodec[models.ApiV1SlackInteractivityPostResponse]] = (
+codec_2398: Final[PydanticCodec[models.ApiV1SlackInteractivityPostResponse]] = (
     PydanticCodec(models.ApiV1SlackInteractivityPostResponse)
 )
 """Codec of /paths/~1api~1v1~1slack~1interactivity/post response_body (response 200 application/json)."""
 
-codec_2395: Final[
+codec_2399: Final[
     PydanticCodec[models.ApiV1SlackTenantsTenantIdCommandsPostPathTenantIdParameter]
 ] = PydanticCodec(models.ApiV1SlackTenantsTenantIdCommandsPostPathTenantIdParameter)
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1commands/post parameter (request path tenant_id)."""
 
-codec_2396: Final[
+codec_2400: Final[
     PydanticCodec[models.ApiV1SlackTenantsTenantIdCommandsPostQueryBotIdParameter]
 ] = PydanticCodec(models.ApiV1SlackTenantsTenantIdCommandsPostQueryBotIdParameter)
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1commands/post parameter (request query bot_id)."""
 
-codec_2397: Final[
+codec_2401: Final[
     PydanticCodec[models.ApiV1SlackTenantsTenantIdCommandsPostResponse]
 ] = PydanticCodec(models.ApiV1SlackTenantsTenantIdCommandsPostResponse)
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1commands/post response_body (response 200 application/json)."""
 
-codec_2398: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2402: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1commands/post response_body (response 422 application/json)."""
 
-codec_2399: Final[
+codec_2403: Final[
     PydanticCodec[models.ApiV1SlackTenantsTenantIdEventsPostPathTenantIdParameter]
 ] = PydanticCodec(models.ApiV1SlackTenantsTenantIdEventsPostPathTenantIdParameter)
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1events/post parameter (request path tenant_id)."""
 
-codec_2400: Final[
+codec_2404: Final[
     PydanticCodec[models.ApiV1SlackTenantsTenantIdEventsPostQueryBotIdParameter]
 ] = PydanticCodec(models.ApiV1SlackTenantsTenantIdEventsPostQueryBotIdParameter)
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1events/post parameter (request query bot_id)."""
 
-codec_2401: Final[PydanticCodec[models.ApiV1SlackTenantsTenantIdEventsPostResponse]] = (
+codec_2405: Final[PydanticCodec[models.ApiV1SlackTenantsTenantIdEventsPostResponse]] = (
     PydanticCodec(models.ApiV1SlackTenantsTenantIdEventsPostResponse)
 )
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1events/post response_body (response 200 application/json)."""
 
-codec_2402: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2406: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1events/post response_body (response 422 application/json)."""
 
-codec_2403: Final[
+codec_2407: Final[
     PydanticCodec[
         models.ApiV1SlackTenantsTenantIdInteractivityPostPathTenantIdParameter
     ]
@@ -13184,739 +13204,739 @@ codec_2403: Final[
 )
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1interactivity/post parameter (request path tenant_id)."""
 
-codec_2404: Final[
+codec_2408: Final[
     PydanticCodec[models.ApiV1SlackTenantsTenantIdInteractivityPostQueryBotIdParameter]
 ] = PydanticCodec(models.ApiV1SlackTenantsTenantIdInteractivityPostQueryBotIdParameter)
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1interactivity/post parameter (request query bot_id)."""
 
-codec_2405: Final[
+codec_2409: Final[
     PydanticCodec[models.ApiV1SlackTenantsTenantIdInteractivityPostResponse]
 ] = PydanticCodec(models.ApiV1SlackTenantsTenantIdInteractivityPostResponse)
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1interactivity/post response_body (response 200 application/json)."""
 
-codec_2406: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2410: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1slack~1tenants~1{tenant_id}~1interactivity/post response_body (response 422 application/json)."""
 
-codec_2407: Final[PydanticCodec[models.SlackCurrentUserLinksResponse]] = PydanticCodec(
+codec_2411: Final[PydanticCodec[models.SlackCurrentUserLinksResponse]] = PydanticCodec(
     models.SlackCurrentUserLinksResponse
 )
 """Codec of /paths/~1api~1v1~1slack~1user-link/get response_body (response 200 application/json)."""
 
-codec_2408: Final[PydanticCodec[models.SlackUserLinkCompleteRequest]] = PydanticCodec(
+codec_2412: Final[PydanticCodec[models.SlackUserLinkCompleteRequest]] = PydanticCodec(
     models.SlackUserLinkCompleteRequest
 )
 """Codec of /paths/~1api~1v1~1slack~1user-link~1oauth~1complete/post request_body (request application/json)."""
 
-codec_2409: Final[PydanticCodec[models.SlackUserLinkItem]] = PydanticCodec(
+codec_2413: Final[PydanticCodec[models.SlackUserLinkItem]] = PydanticCodec(
     models.SlackUserLinkItem
 )
 """Codec of /paths/~1api~1v1~1slack~1user-link~1oauth~1complete/post response_body (response 200 application/json)."""
 
-codec_2410: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2414: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1slack~1user-link~1oauth~1complete/post response_body (response 422 application/json)."""
 
-codec_2411: Final[PydanticCodec[models.SlackUserLinkStartRequest]] = PydanticCodec(
+codec_2415: Final[PydanticCodec[models.SlackUserLinkStartRequest]] = PydanticCodec(
     models.SlackUserLinkStartRequest
 )
 """Codec of /paths/~1api~1v1~1slack~1user-link~1oauth~1start/post request_body (request application/json)."""
 
-codec_2412: Final[PydanticCodec[models.SlackUserLinkStartResponse]] = PydanticCodec(
+codec_2416: Final[PydanticCodec[models.SlackUserLinkStartResponse]] = PydanticCodec(
     models.SlackUserLinkStartResponse
 )
 """Codec of /paths/~1api~1v1~1slack~1user-link~1oauth~1start/post response_body (response 200 application/json)."""
 
-codec_2413: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2417: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1slack~1user-link~1oauth~1start/post response_body (response 422 application/json)."""
 
-codec_2414: Final[
+codec_2418: Final[
     PydanticCodec[models.ApiV1SlackUserLinkSlackTeamIdDeletePathSlackTeamIdParameter]
 ] = PydanticCodec(models.ApiV1SlackUserLinkSlackTeamIdDeletePathSlackTeamIdParameter)
 """Codec of /paths/~1api~1v1~1slack~1user-link~1{slack_team_id}/delete parameter (request path slack_team_id)."""
 
-codec_2415: Final[PydanticCodec[models.SlackUserUnlinkResponse]] = PydanticCodec(
+codec_2419: Final[PydanticCodec[models.SlackUserUnlinkResponse]] = PydanticCodec(
     models.SlackUserUnlinkResponse
 )
 """Codec of /paths/~1api~1v1~1slack~1user-link~1{slack_team_id}/delete response_body (response 200 application/json)."""
 
-codec_2416: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2420: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1slack~1user-link~1{slack_team_id}/delete response_body (response 422 application/json)."""
 
-codec_2417: Final[PydanticCodec[models.ApiV1TeamsBotsGetQueryAgentIdParameter]] = (
+codec_2421: Final[PydanticCodec[models.ApiV1TeamsBotsGetQueryAgentIdParameter]] = (
     PydanticCodec(models.ApiV1TeamsBotsGetQueryAgentIdParameter)
 )
 """Codec of /paths/~1api~1v1~1teams~1bots/get parameter (request query agent_id)."""
 
-codec_2418: Final[PydanticCodec[models.ApiV1TeamsBotsGetQueryLimitParameter]] = (
+codec_2422: Final[PydanticCodec[models.ApiV1TeamsBotsGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1TeamsBotsGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1teams~1bots/get parameter (request query limit)."""
 
-codec_2419: Final[PydanticCodec[models.ApiV1TeamsBotsGetResponse]] = PydanticCodec(
+codec_2423: Final[PydanticCodec[models.ApiV1TeamsBotsGetResponse]] = PydanticCodec(
     models.ApiV1TeamsBotsGetResponse
 )
 """Codec of /paths/~1api~1v1~1teams~1bots/get response_body (response 200 application/json)."""
 
-codec_2420: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2424: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1teams~1bots/get response_body (response 422 application/json)."""
 
-codec_2421: Final[PydanticCodec[models.TeamsBotSettings]] = PydanticCodec(
+codec_2425: Final[PydanticCodec[models.TeamsBotSettings]] = PydanticCodec(
     models.TeamsBotSettings
 )
 """Codec of /paths/~1api~1v1~1teams~1bots/post request_body (request application/json)."""
 
-codec_2422: Final[PydanticCodec[models.TeamsBotView]] = PydanticCodec(
+codec_2426: Final[PydanticCodec[models.TeamsBotView]] = PydanticCodec(
     models.TeamsBotView
 )
 """Codec of /paths/~1api~1v1~1teams~1bots/post response_body (response 200 application/json)."""
 
-codec_2423: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2427: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1teams~1bots/post response_body (response 422 application/json)."""
 
-codec_2424: Final[
+codec_2428: Final[
     PydanticCodec[models.ApiV1TeamsBotsBotIdConnectAccountPostPathBotIdParameter]
 ] = PydanticCodec(models.ApiV1TeamsBotsBotIdConnectAccountPostPathBotIdParameter)
 """Codec of /paths/~1api~1v1~1teams~1bots~1{bot_id}~1connect-account/post parameter (request path bot_id)."""
 
-codec_2425: Final[PydanticCodec[models.TeamsAccountConnection]] = PydanticCodec(
+codec_2429: Final[PydanticCodec[models.TeamsAccountConnection]] = PydanticCodec(
     models.TeamsAccountConnection
 )
 """Codec of /paths/~1api~1v1~1teams~1bots~1{bot_id}~1connect-account/post request_body (request application/json)."""
 
-codec_2426: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2430: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1teams~1bots~1{bot_id}~1connect-account/post response_body (response 422 application/json)."""
 
-codec_2427: Final[PydanticCodec[models.TenantBrandAssetsResponse]] = PydanticCodec(
+codec_2431: Final[PydanticCodec[models.TenantBrandAssetsResponse]] = PydanticCodec(
     models.TenantBrandAssetsResponse
 )
 """Codec of /paths/~1api~1v1~1tenant~1brand-assets/get response_body (response 200 application/json)."""
 
-codec_2428: Final[PydanticCodec[models.TenantBrandAssets]] = PydanticCodec(
+codec_2432: Final[PydanticCodec[models.TenantBrandAssets]] = PydanticCodec(
     models.TenantBrandAssets
 )
 """Codec of /paths/~1api~1v1~1tenant~1brand-assets/put request_body (request application/json)."""
 
-codec_2429: Final[PydanticCodec[models.TenantBrandAssetsResponse]] = PydanticCodec(
+codec_2433: Final[PydanticCodec[models.TenantBrandAssetsResponse]] = PydanticCodec(
     models.TenantBrandAssetsResponse
 )
 """Codec of /paths/~1api~1v1~1tenant~1brand-assets/put response_body (response 200 application/json)."""
 
-codec_2430: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2434: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tenant~1brand-assets/put response_body (response 422 application/json)."""
 
-codec_2431: Final[PydanticCodec[models.TenantServiceTierResponse]] = PydanticCodec(
+codec_2435: Final[PydanticCodec[models.TenantServiceTierResponse]] = PydanticCodec(
     models.TenantServiceTierResponse
 )
 """Codec of /paths/~1api~1v1~1tenant~1service-tier/get response_body (response 200 application/json)."""
 
-codec_2432: Final[PydanticCodec[models.TenantServiceTierUpdate]] = PydanticCodec(
+codec_2436: Final[PydanticCodec[models.TenantServiceTierUpdate]] = PydanticCodec(
     models.TenantServiceTierUpdate
 )
 """Codec of /paths/~1api~1v1~1tenant~1service-tier/put request_body (request application/json)."""
 
-codec_2433: Final[PydanticCodec[models.TenantServiceTierResponse]] = PydanticCodec(
+codec_2437: Final[PydanticCodec[models.TenantServiceTierResponse]] = PydanticCodec(
     models.TenantServiceTierResponse
 )
 """Codec of /paths/~1api~1v1~1tenant~1service-tier/put response_body (response 200 application/json)."""
 
-codec_2434: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2438: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tenant~1service-tier/put response_body (response 422 application/json)."""
 
-codec_2435: Final[PydanticCodec[models.TenantWebSearchProviderResponse]] = (
+codec_2439: Final[PydanticCodec[models.TenantWebSearchProviderResponse]] = (
     PydanticCodec(models.TenantWebSearchProviderResponse)
 )
 """Codec of /paths/~1api~1v1~1tenant~1web-search-provider/get response_body (response 200 application/json)."""
 
-codec_2436: Final[PydanticCodec[models.TenantWebSearchProviderUpdate]] = PydanticCodec(
+codec_2440: Final[PydanticCodec[models.TenantWebSearchProviderUpdate]] = PydanticCodec(
     models.TenantWebSearchProviderUpdate
 )
 """Codec of /paths/~1api~1v1~1tenant~1web-search-provider/put request_body (request application/json)."""
 
-codec_2437: Final[PydanticCodec[models.TenantWebSearchProviderResponse]] = (
+codec_2441: Final[PydanticCodec[models.TenantWebSearchProviderResponse]] = (
     PydanticCodec(models.TenantWebSearchProviderResponse)
 )
 """Codec of /paths/~1api~1v1~1tenant~1web-search-provider/put response_body (response 200 application/json)."""
 
-codec_2438: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2442: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tenant~1web-search-provider/put response_body (response 422 application/json)."""
 
-codec_2439: Final[PydanticCodec[models.ApiV1TenantsGetQueryCursorParameter]] = (
+codec_2443: Final[PydanticCodec[models.ApiV1TenantsGetQueryCursorParameter]] = (
     PydanticCodec(models.ApiV1TenantsGetQueryCursorParameter)
 )
 """Codec of /paths/~1api~1v1~1tenants/get parameter (request query cursor)."""
 
-codec_2440: Final[PydanticCodec[models.ApiV1TenantsGetQueryLimitParameter]] = (
+codec_2444: Final[PydanticCodec[models.ApiV1TenantsGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1TenantsGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1tenants/get parameter (request query limit)."""
 
-codec_2441: Final[PydanticCodec[models.MemberTenants]] = PydanticCodec(
+codec_2445: Final[PydanticCodec[models.MemberTenants]] = PydanticCodec(
     models.MemberTenants
 )
 """Codec of /paths/~1api~1v1~1tenants/get response_body (response 200 application/json)."""
 
-codec_2442: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2446: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tenants/get response_body (response 400 application/json)."""
 
-codec_2443: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2447: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tenants/get response_body (response 401 application/json)."""
 
-codec_2444: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2448: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tenants/get response_body (response 403 application/json)."""
 
-codec_2445: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2449: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tenants/get response_body (response 422 application/json)."""
 
-codec_2446: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2450: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tenants/get response_body (response 501 application/json)."""
 
-codec_2447: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2451: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tenants/get response_body (response 503 application/json)."""
 
-codec_2448: Final[
+codec_2452: Final[
     PydanticCodec[models.ApiV1TenantsTenantProvisioningStatusGetPathTenantParameter]
 ] = PydanticCodec(models.ApiV1TenantsTenantProvisioningStatusGetPathTenantParameter)
 """Codec of /paths/~1api~1v1~1tenants~1{tenant}~1provisioning-status/get parameter (request path tenant)."""
 
-codec_2449: Final[PydanticCodec[models.TenantProvisionStatusResponse]] = PydanticCodec(
+codec_2453: Final[PydanticCodec[models.TenantProvisionStatusResponse]] = PydanticCodec(
     models.TenantProvisionStatusResponse
 )
 """Codec of /paths/~1api~1v1~1tenants~1{tenant}~1provisioning-status/get response_body (response 200 application/json)."""
 
-codec_2450: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2454: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tenants~1{tenant}~1provisioning-status/get response_body (response 422 application/json)."""
 
-codec_2451: Final[PydanticCodec[models.ApiV1ToolSystemValuesGetQueryLimitParameter]] = (
+codec_2455: Final[PydanticCodec[models.ApiV1ToolSystemValuesGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1ToolSystemValuesGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1tool-system-values/get parameter (request query limit)."""
 
-codec_2452: Final[PydanticCodec[models.ApiV1ToolSystemValuesGetResponse]] = (
+codec_2456: Final[PydanticCodec[models.ApiV1ToolSystemValuesGetResponse]] = (
     PydanticCodec(models.ApiV1ToolSystemValuesGetResponse)
 )
 """Codec of /paths/~1api~1v1~1tool-system-values/get response_body (response 200 application/json)."""
 
-codec_2453: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2457: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tool-system-values/get response_body (response 403 application/json)."""
 
-codec_2454: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2458: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tool-system-values/get response_body (response 422 application/json)."""
 
-codec_2455: Final[PydanticCodec[models.ApiV1ToolkitsGetQueryLimitParameter]] = (
+codec_2459: Final[PydanticCodec[models.ApiV1ToolkitsGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1ToolkitsGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1toolkits/get parameter (request query limit)."""
 
-codec_2456: Final[PydanticCodec[models.ApiV1ToolkitsGetResponse]] = PydanticCodec(
+codec_2460: Final[PydanticCodec[models.ApiV1ToolkitsGetResponse]] = PydanticCodec(
     models.ApiV1ToolkitsGetResponse
 )
 """Codec of /paths/~1api~1v1~1toolkits/get response_body (response 200 application/json)."""
 
-codec_2457: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2461: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1toolkits/get response_body (response 422 application/json)."""
 
-codec_2458: Final[PydanticCodec[models.ToolkitImportRequest]] = PydanticCodec(
+codec_2462: Final[PydanticCodec[models.ToolkitImportRequest]] = PydanticCodec(
     models.ToolkitImportRequest
 )
 """Codec of /paths/~1api~1v1~1toolkits~1import/post request_body (request application/json)."""
 
-codec_2459: Final[PydanticCodec[models.ToolkitImportResponse]] = PydanticCodec(
+codec_2463: Final[PydanticCodec[models.ToolkitImportResponse]] = PydanticCodec(
     models.ToolkitImportResponse
 )
 """Codec of /paths/~1api~1v1~1toolkits~1import/post response_body (response 200 application/json)."""
 
-codec_2460: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2464: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1toolkits~1import/post response_body (response 422 application/json)."""
 
-codec_2461: Final[PydanticCodec[models.ToolkitValidateRequest]] = PydanticCodec(
+codec_2465: Final[PydanticCodec[models.ToolkitValidateRequest]] = PydanticCodec(
     models.ToolkitValidateRequest
 )
 """Codec of /paths/~1api~1v1~1toolkits~1validate/post request_body (request application/json)."""
 
-codec_2462: Final[PydanticCodec[models.ToolkitValidateResponse]] = PydanticCodec(
+codec_2466: Final[PydanticCodec[models.ToolkitValidateResponse]] = PydanticCodec(
     models.ToolkitValidateResponse
 )
 """Codec of /paths/~1api~1v1~1toolkits~1validate/post response_body (response 200 application/json)."""
 
-codec_2463: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2467: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1toolkits~1validate/post response_body (response 422 application/json)."""
 
-codec_2464: Final[
+codec_2468: Final[
     PydanticCodec[models.ApiV1ToolkitsModuleNameDeletePathModuleNameParameter]
 ] = PydanticCodec(models.ApiV1ToolkitsModuleNameDeletePathModuleNameParameter)
 """Codec of /paths/~1api~1v1~1toolkits~1{module_name}/delete parameter (request path module_name)."""
 
-codec_2465: Final[PydanticCodec[models.ToolkitUninstallResponse]] = PydanticCodec(
+codec_2469: Final[PydanticCodec[models.ToolkitUninstallResponse]] = PydanticCodec(
     models.ToolkitUninstallResponse
 )
 """Codec of /paths/~1api~1v1~1toolkits~1{module_name}/delete response_body (response 200 application/json)."""
 
-codec_2466: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2470: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1toolkits~1{module_name}/delete response_body (response 422 application/json)."""
 
-codec_2467: Final[
+codec_2471: Final[
     PydanticCodec[models.ApiV1ToolkitsModuleNameExportGetPathModuleNameParameter]
 ] = PydanticCodec(models.ApiV1ToolkitsModuleNameExportGetPathModuleNameParameter)
 """Codec of /paths/~1api~1v1~1toolkits~1{module_name}~1export/get parameter (request path module_name)."""
 
-codec_2468: Final[PydanticCodec[models.ToolkitExportResponse]] = PydanticCodec(
+codec_2472: Final[PydanticCodec[models.ToolkitExportResponse]] = PydanticCodec(
     models.ToolkitExportResponse
 )
 """Codec of /paths/~1api~1v1~1toolkits~1{module_name}~1export/get response_body (response 200 application/json)."""
 
-codec_2469: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2473: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1toolkits~1{module_name}~1export/get response_body (response 422 application/json)."""
 
-codec_2470: Final[
+codec_2474: Final[
     PydanticCodec[models.ApiV1ToolsGetQueryIncludeUnavailableParameter]
 ] = PydanticCodec(models.ApiV1ToolsGetQueryIncludeUnavailableParameter)
 """Codec of /paths/~1api~1v1~1tools/get parameter (request query include_unavailable)."""
 
-codec_2471: Final[PydanticCodec[models.ApiV1ToolsGetQueryNameParameter]] = (
+codec_2475: Final[PydanticCodec[models.ApiV1ToolsGetQueryNameParameter]] = (
     PydanticCodec(models.ApiV1ToolsGetQueryNameParameter)
 )
 """Codec of /paths/~1api~1v1~1tools/get parameter (request query name)."""
 
-codec_2472: Final[PydanticCodec[models.ApiV1ToolsGetQueryLimitParameter]] = (
+codec_2476: Final[PydanticCodec[models.ApiV1ToolsGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1ToolsGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1tools/get parameter (request query limit)."""
 
-codec_2473: Final[PydanticCodec[models.ApiV1ToolsGetResponse]] = PydanticCodec(
+codec_2477: Final[PydanticCodec[models.ApiV1ToolsGetResponse]] = PydanticCodec(
     models.ApiV1ToolsGetResponse
 )
 """Codec of /paths/~1api~1v1~1tools/get response_body (response 200 application/json)."""
 
-codec_2474: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2478: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools/get response_body (response 403 application/json)."""
 
-codec_2475: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2479: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools/get response_body (response 422 application/json)."""
 
-codec_2476: Final[PydanticCodec[models.ToolCreateRequest]] = PydanticCodec(
+codec_2480: Final[PydanticCodec[models.ToolCreateRequest]] = PydanticCodec(
     models.ToolCreateRequest
 )
 """Codec of /paths/~1api~1v1~1tools/post request_body (request application/json)."""
 
-codec_2477: Final[PydanticCodec[models.ToolDetail]] = PydanticCodec(models.ToolDetail)
+codec_2481: Final[PydanticCodec[models.ToolDetail]] = PydanticCodec(models.ToolDetail)
 """Codec of /paths/~1api~1v1~1tools/post response_body (response 201 application/json)."""
-
-codec_2478: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools/post response_body (response 403 application/json)."""
-
-codec_2479: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools/post response_body (response 404 application/json)."""
-
-codec_2480: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools/post response_body (response 409 application/json)."""
-
-codec_2481: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools/post response_body (response 422 application/json)."""
 
 codec_2482: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools/post response_body (response 503 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools/post response_body (response 403 application/json)."""
 
-codec_2483: Final[
-    PydanticCodec[models.ApiV1ToolsDraftsDraftIdPreviewGetPathDraftIdParameter]
-] = PydanticCodec(models.ApiV1ToolsDraftsDraftIdPreviewGetPathDraftIdParameter)
-"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/get parameter (request path draft_id)."""
-
-codec_2484: Final[PydanticCodec[models.ApiV1ToolsDraftsDraftIdPreviewGetResponse]] = (
-    PydanticCodec(models.ApiV1ToolsDraftsDraftIdPreviewGetResponse)
+codec_2483: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/get response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools/post response_body (response 404 application/json)."""
+
+codec_2484: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1tools/post response_body (response 409 application/json)."""
 
 codec_2485: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/get response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools/post response_body (response 422 application/json)."""
 
 codec_2486: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/get response_body (response 409 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools/post response_body (response 503 application/json)."""
 
-codec_2487: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2487: Final[
+    PydanticCodec[models.ApiV1ToolsDraftsDraftIdPreviewGetPathDraftIdParameter]
+] = PydanticCodec(models.ApiV1ToolsDraftsDraftIdPreviewGetPathDraftIdParameter)
+"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/get parameter (request path draft_id)."""
+
+codec_2488: Final[PydanticCodec[models.ApiV1ToolsDraftsDraftIdPreviewGetResponse]] = (
+    PydanticCodec(models.ApiV1ToolsDraftsDraftIdPreviewGetResponse)
+)
+"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/get response_body (response 200 application/json)."""
+
+codec_2489: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/get response_body (response 422 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/get response_body (response 403 application/json)."""
 
-codec_2488: Final[
-    PydanticCodec[models.ApiV1ToolsDraftsDraftIdPreviewPostPathDraftIdParameter]
-] = PydanticCodec(models.ApiV1ToolsDraftsDraftIdPreviewPostPathDraftIdParameter)
-"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/post parameter (request path draft_id)."""
-
-codec_2489: Final[PydanticCodec[models.ToolDraftPreviewRequest]] = PydanticCodec(
-    models.ToolDraftPreviewRequest
+codec_2490: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/post request_body (request application/json)."""
-
-codec_2490: Final[PydanticCodec[models.ToolDraftPreviewReceipt]] = PydanticCodec(
-    models.ToolDraftPreviewReceipt
-)
-"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/post response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/get response_body (response 409 application/json)."""
 
 codec_2491: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
+"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/get response_body (response 422 application/json)."""
+
+codec_2492: Final[
+    PydanticCodec[models.ApiV1ToolsDraftsDraftIdPreviewPostPathDraftIdParameter]
+] = PydanticCodec(models.ApiV1ToolsDraftsDraftIdPreviewPostPathDraftIdParameter)
+"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/post parameter (request path draft_id)."""
+
+codec_2493: Final[PydanticCodec[models.ToolDraftPreviewRequest]] = PydanticCodec(
+    models.ToolDraftPreviewRequest
+)
+"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/post request_body (request application/json)."""
+
+codec_2494: Final[PydanticCodec[models.ToolDraftPreviewReceipt]] = PydanticCodec(
+    models.ToolDraftPreviewReceipt
+)
+"""Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/post response_body (response 200 application/json)."""
+
+codec_2495: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
 """Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/post response_body (response 403 application/json)."""
 
-codec_2492: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2496: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/post response_body (response 409 application/json)."""
 
-codec_2493: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2497: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/post response_body (response 422 application/json)."""
 
-codec_2494: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2498: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1drafts~1{draft_id}~1preview/post response_body (response 503 application/json)."""
 
-codec_2495: Final[PydanticCodec[models.ToolFromDraftRequest]] = PydanticCodec(
+codec_2499: Final[PydanticCodec[models.ToolFromDraftRequest]] = PydanticCodec(
     models.ToolFromDraftRequest
 )
 """Codec of /paths/~1api~1v1~1tools~1from-draft/post request_body (request application/json)."""
 
-codec_2496: Final[PydanticCodec[models.ToolDetail]] = PydanticCodec(models.ToolDetail)
+codec_2500: Final[PydanticCodec[models.ToolDetail]] = PydanticCodec(models.ToolDetail)
 """Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 201 application/json)."""
-
-codec_2497: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 403 application/json)."""
-
-codec_2498: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 404 application/json)."""
-
-codec_2499: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 409 application/json)."""
-
-codec_2500: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 422 application/json)."""
 
 codec_2501: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 503 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 403 application/json)."""
 
-codec_2502: Final[PydanticCodec[models.ApiV1ToolsValidatePostRequest]] = PydanticCodec(
-    models.ApiV1ToolsValidatePostRequest
+codec_2502: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1validate/post request_body (request application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 404 application/json)."""
 
-codec_2503: Final[PydanticCodec[models.ToolValidation]] = PydanticCodec(
-    models.ToolValidation
+codec_2503: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1validate/post response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 409 application/json)."""
 
 codec_2504: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1validate/post response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 422 application/json)."""
 
 codec_2505: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1validate/post response_body (response 422 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1from-draft/post response_body (response 503 application/json)."""
 
-codec_2506: Final[PydanticCodec[models.ApiV1ToolsToolIdDeletePathToolIdParameter]] = (
-    PydanticCodec(models.ApiV1ToolsToolIdDeletePathToolIdParameter)
+codec_2506: Final[PydanticCodec[models.ApiV1ToolsValidatePostRequest]] = PydanticCodec(
+    models.ApiV1ToolsValidatePostRequest
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/delete parameter (request path tool_id)."""
+"""Codec of /paths/~1api~1v1~1tools~1validate/post request_body (request application/json)."""
 
-codec_2507: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
+codec_2507: Final[PydanticCodec[models.ToolValidation]] = PydanticCodec(
+    models.ToolValidation
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/delete response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1validate/post response_body (response 200 application/json)."""
 
 codec_2508: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/delete response_body (response 404 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1validate/post response_body (response 403 application/json)."""
 
 codec_2509: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/delete response_body (response 409 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1validate/post response_body (response 422 application/json)."""
 
-codec_2510: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2510: Final[PydanticCodec[models.ApiV1ToolsToolIdDeletePathToolIdParameter]] = (
+    PydanticCodec(models.ApiV1ToolsToolIdDeletePathToolIdParameter)
+)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/delete parameter (request path tool_id)."""
+
+codec_2511: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/delete response_body (response 422 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/delete response_body (response 403 application/json)."""
 
-codec_2511: Final[PydanticCodec[models.ApiV1ToolsToolIdGetPathToolIdParameter]] = (
-    PydanticCodec(models.ApiV1ToolsToolIdGetPathToolIdParameter)
+codec_2512: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/get parameter (request path tool_id)."""
-
-codec_2512: Final[PydanticCodec[models.ToolDetail]] = PydanticCodec(models.ToolDetail)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/get response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/delete response_body (response 404 application/json)."""
 
 codec_2513: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/get response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/delete response_body (response 409 application/json)."""
 
 codec_2514: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/delete response_body (response 422 application/json)."""
+
+codec_2515: Final[PydanticCodec[models.ApiV1ToolsToolIdGetPathToolIdParameter]] = (
+    PydanticCodec(models.ApiV1ToolsToolIdGetPathToolIdParameter)
+)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/get parameter (request path tool_id)."""
+
+codec_2516: Final[PydanticCodec[models.ToolDetail]] = PydanticCodec(models.ToolDetail)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/get response_body (response 200 application/json)."""
+
+codec_2517: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/get response_body (response 403 application/json)."""
+
+codec_2518: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}/get response_body (response 404 application/json)."""
 
-codec_2515: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2519: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}/get response_body (response 409 application/json)."""
 
-codec_2516: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2520: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}/get response_body (response 422 application/json)."""
 
-codec_2517: Final[PydanticCodec[models.ApiV1ToolsToolIdPatchPathToolIdParameter]] = (
+codec_2521: Final[PydanticCodec[models.ApiV1ToolsToolIdPatchPathToolIdParameter]] = (
     PydanticCodec(models.ApiV1ToolsToolIdPatchPathToolIdParameter)
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch parameter (request path tool_id)."""
 
-codec_2518: Final[PydanticCodec[models.ToolUpdateRequest]] = PydanticCodec(
+codec_2522: Final[PydanticCodec[models.ToolUpdateRequest]] = PydanticCodec(
     models.ToolUpdateRequest
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch request_body (request application/json)."""
 
-codec_2519: Final[PydanticCodec[models.ToolDetail]] = PydanticCodec(models.ToolDetail)
+codec_2523: Final[PydanticCodec[models.ToolDetail]] = PydanticCodec(models.ToolDetail)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 200 application/json)."""
-
-codec_2520: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 403 application/json)."""
-
-codec_2521: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 404 application/json)."""
-
-codec_2522: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 409 application/json)."""
-
-codec_2523: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 422 application/json)."""
 
 codec_2524: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 503 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 403 application/json)."""
 
-codec_2525: Final[
-    PydanticCodec[models.ApiV1ToolsToolIdExportGetPathToolIdParameter]
-] = PydanticCodec(models.ApiV1ToolsToolIdExportGetPathToolIdParameter)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get parameter (request path tool_id)."""
-
-codec_2526: Final[PydanticCodec[models.ToolDocument]] = PydanticCodec(
-    models.ToolDocument
+codec_2525: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 404 application/json)."""
+
+codec_2526: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 409 application/json)."""
 
 codec_2527: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 422 application/json)."""
 
 codec_2528: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}/patch response_body (response 503 application/json)."""
+
+codec_2529: Final[
+    PydanticCodec[models.ApiV1ToolsToolIdExportGetPathToolIdParameter]
+] = PydanticCodec(models.ApiV1ToolsToolIdExportGetPathToolIdParameter)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get parameter (request path tool_id)."""
+
+codec_2530: Final[PydanticCodec[models.ToolDocument]] = PydanticCodec(
+    models.ToolDocument
+)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get response_body (response 200 application/json)."""
+
+codec_2531: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get response_body (response 403 application/json)."""
+
+codec_2532: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get response_body (response 404 application/json)."""
-
-codec_2529: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get response_body (response 409 application/json)."""
-
-codec_2530: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get response_body (response 422 application/json)."""
-
-codec_2531: Final[PydanticCodec[models.ApiV1ToolsToolIdStatsGetPathToolIdParameter]] = (
-    PydanticCodec(models.ApiV1ToolsToolIdStatsGetPathToolIdParameter)
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1stats/get parameter (request path tool_id)."""
-
-codec_2532: Final[PydanticCodec[models.ToolApprovalStats]] = PydanticCodec(
-    models.ToolApprovalStats
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1stats/get response_body (response 200 application/json)."""
 
 codec_2533: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1stats/get response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get response_body (response 409 application/json)."""
 
 codec_2534: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1export/get response_body (response 422 application/json)."""
+
+codec_2535: Final[PydanticCodec[models.ApiV1ToolsToolIdStatsGetPathToolIdParameter]] = (
+    PydanticCodec(models.ApiV1ToolsToolIdStatsGetPathToolIdParameter)
+)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1stats/get parameter (request path tool_id)."""
+
+codec_2536: Final[PydanticCodec[models.ToolApprovalStats]] = PydanticCodec(
+    models.ToolApprovalStats
+)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1stats/get response_body (response 200 application/json)."""
+
+codec_2537: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1stats/get response_body (response 403 application/json)."""
+
+codec_2538: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1stats/get response_body (response 404 application/json)."""
 
-codec_2535: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2539: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1stats/get response_body (response 422 application/json)."""
 
-codec_2536: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2540: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1stats/get response_body (response 503 application/json)."""
 
-codec_2537: Final[
+codec_2541: Final[
     PydanticCodec[models.ApiV1ToolsToolIdVersionsGetPathToolIdParameter]
 ] = PydanticCodec(models.ApiV1ToolsToolIdVersionsGetPathToolIdParameter)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions/get parameter (request path tool_id)."""
 
-codec_2538: Final[
+codec_2542: Final[
     PydanticCodec[models.ApiV1ToolsToolIdVersionsGetQueryBeforeRevisionParameter]
 ] = PydanticCodec(models.ApiV1ToolsToolIdVersionsGetQueryBeforeRevisionParameter)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions/get parameter (request query before_revision)."""
 
-codec_2539: Final[
+codec_2543: Final[
     PydanticCodec[models.ApiV1ToolsToolIdVersionsGetQueryLimitParameter]
 ] = PydanticCodec(models.ApiV1ToolsToolIdVersionsGetQueryLimitParameter)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions/get parameter (request query limit)."""
 
-codec_2540: Final[PydanticCodec[models.ApiV1ToolsToolIdVersionsGetResponse]] = (
+codec_2544: Final[PydanticCodec[models.ApiV1ToolsToolIdVersionsGetResponse]] = (
     PydanticCodec(models.ApiV1ToolsToolIdVersionsGetResponse)
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions/get response_body (response 200 application/json)."""
 
-codec_2541: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2545: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions/get response_body (response 403 application/json)."""
 
-codec_2542: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2546: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions/get response_body (response 404 application/json)."""
 
-codec_2543: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2547: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions/get response_body (response 409 application/json)."""
 
-codec_2544: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2548: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions/get response_body (response 422 application/json)."""
 
-codec_2545: Final[
+codec_2549: Final[
     PydanticCodec[models.ApiV1ToolsToolIdVersionsRevisionGetPathToolIdParameter]
 ] = PydanticCodec(models.ApiV1ToolsToolIdVersionsRevisionGetPathToolIdParameter)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}/get parameter (request path tool_id)."""
 
-codec_2546: Final[
+codec_2550: Final[
     PydanticCodec[models.ApiV1ToolsToolIdVersionsRevisionGetPathRevisionParameter]
 ] = PydanticCodec(models.ApiV1ToolsToolIdVersionsRevisionGetPathRevisionParameter)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}/get parameter (request path revision)."""
 
-codec_2547: Final[PydanticCodec[models.ToolDefinitionDocument]] = PydanticCodec(
+codec_2551: Final[PydanticCodec[models.ToolDefinitionDocument]] = PydanticCodec(
     models.ToolDefinitionDocument
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}/get response_body (response 200 application/json)."""
 
-codec_2548: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2552: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}/get response_body (response 403 application/json)."""
 
-codec_2549: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2553: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}/get response_body (response 404 application/json)."""
 
-codec_2550: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2554: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}/get response_body (response 409 application/json)."""
 
-codec_2551: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2555: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}/get response_body (response 422 application/json)."""
 
-codec_2552: Final[
+codec_2556: Final[
     PydanticCodec[
         models.ApiV1ToolsToolIdVersionsRevisionComparisonGetPathToolIdParameter
     ]
@@ -13925,7 +13945,7 @@ codec_2552: Final[
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1comparison/get parameter (request path tool_id)."""
 
-codec_2553: Final[
+codec_2557: Final[
     PydanticCodec[
         models.ApiV1ToolsToolIdVersionsRevisionComparisonGetPathRevisionParameter
     ]
@@ -13934,37 +13954,37 @@ codec_2553: Final[
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1comparison/get parameter (request path revision)."""
 
-codec_2554: Final[PydanticCodec[models.ToolVersionComparison]] = PydanticCodec(
+codec_2558: Final[PydanticCodec[models.ToolVersionComparison]] = PydanticCodec(
     models.ToolVersionComparison
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1comparison/get response_body (response 200 application/json)."""
 
-codec_2555: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2559: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1comparison/get response_body (response 403 application/json)."""
 
-codec_2556: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2560: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1comparison/get response_body (response 404 application/json)."""
 
-codec_2557: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2561: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1comparison/get response_body (response 409 application/json)."""
 
-codec_2558: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2562: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1comparison/get response_body (response 422 application/json)."""
 
-codec_2559: Final[
+codec_2563: Final[
     PydanticCodec[models.ApiV1ToolsToolIdVersionsRevisionRestorePostPathToolIdParameter]
 ] = PydanticCodec(models.ApiV1ToolsToolIdVersionsRevisionRestorePostPathToolIdParameter)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post parameter (request path tool_id)."""
 
-codec_2560: Final[
+codec_2564: Final[
     PydanticCodec[
         models.ApiV1ToolsToolIdVersionsRevisionRestorePostPathRevisionParameter
     ]
@@ -13973,631 +13993,631 @@ codec_2560: Final[
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post parameter (request path revision)."""
 
-codec_2561: Final[PydanticCodec[models.RestoreToolVersionRequest]] = PydanticCodec(
+codec_2565: Final[PydanticCodec[models.RestoreToolVersionRequest]] = PydanticCodec(
     models.RestoreToolVersionRequest
 )
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post request_body (request application/json)."""
 
-codec_2562: Final[PydanticCodec[models.ToolDetail]] = PydanticCodec(models.ToolDetail)
+codec_2566: Final[PydanticCodec[models.ToolDetail]] = PydanticCodec(models.ToolDetail)
 """Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 200 application/json)."""
-
-codec_2563: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 403 application/json)."""
-
-codec_2564: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 404 application/json)."""
-
-codec_2565: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 409 application/json)."""
-
-codec_2566: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 422 application/json)."""
 
 codec_2567: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 503 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 403 application/json)."""
 
-codec_2568: Final[PydanticCodec[models.ApiV1WikiCitationGetQuerySourceParameter]] = (
-    PydanticCodec(models.ApiV1WikiCitationGetQuerySourceParameter)
+codec_2568: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1citation/get parameter (request query source)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 404 application/json)."""
 
-codec_2569: Final[PydanticCodec[models.WikiCitationResponse]] = PydanticCodec(
-    models.WikiCitationResponse
+codec_2569: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1citation/get response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 409 application/json)."""
 
 codec_2570: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1citation/get response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 422 application/json)."""
 
 codec_2571: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1citation/get response_body (response 404 application/json)."""
+"""Codec of /paths/~1api~1v1~1tools~1{tool_id}~1versions~1{revision}~1restore/post response_body (response 503 application/json)."""
 
-codec_2572: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2572: Final[PydanticCodec[models.ApiV1WikiCitationGetQuerySourceParameter]] = (
+    PydanticCodec(models.ApiV1WikiCitationGetQuerySourceParameter)
+)
+"""Codec of /paths/~1api~1v1~1wiki~1citation/get parameter (request query source)."""
+
+codec_2573: Final[PydanticCodec[models.WikiCitationResponse]] = PydanticCodec(
+    models.WikiCitationResponse
+)
+"""Codec of /paths/~1api~1v1~1wiki~1citation/get response_body (response 200 application/json)."""
+
+codec_2574: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1citation/get response_body (response 422 application/json)."""
-
-codec_2573: Final[PydanticCodec[models.ApiV1WikiPageDeleteQueryPathParameter]] = (
-    PydanticCodec(models.ApiV1WikiPageDeleteQueryPathParameter)
-)
-"""Codec of /paths/~1api~1v1~1wiki~1page/delete parameter (request query path)."""
-
-codec_2574: Final[
-    PydanticCodec[models.ApiV1WikiPageDeleteQueryExpectedUpdatedAtParameter]
-] = PydanticCodec(models.ApiV1WikiPageDeleteQueryExpectedUpdatedAtParameter)
-"""Codec of /paths/~1api~1v1~1wiki~1page/delete parameter (request query expected_updated_at)."""
+"""Codec of /paths/~1api~1v1~1wiki~1citation/get response_body (response 403 application/json)."""
 
 codec_2575: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1page/delete response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1wiki~1citation/get response_body (response 404 application/json)."""
 
 codec_2576: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
+"""Codec of /paths/~1api~1v1~1wiki~1citation/get response_body (response 422 application/json)."""
+
+codec_2577: Final[PydanticCodec[models.ApiV1WikiPageDeleteQueryPathParameter]] = (
+    PydanticCodec(models.ApiV1WikiPageDeleteQueryPathParameter)
+)
+"""Codec of /paths/~1api~1v1~1wiki~1page/delete parameter (request query path)."""
+
+codec_2578: Final[
+    PydanticCodec[models.ApiV1WikiPageDeleteQueryExpectedUpdatedAtParameter]
+] = PydanticCodec(models.ApiV1WikiPageDeleteQueryExpectedUpdatedAtParameter)
+"""Codec of /paths/~1api~1v1~1wiki~1page/delete parameter (request query expected_updated_at)."""
+
+codec_2579: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1wiki~1page/delete response_body (response 403 application/json)."""
+
+codec_2580: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
 """Codec of /paths/~1api~1v1~1wiki~1page/delete response_body (response 404 application/json)."""
-
-codec_2577: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1wiki~1page/delete response_body (response 409 application/json)."""
-
-codec_2578: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1wiki~1page/delete response_body (response 422 application/json)."""
-
-codec_2579: Final[PydanticCodec[models.ApiV1WikiPageGetQueryPathParameter]] = (
-    PydanticCodec(models.ApiV1WikiPageGetQueryPathParameter)
-)
-"""Codec of /paths/~1api~1v1~1wiki~1page/get parameter (request query path)."""
-
-codec_2580: Final[PydanticCodec[models.WikiPageResponse]] = PydanticCodec(
-    models.WikiPageResponse
-)
-"""Codec of /paths/~1api~1v1~1wiki~1page/get response_body (response 200 application/json)."""
 
 codec_2581: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1page/get response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1wiki~1page/delete response_body (response 409 application/json)."""
 
 codec_2582: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1page/get response_body (response 404 application/json)."""
+"""Codec of /paths/~1api~1v1~1wiki~1page/delete response_body (response 422 application/json)."""
 
-codec_2583: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
+codec_2583: Final[PydanticCodec[models.ApiV1WikiPageGetQueryPathParameter]] = (
+    PydanticCodec(models.ApiV1WikiPageGetQueryPathParameter)
 )
-"""Codec of /paths/~1api~1v1~1wiki~1page/get response_body (response 422 application/json)."""
+"""Codec of /paths/~1api~1v1~1wiki~1page/get parameter (request query path)."""
 
-codec_2584: Final[PydanticCodec[models.WikiPageSaveRequest]] = PydanticCodec(
-    models.WikiPageSaveRequest
-)
-"""Codec of /paths/~1api~1v1~1wiki~1page/put request_body (request application/json)."""
-
-codec_2585: Final[PydanticCodec[models.WikiPageResponse]] = PydanticCodec(
+codec_2584: Final[PydanticCodec[models.WikiPageResponse]] = PydanticCodec(
     models.WikiPageResponse
 )
-"""Codec of /paths/~1api~1v1~1wiki~1page/put response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1wiki~1page/get response_body (response 200 application/json)."""
+
+codec_2585: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1wiki~1page/get response_body (response 403 application/json)."""
 
 codec_2586: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1page/put response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1wiki~1page/get response_body (response 404 application/json)."""
 
 codec_2587: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1page/put response_body (response 404 application/json)."""
+"""Codec of /paths/~1api~1v1~1wiki~1page/get response_body (response 422 application/json)."""
 
-codec_2588: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
+codec_2588: Final[PydanticCodec[models.WikiPageSaveRequest]] = PydanticCodec(
+    models.WikiPageSaveRequest
 )
-"""Codec of /paths/~1api~1v1~1wiki~1page/put response_body (response 409 application/json)."""
+"""Codec of /paths/~1api~1v1~1wiki~1page/put request_body (request application/json)."""
 
-codec_2589: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
-    models.ApiErrorBody
-)
-"""Codec of /paths/~1api~1v1~1wiki~1page/put response_body (response 422 application/json)."""
-
-codec_2590: Final[PydanticCodec[models.WikiPageMoveRequest]] = PydanticCodec(
-    models.WikiPageMoveRequest
-)
-"""Codec of /paths/~1api~1v1~1wiki~1page~1move/post request_body (request application/json)."""
-
-codec_2591: Final[PydanticCodec[models.WikiPageResponse]] = PydanticCodec(
+codec_2589: Final[PydanticCodec[models.WikiPageResponse]] = PydanticCodec(
     models.WikiPageResponse
 )
-"""Codec of /paths/~1api~1v1~1wiki~1page~1move/post response_body (response 200 application/json)."""
+"""Codec of /paths/~1api~1v1~1wiki~1page/put response_body (response 200 application/json)."""
+
+codec_2590: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1wiki~1page/put response_body (response 403 application/json)."""
+
+codec_2591: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1wiki~1page/put response_body (response 404 application/json)."""
 
 codec_2592: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
-"""Codec of /paths/~1api~1v1~1wiki~1page~1move/post response_body (response 403 application/json)."""
+"""Codec of /paths/~1api~1v1~1wiki~1page/put response_body (response 409 application/json)."""
 
 codec_2593: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
+"""Codec of /paths/~1api~1v1~1wiki~1page/put response_body (response 422 application/json)."""
+
+codec_2594: Final[PydanticCodec[models.WikiPageMoveRequest]] = PydanticCodec(
+    models.WikiPageMoveRequest
+)
+"""Codec of /paths/~1api~1v1~1wiki~1page~1move/post request_body (request application/json)."""
+
+codec_2595: Final[PydanticCodec[models.WikiPageResponse]] = PydanticCodec(
+    models.WikiPageResponse
+)
+"""Codec of /paths/~1api~1v1~1wiki~1page~1move/post response_body (response 200 application/json)."""
+
+codec_2596: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
+"""Codec of /paths/~1api~1v1~1wiki~1page~1move/post response_body (response 403 application/json)."""
+
+codec_2597: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+    models.ApiErrorBody
+)
 """Codec of /paths/~1api~1v1~1wiki~1page~1move/post response_body (response 404 application/json)."""
 
-codec_2594: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2598: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1page~1move/post response_body (response 409 application/json)."""
 
-codec_2595: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2599: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1page~1move/post response_body (response 422 application/json)."""
 
-codec_2596: Final[PydanticCodec[models.ApiV1WikiPageVersionsGetQueryPathParameter]] = (
+codec_2600: Final[PydanticCodec[models.ApiV1WikiPageVersionsGetQueryPathParameter]] = (
     PydanticCodec(models.ApiV1WikiPageVersionsGetQueryPathParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1page~1versions/get parameter (request query path)."""
 
-codec_2597: Final[
+codec_2601: Final[
     PydanticCodec[models.ApiV1WikiPageVersionsGetQueryCursorParameter]
 ] = PydanticCodec(models.ApiV1WikiPageVersionsGetQueryCursorParameter)
 """Codec of /paths/~1api~1v1~1wiki~1page~1versions/get parameter (request query cursor)."""
 
-codec_2598: Final[PydanticCodec[models.ApiV1WikiPageVersionsGetQueryLimitParameter]] = (
+codec_2602: Final[PydanticCodec[models.ApiV1WikiPageVersionsGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1WikiPageVersionsGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1page~1versions/get parameter (request query limit)."""
 
-codec_2599: Final[PydanticCodec[models.WikiPageVersionListResponse]] = PydanticCodec(
+codec_2603: Final[PydanticCodec[models.WikiPageVersionListResponse]] = PydanticCodec(
     models.WikiPageVersionListResponse
 )
 """Codec of /paths/~1api~1v1~1wiki~1page~1versions/get response_body (response 200 application/json)."""
 
-codec_2600: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2604: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1page~1versions/get response_body (response 403 application/json)."""
 
-codec_2601: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2605: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1page~1versions/get response_body (response 422 application/json)."""
 
-codec_2602: Final[PydanticCodec[models.ApiV1WikiSearchGetQueryQueryParameter]] = (
+codec_2606: Final[PydanticCodec[models.ApiV1WikiSearchGetQueryQueryParameter]] = (
     PydanticCodec(models.ApiV1WikiSearchGetQueryQueryParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1search/get parameter (request query query)."""
 
-codec_2603: Final[PydanticCodec[models.ApiV1WikiSearchGetQueryDirectoryParameter]] = (
+codec_2607: Final[PydanticCodec[models.ApiV1WikiSearchGetQueryDirectoryParameter]] = (
     PydanticCodec(models.ApiV1WikiSearchGetQueryDirectoryParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1search/get parameter (request query directory)."""
 
-codec_2604: Final[PydanticCodec[models.ApiV1WikiSearchGetQueryCursorParameter]] = (
+codec_2608: Final[PydanticCodec[models.ApiV1WikiSearchGetQueryCursorParameter]] = (
     PydanticCodec(models.ApiV1WikiSearchGetQueryCursorParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1search/get parameter (request query cursor)."""
 
-codec_2605: Final[PydanticCodec[models.ApiV1WikiSearchGetQueryLimitParameter]] = (
+codec_2609: Final[PydanticCodec[models.ApiV1WikiSearchGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1WikiSearchGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1search/get parameter (request query limit)."""
 
-codec_2606: Final[PydanticCodec[models.WikiSearchResponse]] = PydanticCodec(
+codec_2610: Final[PydanticCodec[models.WikiSearchResponse]] = PydanticCodec(
     models.WikiSearchResponse
 )
 """Codec of /paths/~1api~1v1~1wiki~1search/get response_body (response 200 application/json)."""
 
-codec_2607: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2611: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1search/get response_body (response 403 application/json)."""
 
-codec_2608: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2612: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1search/get response_body (response 422 application/json)."""
 
-codec_2609: Final[PydanticCodec[models.ApiV1WikiTrashGetQueryCursorParameter]] = (
+codec_2613: Final[PydanticCodec[models.ApiV1WikiTrashGetQueryCursorParameter]] = (
     PydanticCodec(models.ApiV1WikiTrashGetQueryCursorParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1trash/get parameter (request query cursor)."""
 
-codec_2610: Final[PydanticCodec[models.ApiV1WikiTrashGetQueryLimitParameter]] = (
+codec_2614: Final[PydanticCodec[models.ApiV1WikiTrashGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1WikiTrashGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1trash/get parameter (request query limit)."""
 
-codec_2611: Final[PydanticCodec[models.WikiPageVersionListResponse]] = PydanticCodec(
+codec_2615: Final[PydanticCodec[models.WikiPageVersionListResponse]] = PydanticCodec(
     models.WikiPageVersionListResponse
 )
 """Codec of /paths/~1api~1v1~1wiki~1trash/get response_body (response 200 application/json)."""
 
-codec_2612: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2616: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1trash/get response_body (response 403 application/json)."""
 
-codec_2613: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2617: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1trash/get response_body (response 422 application/json)."""
 
-codec_2614: Final[PydanticCodec[models.ApiV1WikiTreeGetQueryDirectoryParameter]] = (
+codec_2618: Final[PydanticCodec[models.ApiV1WikiTreeGetQueryDirectoryParameter]] = (
     PydanticCodec(models.ApiV1WikiTreeGetQueryDirectoryParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1tree/get parameter (request query directory)."""
 
-codec_2615: Final[PydanticCodec[models.ApiV1WikiTreeGetQueryCursorParameter]] = (
+codec_2619: Final[PydanticCodec[models.ApiV1WikiTreeGetQueryCursorParameter]] = (
     PydanticCodec(models.ApiV1WikiTreeGetQueryCursorParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1tree/get parameter (request query cursor)."""
 
-codec_2616: Final[PydanticCodec[models.ApiV1WikiTreeGetQueryLimitParameter]] = (
+codec_2620: Final[PydanticCodec[models.ApiV1WikiTreeGetQueryLimitParameter]] = (
     PydanticCodec(models.ApiV1WikiTreeGetQueryLimitParameter)
 )
 """Codec of /paths/~1api~1v1~1wiki~1tree/get parameter (request query limit)."""
 
-codec_2617: Final[PydanticCodec[models.WikiTreeListResponse]] = PydanticCodec(
+codec_2621: Final[PydanticCodec[models.WikiTreeListResponse]] = PydanticCodec(
     models.WikiTreeListResponse
 )
 """Codec of /paths/~1api~1v1~1wiki~1tree/get response_body (response 200 application/json)."""
 
-codec_2618: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2622: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1tree/get response_body (response 403 application/json)."""
 
-codec_2619: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2623: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1tree/get response_body (response 422 application/json)."""
 
-codec_2620: Final[
+codec_2624: Final[
     PydanticCodec[models.ApiV1WikiVersionsVersionIdGetPathVersionIdParameter]
 ] = PydanticCodec(models.ApiV1WikiVersionsVersionIdGetPathVersionIdParameter)
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}/get parameter (request path version_id)."""
 
-codec_2621: Final[PydanticCodec[models.WikiPageVersionResponse]] = PydanticCodec(
+codec_2625: Final[PydanticCodec[models.WikiPageVersionResponse]] = PydanticCodec(
     models.WikiPageVersionResponse
 )
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}/get response_body (response 200 application/json)."""
 
-codec_2622: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2626: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}/get response_body (response 403 application/json)."""
 
-codec_2623: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2627: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}/get response_body (response 404 application/json)."""
 
-codec_2624: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2628: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}/get response_body (response 422 application/json)."""
 
-codec_2625: Final[
+codec_2629: Final[
     PydanticCodec[models.ApiV1WikiVersionsVersionIdRestorePostPathVersionIdParameter]
 ] = PydanticCodec(models.ApiV1WikiVersionsVersionIdRestorePostPathVersionIdParameter)
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}~1restore/post parameter (request path version_id)."""
 
-codec_2626: Final[PydanticCodec[models.WikiPageRestoreRequest]] = PydanticCodec(
+codec_2630: Final[PydanticCodec[models.WikiPageRestoreRequest]] = PydanticCodec(
     models.WikiPageRestoreRequest
 )
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}~1restore/post request_body (request application/json)."""
 
-codec_2627: Final[PydanticCodec[models.WikiPageResponse]] = PydanticCodec(
+codec_2631: Final[PydanticCodec[models.WikiPageResponse]] = PydanticCodec(
     models.WikiPageResponse
 )
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}~1restore/post response_body (response 200 application/json)."""
 
-codec_2628: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2632: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}~1restore/post response_body (response 403 application/json)."""
 
-codec_2629: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2633: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}~1restore/post response_body (response 404 application/json)."""
 
-codec_2630: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2634: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}~1restore/post response_body (response 409 application/json)."""
 
-codec_2631: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
+codec_2635: Final[PydanticCodec[models.ApiErrorBody]] = PydanticCodec(
     models.ApiErrorBody
 )
 """Codec of /paths/~1api~1v1~1wiki~1versions~1{version_id}~1restore/post response_body (response 422 application/json)."""
 
-codec_2632: Final[PydanticCodec[str]] = PydanticCodec(str)
+codec_2636: Final[PydanticCodec[str]] = PydanticCodec(str)
 """Codec of /paths/~1api~1v1~1agents~1{agent_id}~1attachments/post request_body (request conversation_id multipart/form-data)."""
 
-codec_2633: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2637: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1attachments/post request_body (request conversation_id multipart/form-data)."""
 
-codec_2634: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2638: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1attachments/post request_body (request source multipart/form-data)."""
 
-codec_2635: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2639: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request categories multipart/form-data)."""
 
-codec_2636: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2640: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request extraction_instructions multipart/form-data)."""
 
-codec_2637: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2641: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request fields multipart/form-data)."""
 
-codec_2638: Final[PydanticCodec[bool | None]] = PydanticCodec(bool | None)
+codec_2642: Final[PydanticCodec[bool | None]] = PydanticCodec(bool | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request include_context multipart/form-data)."""
 
-codec_2639: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
+codec_2643: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request max_concurrent multipart/form-data)."""
 
-codec_2640: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
+codec_2644: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request max_tokens multipart/form-data)."""
 
-codec_2641: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2645: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request model multipart/form-data)."""
 
-codec_2642: Final[PydanticCodec[bool]] = PydanticCodec(bool)
+codec_2646: Final[PydanticCodec[bool]] = PydanticCodec(bool)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request multi_label multipart/form-data)."""
 
-codec_2643: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2647: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request operation multipart/form-data)."""
 
-codec_2644: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2648: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request response_format multipart/form-data)."""
 
-codec_2645: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2649: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request runtime_categories multipart/form-data)."""
 
-codec_2646: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2650: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request summary_instructions multipart/form-data)."""
 
-codec_2647: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2651: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request system_prompt multipart/form-data)."""
 
-codec_2648: Final[PydanticCodec[float | None]] = PydanticCodec(float | None)
+codec_2652: Final[PydanticCodec[float | None]] = PydanticCodec(float | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request temperature multipart/form-data)."""
 
-codec_2649: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2653: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request template multipart/form-data)."""
 
-codec_2650: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2654: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request user_prompt_template multipart/form-data)."""
 
-codec_2651: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2655: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request webhook_secret multipart/form-data)."""
 
-codec_2652: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2656: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1batches~1upload/post request_body (request webhook_url multipart/form-data)."""
 
-codec_2653: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2657: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request categories multipart/form-data)."""
 
-codec_2654: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2658: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request extraction_instructions multipart/form-data)."""
 
-codec_2655: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2659: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request fields multipart/form-data)."""
 
-codec_2656: Final[PydanticCodec[bool | None]] = PydanticCodec(bool | None)
+codec_2660: Final[PydanticCodec[bool | None]] = PydanticCodec(bool | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request include_context multipart/form-data)."""
 
-codec_2657: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
+codec_2661: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request max_concurrent multipart/form-data)."""
 
-codec_2658: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
+codec_2662: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request max_tokens multipart/form-data)."""
 
-codec_2659: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2663: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request model multipart/form-data)."""
 
-codec_2660: Final[PydanticCodec[bool]] = PydanticCodec(bool)
+codec_2664: Final[PydanticCodec[bool]] = PydanticCodec(bool)
 """Codec of /paths/~1api~1v1~1files/post request_body (request multi_label multipart/form-data)."""
 
-codec_2661: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2665: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request operation multipart/form-data)."""
 
-codec_2662: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2666: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request response_format multipart/form-data)."""
 
-codec_2663: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2667: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request runtime_categories multipart/form-data)."""
 
-codec_2664: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2668: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request summary_instructions multipart/form-data)."""
 
-codec_2665: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2669: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request system_prompt multipart/form-data)."""
 
-codec_2666: Final[PydanticCodec[float | None]] = PydanticCodec(float | None)
+codec_2670: Final[PydanticCodec[float | None]] = PydanticCodec(float | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request temperature multipart/form-data)."""
 
-codec_2667: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2671: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request template multipart/form-data)."""
 
-codec_2668: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2672: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request user_prompt_template multipart/form-data)."""
 
-codec_2669: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2673: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request webhook_secret multipart/form-data)."""
 
-codec_2670: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2674: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1files/post request_body (request webhook_url multipart/form-data)."""
 
-codec_2671: Final[PydanticCodec[str]] = PydanticCodec(str)
+codec_2675: Final[PydanticCodec[str]] = PydanticCodec(str)
 """Codec of /paths/~1api~1v1~1icons/post request_body (request name multipart/form-data)."""
 
-codec_2672: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2676: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request animation_type multipart/form-data)."""
 
-codec_2673: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2677: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request chunk_context_model multipart/form-data)."""
 
-codec_2674: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
+codec_2678: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request chunk_overlap multipart/form-data)."""
 
-codec_2675: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
+codec_2679: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request chunk_size multipart/form-data)."""
 
-codec_2676: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2680: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request chunking_strategy multipart/form-data)."""
 
-codec_2677: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2681: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request default_field_alphas multipart/form-data)."""
 
-codec_2678: Final[PydanticCodec[float | None]] = PydanticCodec(float | None)
+codec_2682: Final[PydanticCodec[float | None]] = PydanticCodec(float | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request default_title_alpha multipart/form-data)."""
 
-codec_2679: Final[PydanticCodec[str]] = PydanticCodec(str)
+codec_2683: Final[PydanticCodec[str]] = PydanticCodec(str)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request description multipart/form-data)."""
 
-codec_2680: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2684: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request embedding_model multipart/form-data)."""
 
-codec_2681: Final[PydanticCodec[bool]] = PydanticCodec(bool)
+codec_2685: Final[PydanticCodec[bool]] = PydanticCodec(bool)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request enable_llm_enrichment multipart/form-data)."""
 
-codec_2682: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2686: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request enrichment_schema multipart/form-data)."""
 
-codec_2683: Final[PydanticCodec[str]] = PydanticCodec(str)
+codec_2687: Final[PydanticCodec[str]] = PydanticCodec(str)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request group multipart/form-data)."""
 
-codec_2684: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2688: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request icon multipart/form-data)."""
 
-codec_2685: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2689: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request icon_color multipart/form-data)."""
 
-codec_2686: Final[PydanticCodec[str | None]] = PydanticCodec(
+codec_2690: Final[PydanticCodec[str | None]] = PydanticCodec(
     constr(min_length=1) | None
 )
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request image_text_model multipart/form-data)."""
 
-codec_2687: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2691: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request kb_metadata multipart/form-data)."""
 
-codec_2688: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2692: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request multi_vector_fields multipart/form-data)."""
 
-codec_2689: Final[PydanticCodec[str]] = PydanticCodec(str)
+codec_2693: Final[PydanticCodec[str]] = PydanticCodec(str)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request name multipart/form-data)."""
 
-codec_2690: Final[PydanticCodec[float]] = PydanticCodec(float)
+codec_2694: Final[PydanticCodec[float]] = PydanticCodec(float)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request overlap_percentage multipart/form-data)."""
 
-codec_2691: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2695: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request reranker_model multipart/form-data)."""
 
-codec_2692: Final[PydanticCodec[str]] = PydanticCodec(str)
+codec_2696: Final[PydanticCodec[str]] = PydanticCodec(str)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request tags multipart/form-data)."""
 
-codec_2693: Final[PydanticCodec[str]] = PydanticCodec(str)
+codec_2697: Final[PydanticCodec[str]] = PydanticCodec(str)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request vector_db_type multipart/form-data)."""
 
-codec_2694: Final[PydanticCodec[models.Visibility]] = PydanticCodec(models.Visibility)
+codec_2698: Final[PydanticCodec[models.Visibility]] = PydanticCodec(models.Visibility)
 """Codec of /paths/~1api~1v1~1knowledge-bases/post request_body (request visibility multipart/form-data)."""
 
-codec_2695: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
+codec_2699: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request chunk_overlap multipart/form-data)."""
 
-codec_2696: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
+codec_2700: Final[PydanticCodec[int | None]] = PydanticCodec(int | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request chunk_size multipart/form-data)."""
 
-codec_2697: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2701: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request chunking_strategy multipart/form-data)."""
 
-codec_2698: Final[PydanticCodec[bool]] = PydanticCodec(bool)
+codec_2702: Final[PydanticCodec[bool]] = PydanticCodec(bool)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request enable_llm_enrichment multipart/form-data)."""
 
-codec_2699: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2703: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request kb_metadata multipart/form-data)."""
 
-codec_2700: Final[PydanticCodec[int]] = PydanticCodec(int)
+codec_2704: Final[PydanticCodec[int]] = PydanticCodec(int)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request max_chunks_per_file multipart/form-data)."""
 
-codec_2701: Final[PydanticCodec[int]] = PydanticCodec(int)
+codec_2705: Final[PydanticCodec[int]] = PydanticCodec(int)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request max_files multipart/form-data)."""
 
-codec_2702: Final[PydanticCodec[float]] = PydanticCodec(float)
+codec_2706: Final[PydanticCodec[float]] = PydanticCodec(float)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request overlap_percentage multipart/form-data)."""
 
-codec_2703: Final[PydanticCodec[bool]] = PydanticCodec(bool)
+codec_2707: Final[PydanticCodec[bool]] = PydanticCodec(bool)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post request_body (request stream multipart/form-data)."""
 
-codec_2704: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
+codec_2708: Final[PydanticCodec[str | None]] = PydanticCodec(str | None)
 """Codec of /paths/~1api~1v1~1knowledge-bases~1{knowledge_base_id}~1documents/post request_body (request replacement multipart/form-data)."""
 
-codec_2705: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2709: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1agents~1{agent_id}~1chat/post response_body (response 200 text/event-stream)."""
 
-codec_2706: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2710: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1agents~1{agent_id}~1sub-agents~1{sub_agent_id}~1run/post response_body (response 200 text/event-stream)."""
 
-codec_2707: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2711: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1agents~1{agent_id}~1tools~1{tool_id}~1run/post response_body (response 200 text/event-stream)."""
 
-codec_2708: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2712: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1conversations~1{conversation_id}~1runs~1{run_id}~1events/get response_body (response 200 text/event-stream)."""
 
-codec_2709: Final[PydanticCodec[models.ConversationStreamEvent]] = PydanticCodec(
+codec_2713: Final[PydanticCodec[models.ConversationStreamEvent]] = PydanticCodec(
     models.ConversationStreamEvent
 )
 """Codec of /paths/~1api~1v1~1conversations~1{conversation_id}~1stream/get response_body (response 200 text/event-stream)."""
 
-codec_2710: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2714: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1conversations~1{conversation_id}~1turns/post response_body (response 200 text/event-stream)."""
 
-codec_2711: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2715: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1conversations~1{conversation_id}~1turns~1{message_id}~1regenerate/post response_body (response 200 text/event-stream)."""
 
-codec_2712: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2716: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1conversations~1{conversation_id}~1turns~1{message_id}~1retry/post response_body (response 200 text/event-stream)."""
 
-codec_2713: Final[PydanticCodec[models.KnowledgeBasePreviewEvent]] = PydanticCodec(
+codec_2717: Final[PydanticCodec[models.KnowledgeBasePreviewEvent]] = PydanticCodec(
     models.KnowledgeBasePreviewEvent
 )
 """Codec of /paths/~1api~1v1~1knowledge-bases~1preview/post response_body (response 200 text/event-stream)."""
 
-codec_2714: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2718: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1llm~1chat/post response_body (response 200 text/event-stream)."""
 
-codec_2715: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
+codec_2719: Final[PydanticCodec[models.RunStreamEvent]] = PydanticCodec(
     models.RunStreamEvent
 )
 """Codec of /paths/~1api~1v1~1runs~1{run_id}~1events/get response_body (response 200 text/event-stream)."""

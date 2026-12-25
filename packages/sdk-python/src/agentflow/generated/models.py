@@ -1475,7 +1475,7 @@ class BodyCreateKbFromFilesApiV1KnowledgeBasesPost(BaseModel):
     icon_color: str | None = Field(None, title='Icon Color')
     image_text_model: constr(min_length=1) | None = Field(
         None,
-        description='PDF vision model ID, native-only for text alone, or omit to use vision when available.',
+        description='PDF vision model ID, auto, native-only for text alone, or omit for the workspace default.',
         title='Image Text Model',
     )
     kb_metadata: str | None = Field(None, title='Kb Metadata')
@@ -6548,6 +6548,28 @@ class PdfTableRegionImageTextConfig(BaseModel):
     max_regions: conint(ge=1, le=1000) | None = Field(512, title='Max Regions')
     model: constr(min_length=1) = Field(..., title='Model')
     version: Literal['pdf-region-v4'] = Field('pdf-region-v4', title='Version')
+
+
+class PdfVisionOption(BaseModel):
+    id: str = Field(..., title='Id')
+    name: str = Field(..., title='Name')
+    provider: str = Field(..., title='Provider')
+
+
+class PdfVisionSelection(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    model: constr(min_length=1, max_length=255) = Field(..., title='Model')
+
+
+class PdfVisionSettings(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    automatic: str | None = Field(..., title='Automatic')
+    choices: list[PdfVisionOption] = Field(..., title='Choices')
+    model: constr(min_length=1, max_length=255) = Field(..., title='Model')
 
 
 class PersonalizationSettings(BaseModel):

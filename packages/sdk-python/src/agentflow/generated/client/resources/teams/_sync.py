@@ -12,7 +12,7 @@ from uuid import UUID
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_512, OPERATION_513, OPERATION_514
+from ..._operations import OPERATION_514, OPERATION_515, OPERATION_516
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
 from ...responses import RawResponse, Response
@@ -58,7 +58,7 @@ class TeamsResource:
         Call GET /api/v1/teams/bots.
         """
         return self._core.execute(
-            OPERATION_512,
+            OPERATION_514,
             (agent_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -76,7 +76,7 @@ class TeamsResource:
         Call POST /api/v1/teams/bots.
         """
         return self._core.execute(
-            OPERATION_513,
+            OPERATION_515,
             (),
             body=body,
             media_type=media_type,
@@ -96,7 +96,7 @@ class TeamsResource:
         Call POST /api/v1/teams/bots/{bot_id}/connect-account.
         """
         return self._core.execute(
-            OPERATION_514,
+            OPERATION_516,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -124,7 +124,7 @@ class TeamsWithResponse:
         Call GET /api/v1/teams/bots.
         """
         return self._core.execute(
-            OPERATION_512,
+            OPERATION_514,
             (agent_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -142,7 +142,7 @@ class TeamsWithResponse:
         Call POST /api/v1/teams/bots.
         """
         return self._core.execute(
-            OPERATION_513,
+            OPERATION_515,
             (),
             body=body,
             media_type=media_type,
@@ -162,7 +162,7 @@ class TeamsWithResponse:
         Call POST /api/v1/teams/bots/{bot_id}/connect-account.
         """
         return self._core.execute(
-            OPERATION_514,
+            OPERATION_516,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -190,7 +190,7 @@ class TeamsWithRawResponse:
         Call GET /api/v1/teams/bots.
         """
         return self._core.execute_raw(
-            OPERATION_512,
+            OPERATION_514,
             (agent_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -208,7 +208,7 @@ class TeamsWithRawResponse:
         Call POST /api/v1/teams/bots.
         """
         return self._core.execute_raw(
-            OPERATION_513,
+            OPERATION_515,
             (),
             body=body,
             media_type=media_type,
@@ -228,7 +228,7 @@ class TeamsWithRawResponse:
         Call POST /api/v1/teams/bots/{bot_id}/connect-account.
         """
         return self._core.execute_raw(
-            OPERATION_514,
+            OPERATION_516,
             (bot_id,),
             body=body,
             media_type=media_type,
@@ -256,7 +256,7 @@ class TeamsWithStreamingResponse:
         Call GET /api/v1/teams/bots.
         """
         return self._core.stream(
-            OPERATION_512,
+            OPERATION_514,
             (agent_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -274,7 +274,7 @@ class TeamsWithStreamingResponse:
         Call POST /api/v1/teams/bots.
         """
         return self._core.stream(
-            OPERATION_513,
+            OPERATION_515,
             (),
             body=body,
             media_type=media_type,
@@ -294,7 +294,7 @@ class TeamsWithStreamingResponse:
         Call POST /api/v1/teams/bots/{bot_id}/connect-account.
         """
         return self._core.stream(
-            OPERATION_514,
+            OPERATION_516,
             (bot_id,),
             body=body,
             media_type=media_type,

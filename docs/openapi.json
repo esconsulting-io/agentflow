@@ -11150,7 +11150,7 @@
                 "type": "null"
               }
             ],
-            "description": "PDF vision model ID, native-only for text alone, or omit to use vision when available.",
+            "description": "PDF vision model ID, auto, native-only for text alone, or omit for the workspace default.",
             "title": "Image Text Model"
           },
           "kb_metadata": {
@@ -39702,6 +39702,81 @@
           "model"
         ],
         "title": "PdfTableRegionImageTextConfig",
+        "type": "object"
+      },
+      "PdfVisionOption": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "provider"
+        ],
+        "title": "PdfVisionOption",
+        "type": "object"
+      },
+      "PdfVisionSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "title": "PdfVisionSelection",
+        "type": "object"
+      },
+      "PdfVisionSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "automatic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Automatic"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/PdfVisionOption"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "model": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "automatic",
+          "choices"
+        ],
+        "title": "PdfVisionSettings",
         "type": "object"
       },
       "PersonalizationSettings": {
@@ -89970,6 +90045,78 @@
           }
         ],
         "summary": "Discover Llm Model Options",
+        "tags": [
+          "llm"
+        ]
+      }
+    },
+    "/api/v1/llm/config/pdf-vision": {
+      "get": {
+        "description": "Expose only enabled PDF options and the current workspace selection.",
+        "operationId": "get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfVisionSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Pdf Vision Settings",
+        "tags": [
+          "llm"
+        ]
+      },
+      "put": {
+        "description": "Change the default for new PDF knowledge bases without modifying existing indexes.",
+        "operationId": "set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PdfVisionSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfVisionSelection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Pdf Vision Settings",
         "tags": [
           "llm"
         ]

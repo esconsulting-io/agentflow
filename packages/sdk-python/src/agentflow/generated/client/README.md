@@ -5965,6 +5965,32 @@ def discover_llm_model_options_api_v1_llm_config_model_options_discover_post(
 ) -> DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostResponse: ...
 ```
 
+### `client.llm.get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get`
+
+`GET /api/v1/llm/config/pdf-vision`, operation reference `/paths/~1api~1v1~1llm~1config~1pdf-vision/get`
+
+```python
+def get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get(
+    *,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse: ...
+```
+
+### `client.llm.set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put`
+
+`PUT /api/v1/llm/config/pdf-vision`, operation reference `/paths/~1api~1v1~1llm~1config~1pdf-vision/put`, request body as `body=` only (`application/json`)
+
+```python
+def set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put(
+    *,
+    body: models.PdfVisionSelection,
+    media_type: Literal['application/json'] | None = None,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse: ...
+```
+
 ### `client.llm.test_api_key_api_v1_llm_config_test_key_post`
 
 `POST /api/v1/llm/config/test-key`, operation reference `/paths/~1api~1v1~1llm~1config~1test-key/post`, request body as `body=` only (`application/json`)
@@ -14402,6 +14428,36 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
     "operation": "llm.discover_llm_model_options_api_v1_llm_config_model_options_discover_post",
     "method": "POST",
     "path": "/api/v1/llm/config/model-options/discover",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "llm.get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get",
+    "method": "GET",
+    "path": "/api/v1/llm/config/pdf-vision",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "llm.set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put",
+    "method": "PUT",
+    "path": "/api/v1/llm/config/pdf-vision",
     "retry_safety": "method_default",
     "idempotency": null,
     "retry_after_ms_header": null,

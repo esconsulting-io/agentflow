@@ -48,13 +48,16 @@ def test_anonymous_cannot_browse_saved_model_access(viewer_app):
     factory.assert_not_called()
 
 
-def test_unscoped_local_load_actor_remains_forbidden_even_with_dev_bypass(dev_auth_bypass, viewer_app, monkeypatch):
+@pytest.mark.parametrize("path", ["/api/v1/llm/model-access", "/api/v1/llm/config/pdf-vision"])
+def test_unscoped_local_load_actor_remains_forbidden_even_with_dev_bypass(
+    dev_auth_bypass, viewer_app, monkeypatch, path
+):
     app, factory = viewer_app
     monkeypatch.setenv("DEV_TENANT_NAME", "viewer-test")
     principal = asyncio.run(auth_dependencies._get_dev_user())
     assert principal.token_scopes == ()
     app.dependency_overrides[llm.get_current_principal] = lambda: principal
-    response = TestClient(app).get("/api/v1/llm/model-access")
+    response = TestClient(app).get(path)
     assert response.status_code == 403
     assert response.json() == _error_body(
         "model_access_denied", "This endpoint requires a non-delegated user with model access permission."

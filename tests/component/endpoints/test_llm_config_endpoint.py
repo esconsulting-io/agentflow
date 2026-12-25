@@ -2344,3 +2344,26 @@ def test_test_api_key_rejects_blank_api_key(monkeypatch):
     assert response.status_code == 200
     assert response.json() == {"valid": False, "error": "API key cannot be empty."}
     validate.assert_not_awaited()
+
+
+def test_workspace_pdf_default_and_resolved_choice_are_distinct(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    service = AsyncMock()
+    service.get_pdf_vision_model.return_value = "native-only"
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: service)
+    model = "openai/gpt-5.4-mini"
+    monkeypatch.setattr(llm, "pdf_vision_choices", AsyncMock(return_value=(model, [model])))
+    client = TestClient(app)
+    endpoint = "/llm/config/pdf-vision"
+    response = client.get(endpoint)
+    assert response.status_code == 200
+    assert response.json()["automatic"] == model
+    assert response.json()["model"] == "native-only"
+    assert [m["id"] for m in response.json()["choices"]] == [model]
+    assert client.put(endpoint, json={"model": "disabled"}).status_code == 422
+    service.set_pdf_vision_model.assert_not_awaited()
+    response = client.put(endpoint, json={"model": model})
+    assert response.status_code == 200
+    assert response.json() == {"model": model}
+    service.set_pdf_vision_model.assert_awaited_once_with("tenant-a", model, canonical_test_user_id("auth0|user_123"))

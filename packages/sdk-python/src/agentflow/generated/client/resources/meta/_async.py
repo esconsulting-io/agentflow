@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_342, OPERATION_459
+from ..._operations import OPERATION_342, OPERATION_461
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -75,7 +75,7 @@ class AsyncMetaResource:
         """
         return (
             await self._core.execute(
-                OPERATION_459,
+                OPERATION_461,
                 (scope, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -119,7 +119,7 @@ class AsyncMetaWithResponse:
         Call GET /api/v1/models.
         """
         return await self._core.execute(
-            OPERATION_459,
+            OPERATION_461,
             (scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -162,7 +162,7 @@ class AsyncMetaWithRawResponse:
         Call GET /api/v1/models.
         """
         return await self._core.execute_raw(
-            OPERATION_459,
+            OPERATION_461,
             (scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -205,7 +205,7 @@ class AsyncMetaWithStreamingResponse:
         Call GET /api/v1/models.
         """
         return self._core.stream(
-            OPERATION_459,
+            OPERATION_461,
             (scope, limit),
             options=options,
             response_media_type=response_media_type,

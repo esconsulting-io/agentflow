@@ -12,11 +12,11 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_524,
-    OPERATION_525,
     OPERATION_526,
     OPERATION_527,
     OPERATION_528,
+    OPERATION_529,
+    OPERATION_530,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
@@ -64,7 +64,7 @@ class ToolkitsResource:
         Call GET /api/v1/toolkits.
         """
         return self._core.execute(
-            OPERATION_524,
+            OPERATION_526,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -82,7 +82,7 @@ class ToolkitsResource:
         Call POST /api/v1/toolkits/import.
         """
         return self._core.execute(
-            OPERATION_525,
+            OPERATION_527,
             (),
             body=body,
             media_type=media_type,
@@ -102,7 +102,7 @@ class ToolkitsResource:
         Call POST /api/v1/toolkits/validate.
         """
         return self._core.execute(
-            OPERATION_526,
+            OPERATION_528,
             (),
             body=body,
             media_type=media_type,
@@ -121,7 +121,7 @@ class ToolkitsResource:
         Call DELETE /api/v1/toolkits/{module_name}.
         """
         return self._core.execute(
-            OPERATION_527,
+            OPERATION_529,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -138,7 +138,7 @@ class ToolkitsResource:
         Call GET /api/v1/toolkits/{module_name}/export.
         """
         return self._core.execute(
-            OPERATION_528,
+            OPERATION_530,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -164,7 +164,7 @@ class ToolkitsWithResponse:
         Call GET /api/v1/toolkits.
         """
         return self._core.execute(
-            OPERATION_524,
+            OPERATION_526,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -182,7 +182,7 @@ class ToolkitsWithResponse:
         Call POST /api/v1/toolkits/import.
         """
         return self._core.execute(
-            OPERATION_525,
+            OPERATION_527,
             (),
             body=body,
             media_type=media_type,
@@ -202,7 +202,7 @@ class ToolkitsWithResponse:
         Call POST /api/v1/toolkits/validate.
         """
         return self._core.execute(
-            OPERATION_526,
+            OPERATION_528,
             (),
             body=body,
             media_type=media_type,
@@ -221,7 +221,7 @@ class ToolkitsWithResponse:
         Call DELETE /api/v1/toolkits/{module_name}.
         """
         return self._core.execute(
-            OPERATION_527,
+            OPERATION_529,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -238,7 +238,7 @@ class ToolkitsWithResponse:
         Call GET /api/v1/toolkits/{module_name}/export.
         """
         return self._core.execute(
-            OPERATION_528,
+            OPERATION_530,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -264,7 +264,7 @@ class ToolkitsWithRawResponse:
         Call GET /api/v1/toolkits.
         """
         return self._core.execute_raw(
-            OPERATION_524,
+            OPERATION_526,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -282,7 +282,7 @@ class ToolkitsWithRawResponse:
         Call POST /api/v1/toolkits/import.
         """
         return self._core.execute_raw(
-            OPERATION_525,
+            OPERATION_527,
             (),
             body=body,
             media_type=media_type,
@@ -302,7 +302,7 @@ class ToolkitsWithRawResponse:
         Call POST /api/v1/toolkits/validate.
         """
         return self._core.execute_raw(
-            OPERATION_526,
+            OPERATION_528,
             (),
             body=body,
             media_type=media_type,
@@ -321,7 +321,7 @@ class ToolkitsWithRawResponse:
         Call DELETE /api/v1/toolkits/{module_name}.
         """
         return self._core.execute_raw(
-            OPERATION_527,
+            OPERATION_529,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -338,7 +338,7 @@ class ToolkitsWithRawResponse:
         Call GET /api/v1/toolkits/{module_name}/export.
         """
         return self._core.execute_raw(
-            OPERATION_528,
+            OPERATION_530,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -364,7 +364,7 @@ class ToolkitsWithStreamingResponse:
         Call GET /api/v1/toolkits.
         """
         return self._core.stream(
-            OPERATION_524,
+            OPERATION_526,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -382,7 +382,7 @@ class ToolkitsWithStreamingResponse:
         Call POST /api/v1/toolkits/import.
         """
         return self._core.stream(
-            OPERATION_525,
+            OPERATION_527,
             (),
             body=body,
             media_type=media_type,
@@ -402,7 +402,7 @@ class ToolkitsWithStreamingResponse:
         Call POST /api/v1/toolkits/validate.
         """
         return self._core.stream(
-            OPERATION_526,
+            OPERATION_528,
             (),
             body=body,
             media_type=media_type,
@@ -421,7 +421,7 @@ class ToolkitsWithStreamingResponse:
         Call DELETE /api/v1/toolkits/{module_name}.
         """
         return self._core.stream(
-            OPERATION_527,
+            OPERATION_529,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -438,7 +438,7 @@ class ToolkitsWithStreamingResponse:
         Call GET /api/v1/toolkits/{module_name}/export.
         """
         return self._core.stream(
-            OPERATION_528,
+            OPERATION_530,
             (module_name,),
             options=options,
             response_media_type=response_media_type,

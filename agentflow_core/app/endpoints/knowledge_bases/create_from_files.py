@@ -79,6 +79,7 @@ from agentflow_core.plugins.contracts import PluginProviderUnavailableError
 from agentflow_core.plugins.knowledge_scope import KnowledgeBaseOwnerError
 from agentflow_core.security.redaction import exception_log_data, redact_text
 from agentflow_core.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 from agentflow_core.utils.async_tasks import await_cancellation_safe, fire_and_forget
 
 MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
@@ -235,7 +236,7 @@ async def create_kb_from_files(
         str | None,
         Form(
             min_length=1,
-            description="PDF vision model ID, native-only for text alone, or omit to use vision when available.",
+            description="PDF vision model ID, auto, native-only for text alone, or omit for the workspace default.",
         ),
     ] = None,
     # Vector DB configuration
@@ -497,12 +498,14 @@ async def _file_source_config(
     all_files: list[UploadFile], principal: AuthenticatedPrincipal, image_text_model: str | None
 ) -> dict[str, Any]:
     """Pin verified vision for PDFs only. No policy means native text on every subsequent read."""
-    if image_text_model == "native-only" or not any(
-        Path(cast(str, file_obj.filename)).suffix.lower() == ".pdf" for file_obj in all_files
-    ):
+    if not any(Path(cast(str, file_obj.filename)).suffix.lower() == ".pdf" for file_obj in all_files):
         return {}
     try:
         if image_text_model is None:
+            image_text_model = await get_tenant_llm_service().get_pdf_vision_model(principal.tenant_name)
+        if image_text_model == "native-only":
+            return {}
+        if image_text_model == "auto":
             image_text_config = await default_file_image_text_config(principal.tenant_name)
             if image_text_config is None:
                 return {}
