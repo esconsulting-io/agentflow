@@ -263,8 +263,12 @@ export function createSdkModelAccessRepository(options: Options): LiveRepository
     setAvailability(input: LLMModelAvailabilityOptions, signal) { return write(signal, async op => parseModelAccessConfiguration((await setLlmModelAvailabilityApiV1LlmConfigAvailabilityPut({...op.request(),body:{disabled_providers:input.disabled_providers,enabled_models:input.enabled_models}})).data)); },
     readVision(signal) {
       return read(signal, async op => {
+        // The PDF preview is available to workspace members, including those denied admin config.
+        const {identity} = await op.authorize();
+        if (acceptedIdentity !== null && acceptedIdentity !== identity) throw new ModelAccessReadError('denied');
         const request = op.request();
         const {data} = await request.client.get({...request,url:'/api/v1/llm/config/pdf-vision'});
+        if (identity !== observedIdentity) throw new ModelAccessReadError('denied');
         if (!record(data) || !text(data.model) || !(data.automatic === null || text(data.automatic)) ||
             !Array.isArray(data.choices) || !data.choices.every(item=>record(item)&&text(item.id)&&text(item.name)&&text(item.provider))) throw new ModelAccessReadError('unavailable');
         return {model:data.model,automatic:data.automatic,choices:data.choices};
