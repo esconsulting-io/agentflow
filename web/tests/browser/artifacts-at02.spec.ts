@@ -180,7 +180,7 @@ test('local/artifact-type.preview renders a waterfall sample with data', async (
   const heading = preview.getByRole('heading', { name: 'Quarterly revenue contributions', exact: true });
   await expect(heading).toHaveCount(1);
   await expect(heading).toBeVisible();
-  await card.getByText('View data', { exact: true }).click();
+  await card.getByRole('button', { name: 'View data', exact: true }).click();
   await expect(card.getByRole('table')).toContainText('Central');
 });
 test('local/artifact-type.preview.display-mode',async({page})=>{const api=await installArtifacts(page);api.types[1].example_data={title:'Preview'};await openArtifacts(page);await select(page);await expect(artifactPreview(page)).toHaveAttribute('data-preview-chrome','content',{timeout:2000});await expect(panel(page).getByRole('button',{name:'Close artifact preview',exact:true})).toHaveCount(0);await clickSettledClose(panel(page).getByRole('button',{name:'Close artifact details',exact:true}));api.types[1].display_mode='panel';await select(page);await expect(artifactPreview(page)).toHaveAttribute('data-preview-chrome','panel');});
