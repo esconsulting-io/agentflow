@@ -51,6 +51,7 @@ function opener(page: Page, title: string) {
   return page.getByRole('button', { name: 'Open ' + title, exact: true });
 }
 
+const mapActions = (page: Page) => page.locator('acorn-panel[data-acorn-chat-artifact] > [slot="actions"]');
 const mapViewer = (page: Page) => page.locator('[data-acorn-map-artifact]');
 
 async function closeArtifact(page: Page, title: string) {
@@ -90,8 +91,8 @@ test('saved maps use their versioned geography and export the visible features',
     await expect(locationPicker).toBeHidden();
 
     const pending = page.waitForEvent('download');
-    await map.getByRole('button', { name: 'Download map' }).press('Enter');
-    await map.getByRole('menuitem', { name: 'Map features (GeoJSON)' }).click();
+    await mapActions(page).getByRole('button', { name: 'Download map' }).press('Enter');
+    await mapActions(page).getByRole('menuitem', { name: 'Map features (GeoJSON)' }).click();
     const download = await pending;
     expect(download.suggestedFilename()).toBe('map-features.geojson');
     const exported = JSON.parse(await readFile(await download.path(), 'utf8'));
@@ -99,8 +100,8 @@ test('saved maps use their versioned geography and export the visible features',
     expect(JSON.stringify(exported.features)).toContain('us:county:2025:25025');
     expect(JSON.stringify(exported.features)).not.toContain('us:county:2025:36103');
     const imagePending = page.waitForEvent('download');
-    await map.getByRole('button', { name: 'Download map' }).press('Enter');
-    await map.getByRole('menuitem', { name: 'Map image (PNG)' }).click();
+    await mapActions(page).getByRole('button', { name: 'Download map' }).press('Enter');
+    await mapActions(page).getByRole('menuitem', { name: 'Map image (PNG)' }).click();
     const image = await imagePending;
     expect((await readFile(await image.path())).subarray(0, 8)).toEqual(Buffer.from('89504e470d0a1a0a', 'hex'));
     expect(geometryRequests).toEqual([countyPath]);
@@ -141,8 +142,8 @@ test('saved maps retain their place list and report incomplete, failed, and mism
     const map = mapViewer(page);
     await expect(map.getByText('Map layers could not be prepared.', { exact: true })).toBeVisible();
     await expect(map.getByRole('button', { name: 'Retry map' })).toBeVisible();
-    await map.getByRole('button', { name: 'Download map' }).press('Enter');
-    await expect(map.getByRole('menuitem', { name: 'Map image (PNG)' })).toBeDisabled();
+    await mapActions(page).getByRole('button', { name: 'Download map' }).press('Enter');
+    await expect(mapActions(page).getByRole('menuitem', { name: 'Map image (PNG)' })).toBeDisabled();
     await page.keyboard.press('Escape');
     await closeArtifact(page, 'Unmatched catalog');
   } finally { await close(); }

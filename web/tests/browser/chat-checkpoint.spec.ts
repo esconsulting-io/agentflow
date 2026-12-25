@@ -487,3 +487,91 @@ test('a changed agent is marked before its first message while the response is s
   await expect(page.getByText('Hello from Core', { exact: true })).toBeVisible();
   await expect(row).toHaveCount(1);
 });
+
+test('an automatic follow-up cannot move or repeat the reasoning change on the next send', async ({
+  page,
+  wire,
+  open,
+}) => {
+  Object.assign(wire.base.core.roots[0]!, { llm_config: { model: 'standard-model' } });
+  setCreationModels(wire.base.core.state, [
+    Object.assign(modelInfo('standard-model', { name: 'Standard model' }), {
+      supported_reasoning_efforts: ['low', 'high'],
+    }),
+  ]);
+  const rows = wire.messages.get(savedChatId)!;
+  Object.assign(rows.at(-1)!, { metadata: { model: 'standard-model', reasoning_effort: 'low' } });
+  rows.push(
+    event('change', 'chat_configuration_changed', reasoningCheckpoint, {
+      chat_change_kind: 'model',
+      chat_change_from_id: 'standard-model',
+      chat_change_to_id: 'standard-model',
+      chat_change_reasoning_effort_from: 'low',
+      chat_change_reasoning_effort_to: 'high',
+    }),
+    { id: 'first', role: 'user', content: 'First high prompt' },
+    {
+      id: 'first-answer',
+      role: 'assistant',
+      content: 'Please clarify',
+      metadata: { model: 'standard-model', reasoning_effort: 'high' },
+    },
+    event('answer', 'question_answered', 'Question answered.'),
+    {
+      id: 'follow',
+      role: 'assistant',
+      content: 'Got it',
+      metadata: { trigger_seed_part_id: 'hidden-question', model: 'standard-model', reasoning_effort: 'low' },
+    },
+  );
+  await open();
+  await chooseReasoning(page, 'High');
+  await input(page).fill('Next high prompt');
+  await input(page).press('Enter');
+  await expect(page.getByText('Hello from Core', { exact: true })).toBeVisible();
+  const send = wire.calls.find((call) => call.method === 'POST' && call.path.endsWith('/chat'));
+  expect(send?.body.reasoning).toEqual({ mode: 'effort', effort: 'high' });
+  expect(send?.body).not.toHaveProperty('chat_configuration_changes');
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    await expect(page.getByText('Hello from Core', { exact: true })).toBeVisible();
+    await expect(eventRow(page, reasoningCheckpoint)).toHaveCount(1);
+    await expect(eventRow(page, 'Question answered.')).toHaveCount(1);
+    await expect(transcript(page)).toHaveText(
+      /Reasoning changed.*First high prompt.*Question answered.*Got it.*Next high prompt/s,
+    );
+  }
+});
+
+test('all saved notice types retain their original order and timestamps across a send and reload', async ({
+  page,
+  wire,
+  open,
+}) => {
+  const history = wire.messages.get(savedChatId)!;
+  const labels = persisted.map(([, , , label]) => label);
+  history.push(
+    ...persisted.map(([name, kind, content], i) => ({
+      ...event('ordered-' + i, kind, content),
+      timestamp: now + i * 1000,
+    })),
+  );
+  await open();
+  const notices = transcript(page).getByRole('group', { name: 'Conversation event', exact: true });
+  const read = () =>
+    notices.evaluateAll((nodes) => nodes.map((node) => [node.textContent, node.querySelector('time')?.dateTime]));
+  await expect(notices).toHaveCount(labels.length);
+  const baseline = await read();
+  for (const [i, label] of labels.entries()) {
+    expect(baseline[i]?.[0]).toContain(label);
+    expect(baseline[i]?.[1]).toEqual(new Date(now + i * 1000).toISOString());
+  }
+  await input(page).fill('Another independent turn');
+  await input(page).press('Enter');
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    await expect(page.getByText('Hello from Core', { exact: true })).toBeVisible();
+    expect(await read()).toEqual(baseline);
+    await expect(transcript(page)).toHaveText(/System event.*Another independent turn/s);
+  }
+});

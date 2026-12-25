@@ -190,8 +190,10 @@ test('file, image and report downloads use scoped saved resources', async ({ con
     await expect(file.getByText('Reminder: bring renewal dates. <script>unsafe</script>', { exact: true })).toBeVisible();
     await expect(recovery).toHaveCount(0);
     const fileDownload = page.waitForEvent('download');
-    await file.getByRole('button', { name: 'Download file', exact: true }).click();
+    await file.locator('[slot="actions"]').getByRole('button', { name: 'Download file', exact: true }).click();
     expect((await fileDownload).suggestedFilename()).toBe('renewal.txt');
+    const toast = page.locator('acorn-toast.chat-action-toast');
+    await expect(toast).toHaveJSProperty('textContent', 'File download started.');
     await closeArtifact(page, 'saved_file');
     const image = await openArtifact(page, 'generated_image');
     await expect(image.getByRole('img', { name: 'Renewal illustration' })).toHaveAttribute('src', /^blob:/);
@@ -199,7 +201,7 @@ test('file, image and report downloads use scoped saved resources', async ({ con
     await closeArtifact(page, 'generated_image');
     const report = await openArtifact(page, 'report');
     await expect(report.getByText('Annual renewals are on track.', { exact: true })).toBeVisible();
-    const exportButton = report.getByRole('button', { name: 'Export', exact: true });
+    const exportButton = report.locator('[slot="actions"]').getByRole('button', { name: 'Export', exact: true });
     const exportMenu = report.getByRole('menu', { name: 'Export', exact: true });
     await expect(report.getByRole('group', { name: 'Report export actions' }).getByRole('button')).toHaveCount(1);
     await expect(exportMenu).toBeHidden();
@@ -226,10 +228,15 @@ test('file, image and report downloads use scoped saved resources', async ({ con
       await exportMenu.getByRole('menuitem', { name: format, exact: true }).click();
       expect((await download).suggestedFilename()).toBe('Renewal report.' + format.toLowerCase());
       await expect(exportMenu).toBeHidden();
-      await expect(exportFeedback).toHaveText(format + ' export complete.');
+      await expect(exportFeedback).toBeHidden();
+      await expect(toast).toHaveJSProperty('textContent', format + ' export complete.');
+      await expect(toast).toBeInViewport();
     }
     expect(exports).toEqual(['pdf', 'pdf', 'docx']);
+    await expect(toast).toHaveCount(0, { timeout: 6500 });
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(exportFeedback).toBeHidden();
+    await expect(toast).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
     await expect(exportButton).toBeInViewport();
     await exportButton.press('ArrowDown');
