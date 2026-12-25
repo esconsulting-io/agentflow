@@ -58,7 +58,7 @@ function opener(page: Page, title: string) {
 
 async function openDataset(page: Page, title: string) {
   await opener(page, title).press('Enter');
-  return page.locator('acorn-dataset-artifact').filter({ visible: true });
+  return page.locator('acorn-panel[data-acorn-chat-artifact]').filter({ visible: true });
 }
 
 async function closeDataset(page: Page, title: string) {
@@ -70,7 +70,7 @@ async function expectSingleChartToolbar(report: Locator) {
   await expect(report).toHaveCSS('border-top-width', '0px');
   await expect(report).toHaveCSS('box-shadow', 'none');
   await expect(report.locator('[data-acorn-dataset-count]')).toBeHidden();
-  const names = ['Chart controls', 'Expand chart', 'Export chart or data'];
+  const names = ['Chart controls', 'View data', 'Expand chart'];
   const centers = await Promise.all(names.map(async name => {
     const button = report.getByRole('button', { name, exact: true });
     await expect(button).toBeVisible();
@@ -92,13 +92,13 @@ test('live Chat routes all ten saved dataset kinds through the Acorn companion',
   try {
     for (const { title, type, plot } of artifacts) {
       const viewer = await openDataset(page, title);
-      const exportData = viewer.getByRole('button', { name: plot ? 'Export chart or data' : 'Export data', exact: true });
+      const exportData = viewer.locator('[slot="actions"]').getByRole('button', { name: plot ? 'Export chart or data' : 'Export data', exact: true });
       await expect(exportData).toBeEnabled();
       if (plot) {
         const report = viewer.locator('acorn-report-card[variant="chart"]');
         await expect(report.locator('acorn-chart')).toHaveAttribute('kind', plot);
         await expect(report.getByLabel('Truncated: 2 of 5 rows kept')).toBeVisible();
-        await expect(viewer.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
+        await expect(report.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
         await expect(page.getByRole('heading', { name: title, exact: true })).toHaveCount(1);
         await expect(viewer.getByRole('button', { name: 'Chart downloads', exact: true })).toHaveCount(0);
         await expect(viewer.locator('[data-chart-plot] svg').first()).toBeVisible();
@@ -180,11 +180,11 @@ test('dataset inspection and exports work from the narrow Chat companion', async
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
     await expect(controls).toBeFocused();
-    await line.getByText('View data', { exact: true }).click();
+    await line.getByRole('button', { name: 'View data', exact: true }).click();
     await expect(line.getByRole('table').getByText('South', { exact: true })).toBeVisible();
-    await line.getByText('View data', { exact: true }).click();
+    await line.getByRole('button', { name: 'View data', exact: true }).click();
     await page.screenshot({ path: info.outputPath('saved-chart-report.png') });
-    const chartExport = line.getByRole('button', { name: 'Export chart or data', exact: true });
+    const chartExport = line.locator('[slot="actions"]').getByRole('button', { name: 'Export chart or data', exact: true });
     for (const [label, format] of [['Download chart SVG', 'svg'], ['Download chart PNG', 'png'], ['Download plotted data CSV', 'csv']]) {
       const pending = page.waitForEvent('download');
       await chartExport.press('Enter');
@@ -214,7 +214,7 @@ test('dataset inspection and exports work from the narrow Chat companion', async
     await expect(table.getByLabel('Truncated: 2 of 5 rows kept')).toBeVisible();
     await table.getByRole('searchbox', { name: 'Search Revenue records' }).fill('North');
     await expect(table.getByRole('rowheader', { name: 'South' })).toBeHidden();
-    const exportData = table.getByRole('button', { name: 'Export data' });
+    const exportData = table.locator('[slot="actions"]').getByRole('button', { name: 'Export data' });
     for (const format of ['CSV', 'XLSX']) {
       const pending = page.waitForEvent('download');
       await exportData.press('Enter');
@@ -251,7 +251,7 @@ test('datasets distinguish loading, failed generation, and invalid saved data', 
     ]) {
       const viewer = await openDataset(page, title!);
       await expect(viewer.getByText(status!, { exact: true })).toBeVisible();
-      const exportData = viewer.getByRole('button', { name: 'Export data' });
+      const exportData = viewer.locator('[slot="actions"]').getByRole('button', { name: 'Export data' });
       if (title === 'Empty revenue') {
         await exportData.press('Enter');
         await expect(page.getByRole('menuitem', { name: 'Download CSV' })).toBeDisabled();
