@@ -2,7 +2,7 @@
 
 from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
 from agentflow_core.channels.runtime import ChannelRuntimeRequest
-from agentflow_core.execution.response_policy import observe_reply
+from agentflow_core.models.response_policy import observe_reply
 from agentflow_core.teams.events import TeamsChannelMessage
 from agentflow_core.utils.principal_ref import TEAMS_BOT_PROVIDER
 

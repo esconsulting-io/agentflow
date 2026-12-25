@@ -64,7 +64,6 @@ from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
 from agentflow_core.execution.background_turn_priority import yield_to_foreground
 from agentflow_core.execution.delegation_events import DelegationResumeState, resumed_delegation
 from agentflow_core.execution.recording import ExecutionService
-from agentflow_core.execution.response_policy import prepare_reply
 from agentflow_core.execution.runtime_context import AgentInvocationMode
 from agentflow_core.execution.trace_phases import (
     TracePhase,
@@ -94,6 +93,7 @@ from agentflow_core.models.executable import (
     adopt_owned_seq_block,
     ensure_owned_seq_capacity,
 )
+from agentflow_core.models.response_policy import prepare_reply
 from agentflow_core.models.system_events import (
     ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
     SystemEventKind,

@@ -38,6 +38,7 @@ from agentflow_core.agents.agent_run import AgentRunMixin
 from agentflow_core.agents.conversation_memory import ConversationMemoryManager
 from agentflow_core.agents.durable_text_outcome import early_exit_terminal_state
 from agentflow_core.agents.model_stream import ModelStreamMixin
+from agentflow_core.agents.reply_stream import ReplyStream
 from agentflow_core.agents.response_write_fences import bind_response_root
 from agentflow_core.agents.sub_agent_intake import close_sub_agent_intake_in_session, sub_agent_intake_closed
 from agentflow_core.agents.tool_dispatch import _record_context_error
@@ -90,7 +91,6 @@ from agentflow_core.evals.tool_behavior import blocks_live_tool, find_tool_mock
 from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
 from agentflow_core.execution.executable import Executable
 from agentflow_core.execution.recording import ExecutionService
-from agentflow_core.execution.response_policy import ReplyStream
 from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from agentflow_core.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,

@@ -23,9 +23,9 @@ from agentflow_core.database.conversation_stream_notifications import (
     wait_for_conversation_stream_change,
 )
 from agentflow_core.error_codes import ErrorCode
-from agentflow_core.execution.response_policy import observe_reply
 from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE
 from agentflow_core.models.executable import Event, EventType, is_reasoning_content_type
+from agentflow_core.models.response_policy import observe_reply
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.slack.assistant_surface import SLACK_ASSISTANT_WORKING_STATUS
 from agentflow_core.slack.block_kit import render_slack_response, should_buffer_slack_block_kit_payload_prefix
