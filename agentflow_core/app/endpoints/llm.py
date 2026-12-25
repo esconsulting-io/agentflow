@@ -87,6 +87,7 @@ from agentflow_core.database.errors import DatabaseError
 from agentflow_core.error_codes import ErrorCode
 from agentflow_core.execution_contract import ERROR_CLASSIFICATION_KEYS, ExecutionType
 from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.sources.image_text import pdf_vision_choices
 from agentflow_core.llm import tenant_resolution
 from agentflow_core.llm.helper_models import AgentFlowLLMHelper
 from agentflow_core.llm.llm_config import (
@@ -1541,11 +1542,7 @@ async def save_llm_configuration(
         raise ApiError(400, ErrorCode.LLM_CONFIGURATION_INVALID, str(e)) from e
 
 
-@router.get("/model-access", response_model=LLMModelAccessSettingsResponse)
-async def get_model_access_settings(
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
-) -> LLMModelAccessSettingsResponse:
-    """Let non-delegated users inspect saved selections in their verified tenant."""
+def _require_model_reader(current_user: AuthenticatedPrincipal) -> None:
     if (
         current_user.principal_kind != "human"
         or current_user.delegated_actor is not None
@@ -1559,6 +1556,62 @@ async def get_model_access_settings(
             ErrorCode.MODEL_ACCESS_DENIED,
             "This endpoint requires a non-delegated user with model access permission.",
         )
+
+
+class PdfVisionSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    model: str = Field(min_length=1, max_length=255)
+
+
+class PdfVisionOption(BaseModel):
+    id: str
+    name: str
+    provider: str
+
+
+class PdfVisionSettings(PdfVisionSelection):
+    automatic: str | None
+    choices: list[PdfVisionOption]
+
+
+@router.get("/config/pdf-vision", response_model=PdfVisionSettings)
+async def get_pdf_vision_settings(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+) -> PdfVisionSettings:
+    """Expose only enabled PDF options and the current workspace selection."""
+    _require_model_reader(current_user)
+    tenant = current_user.tenant_name
+    automatic, choices = await pdf_vision_choices(tenant, include_explicit=True)
+    return PdfVisionSettings(
+        model=await get_tenant_llm_service().get_pdf_vision_model(tenant),
+        automatic=automatic,
+        choices=[
+            PdfVisionOption.model_validate(_model_option_from_id(model), from_attributes=True) for model in choices
+        ],
+    )
+
+
+@router.put("/config/pdf-vision", response_model=PdfVisionSelection)
+async def set_pdf_vision_settings(
+    request: PdfVisionSelection,
+    current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL,
+) -> PdfVisionSelection:
+    """Change the default for new PDF knowledge bases without modifying existing indexes."""
+    tenant = current_user.tenant_name
+    if request.model not in {"auto", "native-only"}:
+        _, choices = await pdf_vision_choices(tenant, include_explicit=True)
+        if request.model not in choices:
+            raise ApiError(422, ErrorCode.LLM_DEFAULT_MODEL_INVALID, "Choose an available PDF vision model.")
+    await get_tenant_llm_service().set_pdf_vision_model(tenant, request.model, current_user.user_id)
+    return request
+
+
+@router.get("/model-access", response_model=LLMModelAccessSettingsResponse)
+async def get_model_access_settings(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+) -> LLMModelAccessSettingsResponse:
+    """Let non-delegated users inspect saved selections in their verified tenant."""
+    _require_model_reader(current_user)
     try:
         saved = await get_tenant_llm_service().get_model_access_settings(current_user.tenant_name)
         return LLMModelAccessSettingsResponse(

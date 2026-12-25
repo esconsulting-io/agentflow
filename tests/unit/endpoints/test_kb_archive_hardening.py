@@ -493,3 +493,24 @@ async def test_unavailable_explicit_vision_model_rejects_before_staging_or_creat
     assert select.await_args.kwargs["require_vision"] is True
     save.assert_not_awaited()
     construct.assert_not_called()
+
+
+@pytest.mark.parametrize("choice", ["native-only", "openai/gpt-5.4-mini"])
+async def test_new_pdf_inherits_workspace_unless_explicitly_automatic(monkeypatch, choice):
+    service = AsyncMock()
+    service.get_pdf_vision_model.return_value = choice
+    monkeypatch.setattr(create_from_files, "get_tenant_llm_service", lambda: service)
+    resolve = AsyncMock()
+    monkeypatch.setattr(create_from_files, "resolve_tenant_model", resolve)
+    monkeypatch.setattr(create_from_files, "default_file_image_text_config", AsyncMock(return_value=None))
+    pdf = UploadFile(filename="book.pdf", file=io.BytesIO(b"content"))
+    principal = authenticated_principal_fixture(user_id=canonical_test_user_id("auth0|test"), tenant_name="test")
+    inherited = await create_from_files._file_source_config([pdf], principal, None)
+    if choice == "native-only":
+        assert inherited == {}
+        resolve.assert_not_awaited()
+    else:
+        assert inherited["file"]["image_text"]["model"] == choice
+        resolve.assert_awaited_once_with("test", choice, principal=principal, allow_fallback=False, require_vision=True)
+    assert await create_from_files._file_source_config([pdf], principal, "auto") == {}
+    service.get_pdf_vision_model.assert_awaited_once_with("test")

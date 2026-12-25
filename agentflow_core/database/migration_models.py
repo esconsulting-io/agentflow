@@ -3395,6 +3395,7 @@ class TenantConfigModel(Base):
         # allow[QRY-5/formatted-sql:module-constant]: _SCHEMA_ENABLED_MODELS is a literal tuple of model ids
         server_default=sa.text(f"'{json.dumps(_SCHEMA_ENABLED_MODELS)}'::jsonb"),
     )
+    pdf_vision_model: Mapped[str] = mapped_column(Text, nullable=False, server_default="auto")
     llm_enabled_embedding_models: Mapped[Any] = mapped_column(
         postgresql.JSONB,
         nullable=False,

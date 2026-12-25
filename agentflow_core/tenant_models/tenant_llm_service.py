@@ -170,6 +170,24 @@ def _emit_cache_metric(cache_name: str, *, hit: bool) -> None:
 class TenantLLMService(TenantModelSettings):
     """Manages tenant-specific LLM configurations and API keys"""
 
+    async def get_pdf_vision_model(self, tenant_id: str) -> str:
+        async with self._tenant_scope(tenant_id, None) as session:
+            result = await session.execute(
+                sa.text("SELECT pdf_vision_model FROM tenant_config WHERE id = CAST(:id AS UUID)"),
+                {"id": _TENANT_CONFIG_SINGLETON_ID},
+            )
+            saved = result.scalar_one_or_none()
+            return "auto" if saved is None else saved
+
+    async def set_pdf_vision_model(self, tenant_id: str, model: str, updated_by: str) -> None:
+        async with self._tenant_scope(tenant_id, None, write=True) as session:
+            await self._lock_model_policy_state_in_session(session)
+            await session.execute(
+                sa.text("""UPDATE tenant_config SET pdf_vision_model = :model,
+                    updated_by_user_id = :actor, updated_at = NOW() WHERE id = CAST(:id AS UUID)"""),
+                {"id": _TENANT_CONFIG_SINGLETON_ID, "model": model, "actor": updated_by},
+            )
+
     async def set_embedding_model_availability(
         self,
         tenant_id: str,
